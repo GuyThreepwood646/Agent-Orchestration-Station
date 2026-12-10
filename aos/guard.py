@@ -72,28 +72,72 @@ def check_write(sess, path):
     return ""
 
 
-def _segments(command):
-    """The command split at ; | && || and newlines that are outside quotes, so a quoted grep pattern
-    such as "a\\|b" stays one argument."""
-    out, cur, quote, i = [], [], None, 0
-    while i < len(command):
+_DQ = {False: '"', True: '"\u201c\u201d\u201e'}        # PowerShell also takes typographic quotes
+_SQ = {False: "'", True: "'\u2018\u2019\u201a\u201b"}
+
+
+def _separators(command, ps):
+    """Spans of the separators outside quotes, read as bash (ps False) or PowerShell would read them:
+    ; | newline && || and a lone &. Bash escapes with a backslash, PowerShell with a backtick. A '&'
+    that starts a segment is PowerShell's call operator (& "path"), and one next to < or > is part of
+    a redirect (2>&1, &>f); neither separates."""
+    spans, quote, start, i, n = [], None, True, 0, len(command)
+    esc = "`" if ps else "\\"
+    while i < n:
         ch = command[i]
         if quote:
-            if ch == quote:
+            if ch == esc and quote in _DQ[ps]:
+                i += 1
+            elif ch in quote:
                 quote = None
-            cur.append(ch)
-        elif ch in "\"'":
-            quote = ch
-            cur.append(ch)
+        elif ch == esc:
+            i += 1
+            start = False
+        elif ch in _DQ[ps] or ch in _SQ[ps]:
+            quote = _DQ[ps] if ch in _DQ[ps] else _SQ[ps]
+            start = False
         elif command.startswith(("&&", "||"), i):
-            out.append("".join(cur)); cur = []; i += 1
+            spans.append((i, i + 2))
+            i += 1
+            start = True
         elif ch in ";|\n":
-            out.append("".join(cur)); cur = []
-        else:
-            cur.append(ch)
+            spans.append((i, i + 1))
+            start = True
+        elif ch == "&":
+            if not start and not (i and command[i - 1] in "<>") and command[i + 1:i + 2] != ">":
+                spans.append((i, i + 1))
+                start = True
+            else:
+                start = False
+        elif not ch.isspace():
+            start = False
         i += 1
-    out.append("".join(cur))
+    return spans
+
+
+def _split(command, spans):
+    out, last = [], 0
+    for a, b in sorted(spans):
+        if a < last:
+            last = max(last, b)
+            continue
+        out.append(command[last:a])
+        last = b
+    out.append(command[last:])
     return [s for s in out if s.strip()]
+
+
+def _segments(command):
+    """The command split at its separators outside quotes, so a quoted grep pattern such as "a\\|b"
+    stays one argument. Split wherever bash or PowerShell would split, so neither shell runs a part the
+    guard did not check."""
+    return _split(command, set(_separators(command, False)) | set(_separators(command, True)))
+
+
+def _ambiguous(command):
+    """True when bash and PowerShell would split the command differently (a backslash or backtick
+    before a quote changes which separators are quoted)."""
+    return set(_separators(command, False)) != set(_separators(command, True))
 
 
 def _sed_writes(toks):
@@ -129,6 +173,34 @@ def helper_scripts(patterns):
     return out
 
 
+# Where each helper script may run from. A helper call is allowed only when its script, resolved, is one
+# of these files: a file of the same name anywhere else is just another program.
+AOS_DIR = os.path.dirname(os.path.abspath(__file__))
+HELPER_SKILLS = {"vgac.py": "vgac-unity-assets"}       # helper scripts that ship inside a skill
+
+
+def _skill_homes(worktree=""):
+    """Skill folders AOS trusts for helper scripts: AOS's bundled skills, the user's own
+    (~/.claude/skills), and the copy AOS makes for Antigravity in a worktree (git-ignored, protected).
+    Not the project's .claude/skills: a repository's own files are not trusted to run for read-only roles."""
+    homes = [os.path.join(os.path.dirname(AOS_DIR), "aos-skills", "skills"),
+             os.path.join(os.path.expanduser("~"), ".claude", "skills")]
+    if worktree:
+        homes.append(os.path.join(worktree, ".agents", "plugins", "aos-guard", "skills"))
+    return homes
+
+
+def helper_paths(script, worktree="", existing=True):
+    """The files `script` may be run from (existing ones only, unless existing is False)."""
+    if script in ("look.py", "unity_cmd.py"):
+        paths = [os.path.join(AOS_DIR, script)]
+    elif script in HELPER_SKILLS:
+        paths = [os.path.join(h, HELPER_SKILLS[script], "scripts", script) for h in _skill_homes(worktree)]
+    else:
+        paths = []
+    return [p for p in paths if not existing or os.path.isfile(p)]
+
+
 def _run_hint(sess):
     """What a refusal adds when the session may run helper scripts, so the model retries in the allowed form."""
     names = helper_scripts(sess.get("allow_run"))
@@ -139,27 +211,89 @@ def _run_hint(sess):
             + " (python first, not the script on its own)")
 
 
-# A segment that only sets a shell variable to a literal: bash NAME=value, PowerShell $name = "value".
-# No $, backtick or shell operator in the value, so it runs nothing.
-_LITERAL = r"""("[^"$`;|&<>]*"|'[^'$`;|&<>]*'|[^\s"'$`;|&<>]+)"""
-_ASSIGN = re.compile(r"^\s*(?:\$(\w+)\s*=\s*|([A-Za-z_]\w*)=)" + _LITERAL + r"\s*$")
+# A segment that only sets a shell variable to a literal: bash NAME=value, PowerShell $name = "value"
+# (quoted: PowerShell runs an unquoted value as a command). No $, backtick, bracket or shell operator in
+# the value, so it runs nothing.
+_LITERAL = r"""("[^"$`;|&<>(){}]*"|'[^'$`;|&<>(){}]*'|[^\s"'$`;|&<>(){}]+)"""
+_QUOTED = r"""("[^"$`;|&<>(){}]*"|'[^'$`;|&<>(){}]*')"""
+_ASSIGN = re.compile(r"^\s*(?:\$(\w+)\s*=\s*" + _QUOTED + r"|([A-Za-z_]\w*)=" + _LITERAL + r")\s*$")
+# Variables a read-only session may never set: they change what later programs run or load.
+_RISKY_NAME = re.compile(r"^(PATH|PATHEXT|BASH_ENV|ENV|IFS|PS4|PROMPT_COMMAND|LD_PRELOAD|LD_LIBRARY_PATH|"
+                         r"COMSPEC|CDPATH|SHELLOPTS|BASHOPTS|HOME|PYTHON\w*|PY_\w*|GIT_\w*)$", re.I)
 _HELPER_CALL = re.compile(r"""^(\s*(?:&\s*)?["']?(?:[^"'\s]*[\\/])?(?:py|python3?)(?:\.exe)?["']?\s+(?:-X\s+utf8\s+)?["']?)"""
                           r"""([^"'\s]+\.py)(?=["']?(\s|$))""", re.I)
+# A helper call, strictly: python (bare, so PATH picks it), an optional -X utf8, the script as one token
+# (unquoted, without backslashes, which bash would drop), then arguments that are plain words or simply quoted strings. Nothing a shell would expand or run.
+_ARG = r"""(?:"(?:[^"$`\\]|\\[^"$`])*"|'[^']*'|[^\s"'$`&|;<>(){}@\\]+)"""
+_STRICT_CALL = re.compile(r"""^\s*(?:&\s*)?(["']?)(?:py|python3?)(?:\.exe)?\1\s+(?:-X\s+utf8\s+)?"""
+                          r"""(?:"(?P<dq>[^"$`;&|<>()]+)"|'(?P<sq>[^'$`;&|<>()]+)'|(?P<bare>[^\s"'$`;&|<>()\\]+))"""
+                          r"""(?P<args>(?:\s+""" + _ARG + r""")*)\s*$""", re.I)
+
+
+# Redirects that write no file (stderr to stdout or to nothing): no write, so not refused.
+_HARMLESS_REDIRECT = re.compile(r"(?<!\S)2>(?:&1|/dev/null|\$null)(?=\s|$|[|;])")
 
 
 def _absolute(p):
     return bool(re.match(r"^([A-Za-z]:[\\/]|[\\/]|~)", p))
 
 
+def _native(p):
+    """A path as Windows sees it: Git Bash's /f/x becomes F:/x, and ~ the home folder."""
+    m = re.match(r"^/([A-Za-z])(/.*)?$", p)
+    if m and os.name == "nt":
+        p = m.group(1) + ":" + (m.group(2) or "/")
+    return os.path.expanduser(p)
+
+
+def _same_file(a, b):
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except (OSError, ValueError):
+        return False
+
+
+def _helper_ok(run, script, worktree):
+    """`run` (a segment, variables filled in) is a strict call of `script` from one of its real files."""
+    m = _STRICT_CALL.match(run)
+    if not m:
+        return False
+    path = m.group("dq") or m.group("sq") or m.group("bare")
+    if not _absolute(path) or not path.lower().replace("\\", "/").endswith("/" + script):
+        return False
+    path = _native(path)
+    return any(_same_file(path, p) for p in helper_paths(script, worktree))
+
+
+def _allowed_run(sess, run):
+    """The segment is one of the commands this task type allows (allow_run): an AOS helper (vgac.py,
+    look.py, unity_cmd.py) checked against its real files, or another pattern matched as written.
+    A stored helper pattern only names its script: older configs hold looser patterns."""
+    pats = sess.get("allow_run") or []
+    run = _HARMLESS_REDIRECT.sub(" ", run)
+    for name in helper_scripts(pats):
+        if name in HELPER_SKILLS or name in ("look.py", "unity_cmd.py"):
+            if _helper_ok(run, name, sess.get("worktree") or ""):
+                return True
+    return any(re.match(p, run, re.I) for p in pats
+               if not any(n in HELPER_SKILLS or n in ("look.py", "unity_cmd.py") for n in helper_scripts([p])))
+
+
 def _resolve(seg, names, cwd):
     """The segment as the shell would run it, for matching allowed helpers: literal variables set earlier
     in the same command filled in, and a helper script given relative to an earlier cd made absolute."""
     for name, (value, ps) in names.items():
-        seg = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _: value, seg, flags=re.I if ps else 0)
+        # Forward slashes: an expanded value keeps its backslashes, but bash drops them from a bare word.
+        seg = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _: value.replace("\\", "/"), seg,
+                     flags=re.I if ps else 0)
     m = _HELPER_CALL.match(seg)
     if m and cwd and not _absolute(m.group(2)):
         seg = m.group(1) + cwd.rstrip("\\/") + "/" + m.group(2) + seg[m.end(2):]
     return seg
+
+
+def _uses(seg, name, ps):
+    return bool(re.search(r"\$\{" + name + r"\}|\$" + name + r"\b", seg, re.I if ps else 0))
 
 
 def _first_cmd(toks):
@@ -181,12 +315,30 @@ _URL = re.compile(r"https?://[^\s\"'`<>|;]+", re.I)
 
 
 def _local_base(url):
-    """scheme://host:port of an http(s) address on this PC (localhost counts as 127.0.0.1), else ''."""
-    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/|$|\?)", url, re.I)
+    """scheme://host:port of an http(s) address on this PC (localhost counts as 127.0.0.1), else ''.
+    Exact forms only: user info, other spellings of the address (127.1, 0x7f.1) and odd ports give ''."""
+    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?(/|$|\?)", url, re.I)
     if not m:
         return ""
+    port = int(m.group(3)) if m.group(3) else None
+    if port is not None and not 0 < port < 65536:
+        return ""
     host = "127.0.0.1" if m.group(2).lower() == "localhost" else m.group(2)
-    return f"{m.group(1).lower()}://{host}{m.group(3) or ''}"
+    return f"{m.group(1).lower()}://{host}" + (f":{port}" if port is not None else "")
+
+
+def aos_port(sess=None):
+    """The port AOS's own dashboard and API listen on: never a service an item may be granted, since the
+    page it serves carries the API token."""
+    try:
+        return int((sess or {}).get("aos_port") or os.environ.get("AOS_PORT") or 8877)
+    except ValueError:
+        return 8877
+
+
+def is_aos_url(base, sess=None):
+    return bool(base) and base.split("//", 1)[1].split(":")[0] in ("127.0.0.1", "[::1]") \
+        and base.rsplit(":", 1)[-1] == str(aos_port(sess))
 
 
 def _local_urls(seg):
@@ -194,58 +346,370 @@ def _local_urls(seg):
     return bool(urls) and all(_local_base(u) for u in urls)
 
 
-def _granted_urls(sess, seg):
-    """Every address in the segment is on a local service granted to this item (and there is one)."""
+# Options of the fetchers. A call that may use a granted service gives every address as a plain argument or
+# the address option, so each one is checked; options that send the request elsewhere or read more options
+# or addresses from somewhere else are refused. Options not listed take no value, so a following word is
+# read as an address (and must be a granted one).
+_CURL_VALUE_SHORT = set("dHoXFTuAebcwmUErzCYyPQDtM")
+_CURL_VALUE_LONG = {"data", "data-raw", "data-binary", "data-ascii", "data-urlencode", "json", "header", "output",
+                    "output-dir", "request", "form", "form-string", "upload-file", "user", "user-agent", "referer",
+                    "cookie", "cookie-jar", "write-out", "max-time", "connect-timeout", "retry", "retry-delay",
+                    "retry-max-time", "range", "cacert", "capath", "cert", "key", "cert-type", "key-type", "pass",
+                    "oauth2-bearer", "url-query", "max-filesize", "limit-rate", "speed-limit", "speed-time",
+                    "time-cond", "continue-at", "expect100-timeout", "keepalive-time", "max-redirs", "trace",
+                    "trace-ascii", "stderr", "dump-header", "etag-save", "etag-compare", "variable", "expand-url"}
+_CURL_BAD_SHORT = set("xK:")
+_CURL_BAD_LONG = {"proxy", "preproxy", "proxy-user", "socks4", "socks4a", "socks5", "socks5-hostname", "connect-to",
+                  "resolve", "config", "next", "doh-url", "unix-socket", "abstract-unix-socket", "dns-servers",
+                  "interface", "proxytunnel", "url-file"}
+_WGET_VALUE_SHORT = set("OoaPtTwQUDARIXl")
+_WGET_VALUE_LONG = {"output-document", "output-file", "append-output", "directory-prefix", "tries", "timeout",
+                    "wait", "quota", "user-agent", "domains", "accept", "reject", "include-directories",
+                    "exclude-directories", "level", "header", "post-data", "post-file", "body-data", "body-file",
+                    "method", "user", "password", "http-user", "http-password", "load-cookies", "save-cookies",
+                    "referer", "ca-certificate", "certificate", "private-key"}
+_WGET_BAD_SHORT = set("eiBF")
+_WGET_BAD_LONG = {"execute", "input-file", "base", "force-html", "use-proxy", "proxy-user", "proxy-password",
+                  "config", "bind-address"}
+_PS_VALUE = {"uri", "method", "body", "headers", "contenttype", "outfile", "infile", "timeoutsec", "useragent",
+             "form", "credential", "maximumredirection", "maximumretrycount", "retryintervalsec", "sessionvariable",
+             "transferencoding", "custommethod", "authentication", "token", "httpversion",
+             "connectiontimeoutseconds", "operationtimeoutseconds", "certificatethumbprint", "certificate"}
+_PS_BAD = {"proxy", "proxycredential", "proxyusedefaultcredentials", "websession"}
+
+
+def _fetch_args(prog, toks):
+    """(addresses, bad option) for a fetcher's arguments toks: every word it will treat as an address."""
+    urls, i, n = [], 0, len(toks)
+    ps = prog not in ("curl", "wget")
+    while i < n:
+        t = _flat(toks[i])
+        i += 1
+        if ps:
+            if t.startswith("-") and len(t) > 1:
+                name = t[1:].split(":", 1)[0].lower()
+                hit = [p for p in _PS_VALUE | _PS_BAD if p.startswith(name)] if name else []
+                if any(p in _PS_BAD for p in hit) and not any(p == name for p in _PS_VALUE):
+                    return urls, t
+                if any(p in _PS_VALUE for p in hit):
+                    if ":" in t[1:]:                # -Uri:http://... carries its value
+                        if "uri".startswith(name):
+                            urls.append(t[1:].split(":", 1)[1])
+                    else:
+                        if "uri".startswith(name) and i < n:
+                            urls.append(_flat(toks[i]))
+                        i += 1
+            else:
+                urls.append(t)
+            continue
+        value_short, value_long, bad_short, bad_long = (
+            (_CURL_VALUE_SHORT, _CURL_VALUE_LONG, _CURL_BAD_SHORT, _CURL_BAD_LONG) if prog == "curl" else
+            (_WGET_VALUE_SHORT, _WGET_VALUE_LONG, _WGET_BAD_SHORT, _WGET_BAD_LONG))
+        if t == "--":
+            urls += [_flat(x) for x in toks[i:]]
+            break
+        if t.startswith("--"):
+            name, eq, value = t[2:].partition("=")
+            if name in bad_long or (len(name) >= 3 and any(b.startswith(name) for b in bad_long)):
+                return urls, t                  # (wget takes any unambiguous abbreviation)
+            if name == "url":
+                if eq:
+                    urls.append(value)
+                elif i < n:
+                    urls.append(_flat(toks[i]))
+                    i += 1
+            elif name in value_long and not eq:
+                i += 1
+        elif t.startswith("-") and len(t) > 1:
+            for j, ch in enumerate(t[1:]):
+                if ch in bad_short:
+                    return urls, t
+                if ch in value_short:
+                    if j == len(t) - 2:
+                        i += 1                  # the value is the next word
+                    break                       # else the rest of this word is the value
+        else:
+            urls.append(t)
+    return urls, ""
+
+
+def _granted_fetch(sess, prog, toks):
+    """('', True) when this fetcher call reaches only local services granted to the item; (reason, False)
+    when an option would send it elsewhere; ('', False) otherwise (the deny list decides)."""
     allowed = {_local_base(u) for u in sess.get("allow_urls") or []} - {""}
-    urls = _URL.findall(seg)
-    return bool(allowed) and bool(urls) and all(_local_base(u) in allowed for u in urls)
+    allowed = {b for b in allowed if not is_aos_url(b, sess)}
+    if not allowed:
+        return "", False
+    urls, bad = _fetch_args(prog, toks)
+    if bad:
+        return (f"'{prog} {bad}' may send the request somewhere else or read more of it from elsewhere; call the "
+                f"granted service ({', '.join(sorted(allowed))}) directly"), False
+    return "", bool(urls) and all(_local_base(u) in allowed for u in urls)
+
+
+# ---- read-only roles: what a command line may contain at all, and what each program may be given
+
+
+def _quoted(command, ps):
+    """For each character, whether bash (ps False) or PowerShell reads it inside quotes. The same
+    quote tracking as _separators; escape characters and the quotes themselves count as unquoted."""
+    out, quote, i, n = [False] * len(command), None, 0, len(command)
+    esc = "`" if ps else "\\"
+    while i < n:
+        ch = command[i]
+        if quote:
+            if ch == esc and quote in _DQ[ps]:
+                i += 1
+            elif ch in quote:
+                quote = None
+            else:
+                out[i] = True
+        elif ch == esc:
+            i += 1
+        elif ch in _DQ[ps] or ch in _SQ[ps]:
+            quote = _DQ[ps] if ch in _DQ[ps] else _SQ[ps]
+        i += 1
+    return out
+
+
+def _raw_refusal(command):
+    """Why a read-only command line is refused before it is split, or ''. Checked on the raw text,
+    quotes included: bash still runs $(...) and backticks inside double quotes, PowerShell $(...)."""
+    if "\r" in command or "\x00" in command:
+        return "no carriage returns or NUL characters in a command"
+    if "\\\n" in command or "`\n" in command:
+        return "no line continuations; put the command on one line"
+    c = _HARMLESS_REDIRECT.sub(" ", command)
+    if re.search(r"`|\$[({]", c):
+        return ("no command substitution, sub-expressions or backticks in a read-only command, "
+                "not even inside quotes")
+    bash, ps = _quoted(c, False), _quoted(c, True)
+    if any(ch in "<>()" and not (bash[i] and ps[i]) for i, ch in enumerate(c)):
+        return ("no brackets or redirects (< >) outside quotes in a read-only command; quote a search "
+                "pattern that needs them, and read files with your file tools")
+    if "&" in c.replace("&&", ""):
+        return "no '&' (background or call operator) in a read-only command"
+    if _ambiguous(command):
+        return "a backslash or backtick before a quote makes this command ambiguous; quote it simply"
+    return ""
+
+
+def _flat(t):
+    """A token as the program sees it, near enough for option checks: quotes and escapes removed."""
+    return re.sub(r"[\"'\\]", "", t)
+
+
+def _long_is(tok, *names):
+    """`tok` is one of the long options `names`, possibly abbreviated (getopt and git accept any
+    unambiguous prefix) or with =value."""
+    if not tok.startswith("--") or len(tok) < 3:
+        return False
+    given = tok[2:].split("=", 1)[0]
+    return any(n.startswith(given) for n in names)
+
+
+GIT_GLOBAL_OK = {"--no-pager", "-P"}
+GIT_BAD_LONG = ("output", "ext-diff", "textconv", "open-files-in-pager", "exec")
+
+
+def _git_refusal(toks, i):
+    """For read-only roles: why the git call at toks[i] is refused for its options, or ''."""
+    j = i + 1
+    while j < len(toks) and _flat(toks[j]).startswith("-"):
+        t = _flat(toks[j])
+        if t == "--version":
+            return ""
+        if t not in GIT_GLOBAL_OK:
+            return f"no git options before the subcommand ('{t}'), except --no-pager"
+        j += 1
+    for a in toks[j + 1:]:
+        a = _flat(a)
+        if a == "--":
+            break
+        if _long_is(a, *GIT_BAD_LONG) or (a.startswith("-") and not a.startswith("--") and "O" in a):
+            return f"git option '{a}' runs a program or writes a file"
+    return ""
+
+
+# Programs that never run their arguments as a command (when _plain() also finds no option that does).
+# The word "git" given to one of them is a pattern or a path, not a git call. Anything else (env, xargs,
+# exec, start, a shell, ForEach-Object, python ...) may run git, so its whole line is scanned word by word.
+PLAIN_PROGRAMS = READ_COMMANDS - {"git", "sed", "find", "fc"}
+_SCRIPTY = re.compile(r"[{}()`]|\$\(")
+
+
+def _program_index(toks):
+    """Index of the program in a segment, skipping what _first_cmd skips, or None when there is none
+    ('cd git' runs no program)."""
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("&", "call") or re.match(r"^\$?env:\w+=|^\w+=", t, re.I):
+            i += 1
+        elif t.lower() in ("cd", "set-location", "pushd") and i + 1 < len(toks):
+            i += 2
+        else:
+            return i
+    return None
+
+
+def _plain(seg, toks):
+    """True when the segment runs nothing but its own program, and that program is git or one of
+    PLAIN_PROGRAMS named bare, with no option that makes it run something."""
+    if _SCRIPTY.search(seg):
+        return False
+    k = _program_index(toks)
+    if k is None:
+        return True
+    tok = toks[k]
+    if re.search(r"[\"'`\\/:$]", tok):
+        return False
+    prog = _prog(tok)
+    if prog == "git":
+        return not _git_refusal(toks, k)
+    return prog in PLAIN_PROGRAMS and not _program_refusal(prog, toks[k:])
+
+
+def _words(text):
+    """The text as a shell might run it, for finding git anywhere in it: quotes and backticks dropped
+    (gi""t and g`it are git), split at every separator, bracket and '='. Twice: backslashes kept as path
+    separators, and dropped as bash escapes (g\\it is git)."""
+    t = re.sub(r"[\"'`]", "", text)
+    split = r"[^\s;|&(){}<>$,=]+"
+    return [re.findall(split, t), re.findall(split, t.replace("\\", ""))]
+
+
+def _git_calls(segs, toks_of):
+    """(tokens, index) of each git call in the command. When every segment is plain, a git call is only
+    a segment's program. Otherwise every word 'git' counts, inside quoted strings and assignments too,
+    since a wrapper, a shell or a pipe into one may run it."""
+    if all(_ASSIGN.match(s) or _plain(s, toks_of(s)) for s in segs):
+        calls = []
+        for s in segs:
+            toks = toks_of(s)
+            k = None if _ASSIGN.match(s) else _program_index(toks)
+            if k is not None and _prog(toks[k]) == "git":
+                calls.append((toks, k))
+        return calls
+    calls = []
+    for s in segs:
+        for words in _words(s):
+            calls += [(words, i) for i, w in enumerate(words) if _prog(w) == "git"]
+    return calls
+
+
+def _program_refusal(prog, toks):
+    """For read-only roles: why an allowed program is refused for its arguments, or ''."""
+    args = [_flat(t) for t in toks[1:]]
+    if prog == "find":
+        bad = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+        hit = next((a for a in args if a in bad), "")
+        return f"find {hit} runs a program or changes files" if hit else ""
+    if prog == "sort":
+        hit = next((a for a in args if _long_is(a, "output", "compress-program")
+                    or (a.startswith("-") and not a.startswith("--") and "o" in a)), "")
+        return f"sort {hit} writes a file or runs a program" if hit else ""
+    if prog == "tree":
+        hit = next((a for a in args if a.startswith("-o") or a == "-R" or _long_is(a, "output")), "")
+        return f"tree {hit} writes a file" if hit else ""
+    if prog == "uniq":
+        operands, skip, opts = [], False, True
+        for a in args:
+            if skip:
+                skip = False
+            elif opts and a == "--":
+                opts = False
+            elif opts and a in ("-f", "-s", "-w"):
+                skip = True
+            elif not (opts and a.startswith("-") and a != "-"):
+                operands.append(a)
+        return "uniq with an output file writes it; give it one input at most" if len(operands) > 1 else ""
+    if prog == "rg":
+        hit = next((a for a in args if _long_is(a, "pre", "pre-glob")), "")
+        return f"rg {hit} runs a program on each file" if hit else ""
+    if prog == "sed":
+        hit = next((a for a in args if a.startswith("-f") or _long_is(a, "file")), "")
+        return f"sed {hit} reads a script that may write or run things" if hit else ""
+    if prog == "file":
+        hit = next((a for a in args if a.startswith("-C") or _long_is(a, "compile")), "")
+        return f"file {hit} writes a file" if hit else ""
+    if prog == "fc":
+        hit = next((a for a in args if a.startswith(("-e", "-s"))), "")
+        return f"fc {hit} runs commands" if hit else ""
+    return ""
 
 
 def check_command(sess, command):
     """Reason to refuse a shell command, or ''."""
     role = sess.get("role", "implementer")
+    ro = role in READ_ONLY_ROLES
+    if ro:
+        why = _raw_refusal(command)
+        if why:
+            return f"you are the {role}: {why}" + _run_hint(sess)
     names, cwd = {}, ""             # literal shell variables and the folder a cd moved to, for allow_run
-    for seg in _segments(command):
+    unused = {}                     # read-only roles: variables set but not yet used by a helper call
+    segs = _segments(command)
+    # The git rules, for every word that is really run as git (see _git_calls).
+    for toks, i in _git_calls(segs, lambda s: [t for t in _tokens(s) if t]):
+        if ro:
+            why = _git_refusal(toks, i)
+            if why:
+                return f"you are the {role}: {why}"
+        j = i + 1
+        while j < len(toks) and toks[j].startswith("-"):
+            j += 2 if toks[j] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+        sub = toks[j].lower() if j < len(toks) else ""
+        if sub in GIT_READ or (sub in GIT_STAGE and not ro) or (ro and sub == "" and "--version" in toks):
+            continue
+        if sub == "branch" and all(a.split("=")[0] in GIT_BRANCH_READ for a in toks[j + 1:] if a.startswith("-")) \
+                and (any(a.startswith("-") for a in toks[j + 1:]) or len(toks) == j + 1):
+            continue                     # listing branches; "git branch x" would create one
+        if sub == "config" and any(a in ("--get", "--get-all", "--list", "-l", "--get-regexp")
+                                   for a in toks[j + 1:]) and not any(
+                a in ("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e") for a in toks[j + 1:]):
+            continue
+        return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
+                "Leave git state as it is and say in your report what you needed; to put a file back as it is on "
+                "the base branch, add a line RESTORE: <path> to your report and the coordinator does it")
+    for seg in segs:
         a = _ASSIGN.match(seg)
         if a:
-            names[a.group(1) or a.group(2)] = (a.group(3).strip("\"'"), bool(a.group(1)))
-            continue                # sets a literal; runs nothing
+            ps = bool(a.group(1))
+            name = a.group(1) or a.group(3)
+            value = (a.group(2) or a.group(4)).strip("\"'")
+            if ro and _RISKY_NAME.match(name):
+                return f"you are the {role}: setting {name} is not allowed (it changes what programs run)"
+            names[name] = (value, ps)
+            if ro:
+                unused[name] = ps
+            continue                # sets a literal; runs nothing. Read-only: a helper call must use it.
         toks = [t for t in _tokens(seg) if t]
         if len(toks) >= 2 and toks[0].lower() in ("cd", "set-location", "pushd"):
             d = _resolve(toks[1], names, "").strip("\"'")
             cwd = d if _absolute(d) else (cwd.rstrip("\\/") + "/" + d if cwd and "$" not in d else "")
-        # Skip "cd x" and environment prefixes; look at every git call in the segment.
-        for i, t in enumerate(toks):
-            if _prog(t) != "git":
-                continue
-            j = i + 1
-            while j < len(toks) and toks[j].startswith("-"):
-                j += 2 if toks[j] in ("-C", "-c", "--git-dir", "--work-tree") else 1
-            sub = toks[j].lower() if j < len(toks) else ""
-            if sub in GIT_READ or (sub in GIT_STAGE and role not in READ_ONLY_ROLES):
-                continue
-            if sub == "branch" and all(a.split("=")[0] in GIT_BRANCH_READ for a in toks[j + 1:] if a.startswith("-")) \
-                    and (any(a.startswith("-") for a in toks[j + 1:]) or len(toks) == j + 1):
-                continue                     # listing branches; "git branch x" would create one
-            if sub == "config" and any(a in ("--get", "--get-all", "--list", "-l", "--get-regexp")
-                                       for a in toks[j + 1:]) and not any(
-                    a in ("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e") for a in toks[j + 1:]):
-                continue
-            return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
-                    "Leave git state as it is and say in your report what you needed; to put a file back as it is on "
-                    "the base branch, add a line RESTORE: <path> to your report and the coordinator does it")
-        run = _resolve(seg, names, cwd) if sess.get("allow_run") else seg
-        if any(re.match(p, run, re.I) for p in sess.get("allow_run") or []):
-            continue                    # a command this task type needs (the VGAC helper, AOS's Unity wrapper)
-        if role in READ_ONLY_ROLES and toks:
+        # A command this task type needs (the VGAC helper, AOS's look command and Unity wrapper). It skips
+        # only the read-only program list below: the checks above and the deny list still apply.
+        helper = bool(sess.get("allow_run")) and _allowed_run(sess, _resolve(seg, names, cwd))
+        if helper:
+            for name, ps in list(unused.items()):
+                if _uses(seg, name, ps):
+                    del unused[name]
+        if ro and toks and not helper:
             first = _prog(toks[0])
             if first not in READ_COMMANDS:
                 return f"you are the {role}: run only read-only commands, not '{first}'" + _run_hint(sess)
+            if re.search(r"[\\/:]", toks[0].strip("\"'")):
+                return (f"you are the {role}: run '{first}' by its name, not by a path "
+                        "(a program of that name elsewhere could do anything)")
             if first == "sed" and _sed_writes(toks):
                 return f"you are the {role}: sed may only print (no -i, no w or e commands)"
-            if "{" in seg or re.search(r"(^|\s)(>|>>|-outfile|out-file|set-content|add-content)(\s|$)", seg, re.I):
+            why = _program_refusal(first, toks)
+            if why:
+                return f"you are the {role}: {why}"
+            if "{" in seg or re.search(r"(^|\s)(-outfile|out-file|set-content|add-content)(\s|$)", seg, re.I):
                 return f"you are the {role}: no script blocks or writing output to files"
-        if role not in READ_ONLY_ROLES and toks:
+        if (not ro or helper) and toks:
             k = _first_cmd(toks)
             start = " ".join([_prog(toks[k])] + [t.strip("\"'") for t in toks[k + 1:]])
             # A program path with spaces may arrive unquoted: also try the segment from its last
@@ -254,11 +718,18 @@ def check_command(sess, command):
             m = re.match(r"^(.*?\.exe)\b(.*)$", raw, re.I)
             alt = (re.sub(r"^.*[\\/]", "", m.group(1))[:-4] + m.group(2)).strip() if m else start
             fetch = _prog(toks[k]) in FETCHERS
-            if fetch and _granted_urls(sess, seg):
-                continue                # calls only local services granted to this item (ComfyUI and the like)
+            if fetch:
+                bad, ok = _granted_fetch(sess, _prog(toks[k]), toks[k + 1:])
+                if bad:
+                    return bad
+                if ok:
+                    continue            # calls only local services granted to this item (ComfyUI and the like)
             for pat in sess.get("deny", []):
                 if re.match(pat, start, re.I) or re.match(pat, alt, re.I):
                     shown = start if re.match(pat, start, re.I) else alt
+                    if fetch and any(is_aos_url(_local_base(u), sess) for u in _URL.findall(seg)):
+                        return (f"'{shown[:60]}' calls AOS's own dashboard, which no session may use; it cannot "
+                                "be granted")
                     if fetch and _local_urls(seg):
                         return (f"'{shown[:60]}' calls a local service this item has not been granted. Stop that line "
                                 "of work and end your report with a line NEEDS_SERVICE: <its address> (and NEEDS_GPU: "
@@ -267,7 +738,7 @@ def check_command(sess, command):
                     return (f"'{shown[:60]}' is not for sessions (installs, downloads, Unity and system changes "
                             "belong to the coordinator or the user). Do the work another way, or explain in your "
                             "report what you needed")
-        if role not in READ_ONLY_ROLES and re.search(r"(^|\s)(rm|del|rmdir|rd|remove-item)\s", seg, re.I):
+        if not ro and re.search(r"(^|\s)(rm|del|rmdir|rd|remove-item)\s", seg, re.I):
             wt = sess.get("worktree") or ""
             for t in toks[1:]:
                 t = t.strip("\"'")
@@ -275,6 +746,9 @@ def check_command(sess, command):
                     continue
                 if os.path.isabs(t) and wt and not _inside(t, wt):
                     return f"deleting {t} is outside your worktree"
+    if unused:
+        return (f"you are the {role}: a variable may be set only for a helper call that uses it "
+                f"({', '.join(sorted(unused))} is not used by one)" + _run_hint(sess))
     return ""
 
 

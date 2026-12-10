@@ -23,6 +23,21 @@ def _key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+# shutil.which walks every PATH folder; the dashboard asks on every poll. A program's location rarely
+# changes within a minute, so the answer is kept for a minute.
+_WHICH = {}                # program -> (time, path or None)
+_WHICH_MAX_AGE = 60
+
+
+def _which(program):
+    hit = _WHICH.get(program)
+    if hit and time.time() - hit[0] < _WHICH_MAX_AGE:
+        return hit[1]
+    found = shutil.which(program)
+    _WHICH[program] = (time.time(), found)
+    return found
+
+
 class App:
     def __init__(self):
         self.hw = Hardware()
@@ -90,6 +105,7 @@ class App:
             if key not in self.engines:
                 self.engines[key] = Engine(path, hw=self.hw, peers=self._peers_of(key), services=self.services)
             eng = self.engines[key]
+            eng.recheck_config()           # opened again: a change to its config since asks for trust again
             for lst in ("open", "recent"):
                 self.settings[lst] = [p for p in self.settings[lst] if _key(p) != key]
             self.settings["open"].append(eng.repo)
@@ -181,7 +197,7 @@ class Services:
             if prov.get("service"):
                 ours = name in self.procs and self.procs[name].poll() is None
                 out[name] = {"running": self.running(name), "started_here": ours,
-                             "installed": bool(shutil.which(prov["service"]["start"][0]))}
+                             "installed": bool(_which(prov["service"]["start"][0]))}
         return out
 
     def start(self, name):

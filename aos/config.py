@@ -66,10 +66,17 @@ VGAC_BRIEF = """## How VGAC work runs here
 """
 
 def helper_pattern(script):
-    """A guard pattern for `python [-X utf8] <path>/<script> ...` and nothing else."""
-    s = re.escape(script)
-    return (r"""^\s*(&\s*)?["']?([^"'\s]*[\\/])?(py|python3?)(\.exe)?["']?\s+(-X\s+utf8\s+)?["']?[^"'|;&<>]*[\\/]"""
-            + s + r"""["']?(\s|$)""")
+    """A guard pattern for `python [-X utf8] <script's real path> <plain arguments>` and nothing else.
+    The path is pinned to where AOS keeps the script (aos/ for look.py and unity_cmd.py, the trusted skill
+    folders for vgac.py), and the line is anchored at both ends. The guard itself re-checks every helper
+    call against the real files (guard.helper_paths), so a looser pattern saved in an older config, or a
+    skill installed after this was built, is handled there."""
+    from .guard import helper_paths
+    paths = helper_paths(script, existing=False)
+    alts = "|".join("[\\\\/]".join(re.escape(part) for part in re.split(r"[\\/]", p)) for p in paths) or "(?!)"
+    arg = r"""(?:"(?:[^"$`\\]|\\[^"$`])*"|'[^']*'|[^\s"'$`&|;<>(){}@\\]+)"""
+    return (r"""^\s*(?:&\s*)?(["']?)(?:py|python3?)(?:\.exe)?\1\s+(?:-X\s+utf8\s+)?(["']?)(?:""" + alts
+            + r""")\2(?:\s+""" + arg + r""")*\s*$""")
 
 
 # Commands a vgac session may run although it changes no files itself: the VGAC skill's helper script.
@@ -79,6 +86,12 @@ UNITY_HELPER = helper_pattern("unity_cmd.py")
 # AOS's look command: hands an image to a cheap vision model so it never enters the session's context.
 # Report types that judge images may run it although they otherwise only read.
 LOOK_HELPER = helper_pattern("look.py")
+UNITY_EDITOR_PICTURES = """- Unity runs with a graphics device here (no window opens), so an Editor method can take a picture:
+  render a Camera into a RenderTexture, read it into a Texture2D and save it with EncodeToPNG under
+  .aos-scratch, then check it with AOS's look command. ScreenCapture and the Game view need play mode,
+  so use a camera. If the wrapper says Unity has no graphics device, rendering fails: say so and
+  describe the result in text instead.
+"""
 UNITY_EDITOR_BRIEF = """## How Unity work runs here
 - Your worktree is the Unity lane: one copy of the project that keeps its imported Library between items,
   so Unity starts in minutes, not hours. One unity-editor item runs at a time.
@@ -93,6 +106,9 @@ UNITY_EDITOR_BRIEF = """## How Unity work runs here
   commits them. Never hand-write files Unity serializes (prefabs, NetworkObject hashes, guids).
 - Before you finish, run the item's audit or check one last time and quote its result line in your report.
 """
+# The unity-editor brief before task_types_version 8, when Unity always ran with -nographics.
+UNITY_EDITOR_BRIEF_OLD = UNITY_EDITOR_BRIEF
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + UNITY_EDITOR_PICTURES
 
 
 # Placeholders available in provider command templates:
@@ -290,7 +306,10 @@ DEFAULTS = {
                                 about="Work that needs Unity to run: editor generators and menus, prefabs and "
                                       "assets Unity must serialize, Addressables, imports, editor audits and tests",
                                 lane=True, max_running=1, needs_tool="unity", allow_commands=[UNITY_HELPER],
-                                timeout_minutes=180, brief=UNITY_EDITOR_BRIEF),
+                                timeout_minutes=180, brief=UNITY_EDITOR_BRIEF,
+                                # Unity starts with a graphics device (still -batchmode, no window), so
+                                # Editor code can render a camera to a picture. False: -nographics.
+                                graphics=True),
         "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Build scripts, CI, packages and project settings"),
         "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
@@ -299,7 +318,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 7,
+    "task_types_version": 8,
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -340,9 +359,12 @@ DEFAULTS = {
     # get the same checks): it keeps the session to its role and worktree, refuses git commands that are
     # the coordinator's job, and restates the role after the CLI summarizes the conversation. Files
     # under "protect" are the coordinator's or the project's own guard rails, never a work item's.
+    # A change to a protected file never merges on its own: the item waits for you to merge it anyway
+    # or send it back (MCP servers, skills and agents included, since they take effect after a merge).
     "guard": {"enabled": True,
               "protect": [".git", ".aos", ".agents/plugins/aos-guard", ".agents/hooks.json",
-                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"],
+                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks",
+                          ".mcp.json", ".claude/skills", ".agents/skills", ".claude/agents"],
               # Files that tools rewrite on their own (Unity regenerates .vscode/settings.json for the
               # lane's solution). Before it commits a session's work, the coordinator puts these back as
               # they are on the base branch, unless the item claims them. Globs as in an item's files.
@@ -454,6 +476,103 @@ class StaleConfig(ValueError):
     saving them loaded them; saving would quietly undo that change, such as a task type added since."""
 
 
+# Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
+# the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
+# the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
+GATED = ("providers", "test_command", "setup_command", "batch_checks", "allowed_test_prefixes", "guard", "tools",
+         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans")
+GATED_PARTS = {"batch": ("auto",), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
+GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
+UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "
+             "commands and starts nothing. Trust it, or use AOS's defaults, from Needs you first.")
+
+
+def gate(data):
+    """data with every gated key taken from DEFAULTS. A task type AOS does not know loses its gated keys."""
+    out = copy.deepcopy(data)
+    for k in GATED:
+        out[k] = copy.deepcopy(DEFAULTS[k])
+    for k, parts in GATED_PARTS.items():
+        if not isinstance(out.get(k), dict):
+            out[k] = copy.deepcopy(DEFAULTS[k])
+        for p in parts:
+            out[k][p] = copy.deepcopy(DEFAULTS[k][p])
+    for name, tt in (out.get("task_types") or {}).items():
+        base = DEFAULTS["task_types"].get(name, {})
+        for p in GATED_TYPE_KEYS:
+            if p in base:
+                tt[p] = copy.deepcopy(base[p])
+            else:
+                tt.pop(p, None)
+    return out
+
+
+def differences(full, safe, prefix=""):
+    """[{key, value}] for each value in full that safe does not have (value None: full leaves it out)."""
+    if not (isinstance(full, dict) and isinstance(safe, dict)):
+        return [] if full == safe else [{"key": prefix.rstrip("."), "value": full}]
+    out = []
+    for k, v in full.items():
+        if k not in safe:
+            out.append({"key": prefix + k, "value": v})
+        elif v != safe[k]:
+            out += differences(v, safe[k], prefix + k + ".")
+    out += [{"key": prefix + k, "value": None} for k in safe if k not in full]
+    return out
+
+
+def _number(v, default, lo, hi, cast=float):
+    """v as a number within [lo, hi], else default. Settings and repo files may hold anything."""
+    if isinstance(v, bool):
+        return default
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return default
+    if n != n or n < lo or n > hi:
+        return default
+    return int(n) if cast is int else n
+
+
+def tidy(data):
+    """Coerce the values the dashboard puts into its HTML to their types, keep effort levels to the known
+    ones, and give an older protect list the protections added since. Changes data in place."""
+    provs = data.get("providers")
+    for name, p in (provs.items() if isinstance(provs, dict) else []):
+        if not isinstance(p, dict):
+            continue
+        base = DEFAULTS["providers"].get(name, {})
+        if "max_concurrent" in p:
+            p["max_concurrent"] = _number(p["max_concurrent"], base.get("max_concurrent", 1), 1, 64, int)
+        if "efforts" in p:
+            p["efforts"] = [e for e in p["efforts"] if e in EFFORTS] if isinstance(p["efforts"], list) else list(EFFORTS)
+    for sect in ("orchestrator", "review", "optimizer"):
+        s = data.get(sect)
+        if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
+            s.pop("effort")
+    rv = data.get("review")
+    if isinstance(rv, dict) and "max_concurrent" in rv:
+        rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)
+    tts = data.get("task_types")
+    for name, tt in (tts.items() if isinstance(tts, dict) else []):
+        if not isinstance(tt, dict):
+            continue
+        base = DEFAULTS["task_types"].get(name, {})
+        for k, d in (("cpu", 1), ("ram_gb", 1.0), ("vram_gb", 0)):
+            if k in tt:
+                tt[k] = _number(tt[k], base.get(k, d), 0, 1024)
+                if isinstance(tt[k], float) and tt[k].is_integer() and isinstance(base.get(k, d), int):
+                    tt[k] = int(tt[k])
+        for tier in (tt.get("tiers") or {}).values():
+            if isinstance(tier, dict) and "effort" in tier and tier["effort"] not in EFFORTS:
+                tier.pop("effort")
+    g = data.get("guard")
+    if isinstance(g, dict) and isinstance(g.get("protect"), list):
+        g["protect"] += [p for p in DEFAULTS["guard"]["protect"] if p not in g["protect"]]
+    return data
+
+
 class Config:
     def __init__(self, repo):
         self._saves = 0
@@ -461,44 +580,164 @@ class Config:
         self.dir = os.path.join(self.repo, ".aos")
         self.path = os.path.join(self.dir, "config.json")
         os.makedirs(self.dir, exist_ok=True)
-        self.data = copy.deepcopy(DEFAULTS)
-        if os.path.exists(self.path):
-            with open(self.path, encoding="utf-8") as f:
-                self.data = _merge(DEFAULTS, json.load(f))
-            loaded_version = json.load(open(self.path, encoding="utf-8")).get("task_types_version", 1)
-            if loaded_version < DEFAULTS["task_types_version"]:
-                from . import skills
-                installed = skills.discover(self.repo)
-                for name, tt in DEFAULTS["task_types"].items():
-                    if name not in self.data["task_types"]:
-                        self.data["task_types"][name] = copy.deepcopy(tt)
-                        if self.data.get("skills_seeded"):          # a type added later gets its skills now
-                            self.data["task_types"][name]["skills"] = skills.suggested_for(name, installed)
-                a3 = self.data["task_types"].get("asset-3d") or {}
-                if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
-                    a3["skills"] = []           # an earlier default: VGAC work is now its own type
-                if loaded_version < 5:          # image-judging reports may run the look command
-                    for name in ("visual-check", "feature-review"):
-                        tt = self.data["task_types"].get(name)
-                        if tt is not None and LOOK_HELPER not in (tt.get("report_commands") or []):
-                            tt["report_commands"] = (tt.get("report_commands") or []) + [LOOK_HELPER]
-                vg = self.data["task_types"].get("vgac")
-                if loaded_version < 7 and vg is not None:   # VGAC queues on both cards, and AOS does the waiting
-                    for old in VGAC_QUEUE_PREVIOUS:
-                        if old in (vg.get("brief") or ""):
-                            vg["brief"] = vg["brief"].replace(old, VGAC_QUEUE)
-                    vg.setdefault("max_pending_builds", 6)
-                    if vg.get("about") == VGAC_ABOUT_OLD:
-                        vg["about"] = VGAC_ABOUT
-                    if vg.get("max_running") == 1:
-                        vg["max_running"] = 2
-                self.data["task_types_version"] = DEFAULTS["task_types_version"]
-            self.data["task_types"] = normalize_task_types(self.data["task_types"])
-            if self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]:
-                self.save()
-        else:
+        self.trusted = False
+        self._stat = None              # (mtime, size) of config.json when AOS last read or wrote it
+        # trusted, sha (of the file as it is), reason (new: never trusted, changed: changed since it was
+        # trusted, tracked: git tracks files under .aos), changes (what the gate holds back) and tracked.
+        self.trust_info = {}
+        with _SAVE_LOCK:
+            self._load()
+
+    def _load(self):
+        from . import trust
+        self._saves += 1               # a new revision: a page holding the old settings must reload them
+        tracked = trust.aos_tracked(self.repo)
+        if not os.path.exists(self.path):
+            # AOS writes this config itself: trusted, unless .aos came with a clone (then it asks first).
+            self.data = tidy(copy.deepcopy(DEFAULTS))
             self._seed_skills()
-            self.save()
+            self._decide(None, tracked)
+            self._write(record=self.trusted)
+            return
+        with open(self.path, "rb") as f:
+            raw = f.read()
+        self._stat = self._file_stat()
+        loaded = json.loads(raw.decode("utf-8-sig"))
+        self.data = _merge(DEFAULTS, loaded)
+        loaded_version = loaded.get("task_types_version", 1)
+        if loaded_version < DEFAULTS["task_types_version"]:
+            from . import skills
+            installed = skills.discover(self.repo)
+            for name, tt in DEFAULTS["task_types"].items():
+                if name not in self.data["task_types"]:
+                    self.data["task_types"][name] = copy.deepcopy(tt)
+                    if self.data.get("skills_seeded"):          # a type added later gets its skills now
+                        self.data["task_types"][name]["skills"] = skills.suggested_for(name, installed)
+            a3 = self.data["task_types"].get("asset-3d") or {}
+            if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
+                a3["skills"] = []           # an earlier default: VGAC work is now its own type
+            if loaded_version < 5:          # image-judging reports may run the look command
+                for name in ("visual-check", "feature-review"):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and LOOK_HELPER not in (tt.get("report_commands") or []):
+                        tt["report_commands"] = (tt.get("report_commands") or []) + [LOOK_HELPER]
+            vg = self.data["task_types"].get("vgac")
+            if loaded_version < 7 and vg is not None:   # VGAC queues on both cards, and AOS does the waiting
+                for old in VGAC_QUEUE_PREVIOUS:
+                    if old in (vg.get("brief") or ""):
+                        vg["brief"] = vg["brief"].replace(old, VGAC_QUEUE)
+                vg.setdefault("max_pending_builds", 6)
+                if vg.get("about") == VGAC_ABOUT_OLD:
+                    vg["about"] = VGAC_ABOUT
+                if vg.get("max_running") == 1:
+                    vg["max_running"] = 2
+            ue = self.data["task_types"].get("unity-editor")
+            if loaded_version < 8 and ue is not None:   # the Unity lane can render pictures
+                ue.setdefault("graphics", True)
+                if ue.get("brief") == UNITY_EDITOR_BRIEF_OLD:
+                    ue["brief"] = UNITY_EDITOR_BRIEF
+            self.data["task_types_version"] = DEFAULTS["task_types_version"]
+        self.data["task_types"] = normalize_task_types(self.data["task_types"])
+        tidy(self.data)
+        changed = self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]
+        self._decide(trust.digest(raw), tracked)
+        if changed and self.trusted:
+            self._write(record=True)
+
+    def _decide(self, sha, tracked):
+        """Trusted when the user trusted these exact bytes, when AOS is writing a new config, or when the
+        file asks for nothing beyond AOS's defaults. Not trusted: the gated keys come from DEFAULTS."""
+        from . import trust
+        safe = gate(self.data)
+        changes = differences(self.data, safe)
+        rec = trust.recorded(self.repo) if sha else None
+        if sha is None:
+            trusted = not tracked
+        else:
+            trusted = rec == sha or (not changes and not tracked)
+        reason = "" if trusted else ("tracked" if tracked and (rec == sha or not changes) else
+                                     "changed" if rec else "new")
+        self.trusted = trusted
+        self.trust_info = {"trusted": trusted, "sha": sha, "reason": reason, "changes": changes if not trusted else [],
+                           "tracked": tracked}
+        if not trusted:
+            self.data = safe
+
+    def _file_stat(self):
+        try:
+            st = os.stat(self.path)
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+
+    def recheck(self):
+        """Notice a change to config.json made outside AOS while it runs (a hand edit, a git pull). Cheap:
+        the file is hashed only when its size or time changed. A file that is neither what AOS last read or
+        wrote nor a trusted one is loaded again under the usual rules, so its gated keys drop to DEFAULTS
+        and nothing starts until the user trusts it. Returns True when the trust state changed."""
+        from . import trust
+        if self._file_stat() == getattr(self, "_stat", None):
+            return False                                # the usual case: no lock, no read
+        with _SAVE_LOCK:                                # AOS's own writes hold it, so they are never "outside"
+            st = self._file_stat()
+            if st is None or st == self._stat:
+                return False
+            try:
+                with open(self.path, "rb") as f:
+                    sha = trust.digest(f.read())
+            except OSError:
+                return False
+            self._stat = st
+            if sha == self.trust_info.get("sha"):
+                return False                            # touched, not changed
+            was = self.trusted
+            try:
+                self._load()
+            except ValueError:                          # not JSON (yet): keep nothing from it
+                self.data, self.trusted = gate(self.data), False
+                self.trust_info = dict(self.trust_info, trusted=False, sha=sha, reason="changed", changes=[])
+            return was != self.trusted
+
+    def accept_trust(self, sha, use_defaults=False):
+        """The user trusts the config they were shown (sha), or (use_defaults) replaces its gated keys
+        with AOS's defaults, keeping the file as it was in BACKUP_NAME (trust_info["backup"]). Refused if
+        the file changed since it was shown."""
+        from . import trust
+        with _SAVE_LOCK:
+            try:
+                with open(self.path, "rb") as f:
+                    original = f.read()
+                current = trust.digest(original)
+            except OSError:
+                original, current = None, None
+            if not sha or current != sha:
+                raise ValueError("this repository's AOS config changed since it was shown; look at it again")
+            if use_defaults:
+                backup = self._keep_copy(original)
+                self.data = gate(self.data)
+                self.trusted = True
+                self.trust_info = dict(self.trust_info, trusted=True, reason="", changes=[], backup=backup)
+                self._write(record=True)
+                return
+            trust.record(self.repo, sha)
+            self._load()
+
+    BACKUP_NAME = "config.json.before-defaults"
+
+    def _keep_copy(self, data):
+        """Write data to .aos/config.json.before-defaults, or a timestamped name if that is taken. Returns
+        the path relative to the repo."""
+        import time
+        path = os.path.join(self.dir, self.BACKUP_NAME)
+        if os.path.exists(path):
+            stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
+            path = os.path.join(self.dir, f"{self.BACKUP_NAME}-{stamp}")
+            while os.path.exists(path):
+                n += 1
+                path = os.path.join(self.dir, f"{self.BACKUP_NAME}-{stamp}-{n}")
+        with open(path, "xb") as f:
+            f.write(data)
+        return os.path.relpath(path, self.repo).replace("\\", "/")
 
     def _seed_skills(self):
         """Once per repo: give each task type the suggested skills that are installed. After that the
@@ -522,10 +761,13 @@ class Config:
         return f"{_RUN}-{self._saves}"
 
     def update(self, new, base_rev=None):
+        if not self.trusted:
+            raise ValueError(UNTRUSTED)
         # Build the whole new config first, then swap it in: other threads see the old or the new one,
         # never half of each. With base_rev, refuse if the settings changed since that revision.
         data = _merge(DEFAULTS, new)
         data["task_types"] = normalize_task_types(data["task_types"])
+        tidy(data)
         with _SAVE_LOCK:
             if base_rev is not None and base_rev != self.rev:
                 raise StaleConfig("The settings changed after this page loaded them (another tab, the optimizer "
@@ -542,15 +784,26 @@ class Config:
         return r["provider"], r["model"], tier
 
     def save(self):
+        """AOS's own save: the user's change from the dashboard, or one they asked for. The new file is
+        recorded as trusted, so the user's edits never ask for trust again."""
         with _SAVE_LOCK:
-            self._save()
+            if not self.trusted:
+                raise ValueError(UNTRUSTED)
+            self._write(record=True)
 
-    def _save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2)
-        os.replace(tmp, self.path)
-        self._saves += 1
+    def _write(self, record):
+        from . import trust
+        with _SAVE_LOCK:
+            raw = json.dumps(self.data, indent=2).encode("utf-8")
+            tmp = self.path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, self.path)
+            self._stat = self._file_stat()
+            self._saves += 1
+            self.trust_info["sha"] = trust.digest(raw)
+            if record:
+                trust.record(self.repo, self.trust_info["sha"])
 
     @property
     def worktree_root(self):

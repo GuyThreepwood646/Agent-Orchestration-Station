@@ -179,7 +179,8 @@ from aos.engine import READ_TOOLS, WORK_TOOLS, mcp_definitions  # noqa: E402
 _mr = tempfile.mkdtemp(dir=TMP)
 json.dump({"mcpServers": {"unity-mcp": {"command": "u"}, "other": {"command": "o"}}},
           open(os.path.join(_mr, ".mcp.json"), "w"))
-assert mcp_definitions(["unity-mcp", "nowhere"], _mr) == {"unity-mcp": {"command": "u"}}
+# A repo's .mcp.json counts only for servers the user approved in ~/.claude.json (tests/test_trust.py).
+assert mcp_definitions(["unity-mcp", "nowhere"], _mr).get("unity-mcp") != {"command": "u"}
 assert mcp_definitions([], _mr) == {}
 assert "Edit" in WORK_TOOLS and "Edit" not in READ_TOOLS and "Write" not in READ_TOOLS
 print("OK lean sessions")
@@ -342,13 +343,33 @@ json.dump({"task_types_version": 6, "skills_seeded": True, "task_types": dict(DE
           open(os.path.join(_v5, ".aos", "config.json"), "w"))
 _m6 = _Cfg(_v5)["task_types"]["vgac"]
 assert "VGAC_WAIT:" in _m6["brief"] and VGAC_QUEUE_V6 not in _m6["brief"] and _m6["max_pending_builds"] == 6
-for _c, _ok in [('python -X utf8 "C:/x y/vgac-unity-assets/scripts/vgac.py" health', True),
-                ("py F:/s/vgac.py status 3", True), ("python evil.py", False), ('python -c "x"', False),
-                ("python F:/s/vgac.py.bak", False)]:
+# Version 7 ran the Unity lane with -nographics: version 8 turns graphics on and adds the picture note to an
+# unedited brief, but keeps a user's own brief and an explicit graphics: false.
+from aos.config import UNITY_EDITOR_BRIEF, UNITY_EDITOR_BRIEF_OLD
+_ue7 = dict(DEFAULTS["task_types"]["unity-editor"], brief=UNITY_EDITOR_BRIEF_OLD)
+_ue7.pop("graphics")
+json.dump({"task_types_version": 7, "skills_seeded": True, "task_types": dict(DEFAULTS["task_types"], **{"unity-editor": _ue7})},
+          open(os.path.join(_v5, ".aos", "config.json"), "w"))
+_m7 = _Cfg(_v5)["task_types"]["unity-editor"]
+assert _m7["graphics"] is True and _m7["brief"] == UNITY_EDITOR_BRIEF and "RenderTexture" in _m7["brief"]
+json.dump({"task_types_version": 7, "skills_seeded": True, "task_types": dict(DEFAULTS["task_types"], **{
+    "unity-editor": dict(_ue7, graphics=False, brief="Mine.")})}, open(os.path.join(_v5, ".aos", "config.json"), "w"))
+_c7 = _Cfg(_v5)
+_m7 = _c7["task_types"]["unity-editor"]
+# A hand-edited file is not trusted yet, so the gated graphics key stays at AOS's default until it is.
+assert _c7.trusted is False and _m7["graphics"] is True and _m7["brief"] == "Mine.", (_c7.trusted, _m7["graphics"])
+_c7.accept_trust(_c7.trust_info["sha"])
+assert _c7.trusted and _c7["task_types"]["unity-editor"]["graphics"] is False
+# Helpers are pinned to their real files (the bundled skill here); a vgac.py anywhere else is not the helper.
+_VP = _guard.helper_paths("vgac.py")[0].replace("\\", "/")
+for _c, _ok in [(f'python -X utf8 "{_VP}" health', True), (f"py {_VP} status 3", True),
+                ("py F:/s/vgac.py status 3", False), ("python evil.py", False), ('python -c "x"', False),
+                (f"python {_VP}.bak", False), (f"python -X utf8 {_VP} health > F:/x", False)]:
     assert bool(_re.match(VGAC_HELPER, _c, _re.I)) == _ok, _c
 _sess = {"role": "report", "worktree": _vr, "allow_run": [VGAC_HELPER]}
-assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3") == ""
-assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3 && python evil.py") != ""
+assert _guard.check_command(_sess, f"python -X utf8 {_VP} build 3") == ""
+assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3") != ""
+assert _guard.check_command(_sess, f"python -X utf8 {_VP} build 3 && python evil.py") != ""
 assert _guard.check_command(dict(_sess, allow_run=[]), "python F:/s/vgac.py health") != ""
 assert _guard.check_write(_sess, "Assets/x.prefab") != ""          # still writes nothing itself
 # The script on its own is refused, and the refusal says how to run it (a #152 reporter read it as "no VGAC").
@@ -357,10 +378,10 @@ assert "python -X utf8 <full path>/vgac.py" in _r, _r
 assert "You may still run" not in _guard.check_command(dict(_sess, allow_run=[]), "vgac.py health")
 assert _guard.helper_scripts([VGAC_HELPER, LOOK_HELPER, VGAC_HELPER]) == ["vgac.py", "look.py"]
 # The forms sessions s207, s212 and s292 wrote and were refused: the path in a literal variable, or a cd first.
-_V = "F:/Projects/AOS/aos-skills/skills/vgac-unity-assets/scripts"
-for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects > "$AOS_SCRATCH/p.txt" 2>&1; head -c 3000 "$AOS_SCRATCH/p.txt"',
+_V = os.path.dirname(_VP)
+for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects 2>&1 | head -c 3000',
            f'$s="{_V}\\vgac.py"; python -X utf8 $s health; python -X utf8 $S projects',
-           f'$s = \'{_V}/vgac.py\'; python -X utf8 ${{s}} health',
+           f'$s = \'{_V}/vgac.py\'; python -X utf8 $s health',
            f'cd "{_V}" && python -X utf8 vgac.py make -h | head -80',
            f'cd {_V} && python -X utf8 ./vgac.py looks']:
     assert _guard.check_command(_sess, _c) == "", (_c, _guard.check_command(_sess, _c))
@@ -368,7 +389,9 @@ for _c in ['S="F:/s/vgac.py"; python -X utf8 "$S" health && python evil.py',    
            'S=$(echo F:/s/vgac.py); python -X utf8 "$S" health',                  # not a literal
            'S="F:/s/vgac.py"; python -X utf8 "$T" health',                        # unknown variable
            'cd somewhere && python -X utf8 vgac.py health',                        # relative cd, no known folder
-           'python -X utf8 vgac.py health']:                                       # no cd at all
+           'python -X utf8 vgac.py health',                                        # no cd at all
+           f'S="{_V}/vgac.py"; python -X utf8 "$S" projects > "$AOS_SCRATCH/p.txt"',  # read-only: no redirects
+           f'$s = \'{_V}/vgac.py\'; python -X utf8 ${{s}} health']:                 # no ${...}
     assert _guard.check_command(_sess, _c) != "", _c
 assert _guard.check_command(dict(_sess, allow_run=[]), 'S="F:/s/vgac.py"; python -X utf8 "$S" health') != ""
 # The reporter card names the scripts, so it no longer contradicts the VGAC brief.
@@ -453,5 +476,21 @@ _r = _sp.run([sys.executable, os.path.join(os.path.dirname(HERE), "aos", "unity_
               "-executeMethod", "A.B"], capture_output=True, text=True,
              env=dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj))
 assert _r.returncode == 3 and "F:/main" not in _r.stdout and _proj in _r.stdout and "-quit" in _r.stdout, _r.stdout
+# Graphics: only the coordinator's AOS_UNITY_GRAPHICS=1 drops -nographics; the session's own flags never do.
+_args = lambda r: next(l for l in r.stdout.splitlines() if l.startswith("ARGS"))
+assert "-nographics" in _args(_r) and "no graphics device" in _r.stdout, _r.stdout
+_r = _sp.run([sys.executable, os.path.join(os.path.dirname(HERE), "aos", "unity_cmd.py"), "-nographics",
+              "-executeMethod", "A.B"], capture_output=True, text=True,
+             env=dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj,
+                      AOS_UNITY_GRAPHICS="1"))
+assert "-nographics" not in _args(_r) and "-batchmode" in _args(_r) and "no graphics device" not in _r.stdout, _r.stdout
+_r = _sp.run([sys.executable, os.path.join(os.path.dirname(HERE), "aos", "unity_cmd.py"), "AOS_UNITY_GRAPHICS=1",
+              "-executeMethod", "A.B"], capture_output=True, text=True,
+             env=dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj,
+                      AOS_UNITY_GRAPHICS="yes"))
+assert "-nographics" in _args(_r), _r.stdout
+assert _e._unity_lane_env("F:/lane", _e.cfg["task_types"]["unity-editor"])["AOS_UNITY_GRAPHICS"] == "1"
+assert _e._unity_lane_env("F:/lane", dict(_e.cfg["task_types"]["unity-editor"], graphics="true"))["AOS_UNITY_GRAPHICS"] == "0"
+assert _e._unity_lane_env("F:/lane")["AOS_UNITY_GRAPHICS"] == "0"
 assert "unity-editor" in providers.PLAN_BRIEF
 print("OK unity-editor lane")

@@ -12,6 +12,8 @@ voice/cache/
 # Local security audit reports, not for the repo
 docs/security-audit-*.md
 .aos-app.json
+# Which repositories' AOS configs you trusted (aos/trust.py)
+.aos-trust.json
 .agentdeck-app.json
 # AOS data, if AOS is ever pointed at this repo itself
 .aos/

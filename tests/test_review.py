@@ -43,6 +43,7 @@ run("git", "add", "-A")
 run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
 
 e = Engine(repo)
+e.trust(e.cfg.trust_info["sha"])          # git tracks .aos/TRAINING.md here, so AOS asks once
 c = e.cfg.data
 agent = [PY, os.path.join(HERE, "fake_agent.py"), "1"]
 for t in ("cheap", "mid", "top"):
