@@ -2040,10 +2040,10 @@ class Engine:
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
         if not s or not s["branch"]:
             return []
-        mb = git_ops.git(self.repo, "merge-base", self.cfg["base_branch"], s["branch"], check=False).stdout.strip()
-        if not mb:
-            return []
-        out = git_ops.git(self.repo, "diff", "--name-only", f"{mb}..{s['branch']}", check=False).stdout
+        # base...branch: what the branch changed since it left the base, in one git call (this runs on the
+        # batch's start path, once per ready item).
+        out = git_ops.git(self.repo, "diff", "--name-only", f"{self.cfg['base_branch']}...{s['branch']}",
+                          check=False).stdout
         ok = set(json.loads(self.store.kv_get(f"protect_ok:{item['id']}") or "[]"))
         return [f for f in self._protected_changes([l.strip() for l in out.splitlines() if l.strip()]) if f not in ok]
 
