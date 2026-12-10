@@ -1,4 +1,4 @@
-"""VGAC files in the main checkout: a stand-in vgac item writes assets straight into Assets/VGAC of the
+"""VGAC files in the main checkout (and a .meta the Editor writes after the report): a stand-in vgac item writes assets straight into Assets/VGAC of the
 main checkout (as VGAC does), the item that depends on it waits until exactly those files are committed
 to the base branch, the one-click commit refuses another branch or other staged changes, commits only
 those files, and the dependent item then starts with the files in its worktree. Also the Telegram notice,
@@ -55,6 +55,8 @@ git("config", "user.email", "t@t")
 # Something of the user's own was already uncommitted under Assets/VGAC before the session.
 os.makedirs(os.path.join(repo, "Assets", "VGAC", "Old"))
 open(os.path.join(repo, "Assets", "VGAC", "Old", "old.txt"), "w").write("mine\n")
+os.makedirs(os.path.join(repo, "Assets", "VGAC", "Fox"))
+open(os.path.join(repo, "Assets", "VGAC", "Fox", "notes.txt"), "w").write("my notes\n")    # in the asset's folder
 
 # The stand-in VGAC session: imports a fox into the main checkout, then reports.
 vgac_script = os.path.join(WORK, "fake_vgac.py")
@@ -97,7 +99,6 @@ wait(e, lambda: e.store.get("work_items", fox)["status"] == "reported")
 want = ["Assets/VGAC/Fox.meta", "Assets/VGAC/Fox/Fox.prefab", "Assets/VGAC/Fox/Fox.prefab.meta"]
 got = e.store.get("work_items", fox)["vgac_files"]
 assert got == want, got
-assert e.store.kv_get(f"vgac_before:{fox}") is None
 
 # 2. The dependent item waits, saying why, and does not start.
 wait(e, lambda: "waiting for VGAC files" in (e.store.get("work_items", uses)["notes"] or ""))
@@ -106,6 +107,14 @@ it = e.store.get("work_items", uses)
 assert it["status"] == "queued", it["status"]
 assert it["notes"] == (f"Waiting: waiting for VGAC files from #{fox} to be committed to main: "
                        + ", ".join(want)), it["notes"]
+
+# 2b. The Editor writes a .meta after the report: it joins the list at the next wait check; the user's
+# notes.txt, uncommitted there since before the session, stays out.
+open(os.path.join(repo, "Assets", "VGAC", "Fox", "Fox.mat.meta"), "w").write("guid: 4\n")
+want = sorted(want + ["Assets/VGAC/Fox/Fox.mat.meta"])
+wait(e, lambda: e.store.get("work_items", uses)["notes"].endswith(", ".join(want)))
+assert e.store.get("work_items", fox)["vgac_files"] == want, e.store.get("work_items", fox)["vgac_files"]
+assert e.store.get("work_items", uses)["status"] == "queued"
 
 # 3. Needs you shows it with the paths and who waits.
 n = [x for x in e.needs_you() if x["kind"] == "vgac_commit"]
@@ -140,12 +149,12 @@ git("reset", "-q", "--", "a.py")          # a.py stays modified, unstaged: it mu
 # 6. One click (here, the Telegram reply) commits exactly those files to main.
 head = git("rev-parse", "HEAD").strip()
 reply = tg._act(e, {"kind": "vgac_commit", "item": fox}, "commit", "commit")
-assert reply.startswith("Done: committed 3 VGAC file(s)"), reply
+assert reply.startswith(f"Done: committed {len(want)} VGAC file(s)"), reply
 assert git("rev-parse", "HEAD~1").strip() == head
 files = sorted(git("show", "--name-only", "--format=", "HEAD").split())
 assert files == want, files
 st = git("status", "--porcelain", "--untracked-files=all")
-assert " M a.py" in st and "Assets/VGAC/Old/old.txt" in st, st
+assert " M a.py" in st and "Assets/VGAC/Old/old.txt" in st and "Assets/VGAC/Fox/notes.txt" in st, st
 assert e.vgac_pending(e.store.get("work_items", fox)) == []
 assert not [x for x in e.needs_you() if x["kind"] == "vgac_commit"]
 assert "already on main" in e.commit_vgac(fox)

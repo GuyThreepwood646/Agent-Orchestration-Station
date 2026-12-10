@@ -751,7 +751,7 @@ class Engine:
             named = {n for n in named if len(n) > len("Assets/VGAC/")}
             paths = [p for p in after if any(tail(p) == n or tail(p).startswith(n + "/") or tail(p) == n + ".meta"
                                              for n in named)]
-        self.store.kv_del(key)
+        # The snapshot stays: later checks use it to tell files the Editor adds afterwards from the user's own.
         # Files an earlier attempt at this item left there (a failed run, say) are still this asset's.
         seen, pid = {item["id"]}, item["parent_id"]
         while pid and pid not in seen:
@@ -768,23 +768,50 @@ class Engine:
             self.log("item", f"#{item['id']} VGAC wrote {len(paths)} file(s) under {self._vgac_dir()} in the main "
                              f"checkout; they must be committed to {self.cfg['base_branch']} before items that depend on it start")
 
-    def vgac_pending(self, item):
-        """The item's recorded VGAC paths that are not yet on the base branch as they are on disk.
-        A path waiting in an _incoming folder that the Editor has since imported is replaced by the
-        uncommitted files in that asset's folder."""
+    def _vgac_folders(self, paths):
+        """The asset folders (Assets/VGAC/<Name>) the recorded paths are in, or are the .meta of."""
+        d = self._vgac_dir() + "/"
+        out = set()
+        for p in paths:
+            if not p.startswith(d):
+                continue
+            rest = p[len(d):]
+            if "/" in rest:
+                out.add(d + rest.split("/", 1)[0])
+            elif rest.endswith(".meta"):
+                out.add(d + rest[:-5])
+        return out
+
+    def _vgac_rescan(self, item):
+        """Add files that appeared or changed in the item's asset folders since it reported (the Unity Editor
+        importing a file from _incoming, or writing a .meta later). Files that were uncommitted there
+        before the session started, and have not changed since, stay out. Drops _incoming paths that
+        are gone (imported)."""
         paths = list(item.get("vgac_files") or [])
+        folders = self._vgac_folders(paths)
+        if not folders:
+            return paths
+        before = json.loads(self.store.kv_get(f"vgac_before:{item['id']}") or "{}")
+        new = [p for p in paths if not ("/_incoming/" in p and not os.path.exists(os.path.join(self.repo, p)))]
+        for p, sig in self._vgac_state().items():
+            if p not in new and before.get(p) != sig and any(p.startswith(f + "/") or p == f + ".meta"
+                                                             for f in folders):
+                new.append(p)
+        new = sorted(set(new))
+        if new != sorted(paths):
+            self.store.update("work_items", item["id"], vgac_files=new)
+            added = [p for p in new if p not in paths]
+            if added:
+                self.log("item", f"#{item['id']} {len(added)} more VGAC file(s) to commit: " + ", ".join(added[:5]))
+        return new
+
+    def vgac_pending(self, item):
+        """The item's recorded VGAC paths that are not yet on the base branch as they are on disk, after
+        adding any files that appeared in its asset folders since (see _vgac_rescan)."""
+        paths = self._vgac_rescan(item)
         if not paths:
             return []
         base = self.cfg["base_branch"]
-        moved = {p.split("/_incoming/")[0] for p in paths
-                 if "/_incoming/" in p and not os.path.exists(os.path.join(self.repo, p))}
-        if moved:
-            paths = [p for p in paths if p.split("/_incoming/")[0] not in moved or "/_incoming/" not in p]
-            for p in self._vgac_state():
-                if "/_incoming/" not in p and any(p.startswith(m + "/") or p == m + ".meta" for m in moved):
-                    paths.append(p)
-            paths = sorted(set(paths))
-            self.store.update("work_items", item["id"], vgac_files=paths)
         tree = {}
         ls = git_ops.git(self.repo, "ls-tree", "-r", "-z", base, "--", *paths, check=False)
         for e in (ls.stdout or "").split("\0"):

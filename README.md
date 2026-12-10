@@ -164,8 +164,10 @@ How a `vgac` item runs:
   report names are used instead. Files an earlier, failed attempt at the same item left there count too.
 - An item that depends on a `vgac` item does not start until those files are on the base branch, because
   its worktree is cut from it. It shows "waiting for VGAC files from #N to be committed to main: ...".
-  A file VGAC left in `_incoming/` that the Unity Editor has since imported is followed to that asset's
-  folder.
+  While it waits, each check looks again in the asset's folders (`Assets/VGAC/<Name>/` and their `.meta`
+  files): files that appeared or changed since the report, such as a `.meta` the Unity Editor writes
+  later or an import it took from `_incoming/`, join the list. Files that were already uncommitted there
+  before the session started, and have not changed since, stay out.
 - Needs you then lists the files with a **Commit them** button (and Telegram sends the same notice with a
   Commit button, or reply `commit`). It commits exactly those files to the base branch in the main
   checkout and nothing else. It refuses when the main checkout is on another branch or has other staged
