@@ -100,7 +100,10 @@ class Store:
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
                      ("tok_in", "INTEGER"), ("tok_cache_read", "INTEGER"), ("tok_cache_write", "INTEGER"),
-                     ("tok_out", "INTEGER"), ("cost_usd", "REAL"), ("effort", "TEXT")],
+                     ("tok_out", "INTEGER"), ("cost_usd", "REAL"), ("effort", "TEXT"),
+                     # The item an orchestrator session was about (a consult), without making it one of the
+                     # item's own sessions: clearing follows the item, cost and attempt counts do not.
+                     ("about_item", "INTEGER")],
     }
 
     def _migrate(self):
@@ -112,6 +115,9 @@ class Store:
                     if (table, name) == ("work_items", "ended"):     # best guess for items already finished
                         self.db.execute(f"UPDATE work_items SET ended=updated WHERE status IN "
                                         f"({','.join('?' * len(FINAL_ITEM))})", FINAL_ITEM)
+                    if (table, name) == ("sessions", "about_item"):  # older consults name their item in the reason
+                        self.db.execute("UPDATE sessions SET about_item=CAST(substr(reason, 13) AS INTEGER) "
+                                        "WHERE role='orchestrator' AND reason LIKE 'consult on #%'")
 
     @staticmethod
     def _row(r):

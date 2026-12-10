@@ -164,12 +164,17 @@ fl = e.create_item("failed one", "", "t", ["fl.py"], status="proposed")
 e.store.update("work_items", sb, status="sent_back")
 e.store.update("work_items", fl, status="failed")
 e.store.db.execute("UPDATE work_items SET ended=? WHERE id IN (?, ?)", (old, sb, fl))
+# A finished consult about the failed item stays in view while the item does.
+cs = e.store.insert("sessions", role="orchestrator", work_item_id=None, about_item=fl, provider="fake", model="m",
+                    status="done", started=old, ended=old, reason=f"consult on #{fl}: failed")
 e.store.db.commit()
 assert e.clear_finished(older_than_days=7)["items"] == len(fin)
 assert not e.store.get("work_items", sb)["archived"] and not e.store.get("work_items", fl)["archived"]
+assert not e.store.get("sessions", cs)["archived"], "consult cleared while its item is still open"
 e.item_action(fu, "cancel")
 e.item_action(fl, "cancel")
 assert e.clear_finished()["items"] == 3                    # settled now: the attempt, its follow-up, the failed one
+assert e.store.get("sessions", cs)["archived"], "consult not cleared with its item"
 logs = [s_["log_path"] for s_ in e.store.query("SELECT log_path FROM sessions WHERE archived=1") if s_["log_path"]]
 live_child = e.create_item("child of an old item", "", "t", ["zz.py"], [fin[0]["id"]], status="proposed")
 res = e.delete_cleared(older_than_days=30)

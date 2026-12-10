@@ -1579,7 +1579,8 @@ class Engine:
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
                     pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
                     background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
-                sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, provider=pname, model=model,
+                sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, about_item=iid,
+                                        provider=pname, model=model,
                                         effort=orch.get("effort") if providers.effort_args(prov) else None,
                                         status="starting", worktree=self.repo, started=time.time(),
                                         reason=f"consult on #{iid}: {situation}")
@@ -2696,10 +2697,11 @@ class Engine:
             "SELECT id FROM work_items WHERE archived=1 AND COALESCE(ended, updated, created) < ?", (cutoff,))
             if i["id"] not in keep]
         gone = {i["id"] for i in items}
+        live_ids = {i["id"] for i in live}
         sessions = [s for s in self.store.query(
             "SELECT * FROM sessions WHERE archived=1 AND status NOT IN ('starting','running') "
             "AND COALESCE(ended, started, 0) < ?", (cutoff,))
-            if s["work_item_id"] is None or s["work_item_id"] in gone]
+            if (s["work_item_id"] is None or s["work_item_id"] in gone) and s["about_item"] not in live_ids]
         batches = self.store.query("SELECT * FROM batches WHERE archived=1 AND COALESCE(ended, started, 0) < ?",
                                    (cutoff,))
         for s in sessions:
@@ -2761,7 +2763,8 @@ class Engine:
             n_sess = db.execute(
                 "UPDATE sessions SET archived=1 WHERE archived=0 AND status NOT IN ('starting','running') AND "
                 "COALESCE(ended, started, 0) < ? AND "
-                "(work_item_id IS NULL OR work_item_id IN (SELECT id FROM work_items WHERE archived=1))",
+                "(work_item_id IS NULL OR work_item_id IN (SELECT id FROM work_items WHERE archived=1)) AND "
+                "(about_item IS NULL OR about_item NOT IN (SELECT id FROM work_items WHERE archived=0))",
                 (cutoff,)).rowcount
             n_batch = db.execute("UPDATE batches SET archived=1 WHERE archived=0 AND status != 'running' "
                                  "AND COALESCE(ended, started, 0) < ?", (cutoff,)).rowcount

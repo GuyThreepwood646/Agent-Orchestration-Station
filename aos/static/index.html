@@ -924,7 +924,7 @@ function render() {
   $("#sessions").innerHTML = S.sessions.length ? ftable("sessions", [
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
       {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
-      {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : ""}</span>`},
+      {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
       {h: "Provider / model", f: "select", v: s => `${s.provider}/${s.model}`, td: s => `<span class="mono">${esc(s.provider)}/${esc(s.model)}</span>${s.tier ? ` <span class="muted" title="${esc(s.reason)}">${esc(s.tier)}</span>` : ""}`},
       {h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
       {h: "Branch", f: "text", v: s => s.branch || "", td: s => `<span class="mono muted" title="${esc(s.worktree || "")}">${esc(s.branch || "")}</span>`, cls: "mid"},
