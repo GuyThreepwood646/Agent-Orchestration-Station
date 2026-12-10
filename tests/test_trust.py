@@ -404,8 +404,28 @@ def case_headers():
         httpd.shutdown()
 
 
+def case_guard_refuses_new_protected():
+    """The guard refuses an implementer's write to each new default protected path, read from the session
+    file the engine writes (so the repo's config and the guard agree)."""
+    from aos import guard
+    repo = make_repo()
+    e = Engine(repo)
+    try:
+        wt = os.path.join(WORK, "wt-guard")
+        os.makedirs(wt, exist_ok=True)
+        e._guard_session(4242, "implementer", wt, "card")
+        sess = json.load(open(os.path.join(e.guard_dir, "s4242.json"), encoding="utf-8"))
+        for rel in (".mcp.json", ".claude/skills/x/SKILL.md", ".agents/skills/x/SKILL.md", ".claude/agents/spy.md",
+                    ".Claude/Skills/x/SKILL.md"):
+            why = guard.decide(sess, "Write", {"file_path": os.path.join(wt, *rel.split("/"))})
+            assert "protected" in why, (rel, why)
+        assert guard.decide(sess, "Write", {"file_path": os.path.join(wt, "src", "skills.py")}) == ""
+    finally:
+        e.stop()
+
+
 CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_ui_save_stays_trusted,
-         case_mcp_user_wins, case_protected_blocks_merge, case_coercion, case_headers]
+         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_coercion, case_headers]
 failed = []
 for case in CASES:
     try:
