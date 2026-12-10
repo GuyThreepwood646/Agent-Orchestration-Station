@@ -200,6 +200,26 @@ IMP_NO = [
 for c in IMP_NO:
     expect(imp, c, False, "implementer")
 
+# ---- the word "git" as an argument (a pattern or a path) is not a git call; git run through a wrapper,
+# a shell or a pipe into one still is.
+GIT_WORD_OK = ["grep git a.py", "rg git docs", 'rg "git push" docs', "Select-String -Pattern git x.txt", "cat git/x.txt",
+               "git log --grep git", 'rg "git push" docs | head', "cd git"]
+for c in GIT_WORD_OK:
+    for s in ro_sessions():
+        expect(s, c, True, "git word")
+    expect(imp, c, True, "git word")
+GIT_WRAPPED = ["env git push", "command git push", "xargs git push < f", "git push", "exec git push",
+               "nohup git push", "time git push", "sudo git push", "start git push", "Start-Process git -ArgumentList push",
+               "Start-Process -FilePath git -ArgumentList push", 'bash -c "git push"', "bash -c 'git push'",
+               'sh -c "cd x; git push"', 'powershell -Command "git push"', "echo git push | sh", "echo git push | bash",
+               "echo push | xargs git", 'echo "git push" | Invoke-Expression', "ls | ForEach-Object { git push }",
+               "echo (git push)", "echo $(git push)", "find . -exec git push ;", 'gi""t push', "env -S 'git push'",
+               "FOO=1 git push", "grep git a.py; git commit -m x"]
+for c in GIT_WRAPPED:
+    expect(imp, c, False, "git wrapped")
+    for s in ro_sessions():
+        expect(s, c, False, "git wrapped")
+
 total = checked[0]
 if failures:
     print("\n".join(failures))

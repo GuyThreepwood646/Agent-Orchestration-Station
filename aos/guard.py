@@ -419,6 +419,73 @@ def _git_refusal(toks, i):
     return ""
 
 
+# Programs that never run their arguments as a command (when _plain() also finds no option that does).
+# The word "git" given to one of them is a pattern or a path, not a git call. Anything else (env, xargs,
+# exec, start, a shell, ForEach-Object, python ...) may run git, so its whole line is scanned word by word.
+PLAIN_PROGRAMS = READ_COMMANDS - {"git", "sed", "find", "fc"}
+_SCRIPTY = re.compile(r"[{}()`]|\$\(")
+
+
+def _program_index(toks):
+    """Index of the program in a segment, skipping what _first_cmd skips, or None when there is none
+    ('cd git' runs no program)."""
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("&", "call") or re.match(r"^\$?env:\w+=|^\w+=", t, re.I):
+            i += 1
+        elif t.lower() in ("cd", "set-location", "pushd") and i + 1 < len(toks):
+            i += 2
+        else:
+            return i
+    return None
+
+
+def _plain(seg, toks):
+    """True when the segment runs nothing but its own program, and that program is git or one of
+    PLAIN_PROGRAMS named bare, with no option that makes it run something."""
+    if _SCRIPTY.search(seg):
+        return False
+    k = _program_index(toks)
+    if k is None:
+        return True
+    tok = toks[k]
+    if re.search(r"[\"'`\\/:$]", tok):
+        return False
+    prog = _prog(tok)
+    if prog == "git":
+        return not _git_refusal(toks, k)
+    return prog in PLAIN_PROGRAMS and not _program_refusal(prog, toks[k:])
+
+
+def _words(text):
+    """The text as a shell might run it, for finding git anywhere in it: quotes and backticks dropped
+    (gi""t and g`it are git), split at every separator, bracket and '='. Twice: backslashes kept as path
+    separators, and dropped as bash escapes (g\\it is git)."""
+    t = re.sub(r"[\"'`]", "", text)
+    split = r"[^\s;|&(){}<>$,=]+"
+    return [re.findall(split, t), re.findall(split, t.replace("\\", ""))]
+
+
+def _git_calls(segs, toks_of):
+    """(tokens, index) of each git call in the command. When every segment is plain, a git call is only
+    a segment's program. Otherwise every word 'git' counts, inside quoted strings and assignments too,
+    since a wrapper, a shell or a pipe into one may run it."""
+    if all(_ASSIGN.match(s) or _plain(s, toks_of(s)) for s in segs):
+        calls = []
+        for s in segs:
+            toks = toks_of(s)
+            k = None if _ASSIGN.match(s) else _program_index(toks)
+            if k is not None and _prog(toks[k]) == "git":
+                calls.append((toks, k))
+        return calls
+    calls = []
+    for s in segs:
+        for words in _words(s):
+            calls += [(words, i) for i, w in enumerate(words) if _prog(w) == "git"]
+    return calls
+
+
 def _program_refusal(prog, toks):
     """For read-only roles: why an allowed program is refused for its arguments, or ''."""
     args = [_flat(t) for t in toks[1:]]
@@ -470,7 +537,30 @@ def check_command(sess, command):
             return f"you are the {role}: {why}" + _run_hint(sess)
     names, cwd = {}, ""             # literal shell variables and the folder a cd moved to, for allow_run
     unused = {}                     # read-only roles: variables set but not yet used by a helper call
-    for seg in _segments(command):
+    segs = _segments(command)
+    # The git rules, for every word that is really run as git (see _git_calls).
+    for toks, i in _git_calls(segs, lambda s: [t for t in _tokens(s) if t]):
+        if ro:
+            why = _git_refusal(toks, i)
+            if why:
+                return f"you are the {role}: {why}"
+        j = i + 1
+        while j < len(toks) and toks[j].startswith("-"):
+            j += 2 if toks[j] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+        sub = toks[j].lower() if j < len(toks) else ""
+        if sub in GIT_READ or (sub in GIT_STAGE and not ro) or (ro and sub == "" and "--version" in toks):
+            continue
+        if sub == "branch" and all(a.split("=")[0] in GIT_BRANCH_READ for a in toks[j + 1:] if a.startswith("-")) \
+                and (any(a.startswith("-") for a in toks[j + 1:]) or len(toks) == j + 1):
+            continue                     # listing branches; "git branch x" would create one
+        if sub == "config" and any(a in ("--get", "--get-all", "--list", "-l", "--get-regexp")
+                                   for a in toks[j + 1:]) and not any(
+                a in ("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e") for a in toks[j + 1:]):
+            continue
+        return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
+                "Leave git state as it is and say in your report what you needed; to put a file back as it is on "
+                "the base branch, add a line RESTORE: <path> to your report and the coordinator does it")
+    for seg in segs:
         a = _ASSIGN.match(seg)
         if a:
             ps = bool(a.group(1))
@@ -486,30 +576,6 @@ def check_command(sess, command):
         if len(toks) >= 2 and toks[0].lower() in ("cd", "set-location", "pushd"):
             d = _resolve(toks[1], names, "").strip("\"'")
             cwd = d if _absolute(d) else (cwd.rstrip("\\/") + "/" + d if cwd and "$" not in d else "")
-        # Skip "cd x" and environment prefixes; look at every git call in the segment.
-        for i, t in enumerate(toks):
-            if _prog(t) != "git":
-                continue
-            if ro:
-                why = _git_refusal(toks, i)
-                if why:
-                    return f"you are the {role}: {why}"
-            j = i + 1
-            while j < len(toks) and toks[j].startswith("-"):
-                j += 2 if toks[j] in ("-C", "-c", "--git-dir", "--work-tree") else 1
-            sub = toks[j].lower() if j < len(toks) else ""
-            if sub in GIT_READ or (sub in GIT_STAGE and not ro) or (ro and sub == "" and "--version" in toks):
-                continue
-            if sub == "branch" and all(a.split("=")[0] in GIT_BRANCH_READ for a in toks[j + 1:] if a.startswith("-")) \
-                    and (any(a.startswith("-") for a in toks[j + 1:]) or len(toks) == j + 1):
-                continue                     # listing branches; "git branch x" would create one
-            if sub == "config" and any(a in ("--get", "--get-all", "--list", "-l", "--get-regexp")
-                                       for a in toks[j + 1:]) and not any(
-                    a in ("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e") for a in toks[j + 1:]):
-                continue
-            return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
-                    "Leave git state as it is and say in your report what you needed; to put a file back as it is on "
-                    "the base branch, add a line RESTORE: <path> to your report and the coordinator does it")
         # A command this task type needs (the VGAC helper, AOS's look command and Unity wrapper). It skips
         # only the read-only program list below: the checks above and the deny list still apply.
         helper = bool(sess.get("allow_run")) and _allowed_run(sess, _resolve(seg, names, cwd))
