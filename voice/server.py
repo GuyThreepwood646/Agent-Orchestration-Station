@@ -24,6 +24,22 @@ TOKEN = os.environ.get("AOS_VOICE_TOKEN", "")
 MAX_CHARS = 2000
 CHUNK = 280           # Chatterbox keeps its quality best on a sentence or two at a time
 
+# The model files are fetched at this exact Hugging Face commit, so a later install gets the same weights.
+MODEL_REPO = "ResembleAI/chatterbox"
+MODEL_REVISION = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"
+MODEL_FILES = ["ve.safetensors", "t3_cfg.safetensors", "s3gen.safetensors", "tokenizer.json", "conds.pt"]
+
+
+def load_model(device):
+    """Download (once) the pinned model files and load Chatterbox from them."""
+    from pathlib import Path
+    from huggingface_hub import hf_hub_download
+    from chatterbox.tts import ChatterboxTTS
+    local = None
+    for f in MODEL_FILES:
+        local = hf_hub_download(repo_id=MODEL_REPO, filename=f, revision=MODEL_REVISION)
+    return ChatterboxTTS.from_local(Path(local).parent, device)
+
 
 def chunks(text):
     """Split into sentence groups of up to CHUNK characters."""
@@ -70,7 +86,6 @@ def pick_device(torch):
 class Voice:
     def __init__(self, reference, device, voices_dir=None):
         import torch
-        from chatterbox.tts import ChatterboxTTS
         self.torch = torch
         if device == "auto":
             device = pick_device(torch)
@@ -84,7 +99,7 @@ class Voice:
                      and os.environ.get("AOS_VOICE_PRECISION", "") != "full")
         if self.half:
             # Load on the processor and halve it there, so the card never holds the full-size copy.
-            m = ChatterboxTTS.from_pretrained(device="cpu")
+            m = load_model("cpu")
             m.t3.to(dtype=torch.bfloat16)
             for part in (m.t3, m.s3gen, m.ve):
                 part.to(device)
@@ -93,7 +108,7 @@ class Voice:
                 m.conds = m.conds.to(device)
             self.model = m
         else:
-            self.model = ChatterboxTTS.from_pretrained(device=device)
+            self.model = load_model(device)
         self.conds = {}               # (path, mtime) -> conditioning, so switching voices is quick
         self.lock = threading.Lock()
         if reference:
