@@ -100,7 +100,7 @@ class Store:
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
                      ("tok_in", "INTEGER"), ("tok_cache_read", "INTEGER"), ("tok_cache_write", "INTEGER"),
-                     ("tok_out", "INTEGER"), ("cost_usd", "REAL")],
+                     ("tok_out", "INTEGER"), ("cost_usd", "REAL"), ("effort", "TEXT")],
     }
 
     def _migrate(self):

@@ -271,14 +271,39 @@ CONSULT_OPTIONS = {
 }
 
 
-def build_command(provider, model, brief_file, plan=False, conv=None):
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def cli_missing(provider):
+    """The provider's command-line tool if it is not installed (not on PATH), else ""."""
+    import shutil
+    exe = str((provider.get("cmd") or [""])[0])
+    return exe if exe and not shutil.which(exe) else ""
+
+
+def effort_args(provider):
+    """How a CLI takes a reasoning-effort level, or [] if it has none. Claude Code: --effort."""
+    if "effort_args" in provider:
+        return list(provider["effort_args"] or [])
+    cmd = provider.get("cmd") or [""]
+    return ["--effort", "{effort}"] if os.path.basename(str(cmd[0])).lower().startswith("claude") else []
+
+
+def build_command(provider, model, brief_file, plan=False, conv=None, effort=None):
     key = "plan_cmd" if plan else "cmd"
     tmpl = list(provider.get(key) or provider["cmd"])
+    # Extra flags go before a trailing "-p=..." style prompt argument if there is one.
+    # A bare "-" (read the prompt from stdin, as Codex takes it) is the prompt's place too.
+    idx = lambda: next((i for i, a in enumerate(tmpl) if a.startswith("-p=") or a.startswith("--print=") or a == "-"),
+                       len(tmpl))
     if conv and provider.get("resume_args"):
-        # Resume flags go before a trailing "-p=..." style prompt argument if there is one.
         resume = [a.format(conv=conv) for a in provider["resume_args"]]
-        idx = next((i for i, a in enumerate(tmpl) if a.startswith("-p=") or a.startswith("--print=")), len(tmpl))
-        tmpl[idx:idx] = resume
+        i = idx()
+        tmpl[i:i] = resume
+    if effort in provider.get("efforts", EFFORTS):
+        extra = [a.format(effort=effort) for a in effort_args(provider)]
+        i = idx()
+        tmpl[i:i] = extra
     return [a.format(model=model, brief_file=brief_file, conv=conv or "") for a in tmpl]
 
 
@@ -361,7 +386,11 @@ def parse_output(text):
             o = stack.pop()
             if not isinstance(o, dict):
                 continue
-            conv = o.get("session_id") or o.get("conversation_id") or conv
+            conv = o.get("session_id") or o.get("conversation_id") or o.get("thread_id") or conv
+            # Codex: the final answer is the last completed agent_message item.
+            if (o.get("type") == "agent_message" and isinstance(o.get("text"), str) and o.get("text")
+                    and obj.get("type") == "item.completed"):
+                result = o["text"]
             if o.get("type") == "result" and isinstance(o.get("result"), str):
                 result = o["result"]
             if isinstance(o.get("response"), str) and o.get("response"):
@@ -389,7 +418,7 @@ def parse_usage(text):
     {"input", "cache_read", "cache_write", "output", "cost_usd" (None if the CLI gives none)}, or None.
     Claude Code ends with a "result" event carrying usage and total_cost_usd for the session;
     Antigravity ends with a result carrying usage (no cost). Text-mode CLIs (Ollama) report nothing."""
-    best = None
+    best, codex = None, None
     for line in strip_terminal_codes(text).splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -397,6 +426,15 @@ def parse_usage(text):
         try:
             obj = json.loads(line)
         except ValueError:
+            continue
+        if obj.get("type") == "turn.completed" and isinstance(obj.get("usage"), dict):
+            # Codex: one per turn; cached_input_tokens is part of input_tokens. No cost is reported.
+            u = obj["usage"]
+            cached = int(u.get("cached_input_tokens") or 0)
+            codex = codex or {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "cost_usd": None}
+            codex["input"] += max(0, int(u.get("input_tokens") or 0) - cached)
+            codex["cache_read"] += cached
+            codex["output"] += int(u.get("output_tokens") or 0) + int(u.get("reasoning_output_tokens") or 0)
             continue
         res = obj.get("result") if isinstance(obj.get("result"), dict) else obj
         if obj.get("type") == "result" or obj.get("event") == "result" or "denied_actions" in obj or (
@@ -409,7 +447,7 @@ def parse_usage(text):
                     "cache_write": int(u.get("cache_creation_input_tokens") or 0),
                     "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
                     "cost_usd": obj.get("total_cost_usd", res.get("total_cost_usd"))}
-    return best
+    return best or codex
 
 
 def extract_json(text):

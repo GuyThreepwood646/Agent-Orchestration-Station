@@ -1,7 +1,7 @@
 # Agent Orchestration Station (AOS)
 
 A local coordinator for several coding agents working on one git repository at once. One
-orchestrator model plans; implementer models (Claude Code, Antigravity `agy`, or Ollama) each do
+orchestrator model plans; implementer models (Claude Code, Antigravity `agy`, ChatGPT through OpenAI's Codex CLI, or Ollama) each do
 one work item in their own worktree; finished work is merged and tested in batches.
 
 ![The Work tab: hardware, the orchestrator, and work items across models and tiers](docs/screenshots/work.jpg)
@@ -129,13 +129,33 @@ integration worktree from the main checkout's Library to skip the first import (
 
 ## Providers
 
-Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`.
+Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`; `effort_args` take `{effort}`.
 
 | Provider | Default command | Kind |
 |---|---|---|
 | claude | `claude -p --model {model} --output-format stream-json --verbose --permission-mode acceptEdits` (brief on stdin) | agent: edits files itself |
 | antigravity | `agy --model {model} --mode accept-edits --output-format stream-json -p=Read the task brief in {brief_file}...` | agent |
+| chatgpt | `codex exec --json --model {model} --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -` (brief on stdin) | agent |
 | ollama | `ollama run --nowordwrap --hidethinking {model}` (brief and current file contents on stdin) | text: the app writes the `=== FILE: ... ===` blocks the model returns |
+
+**Reasoning effort.** Claude and ChatGPT models have an effort picker next to the model, for each tier,
+the orchestrator and the reviewer. Claude takes low, medium, high, xhigh or max (`--effort`); ChatGPT
+takes the levels each model lists, up to max (`-c model_reasoning_effort=...`; "ultra" is left out,
+since it hands work to sub-agents of its own). "Default effort" leaves it to the
+CLI. Reports show the effort next to the model, so you can compare, for example, Sonnet on high
+against Opus on medium.
+
+**ChatGPT.** Install OpenAI's Codex CLI (`npm i -g @openai/codex`) and sign in with `codex login`
+(a ChatGPT account or an API key). No default tier uses it. Settings lists the models Codex offers
+(`codex debug models`), without the ones it marks hidden. Tested with codex-cli 0.175: implementer,
+reviewer and orchestrator all ran on it, and the work merged through a tested batch. Codex runs in its own workspace-write
+sandbox, which keeps edits inside the worktree, but AOS's guard is not attached to it (Codex asks you
+to trust hooks in its own interface first), so the per-command checks below do not apply.
+
+**A provider that is not installed.** Settings marks it "(not installed)". Items routed to it wait in
+the queue with that reason, reviews wait if it is the reviewer, planning refuses if it is the
+orchestrator, and Needs you (and Telegram) says which provider is missing and what uses it. Nothing
+fails; install the CLI or pick another provider and the work carries on.
 
 Ollama is off by default and no default tier uses it. Start it from the Machine panel ("Local models
 (Ollama): Start"); items on a tier that uses it wait while it is stopped. "Stop and unload" ends the
@@ -146,9 +166,8 @@ split between GPU and system RAM (slower), as long as RAM can hold it; turn this
 `limits.allow_cpu_offload: false`. Small local models follow the file-block format unreliably and
 sometimes rewrite more than asked; the batch test is what catches that, so give them a test command.
 
-Implementers run with edit permission only, so they cannot run shell commands. That is deliberate:
-testing happens in batches. To let them run commands, change the permission flags in the JSON
-settings (for example `--permission-mode bypassPermissions` for Claude or `--mode auto` for agy).
+Implementers may run commands in their worktree, each one checked by the guard; the full test suite
+still runs in batches. See "Running commands" below.
 
 The orchestrator remembers its conversation between plans (Claude `--resume`, agy `--conversation`).
 
@@ -285,7 +304,7 @@ item that touches the same files, and writes complete descriptions so implemente
   branch; after a failed batch, automatic batches wait 10 minutes or until you run one yourself.
 - Closing AOS (Ctrl+C) stops the sessions it started.
 
-## Guard hooks (every provider)
+## Guard hooks
 
 Every session runs `aos/guard.py` as a hook, so it keeps to its role whichever CLI runs it:
 
@@ -293,6 +312,7 @@ Every session runs `aos/guard.py` as a hook, so it keeps to its role whichever C
 - Antigravity: a plugin written to `<worktree>/.agents/plugins/aos-guard` (PreToolUse, and
   PreInvocation to restate the role once per turn). It is git-ignored and never committed.
 - Ollama runs no tools; its file blocks pass the same protected-path check.
+- ChatGPT (Codex) is the exception: no guard hook, only Codex's own sandbox (see Providers).
 
 The guard refuses git commands that are the coordinator's job (commit, push, reset, checkout, stash,
 rebase, merge, branch -D ...), writes outside the session's worktree, writes to protected paths

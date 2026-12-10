@@ -18,7 +18,36 @@ SIZE = re.compile(r"\b(\d+(?:\.\d+)?\s*[GMK]B)\b")
 SKIP = re.compile(r"^(NAME\b|Fetching|Available|Usage|Error|Warning)", re.I)
 
 
+def parse_json_listing(text):
+    """A JSON model catalog (`codex debug models`): a list, or an object holding one, of model entries."""
+    import json
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), [])
+    out = []
+    for m in data if isinstance(data, list) else []:
+        if isinstance(m, str):
+            out.append({"id": m, "label": ""})
+        elif isinstance(m, dict):
+            mid = m.get("slug") or m.get("id") or m.get("model") or m.get("name")
+            if mid and m.get("visibility") != "hide":            # Codex marks internal models "hide"
+                label = m.get("display_name") or m.get("label") or ""
+                entry = {"id": str(mid), "label": str(label) if label != mid else ""}
+                levels = [x.get("effort") if isinstance(x, dict) else x for x in m.get("supported_reasoning_levels") or []]
+                if levels:
+                    entry["efforts"] = [x for x in levels if isinstance(x, str)]
+                out.append(entry)
+    return out
+
+
 def parse_listing(text):
+    if text.lstrip().startswith(("[", "{")):
+        js = parse_json_listing(text)
+        if js is not None:
+            return js
     out = []
     for line in text.splitlines():
         line = line.rstrip()
@@ -53,7 +82,7 @@ class ModelCatalog:
             return time.time(), [{"id": m, "label": ""} for m in fixed], f"{name} is stopped; start it to list its models"
         if cmd:
             if not shutil.which(cmd[0]):
-                err = f"'{cmd[0]}' is not on PATH"
+                err = f"not installed ('{cmd[0]}' is not on PATH)"
             else:
                 try:
                     p = subprocess.run([shutil.which(cmd[0]), *cmd[1:]], capture_output=True, text=True,

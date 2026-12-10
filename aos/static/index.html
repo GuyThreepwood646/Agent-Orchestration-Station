@@ -286,12 +286,14 @@
           <label class="shrink muted" style="width:110px">Orchestrator</label>
           <select id="orchProv" class="shrink provSel" style="width:150px"></select>
           <select id="orchModel" class="modelSel"></select>
+          <select id="orchEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
           <button class="b shrink" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button>
         </div>
         <div class="row pm">
           <label class="shrink" style="width:110px"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
           <select id="revProv" class="shrink provSel" style="width:150px"></select>
           <select id="revModel" class="modelSel"></select>
+          <select id="revEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
           <label class="shrink muted" title="Attempts on one tier before the next attempt moves up a tier">Rounds per tier</label>
           <input id="revRounds" type="number" min="1" max="9" class="shrink" style="width:60px">
           <label class="shrink muted" title="Reviews run in their own slots, so they never hold back implementer sessions">Review slots</label>
@@ -447,6 +449,7 @@ function renderNeeds() {
     } else if (e.kind === "item_failed") {
       btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
     }
+    if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_held" && e.dirty) btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
     return `<div class="need"><span class="muted mono">${ago(e.ts)}</span> ${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div></div>`;
   }).join("") : `<div class="empty">Nothing needs you right now.</div>`;
@@ -954,15 +957,17 @@ function render() {
 function loadCfgForms() {
   const c = S.config; cfgLoaded = true;
   const provs = Object.keys(c.providers);
-  $("#orchProv").innerHTML = provs.map(p => `<option ${p === c.orchestrator.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#orchProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.orchestrator.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#orchModel").innerHTML = modelOptions(c.orchestrator.provider, c.orchestrator.model);
+  setEffort($("#orchEff"), c.orchestrator.provider, c.orchestrator.effort, c.orchestrator.model);
   $("#revOn").checked = c.review.enabled; $("#revRounds").value = c.review.max_rounds_per_tier;
   $("#revSlots").value = c.review.max_concurrent || 2;
   $("#maxSess").value = c.limits.max_sessions;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
     `<label class="muted" style="margin-right:8px">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${v.max_concurrent || 1}"></label>`).join("");
-  $("#revProv").innerHTML = provs.map(p => `<option ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#revProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#revModel").innerHTML = modelOptions(c.review.provider, c.review.model);
+  setEffort($("#revEff"), c.review.provider, c.review.effort, c.review.model);
   $("#trainingDoc").value = c.training_doc || "";
   const tl = c.tools || {}, ts = S.tools || {};
   $("#unityExe").value = (tl.unity || {}).exe || ""; $("#unityProj").value = (tl.unity || {}).project_path || "";
@@ -985,8 +990,26 @@ function loadCfgForms() {
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
   $("#rawCfg").value = JSON.stringify(c, null, 2);
-  if (modelsFor !== repo) loadModels(false);
+  if (modelsFor !== repo) loadModels(false); else refreshModelSelects();   // relabel rebuilt rows
 }
+// Reasoning effort: only CLIs that take it (Claude Code's --effort) show the picker.
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function hasEffort(p) {
+  const v = (S.config.providers || {})[p] || {};
+  if ("effort_args" in v) return (v.effort_args || []).length > 0;
+  return /^claude/i.test(String((v.cmd || [""])[0]).split(/[\\/]/).pop());
+}
+// A provider's levels, narrowed to what the chosen model supports when its CLI lists that.
+function effortsFor(p, model) {
+  const all = ((S.config.providers || {})[p] || {}).efforts || EFFORTS;
+  const m = ((M[p] || {}).models || []).find(x => x.id === model);
+  return m && m.efforts ? all.filter(e => m.efforts.includes(e)) : all;
+}
+function setEffort(sel, provider, value, model) {
+  sel.innerHTML = `<option value="">Default effort</option>` + effortsFor(provider, model).map(e => `<option value="${e}" ${e === value ? "selected" : ""}>${e} effort</option>`).join("");
+  sel.style.display = hasEffort(provider) ? "" : "none";
+}
+const effortOf = pm => { const e = pm.querySelector(".effSel"), p = pm.querySelector(".provSel").value; return e && e.value && hasEffort(p) ? e.value : undefined; };
 // Model dropdowns. M holds each provider's models as listed by its CLI (or the fixed list in settings).
 let M = {}, modelsFor = null;
 function modelOptions(provider, value) {
@@ -1000,6 +1023,16 @@ function refreshModelSelects() {
   document.querySelectorAll("select.modelSel").forEach(sel => {
     const prov = sel.closest(".pm").querySelector(".provSel").value;
     sel.innerHTML = modelOptions(prov, sel.value === "__other" ? "" : sel.value);
+    const eff = sel.closest(".pm").querySelector(".effSel");
+    if (eff) setEffort(eff, prov, eff.value, sel.value);
+  });
+  // Mark providers whose CLI is missing, so choosing one is not a silent dead end.
+  // The value attribute keeps the bare name, so the label never ends up in the saved settings.
+  document.querySelectorAll("select.provSel option").forEach(o => {
+    const v = o.getAttribute("value") ?? o.textContent;
+    o.setAttribute("value", v);
+    const err = (M[v] || {}).error || "";
+    o.textContent = v + (err.startsWith("not installed") ? " (not installed)" : "");
   });
   const notes = Object.entries(M).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
   $("#modelsNote").textContent = notes.length ? "Could not list some models. " + notes.join("; ") : "";
@@ -1014,17 +1047,25 @@ document.addEventListener("change", e => {
     const sel = t.closest(".pm").querySelector(".modelSel");
     const first = ((M[t.value] || {}).models || [])[0];
     sel.innerHTML = modelOptions(t.value, first ? first.id : "");
-  } else if (t.matches("select.modelSel") && t.value === "__other") {
-    const name = (prompt("Model name, exactly as the CLI expects it:") || "").trim();
-    t.innerHTML = modelOptions(t.closest(".pm").querySelector(".provSel").value, name);
+    const eff = t.closest(".pm").querySelector(".effSel");
+    if (eff) setEffort(eff, t.value, eff.value, sel.value);
+  } else if (t.matches("select.modelSel")) {
+    const prov = t.closest(".pm").querySelector(".provSel").value;
+    if (t.value === "__other") {
+      const name = (prompt("Model name, exactly as the CLI expects it:") || "").trim();
+      t.innerHTML = modelOptions(prov, name);
+    }
+    const eff = t.closest(".pm").querySelector(".effSel");
+    if (eff) setEffort(eff, prov, eff.value, t.value);          // levels differ by model
   }
 });
 
 function tierCell(tier, r, provs) {
   r = r || {provider: "claude", model: ""};
   return `<td><div class="pm" data-tier="${tier}" style="display:grid;gap:3px">
-    <select class="provSel">${provs.map(p => `<option ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
-    <select class="modelSel">${modelOptions(r.provider, r.model)}</select></div></td>`;
+    <select class="provSel">${provs.map(p => `<option value="${esc(p)}" ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+    <select class="modelSel">${modelOptions(r.provider, r.model)}</select>
+    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${e}" ${e === r.effort ? "selected" : ""}>${e} effort</option>`).join("")}</select></div></td>`;
 }
 function ttRow(k, t, provs) {
   const tiers = t.tiers || {};
@@ -1234,21 +1275,21 @@ $("#saveSimple").onclick = async () => {
   const c = structuredClone(S.config);
   const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.value || s.value === "__other");
   if (badModel) return toast("Pick a model for the orchestrator and every task type first.");
-  c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim()};
+  c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim(), effort: effortOf($("#orchProv").closest(".pm"))};
   c.task_types = {};
   for (const tr of $("#ttBody").children) {
     const g = f => tr.querySelector(`[data-f="${f}"]`).value;
     const name = g("name").trim(); if (!name) continue;
     const tiers = {};
     tr.querySelectorAll(".pm[data-tier]").forEach(pm => {
-      tiers[pm.dataset.tier] = {provider: pm.querySelector(".provSel").value, model: pm.querySelector(".modelSel").value.trim()};
+      tiers[pm.dataset.tier] = {provider: pm.querySelector(".provSel").value, model: pm.querySelector(".modelSel").value.trim(), effort: effortOf(pm)};
     });
     // Start from the saved entry so fields this form does not show (such as produces: "report") survive.
     const before = structuredClone(S.config.task_types[tr.dataset.orig] || {});
     const skills = g("skills").split(",").map(x => x.trim()).filter(Boolean);
     c.task_types[name] = {...before, default_tier: g("default_tier"), tiers, cpu: +g("cpu"), ram_gb: +g("ram_gb"), vram_gb: +g("vram_gb"), about: g("about"), skills};
   }
-  c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(),
+  c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(), effort: effortOf($("#revProv").closest(".pm")),
                max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2)};
   c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
   c.providers = structuredClone(c.providers);

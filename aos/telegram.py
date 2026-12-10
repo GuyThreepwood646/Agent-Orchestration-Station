@@ -156,6 +156,8 @@ class Telegram:
             return f"{tag}{n['text']}\nReply retry or cancel."
         if k == "review_stuck":
             return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
+        if k == "provider_missing":
+            return f"{tag}{n['text']}\nThis needs the computer: install the tool there, or change the provider in Settings."
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
         return f"{tag}{n['text']}"

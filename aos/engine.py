@@ -654,6 +654,10 @@ class Engine:
         prov = self.cfg["providers"].get(pname)
         if not prov:
             return f"unknown provider {pname}"
+        miss = providers.cli_missing(prov)
+        if miss:
+            return (f"{pname} is not installed ('{miss}' is not on PATH): install it, or move this item to a tier "
+                    "that uses another provider")
         # A dependency counts as merged when it, or a later attempt at it, has merged.
         pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
         if pending:
@@ -726,7 +730,11 @@ class Engine:
         self.store.update("work_items", item["id"], status="running", session_id=sid, provider=provider_name,
                           model=model, notes="")
         self.route_log(provider_name, model, f"#{item['id']} {item['title']}", reason)
-        cmd = providers.build_command(prov, model, brief, plan=report, conv=conv)   # report types run read-only
+        tier_cfg = self.cfg["task_types"].get(item["task_type"], {}).get("tiers", {}).get(tier, {})
+        effort = tier_cfg.get("effort") if tier_cfg.get("provider") == provider_name else None
+        cmd = providers.build_command(prov, model, brief, plan=report, conv=conv, effort=effort)  # reports run read-only
+        if effort and providers.effort_args(prov):
+            self.store.update("sessions", sid, effort=effort)
         if hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov)
@@ -1233,6 +1241,8 @@ class Engine:
             return
         if prov.get("service") and self.services and not self.services.running(rv["provider"]):
             return
+        if providers.cli_missing(prov):
+            return                                        # Needs you says so; reviews wait until it is fixed
         with SCHED_LOCK:
             for item in self.store.query("SELECT * FROM work_items WHERE status='review' AND review='' ORDER BY id"):
                 if item["id"] in self.reviewing:
@@ -1282,7 +1292,9 @@ class Engine:
             log_path = os.path.join(self.logs, f"review-{sid}.log")
             self.store.update("sessions", sid, log_path=log_path, worktree=wt)
             self.route_log(pname, model, f"review #{item['id']} {item['title']}", "review before merge")
-            proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True), wt, log_path,
+            if rv.get("effort") and providers.effort_args(prov):
+                self.store.update("sessions", sid, effort=rv["effort"])
+            proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), wt, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()
             self.procs.pop(sid, None)
@@ -1513,6 +1525,7 @@ class Engine:
                     pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
                     background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
                 sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, provider=pname, model=model,
+                                        effort=orch.get("effort") if providers.effort_args(prov) else None,
                                         status="starting", worktree=self.repo, started=time.time(),
                                         reason=f"consult on #{iid}: {situation}")
                 card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
@@ -1525,7 +1538,7 @@ class Engine:
                 log_path = os.path.join(self.logs, f"consult-{sid}.log")
                 self.store.update("sessions", sid, log_path=log_path, status="running")
                 self.log("orchestrator", f"consulted on #{iid} ({situation})")
-                proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True), self.repo, log_path,
+                proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True, effort=orch.get("effort")), self.repo, log_path,
                                    text if prov.get("prompt_via") == "stdin" else None, None, prov)
                 code = proc.wait()
                 self.procs.pop(sid, None)
@@ -1674,7 +1687,7 @@ class Engine:
         consult_sids = {r["session_id"] for r in self.store.query("SELECT session_id FROM consults")}
         sess = self.store.query(
             "SELECT s.id, s.role, s.provider, s.model, s.tier, s.started, s.ended, s.tok_in, s.tok_cache_read, "
-            "s.tok_cache_write, s.tok_out, s.cost_usd, s.work_item_id, w.task_type, w.status AS item_status "
+            "s.tok_cache_write, s.tok_out, s.cost_usd, s.effort, s.work_item_id, w.task_type, w.status AS item_status "
             "FROM sessions s LEFT JOIN work_items w ON w.id = s.work_item_id WHERE s.ended IS NOT NULL")
         report_types = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
         buckets = [{"t": start + i * 3600, "cost": {}, "tokens": {}} for i in range(hours)]
@@ -1707,7 +1720,7 @@ class Engine:
                 k["cost"] += cost or 0
                 k["unpriced"] += cost is None
                 k["run_s"] += t1 - t0
-                m = f"{s['provider']}/{s['model']}"
+                m = f"{s['provider']}/{s['model']}" + (f" ({s['effort']})" if s["effort"] else "")
                 k["models"][m] = k["models"].get(m, 0) + 1
                 # Spread over the hours the session ran (all in one hour when it has no length).
                 span = t1 - t0
@@ -1748,7 +1761,8 @@ class Engine:
             if not s["work_item_id"]:
                 continue
             if s["role"] in ("implementer", "report"):
-                c = impl_cost.setdefault(s["work_item_id"], [0.0, 0, 0])
+                c = impl_cost.setdefault(s["work_item_id"], [0.0, 0, 0, None])
+                c[3] = s["effort"] or c[3]
                 c[0] += s["cost_usd"] or 0
                 c[1] += sum(s[k] or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
                 c[2] += s["cost_usd"] is None
@@ -1759,12 +1773,13 @@ class Engine:
         for iid, it in items.items():
             if not (start <= (it["created"] or 0) < end) or it["status"] == "cancelled" or not it["model"]:
                 continue
-            key = (it["task_type"], it["tier"] or "", f"{it['provider']}/{it['model']}")
+            eff = (impl_cost.get(iid) or [0, 0, 0, None])[3]
+            key = (it["task_type"], it["tier"] or "", f"{it['provider']}/{it['model']}" + (f" ({eff})" if eff else ""))
             r = rows.setdefault(key, {"task_type": key[0], "tier": key[1], "model": key[2], "attempts": 0,
                                       "merged": 0, "first_pass": 0, "sent_back": 0, "failed": 0, "open": 0,
                                       "escalated_from": 0, "cost": 0.0, "wasted_cost": 0.0, "tokens": 0,
                                       "wasted_tokens": 0, "unpriced": 0})
-            cost, tok, unp = impl_cost.get(iid, (0.0, 0, 0))
+            cost, tok, unp, _ = impl_cost.get(iid, (0.0, 0, 0, None))
             r["attempts"] += 1
             r["cost"] += cost
             r["tokens"] += tok
@@ -1781,7 +1796,10 @@ class Engine:
                 r["open"] += 1
         for e in self.store.query("SELECT task_type, from_tier, from_provider, from_model, ts FROM escalations"):
             if start <= e["ts"] < end:
-                r = rows.get((e["task_type"], e["from_tier"] or "", f"{e['from_provider']}/{e['from_model']}"))
+                m = f"{e['from_provider']}/{e['from_model']}"
+                r = rows.get((e["task_type"], e["from_tier"] or "", m)) or next(
+                    (x for (tt, tr, mm), x in rows.items()
+                     if tt == e["task_type"] and tr == (e["from_tier"] or "") and mm.startswith(m + " (")), None)
                 if r:
                     r["escalated_from"] += 1
         for r in rows.values():
@@ -1795,8 +1813,9 @@ class Engine:
             if not it or not any(start <= (s["started"] or 0) < end for s in ss):
                 continue
             s = ss[-1]
-            r = reviewers.setdefault(f"{s['provider']}/{s['model']}", {
-                "model": f"{s['provider']}/{s['model']}", "reviews": 0, "sent_back": 0, "passed": 0, "missed": 0,
+            rm = f"{s['provider']}/{s['model']}" + (f" ({s['effort']})" if s["effort"] else "")
+            r = reviewers.setdefault(rm, {
+                "model": rm, "reviews": 0, "sent_back": 0, "passed": 0, "missed": 0,
                 "cost": 0.0, "unpriced": 0})
             r["reviews"] += len(ss)
             r["cost"] += sum(x["cost_usd"] or 0 for x in ss)
@@ -1950,11 +1969,34 @@ class Engine:
         if proposed:
             out.append({"who": "orchestrator: plan awaiting approval", "key": "p" + ",".join(str(p["id"]) for p in proposed), "kind": "proposed",
                         "ts": time.time(), "text": f"{len(proposed)} proposed item(s) wait for your approval"})
+        for pname, uses in self.missing_providers().items():
+            out.append({"who": f"provider: {pname}", "key": f"m{pname}", "kind": "provider_missing", "ts": time.time(),
+                        "provider": pname, "text": f"{pname} is set for {', '.join(uses)}, but its command-line tool "
+                        f"'{providers.cli_missing(self.cfg['providers'][pname])}' is not installed. Install it, or "
+                        "pick another provider in Settings."})
         if self.batch_hold and time.time() < self.batch_hold[0]:
             out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
         return out
+
+    def missing_providers(self):
+        """Providers in use whose CLI is not installed: name -> what uses it (the orchestrator, the reviewer,
+        queued items). A provider only chosen for an unused tier is not listed."""
+        uses = {}
+        o, rv = self.cfg["orchestrator"], self.cfg["review"]
+        uses.setdefault(o["provider"], []).append("the orchestrator")
+        if rv.get("enabled"):
+            uses.setdefault(rv["provider"], []).append("the reviewer")
+        waiting = {}
+        for it in self.store.query("SELECT task_type, tier FROM work_items WHERE archived=0 AND status='queued'"):
+            if it["task_type"] in self.cfg["task_types"]:
+                pname = self.cfg.route(it["task_type"], it["tier"])[0]
+                waiting[pname] = waiting.get(pname, 0) + 1
+        for pname, n in waiting.items():
+            uses.setdefault(pname, []).append(f"{n} queued item(s)")
+        return {p: u for p, u in uses.items()
+                if p in self.cfg["providers"] and providers.cli_missing(self.cfg["providers"][p])}
 
     def reset_orchestrator(self):
         """Forget the orchestrator's saved conversations, so the next plan starts fresh."""
@@ -2007,6 +2049,11 @@ class Engine:
     def plan(self, goal):
         if self.planning:
             raise ValueError("the orchestrator is already planning")
+        o = self.cfg["orchestrator"]
+        miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
+        if miss:
+            raise ValueError(f"the orchestrator is set to {o['provider']}, which is not installed ('{miss}' is not on "
+                             "PATH). Install it, or pick another orchestrator in Settings")
         self.planning = True
         threading.Thread(target=self._plan, args=(goal,), daemon=True).start()
 
@@ -2033,7 +2080,8 @@ class Engine:
                 testing=testing.PLAN_RULES)
             conv = self.store.kv_get(f"orch_conv:{pname}:{model}")
             sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="starting",
-                                    worktree=self.repo, started=time.time(), conversation_id=conv)
+                                    worktree=self.repo, started=time.time(), conversation_id=conv,
+                                    effort=orch.get("effort") if providers.effort_args(prov) else None)
             card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
             text = card + "\n\n" + text
             brief = os.path.join(self.cfg.dir, "orchestrator-brief.md")
@@ -2045,7 +2093,7 @@ class Engine:
             self.store.update("sessions", sid, log_path=log_path)
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
-            cmd = providers.build_command(prov, model, brief, plan=True, conv=conv)
+            cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort"))
             proc = self._spawn(sid, cmd, self.repo, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()

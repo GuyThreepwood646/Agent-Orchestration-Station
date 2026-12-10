@@ -195,3 +195,38 @@ if _node:
     print("OK dashboard script parses")
 else:
     print("skipped dashboard script check (node not found)")
+
+# Reasoning effort: Claude gets --effort before the prompt; CLIs without it get nothing; bad values are ignored.
+_cl = DEFAULTS["providers"]["claude"]
+_c = providers.build_command(_cl, "claude-opus-5-5", "b.md", effort="high")
+assert _c[_c.index("--effort") + 1] == "high", _c
+assert "--effort" not in providers.build_command(_cl, "m", "b.md", effort="")
+assert "--effort" not in providers.build_command(_cl, "m", "b.md", effort="huge")
+_old = {k: v for k, v in _cl.items() if k != "effort_args"}          # a saved config from before the setting
+assert "--effort" in providers.build_command(_old, "m", "b.md", plan=True, effort="low")
+_ag = providers.build_command(DEFAULTS["providers"]["antigravity"], "g", "b.md", effort="max")
+assert "--effort" not in _ag
+_r = providers.build_command(_cl, "m", "b.md", plan=True, conv="abc", effort="xhigh")
+assert "--resume" in _r and "--effort" in _r
+print("OK effort")
+
+# ChatGPT (Codex CLI): command shape, effort as a config override, its JSONL output and usage.
+_cx = DEFAULTS["providers"]["chatgpt"]
+_c = providers.build_command(_cx, "gpt-x", "b.md", effort="high")
+assert _c[:2] == ["codex", "exec"] and _c[-1] == "-" and "model_reasoning_effort=high" in _c and "workspace-write" in _c, _c
+assert "model_reasoning_effort=ultra" not in providers.build_command(_cx, "gpt-x", "b.md", effort="ultra")
+assert "read-only" in providers.build_command(_cx, "gpt-x", "b.md", plan=True)
+_out = "\n".join(json.dumps(o) for o in [
+    {"type": "thread.started", "thread_id": "th-1"},
+    {"type": "item.completed", "item": {"type": "reasoning", "text": "thinking"}},
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "All done."}},
+    {"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 600, "output_tokens": 50,
+                                         "reasoning_output_tokens": 20}}])
+assert providers.parse_output(_out) == ("All done.", "th-1"), providers.parse_output(_out)
+assert providers.parse_usage(_out) == {"input": 400, "cache_read": 600, "cache_write": 0, "output": 70, "cost_usd": None}
+assert providers.cli_missing({"cmd": ["no-such-cli-aos-test"]}) == "no-such-cli-aos-test"
+from aos.models import parse_listing as _pl  # noqa: E402
+assert [m["id"] for m in _pl('{"models": [{"slug": "gpt-a", "display_name": "GPT A"}, {"slug": "gpt-b"}]}')] == ["gpt-a", "gpt-b"]
+_ls = _pl('{"models": [{"slug": "a", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}]}, {"slug": "secret", "visibility": "hide"}]}')
+assert _ls == [{"id": "a", "label": "", "efforts": ["low", "max"]}], _ls
+print("OK chatgpt provider")

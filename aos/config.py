@@ -42,6 +42,9 @@ DEFAULTS = {
             "plan_cmd": ["claude", "-p", "--model", "{model}", "--output-format", "json",
                          "--allowedTools", "Read,Glob,Grep"],
             "resume_args": ["--resume", "{conv}"],
+            # How the CLI takes a reasoning-effort level (low, medium, high, xhigh, max), set per tier,
+            # for the orchestrator and for the reviewer. [] means the CLI has no such setting.
+            "effort_args": ["--effort", "{effort}"],
             # Hook format for AOS's guard: claude, agy, or "" for none.
             "hooks": "claude",
             # Claude Code has no command that lists models, so the Settings dropdown uses this list.
@@ -64,6 +67,30 @@ DEFAULTS = {
             "models_cmd": ["agy", "models"],
             "models": [],
             "prompt_via": "arg",
+            "local": False,
+            "max_concurrent": 3,
+        },
+        "chatgpt": {
+            # OpenAI's Codex CLI (npm i -g @openai/codex, then `codex login` with a ChatGPT account or API key).
+            # The brief is piped in ("-" reads stdin); --json prints JSON Lines events.
+            "kind": "agent",
+            # approval_policy=never: commands inside the sandbox run, and nothing waits for a person.
+            "cmd": ["codex", "exec", "--json", "--model", "{model}", "--sandbox", "workspace-write",
+                    "-c", "approval_policy=never", "--skip-git-repo-check", "-"],
+            "plan_cmd": ["codex", "exec", "--json", "--model", "{model}", "--sandbox", "read-only",
+                         "-c", "approval_policy=never", "--skip-git-repo-check", "-"],
+            # Codex resumes with a subcommand (`codex exec resume <id>`), not a flag: each run starts fresh.
+            "resume_args": [],
+            "effort_args": ["-c", "model_reasoning_effort={effort}"],
+            # Levels AOS offers; each model's own list (from `codex debug models`) narrows it. "ultra" is left
+            # out: it hands work to sub-agents of its own, outside AOS's scheduling.
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            # Codex hooks need trusting in its own UI first, so AOS's per-call guard is not attached;
+            # its workspace-write sandbox keeps edits inside the worktree.
+            "hooks": "",
+            "models_cmd": ["codex", "debug", "models", "--bundled"],
+            "models": [],
+            "prompt_via": "stdin",
             "local": False,
             "max_concurrent": 3,
         },
