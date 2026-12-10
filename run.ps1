@@ -11,7 +11,8 @@ New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 $py = Join-Path $here ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) {
     python -m venv (Join-Path $here ".venv")
-    & $py -m pip install -q -r (Join-Path $PSScriptRoot "requirements.txt")
 }
+# Every start, so a requirement added later (Pillow, for the look command) reaches existing installs.
+& $py -m pip install -q --disable-pip-version-check -r (Join-Path $PSScriptRoot "requirements.txt")
 Set-Location $here
 if ($Repo) { & $py -m aos $Repo --port $Port } else { & $py -m aos --port $Port }

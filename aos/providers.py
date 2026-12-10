@@ -32,6 +32,11 @@ nothing that changes anything. End with the report the brief asks for.""",
     "reviewer": """## Your role: reviewer of one finished work item (read first; it holds for the whole session)
 You review work item #{id}, "{title}", in {worktree}. You read only: you change no files and no git
 state. End with the JSON verdict the brief asks for.""",
+    "optimizer": """## Your role: optimization analyst (read first; it holds for the whole session)
+You are AOS's optimization analyst for {repo}. You read AOS's usage and outcome data and suggest
+which model and reasoning effort each kind of session should use, to get the work done well for the
+least spend. You read only: you change no files, no settings and no git state, and you start no
+sessions. End with the JSON the brief asks for.""",
 }
 
 KEEP_IN_SUMMARY = """AOS: when you summarize this conversation, keep these exactly:
@@ -322,6 +327,47 @@ example:
  "actions": [{{"type": "pause"}}]}}
 """
 
+OPTIMIZE_BRIEF = """You are AOS's optimization analyst. The user pressed "Draw inferences and suggest
+optimizations" on the Reports page: find out whether each kind of session runs on the right model and
+reasoning effort to get the best results at the lowest price, and say what to change.
+
+{skill}
+
+## The data
+{data_note}
+It covers the last {hours} hours (now is {now}). Prices are API list prices: on a subscription they show
+relative cost, not a charge. Sessions without a price still count their tokens.
+
+## What the settings can change
+Each task type has three tiers (cheap, mid, top), each a provider, a model and an effort, and a default
+tier items start on. Items that fail move up a tier after the set rounds. The reviewer and the
+orchestrator each have one provider, model and effort.
+Providers configured: {providers}.
+Models seen in the data or settings, per provider: {models}.
+Effort levels a provider accepts: {efforts}.
+Suggest only providers from that list, and only models listed for that provider unless you say why
+another one exists and fits.
+
+Reply with ONLY a JSON object, no code fence, in this shape:
+{{"summary": "Two to four plain sentences: the overall picture and the biggest saving or quality win.",
+ "inferences": ["One finding per line, each with its numbers, e.g. 'bugfix on haiku merges 12 of 13 (92%)
+  at $0.04 per merge; mid tier ran 0 times.'"],
+ "suggestions": [
+  {{"title": "Short imperative, e.g. 'Start ui items on mid instead of cheap'",
+   "target": "task_type" | "review" | "orchestrator",
+   "task_type": "ui", "tier": "cheap" | "mid" | "top",
+   "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
+            or {{"default_tier": "mid"}},
+   "why": "The reasoning, with the numbers it rests on.",
+   "expected": "What should happen, e.g. 'about 30% less per merge' or 'fewer escalations'.",
+   "confidence": "low" | "medium" | "high",
+   "sample": 14}}],
+ "data_gaps": ["What more data or a trial would settle, e.g. 'balance has only 2 items: run 5 more on cheap'."]}}
+Leave out task_type and tier when target is review or orchestrator. Leave out effort when the provider
+accepts none. Order suggestions by expected value, best first, and give at most 10. When the data is too
+thin for any change, say so in the summary and return no suggestions rather than guessing.
+"""
+
 CONSULT_OPTIONS = {
     "question": """- answer: you can settle the agent's question from the code, the training document or the goal.
   Put the answer in "answer", as an instruction the agent can act on.
@@ -576,3 +622,33 @@ Model: {model} ({tier} tier), because {reason}.
 - Numbered findings, most important first, each with its evidence.
 - What you did not check.
 {background}"""
+
+# Added to every brief of a session that can run commands. Images cost a lot of context: each one a
+# session opens stays in its conversation and is read again on every later step, so sessions hand
+# images to look.py (a separate one-off call to a cheap vision model) and keep only its text answer.
+SCRATCH_BRIEF = """## Screenshots, images and bulky output
+- Your scratch folder is {scratch} (also in AOS_SCRATCH; TEMP and TMP point inside it). Save
+  screenshots, renders, logs, dumps and other bulky output there, never among the project files. It is
+  not committed, and it is deleted when this session ends.
+- Do not open screenshots or renders yourself: every image you open stays in your context and is paid
+  for again on every later step. Ask about them with AOS's look command instead, which sends the image
+  to a separate cheap vision model and gives you only its text answer:
+    python -X utf8 {look} check <image> --check "<what must be true>" [--check "..."]
+        (one PASS, FAIL or UNSURE line per check; exit 1 if any is not PASS)
+    python -X utf8 {look} ask <image> "<question>"
+    python -X utf8 {look} diff <image> <baseline>
+        (pixel comparison, no model: the share of changed pixels and the changed areas)
+  Write checks that a stranger could judge from the picture alone ("the Start button is fully
+  visible and not covered", not "the menu looks right").
+- Read state as text first where you can (a UI hierarchy dump, the console or log, test output, page
+  text) and use look for what only the picture shows.
+- Open an image yourself only when look answers UNSURE or contradicts other evidence, and then open
+  the smaller copy `python -X utf8 {look} shrink <image>` prints, never the full-size file.
+- Long logs and dumps: write them to a file in the scratch folder and search it (grep, Select-String)
+  instead of printing them whole.
+{evidence}"""
+
+SCRATCH_EVIDENCE = """- An image your report or a finding cites as evidence goes in {evidence}: it is kept with this
+  item (in {kept}) after the scratch folder is deleted. Cite it there by file name."""
+
+SCRATCH_EVIDENCE_REPORT = """- Images earlier items kept as evidence are in {kept_root}\\item<id>\\. Cite an image by its path."""

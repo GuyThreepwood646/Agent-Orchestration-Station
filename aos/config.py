@@ -51,6 +51,9 @@ def helper_pattern(script):
 VGAC_HELPER = helper_pattern("vgac.py")
 # The only way a unity-editor session may start Unity: AOS's wrapper, which fixes the project folder.
 UNITY_HELPER = helper_pattern("unity_cmd.py")
+# AOS's look command: hands an image to a cheap vision model so it never enters the session's context.
+# Report types that judge images may run it although they otherwise only read.
+LOOK_HELPER = helper_pattern("look.py")
 UNITY_EDITOR_BRIEF = """## How Unity work runs here
 - Your worktree is the Unity lane: one copy of the project that keeps its imported Library between items,
   so Unity starts in minutes, not hours. One unity-editor item runs at a time.
@@ -158,6 +161,11 @@ DEFAULTS = {
         },
     },
     "orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+    # The agent behind Reports > "Draw inferences and suggest optimizations". It reads the usage data and
+    # suggests cheaper or better models and effort per session type. same_as_orchestrator: use the
+    # orchestrator's provider, model and effort (the default); otherwise the ones below. hours: how
+    # far back the data it reads goes.
+    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
@@ -210,9 +218,11 @@ DEFAULTS = {
                                "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         # Report types read and report; they change no files and are never merged.
         "visual-check":     _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
-                                about="Judge screenshots, renders or images against a written checklist; never by their maker"),
+                                about="Judge screenshots, renders or images against a written checklist; never by their maker",
+                                report_commands=[LOOK_HELPER]),
         "feature-review":   _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
-                                about="Does a finished feature meet its design and player intent"),
+                                about="Does a finished feature meet its design and player intent",
+                                report_commands=[LOOK_HELPER]),
         "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
                                 about="Audit one small area for defects, with file:line citations"),
         "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
@@ -255,7 +265,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 4,
+    "task_types_version": 5,
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -271,6 +281,11 @@ DEFAULTS = {
         "blender": {"enabled": True, "exe": "", "exclusive": False, "where": "anywhere",
                     "cpu": 2, "ram_gb": 4.0, "vram_gb": 2.0, "timeout_minutes": 15},
     },
+    # AOS's look command (aos/look.py), which sessions use instead of opening screenshots themselves:
+    # the vision model it calls, the long edge images are shrunk to first (pixels), and the command
+    # that runs the model (empty: Claude Code, "claude -p"; a JSON list with {model}, prompt on stdin).
+    # redirect_temp points each session's TEMP and TMP into its scratch folder, which is deleted after.
+    "vision": {"model": "claude-haiku-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True},
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
@@ -411,6 +426,11 @@ class Config:
                 a3 = self.data["task_types"].get("asset-3d") or {}
                 if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
                     a3["skills"] = []           # an earlier default: VGAC work is now its own type
+                if loaded_version < 5:          # image-judging reports may run the look command
+                    for name in ("visual-check", "feature-review"):
+                        tt = self.data["task_types"].get(name)
+                        if tt is not None and LOOK_HELPER not in (tt.get("report_commands") or []):
+                            tt["report_commands"] = (tt.get("report_commands") or []) + [LOOK_HELPER]
                 self.data["task_types_version"] = DEFAULTS["task_types_version"]
             self.data["task_types"] = normalize_task_types(self.data["task_types"])
             if self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]:

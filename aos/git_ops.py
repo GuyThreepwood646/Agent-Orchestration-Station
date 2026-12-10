@@ -23,6 +23,10 @@ def has_identity(cwd):
     return bool(git(cwd, "config", "user.email", check=False).stdout.strip())
 
 
+# Each session's scratch folder inside its worktree: screenshots, logs and temporary files. Never committed.
+SCRATCH_DIR = ".aos-scratch"
+
+
 def ensure_repo(repo):
     if git(repo, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
         raise GitError(f"{repo} is not a git repository")
@@ -33,7 +37,7 @@ def ensure_repo(repo):
     excl = os.path.join(common, "info", "exclude")
     os.makedirs(os.path.dirname(excl), exist_ok=True)
     existing = open(excl, encoding="utf-8").read() if os.path.exists(excl) else ""
-    add = [p for p in (".aos/", ".aos-task.md", ".agents/plugins/aos-guard/")
+    add = [p for p in (".aos/", ".aos-task.md", ".agents/plugins/aos-guard/", SCRATCH_DIR + "/")
            if p not in existing.split()]
     if add:
         with open(excl, "a", encoding="utf-8") as f:
