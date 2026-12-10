@@ -167,6 +167,9 @@
   #optOut details.why > summary { cursor: pointer; padding: 6px 10px; font-size: 13px; color: var(--muted); }
   #optOut details.why[open] > summary { border-bottom: 1px solid var(--line); }
   #optOut details.why > .body { padding: 4px 10px 8px; }
+  #pauseBanner { border: 1px solid var(--warn); border-left-width: 4px; background: var(--panel); border-radius: 8px;
+                 padding: 10px 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.5; }
+  #pauseBanner b { color: var(--warn); }
   #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
 </style>
 </head>
@@ -188,6 +191,7 @@
 </header>
 
 <main>
+  <div id="pauseBanner" class="hidden" role="status"></div>
   <section>
     <h2>Machine</h2>
     <div class="meters" id="meters"></div>
@@ -1299,6 +1303,21 @@ function renderRepos() {
     A.recent.map(p => `<div class="row" style="padding:2px 0"><span class="mono">${esc(p)}</span><button class="b shrink" onclick="openRepo(${esc(JSON.stringify(p))})">Open</button></div>`).join("") : "";
 }
 
+// While paused, work already running keeps going, and a restart now would kill it.
+function renderPauseBanner() {
+  const n = S.live_sessions || 0, batch = !!S.batch_running;
+  const show = S.paused && (n > 0 || batch);
+  $("#pauseBanner").classList.toggle("hidden", !show);
+  if (!show) return;
+  const what = [n ? `${n} session${n === 1 ? " is" : "s are"} still running` : "", batch ? "a merge batch is running" : ""]
+    .filter(Boolean).join(" and ");
+  const lose = [n === 1 ? "stops that session and marks its item failed" : n ? "stops those sessions and marks their items failed" : "", batch ? "aborts the batch" : ""]
+    .filter(Boolean).join(", and ");
+  $("#pauseBanner").innerHTML = `<b>Not safe to restart yet.</b> Paused only stops new work from starting; ${what}. `
+    + `If you restart now, AOS ${lose}. Wait until this banner goes away. `
+    + `After a restart AOS starts unpaused, so queued work begins at once unless you pause again.`;
+}
+
 function render() {
   const h = S.hardware, r = S.reserved;
   $("#repo").textContent = S.repo;
@@ -1308,6 +1327,7 @@ function render() {
   const runningS = S.sessions.filter(s => s.status === "running");
   $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
   $("#pauseBtn").classList.toggle("primary", !!S.paused);
+  renderPauseBanner();
   $("#approveAllBtn").style.display = S.items.some(i => i.status === "proposed") ? "" : "none";
   $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
   $("#batchBtn").disabled = S.batch_running;

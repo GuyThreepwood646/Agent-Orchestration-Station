@@ -3982,6 +3982,8 @@ class Engine:
                        "training_found": os.path.isfile(self.policy.training_path())},
             "batch_running": self.batch_lock.locked(),
             "paused": self.paused,
+            # Every live session, archived ones and those past the list's limit included: a restart kills them.
+            "live_sessions": len(self.live_sessions()),
             "learned_usage": self.learned_all(),
             "token_use": self.usage_summary(),
             "needs_you": self.needs_you(),
