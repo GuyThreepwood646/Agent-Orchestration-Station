@@ -560,6 +560,7 @@ class Config:
         self.path = os.path.join(self.dir, "config.json")
         os.makedirs(self.dir, exist_ok=True)
         self.trusted = False
+        self._stat = None              # (mtime, size) of config.json when AOS last read or wrote it
         # trusted, sha (of the file as it is), reason (new: never trusted, changed: changed since it was
         # trusted, tracked: git tracks files under .aos), changes (what the gate holds back) and tracked.
         self.trust_info = {}
@@ -579,6 +580,7 @@ class Config:
             return
         with open(self.path, "rb") as f:
             raw = f.read()
+        self._stat = self._file_stat()
         loaded = json.loads(raw.decode("utf-8-sig"))
         self.data = _merge(DEFAULTS, loaded)
         loaded_version = loaded.get("task_types_version", 1)
@@ -634,6 +636,41 @@ class Config:
                            "tracked": tracked}
         if not trusted:
             self.data = safe
+
+    def _file_stat(self):
+        try:
+            st = os.stat(self.path)
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+
+    def recheck(self):
+        """Notice a change to config.json made outside AOS while it runs (a hand edit, a git pull). Cheap:
+        the file is hashed only when its size or time changed. A file that is neither what AOS last read or
+        wrote nor a trusted one is loaded again under the usual rules, so its gated keys drop to DEFAULTS
+        and nothing starts until the user trusts it. Returns True when the trust state changed."""
+        from . import trust
+        if self._file_stat() == getattr(self, "_stat", None):
+            return False                                # the usual case: no lock, no read
+        with _SAVE_LOCK:                                # AOS's own writes hold it, so they are never "outside"
+            st = self._file_stat()
+            if st is None or st == self._stat:
+                return False
+            try:
+                with open(self.path, "rb") as f:
+                    sha = trust.digest(f.read())
+            except OSError:
+                return False
+            self._stat = st
+            if sha == self.trust_info.get("sha"):
+                return False                            # touched, not changed
+            was = self.trusted
+            try:
+                self._load()
+            except ValueError:                          # not JSON (yet): keep nothing from it
+                self.data, self.trusted = gate(self.data), False
+                self.trust_info = dict(self.trust_info, trusted=False, sha=sha, reason="changed", changes=[])
+            return was != self.trusted
 
     def accept_trust(self, sha, use_defaults=False):
         """The user trusts the config they were shown (sha), or (use_defaults) replaces its gated keys
@@ -710,15 +747,17 @@ class Config:
 
     def _write(self, record):
         from . import trust
-        raw = json.dumps(self.data, indent=2).encode("utf-8")
-        tmp = self.path + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(raw)
-        os.replace(tmp, self.path)
-        self._saves += 1
-        self.trust_info["sha"] = trust.digest(raw)
-        if record:
-            trust.record(self.repo, self.trust_info["sha"])
+        with _SAVE_LOCK:
+            raw = json.dumps(self.data, indent=2).encode("utf-8")
+            tmp = self.path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, self.path)
+            self._stat = self._file_stat()
+            self._saves += 1
+            self.trust_info["sha"] = trust.digest(raw)
+            if record:
+                trust.record(self.repo, self.trust_info["sha"])
 
     @property
     def worktree_root(self):

@@ -424,7 +424,69 @@ def case_guard_refuses_new_protected():
         e.stop()
 
 
-CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_ui_save_stays_trusted,
+def case_hand_edit_while_open():
+    """Trusted and open, then config.json is edited by hand: the next state poll (or re-open) drops the
+    repo to untrusted, with DEFAULTS and the "changed" prompt, and nothing runs. AOS's own saves do not."""
+    repo = make_repo()
+    e = Engine(repo)
+    try:
+        d = json.loads(json.dumps(e.cfg.data))
+        d["limits"]["max_sessions"] = 2
+        e.cfg.update(d)                                   # AOS's own save
+        e.state()
+        assert e.cfg.trusted and e.cfg["limits"]["max_sessions"] == 2
+        e.set_paused(False)
+        p = os.path.join(repo, ".aos", "config.json")
+        d = json.load(open(p))
+        d["test_command"] = shell(MARKERS["test"][1])
+        d["providers"]["claude"]["models_cmd"] = MARKERS["models"][1]
+        d["guard"]["enabled"] = False
+        json.dump(d, open(p, "w"), indent=2)
+        st = e.state()
+        assert not e.cfg.trusted and st["trust"]["reason"] == "changed", st["trust"]
+        assert e.cfg["test_command"] == "" and e.cfg["guard"]["enabled"] is True
+        assert e.cfg["providers"] == DEFAULTS["providers"]
+        need = [n for n in st["needs_you"] if n["kind"] == "trust"]
+        assert need and "ran-test" in json.dumps(need[0]), need
+        try:
+            e.run_batch()
+            raise AssertionError("a batch started after an outside edit")
+        except ValueError as ex:
+            assert "trust" in str(ex).lower(), ex
+        e.create_item("go", task_type="feature")
+        time.sleep(4)
+        assert not ran() and e.store.query("SELECT COUNT(*) n FROM sessions")[0]["n"] == 0, ran()
+        # The scheduler loop notices too, without a poll: another edit, then wait for the loop.
+        e.trust(e.cfg.trust_info["sha"])
+        e.set_paused(True)
+        d["test_command"] = "python -m pytest"
+        json.dump(d, open(p, "w"), indent=2)
+        end = time.time() + 10
+        while e.cfg.trusted and time.time() < end:
+            time.sleep(0.5)
+        assert not e.cfg.trusted
+    finally:
+        e.stop(kill_sessions=True)
+    # Re-opening through the app re-checks an engine that is already open.
+    from aos import app as appmod
+    repo2 = make_repo()
+    os.environ["AOS_SETTINGS"] = os.path.join(WORK, "app.json")
+    a = appmod.App.__new__(appmod.App)
+    a.engines, a.lock, a._save_lock = {}, threading.Lock(), threading.Lock()
+    a.settings, a.hw, a.services = {"open": [], "recent": []}, None, None
+    eng = a.open(repo2)
+    try:
+        p2 = os.path.join(repo2, ".aos", "config.json")
+        d2 = json.load(open(p2))
+        d2["setup_command"] = "npm ci"
+        json.dump(d2, open(p2, "w"), indent=2)
+        a.open(repo2)
+        assert not eng.cfg.trusted and eng.cfg.trust_info["reason"] == "changed"
+    finally:
+        eng.stop()
+
+
+CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_hand_edit_while_open, case_ui_save_stays_trusted,
          case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_coercion, case_headers]
 failed = []
 for case in CASES:

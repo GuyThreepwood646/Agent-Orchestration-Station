@@ -538,8 +538,18 @@ class Engine:
         except Exception:
             pass
 
+    def recheck_config(self):
+        """Pick up an outside change to config.json (see Config.recheck)."""
+        if self.cfg.recheck() and not self.cfg.trusted:
+            self.log("trust", "this repository's AOS config changed outside AOS: its commands are not used and "
+                              "nothing new starts until you trust it again (Needs you)")
+
     def _loop(self):
         while not self.stopped:
+            try:
+                self.recheck_config()
+            except Exception:
+                self.log("error", "config check: " + traceback.format_exc(limit=3))
             if not self.cfg.trusted:
                 time.sleep(2)
                 continue
@@ -4225,6 +4235,7 @@ class Engine:
         return {"items": n_items, "sessions": n_sess, "batches": n_batch}
 
     def state(self, show_cleared=False):
+        self.recheck_config()
         hide = "" if show_cleared else "WHERE archived=0 "
         sessions = self.store.query(f"SELECT * FROM sessions {hide}ORDER BY id DESC LIMIT 300")
         for s in sessions:

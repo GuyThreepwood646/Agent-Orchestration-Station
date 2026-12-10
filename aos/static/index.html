@@ -1365,7 +1365,10 @@ function render(force) {
   $("#planBtn").disabled = S.planning;
   renderNeeds();
   renderChat(false);
-  if (!cfgLoaded) loadCfgForms();
+  // A change of trust (Trust, Use defaults, an outside edit) changes the whole config: reload the forms,
+  // whichever poll brings it, so an older in-flight poll cannot leave the forms on the old config.
+  const tk = S.trust ? `${S.trust.trusted}:${S.trust.sha}` : "";
+  if (!cfgLoaded || tk !== cfgTrustKey) { cfgTrustKey = tk; modelsFor = null; loadCfgForms(); }
   if (curTab === "work") renderWork(full, runningS);
   else if (curTab === "files") renderFiles(full, runningS);
 }
@@ -1529,6 +1532,7 @@ function renderFiles(full, runningS) {
       <td class="mono">${r.cost != null && r.sessions > r.no_cost ? usd(r.cost / (r.sessions - r.no_cost)) : '<span class="muted">not reported</span>'}</td><td class="mono">${usd(r.cost)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No token use recorded yet.</div>`);
 }
+let cfgTrustKey = "";
 
 function loadCfgForms() {
   const c = S.config; cfgLoaded = true; cfgRev = S.config_rev;  // sent back on Save, so a stale form is refused
@@ -1749,7 +1753,7 @@ async function act(id, a, text) { await post(`/api/items/${id}/${a}`, text ? {te
 async function trustRepo(sha, useDefaults) {
   if (!useDefaults && !confirm("Trust this repository's AOS config? AOS will run the commands it lists as you, on this computer. Trust it only if you wrote it or have read it.")) return;
   await post("/api/trust", {sha, use_defaults: useDefaults});
-  cfgLoaded = false; modelsFor = null;
+  cfgLoaded = false; modelsFor = null; refresh();
   toast(useDefaults ? "This repository now uses AOS's defaults." : "This repository's AOS config is trusted.");
 }
 async function mergeProtected(id, n) {
@@ -1981,7 +1985,7 @@ $("#saveSimple").onclick = async () => {
                max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2)};
   c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
   c.providers = structuredClone(c.providers);
-  document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
+  document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
   c.training_doc = $("#trainingDoc").value.trim();
   c.tools = structuredClone(c.tools || {});
   c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), project_path: $("#unityProj").value.trim(),

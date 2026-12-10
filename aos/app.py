@@ -105,6 +105,7 @@ class App:
             if key not in self.engines:
                 self.engines[key] = Engine(path, hw=self.hw, peers=self._peers_of(key), services=self.services)
             eng = self.engines[key]
+            eng.recheck_config()           # opened again: a change to its config since asks for trust again
             for lst in ("open", "recent"):
                 self.settings[lst] = [p for p in self.settings[lst] if _key(p) != key]
             self.settings["open"].append(eng.repo)
