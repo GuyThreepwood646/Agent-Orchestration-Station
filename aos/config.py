@@ -322,9 +322,11 @@ DEFAULTS = {
     # lock, a session that could not start) is retried on the same tier up to infra_retries times. When
     # the ladder is used up, a review and its implementer keep disagreeing, or an agent asks a question,
     # the orchestrator is consulted first (at most consults_per_item times per item); only what it
-    # cannot settle comes to you.
+    # cannot settle comes to you. Once you have answered a question on an item, a new question on it
+    # gets up to answered_question_consults more consults, so the orchestrator can settle a repeat from
+    # your earlier answers.
     "autonomy": {"retry_failures": True, "infra_retries": 3, "consult_orchestrator": True,
-                 "consults_per_item": 2},
+                 "consults_per_item": 2, "answered_question_consults": 4},
     # Every session runs AOS's guard as a hook (Claude Code and Antigravity; Ollama's file blocks
     # get the same checks): it keeps the session to its role and worktree, refuses git commands that are
     # the coordinator's job, and restates the role after the CLI summarizes the conversation. Files

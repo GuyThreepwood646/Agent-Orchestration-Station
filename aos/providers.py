@@ -90,13 +90,17 @@ These files belong to other agents' work in flight. Do not edit them:
 5. If a tool or permission check refuses something, say so in your report and stop that line of
    work. Do not find a way around it. If what you need is a file put back as it is on the base
    branch (a tool changed it, or you cannot edit it back), add one line to your report:
-   RESTORE: <path>. The coordinator restores it before it commits; do not ask the user.
+   RESTORE: <path>. The coordinator restores it before it commits; do not ask the user. If what
+   you need is a GPU or a service running on this PC (ComfyUI, a local model server), end your
+   report with NEEDS_GPU: <GB of VRAM> and/or NEEDS_SERVICE: <its address, e.g. http://127.0.0.1:8188>
+   instead of a question; the coordinator gets it granted and runs the item again with it.
 6. Find out what you can yourself: read the code, run the project's scripts, look in git history.
    Never ask the user to run a command, paste output or look something up for you. If you cannot
    finish without a decision only the user can make (the code, the pass mark and the training
    document do not settle it), do not guess. Keep what you have done, and end your report
    with one line: QUESTION: <the question, with the options you see and the one you recommend>.
-   A fresh session continues from your work with the answer.
+   A fresh session continues from your work with the answer. Never ask again something listed under
+   "Questions already answered": act on that answer.
 7. If the work is already done and nothing needs to change, change nothing and start your report
    with ALREADY DONE: and the evidence (file and line).
 
@@ -277,6 +281,14 @@ Type: {task_type}. Files: {files}
 ## Attempts so far (oldest first)
 {history}
 
+## Questions already answered on this item (oldest first)
+{answered}
+These answers stand. If the new question is one of these again, or they settle it, answer it from
+them (action "answer", or "grant" below) and do not ask the user again.
+
+## Granted to this item so far
+{grants}
+
 ## Project background (from the training document)
 {background}
 
@@ -285,7 +297,7 @@ Type: {task_type}. Files: {files}
 
 Reply with ONLY a JSON object, no prose and no code fence:
 {{"action": "...", "reason": "one or two sentences", "answer": "", "description": "", "tier": "",
- "items": [], "files": [], "question": ""}}
+ "items": [], "files": [], "question": "", "gpu_gb": 0, "services": []}}
 Fill only the fields your action uses.
 """
 
@@ -384,8 +396,15 @@ CONSULT_OPTIONS = {
   and neither it nor its tools may do that (for example a protected or tool-generated file, or a git
   command the guard refuses). List the paths in "files". The coordinator restores and commits them
   in the item's worktree, and the item goes on to review. Use this rather than asking the user.
+- grant: the agent is held up only because it needs a GPU or a service running on this PC (ComfyUI, a
+  local model server), and the description, the goal or the user's earlier answers call for it (for
+  example the user chose to generate with a local model). Give "gpu_gb" (VRAM in GB, 0 if none) and
+  "services" (base addresses on 127.0.0.1 or localhost only, e.g. "http://127.0.0.1:8188"), and in
+  "answer" what the agent should do with them. Every later attempt runs with a GPU reserved and the
+  guard allowing calls to those addresses. Use this rather than asking the user.
 - ask_user: only the user can decide (a product, money, legal or taste choice, or the facts are
-  missing). Put the question for the user in "question", with the options and your recommendation.""",
+  missing). Never for a question already answered above. Put the question for the user in
+  "question", with the options and your recommendation.""",
     "exhausted": """- retry: one more attempt can succeed if it is told something the earlier ones missed. Put a
   complete new description in "description" (what to do, file by file, and what went wrong before),
   and "tier": "cheap", "mid" or "top" (default top). The last attempt's work is kept as its start.

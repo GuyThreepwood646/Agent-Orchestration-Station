@@ -176,6 +176,31 @@ def _first_cmd(toks):
     return min(i, len(toks) - 1)
 
 
+FETCHERS = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"}
+_URL = re.compile(r"https?://[^\s\"'`<>|;]+", re.I)
+
+
+def _local_base(url):
+    """scheme://host:port of an http(s) address on this PC (localhost counts as 127.0.0.1), else ''."""
+    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/|$|\?)", url, re.I)
+    if not m:
+        return ""
+    host = "127.0.0.1" if m.group(2).lower() == "localhost" else m.group(2)
+    return f"{m.group(1).lower()}://{host}{m.group(3) or ''}"
+
+
+def _local_urls(seg):
+    urls = _URL.findall(seg)
+    return bool(urls) and all(_local_base(u) for u in urls)
+
+
+def _granted_urls(sess, seg):
+    """Every address in the segment is on a local service granted to this item (and there is one)."""
+    allowed = {_local_base(u) for u in sess.get("allow_urls") or []} - {""}
+    urls = _URL.findall(seg)
+    return bool(allowed) and bool(urls) and all(_local_base(u) in allowed for u in urls)
+
+
 def check_command(sess, command):
     """Reason to refuse a shell command, or ''."""
     role = sess.get("role", "implementer")
@@ -228,9 +253,17 @@ def check_command(sess, command):
             raw = seg.strip().strip("&").strip().strip("\"'")
             m = re.match(r"^(.*?\.exe)\b(.*)$", raw, re.I)
             alt = (re.sub(r"^.*[\\/]", "", m.group(1))[:-4] + m.group(2)).strip() if m else start
+            fetch = _prog(toks[k]) in FETCHERS
+            if fetch and _granted_urls(sess, seg):
+                continue                # calls only local services granted to this item (ComfyUI and the like)
             for pat in sess.get("deny", []):
                 if re.match(pat, start, re.I) or re.match(pat, alt, re.I):
                     shown = start if re.match(pat, start, re.I) else alt
+                    if fetch and _local_urls(seg):
+                        return (f"'{shown[:60]}' calls a local service this item has not been granted. Stop that line "
+                                "of work and end your report with a line NEEDS_SERVICE: <its address> (and NEEDS_GPU: "
+                                "<GB of VRAM> if it runs on the GPU); the coordinator gets it granted and runs the "
+                                "item again with it")
                     return (f"'{shown[:60]}' is not for sessions (installs, downloads, Unity and system changes "
                             "belong to the coordinator or the user). Do the work another way, or explain in your "
                             "report what you needed")

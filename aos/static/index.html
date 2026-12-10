@@ -646,22 +646,22 @@ async function speak(text, always) {
   const ctl = new AbortController();
   const make = t => fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: t, voice: vid}), signal: ctl.signal})
     .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.blob(); });
+  // A piece normally takes 2 to 5 seconds. Far longer means the graphics card is too busy to talk.
+  const slow = () => new Promise((_, no) => setTimeout(() => no(new Error("it is too slow right now, the graphics card may be busy")), 20000));
   let next = parts.length ? make(parts[0]) : null;
   for (let i = 0; i < parts.length; i++) {
     let blob;
     try { blob = await Promise.race([next, slow()]); } catch (e) {
       ctl.abort();
-  // A piece normally takes 2 to 5 seconds. Far longer means the graphics card is too busy to talk.
-  const slow = () => new Promise((_, no) => setTimeout(() => no(new Error("it is too slow right now, the graphics card may be busy")), 20000));
       if (gen !== speechGen) return;
       toast(`Your voice could not be used (${e.message}); using the Windows voice.`);
       return browserSpeak(parts.slice(i).join(" "));
     }
+    if (gen !== speechGen) { ctl.abort(); return; }
     if (gen !== speechGen) return;
     next = i + 1 < parts.length ? make(parts[i + 1]) : null;
     next && next.catch(() => {});
     speechAudio = new Audio(URL.createObjectURL(blob));
-    if (gen !== speechGen) { ctl.abort(); return; }
     speechAudio.playbackRate = speechRate();      // the browser keeps the pitch, so it is just quicker
     await new Promise(res => { speechAudio.onended = speechAudio.onerror = res; speechAudio.play().catch(res); });
     if (gen !== speechGen) return;

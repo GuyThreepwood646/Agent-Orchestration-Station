@@ -186,6 +186,81 @@ def _restore_requests(report):
     return out[:20]
 
 
+_ANSWER_SECTION = re.compile(r"\n*## Your question and the answer\nYou asked: (.*?)\n(The user|The orchestrator) answered: "
+                             r"(.*?)\nContinue the work with that answer\. Your earlier work is already in the worktree\.",
+                             re.S)
+_ANSWERED_HEAD = "## Questions already answered"
+_ANSWERED_ENTRY = re.compile(r"### Asked: (.*?)\nAnswered by (the user|the orchestrator): (.*?)(?=\n### Asked: |\n\n## |\Z)", re.S)
+
+
+def _answers(desc):
+    """The questions answered in an item's description, oldest first: [(question, who, answer)] with
+    who 'user' or 'orchestrator'. Reads both the section answer_item appends and the list a later
+    attempt carries."""
+    out = []
+    desc = desc or ""
+    i = desc.find(_ANSWERED_HEAD)
+    if i >= 0:
+        end = desc.find("\n\n## ", i + len(_ANSWERED_HEAD))
+        block = desc[i:end if end >= 0 else len(desc)]
+        out += [(q.strip(), w.split()[-1], a.strip()) for q, w, a in _ANSWERED_ENTRY.findall(block)]
+    out += [(q.strip(), w.split()[-1].lower(), a.strip()) for q, w, a in _ANSWER_SECTION.findall(desc)]
+    return out
+
+
+def _strip_answers(desc):
+    """The description without its answered questions (they are rebuilt in one list)."""
+    desc = _ANSWER_SECTION.sub("", desc or "")
+    i = desc.find(_ANSWERED_HEAD)
+    if i >= 0:
+        end = desc.find("\n\n## ", i + len(_ANSWERED_HEAD))
+        desc = desc[:i].rstrip() + (desc[end:] if end >= 0 else "")
+    return desc.rstrip()
+
+
+def _answers_block(pairs):
+    if not pairs:
+        return ""
+    return (f"\n\n{_ANSWERED_HEAD}\nThese were asked on earlier attempts at this item and answered. The answers stand: "
+            "act on them and do not ask them again. If an answer cannot be carried out as things are, say exactly "
+            "what is in the way in your report (for a GPU or a local service, the NEEDS lines in the rules) instead "
+            "of asking the same question.\n"
+            + "\n".join(f"### Asked: {q[:1500]}\nAnswered by the {w}: {a[:1500]}" for q, w, a in pairs))
+
+
+def _loopback(url):
+    """url's scheme://host:port when it is an http(s) address on this PC, else ''."""
+    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/|$|\?)", (url or "").strip(), re.I)
+    if not m:
+        return ""
+    host = "127.0.0.1" if m.group(2).lower() == "localhost" else m.group(2)
+    return f"{m.group(1).lower()}://{host}{m.group(3) or ''}"
+
+
+def _needs(report, denials=()):
+    """What a session says it needs from the coordinator: NEEDS_GPU: <GB> and NEEDS_SERVICE: <url> lines,
+    plus local addresses the guard refused it. Returns {"gpu_gb": float, "services": [base url]}."""
+    gpu, services = 0.0, []
+    for m in re.finditer(r"(?im)^\W*NEEDS_GPU:[\s*_`]*(\d+(?:\.\d+)?)", report or ""):
+        gpu = max(gpu, min(float(m.group(1)), 96.0))
+    texts = [m.group(1) for m in re.finditer(r"(?im)^\W*NEEDS_SERVICE:[\s*_`]*(.+)$", report or "")]
+    texts += [d.get("detail") or "" for d in denials]
+    for t in texts:
+        for u in re.findall(r"https?://[^\s\"'`<>)\],\\]+", t):
+            base = _loopback(u)
+            if base and base not in services:
+                services.append(base)
+    return {"gpu_gb": gpu, "services": services[:5]}
+
+
+def _grant_labels(want):
+    out = []
+    if want.get("gpu_gb"):
+        out.append(f"a GPU ({want['gpu_gb']:g} GB)")
+    out += [f"calls to {u}" for u in want.get("services") or []]
+    return out
+
+
 def _protected(path, protect):
     p = path.replace("\\", "/").casefold()
     return any(p == x.casefold().rstrip("/") or p.startswith(x.casefold().rstrip("/") + "/") for x in protect)   # items that hold their file claims
@@ -504,6 +579,19 @@ class Engine:
             if ch.get("task_type") in self.cfg["task_types"]:
                 upd["task_type"] = ch["task_type"]
             self.store.update("work_items", iid, **upd)
+        elif action in ("allow_commands", "deny_commands") and item["status"] == "needs_input" \
+                and json.loads(item.get("wants") or "{}"):
+            want = json.loads(item["wants"])
+            labels = " and ".join(_grant_labels(want))
+            if action == "allow_commands":
+                g = self.grant(item, want, "you")
+                msg = (f"You now have {labels}. The coordinator reserves the GPU and the guard allows the calls on "
+                       "this run and every later attempt. Carry on with the work."
+                       + (f" Local services: {', '.join(g['services'])}." if g["services"] else ""))
+            else:
+                msg = f"You do not get {labels}. Carry on without it, or explain in your report what is missing."
+            self.store.update("work_items", iid, wants="{}")
+            return self.answer_item(self.store.get("work_items", iid), msg, who="you")
         elif action in ("allow_commands", "deny_commands") and item["status"] == "needs_input":
             names = json.loads(item["blocked"] or "[]")
             if not names:
@@ -605,7 +693,7 @@ class Engine:
         """Room for a headless tool run: hardware only, not a session slot."""
         return self.fits(need, role="tool")
 
-    def fits(self, need, role="implementer"):
+    def fits(self, need, role="implementer", offload=True):
         """Returns (ok, gpu_index or None, reason). max_sessions counts implementer sessions only
         (reviews have their own slots); 0 means no fixed cap, so the hardware decides."""
         snap = self.hw.snapshot()
@@ -642,7 +730,7 @@ class Engine:
         if best is None:
             # Ollama splits a model that does not fit between GPU and system RAM. Allow that when RAM
             # can hold the whole model, so a busy GPU slows the item down instead of blocking it.
-            if (self.cfg["limits"].get("allow_cpu_offload", True)
+            if (offload and self.cfg["limits"].get("allow_cpu_offload", True)
                     and res_ram + need["ram"] + need["vram"] <= snap["ram_total_gb"] - lim["ram_headroom_gb"]
                     and need["ram"] + need["vram"] <= snap["ram_avail_gb"] - lim["ram_headroom_gb"]):
                 need["ram"] += need["vram"]
@@ -673,7 +761,12 @@ class Engine:
                 tt = self.cfg["task_types"][item["task_type"]]
                 pname, model, tier = self.cfg.route(item["task_type"], item["tier"])
                 need = self.resource_need(tt, pname, model, kind=item["task_type"])
-                ok, gpu, reason = self.fits(need)
+                granted = self._grants(item)["gpu_gb"]
+                if granted > need["vram"]:
+                    # A GPU granted to the item (for a local service such as ComfyUI): reserve a whole one,
+                    # never system RAM in its place.
+                    need["vram"] = granted
+                ok, gpu, reason = self.fits(need, offload=not granted)
                 if not ok:
                     self.store.update("work_items", item["id"], notes="Waiting: " + reason)
                     if reason.startswith("max sessions"):
@@ -1263,7 +1356,8 @@ class Engine:
             f.write(text)
         tt = self.cfg["task_types"][item["task_type"]]
         self._guard_session(sid, role, wt, card,
-                            allow_run=tt.get("report_commands") if report else tt.get("allow_commands"))
+                            allow_run=tt.get("report_commands") if report else tt.get("allow_commands"),
+                            allow_urls=self._grants(item)["services"])
         log_path = os.path.join(self.logs, f"session-{sid}.log")
         if item["task_type"] == VGAC_TYPE and self.store.kv_get(f"vgac_before:{item['id']}") is None:
             # What was already uncommitted there, so the report can tell VGAC's new files from it. A resumed
@@ -1299,12 +1393,19 @@ class Engine:
 
     def _implementer_brief(self, item, branch, model, tier, reason, gpu, need, prov):
         keep_off = sorted({f for claims in self.active_claims(item["id"]).values() for f in claims})
-        if gpu is not None:
+        grants = self._grants(item)
+        if gpu is not None and grants["gpu_gb"] and not prov.get("local"):
+            resources = (f"GPU {gpu} ({grants['gpu_gb']:g} GB) is reserved for this item's GPU work, such as "
+                         "generation through the local services below. Use no other GPU.")
+        elif gpu is not None:
             resources = f"GPU {gpu} is reserved for this session. Use no other GPU."
         elif prov.get("local"):
             resources = "The model runs partly in system RAM. Start no other GPU or heavy CPU job."
         else:
             resources = "No GPU is reserved for you. Start no GPU job, server or long-running process."
+        if grants["services"]:
+            resources += (" You may call these local services on this PC, with curl, Invoke-WebRequest or a script: "
+                          + ", ".join(grants["services"]) + ". They are already running; do not start or stop them.")
         resources += " Keep temporary files in your scratch folder (below)."
         if self.tools.unity_project() is not None:
             resources += (" This is a Unity project: every file or folder you add, move or rename under Assets/ "
@@ -1385,7 +1486,7 @@ class Engine:
             extra.append("--disable-slash-commands")
         return cmd[:1] + extra + cmd[1:]
 
-    def _guard_session(self, sid, role, cwd, card, allow_run=None):
+    def _guard_session(self, sid, role, cwd, card, allow_run=None, allow_urls=None):
         """Write the guard's session file. _spawn registers the hooks that read it."""
         if not self.cfg["guard"]["enabled"]:
             return
@@ -1395,6 +1496,7 @@ class Engine:
                 "protect": list(self.cfg["guard"]["protect"]),
                 "deny": list(self.cfg["guard"].get("deny_commands") or []),
                 "allow_run": list(allow_run or []),
+                "allow_urls": list(allow_urls or []),
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),
@@ -1779,6 +1881,23 @@ class Engine:
             self.store.update("work_items", item["id"], status="needs_input", review=ask, chat=json.dumps(chat),
                               blocked=json.dumps([p for p, _ in blocked]), notes=f"Needs permission: {names}")
             self.log("item", f"#{item['id']} needs permission to run {names}")
+            return
+        want = _needs(result, [d for d in denials if d.get("decision") == "deny"])
+        have = self._grants(item)
+        missing = {"gpu_gb": want["gpu_gb"] if want["gpu_gb"] > have["gpu_gb"] else 0.0,
+                   "services": [u for u in want["services"] if u not in have["services"]]}
+        if (missing["gpu_gb"] or missing["services"]) and code == 0 and (question or not changed):
+            # It needs a GPU or a local service on this PC (ComfyUI, a model server). That is a grant on the
+            # item, not a question: the orchestrator may grant it when earlier answers already call for it,
+            # and otherwise it is a one-click "allow". The work waits in its worktree either way.
+            labels = _grant_labels(missing)
+            ask = (f"The session needs {' and '.join(labels)} to go on. Allow every attempt at this item to use "
+                   + ("them?" if len(labels) > 1 else "it?") + (f"\n\nIt asked: {question}" if question else ""))
+            chat = json.loads(item["chat"] or "[]") + [{"who": "agent", "text": ask, "ts": time.time(), "sid": sid}]
+            self.store.update("work_items", item["id"], status="needs_input", review=ask, chat=json.dumps(chat),
+                              wants=json.dumps(missing), notes="Needs " + ", ".join(labels))
+            self.log("item", f"#{item['id']} needs " + ", ".join(labels))
+            self._consult(self.store.get("work_items", item["id"]), "question", ask)
             return
         if question and code == 0:
             # The worktree and branch stay as they are; the answer continues in them, resuming this
@@ -2241,6 +2360,35 @@ class Engine:
             item = parent
         return item
 
+    def _grants(self, item):
+        """The GPU and local services granted to every attempt at item (kept on its first attempt)."""
+        g = json.loads(self._root(item).get("grants") or "{}")
+        return {"gpu_gb": float(g.get("gpu_gb") or 0), "services": [u for u in g.get("services") or [] if _loopback(u)]}
+
+    def grant(self, item, want, who):
+        """Add want ({"gpu_gb", "services"}) to what every attempt at item may use. Only GPUs and services
+        on this PC can be granted."""
+        root = self._root(item)
+        g = self._grants(item)
+        g["gpu_gb"] = max(g["gpu_gb"], min(float(want.get("gpu_gb") or 0), 96.0))
+        for u in want.get("services") or []:
+            base = _loopback(str(u))
+            if base and base not in g["services"]:
+                g["services"].append(base)
+        self.store.update("work_items", root["id"], grants=json.dumps(g))
+        self.log("item", f"#{item['id']}: {who} granted " + (", ".join(_grant_labels(g)) or "nothing"))
+        return g
+
+    def _answered(self, item):
+        """Every question answered on any attempt at item, oldest first, without repeats."""
+        seen, out = set(), []
+        for a in self._chain(self._root(item)["id"]):
+            for q, w, ans in _answers(a["description"]):
+                if (q, ans) not in seen:
+                    seen.add((q, ans))
+                    out.append((q, w, ans))
+        return out
+
     def _failed(self, item, why, kind, extra="", start_from=None):
         """An attempt failed. kind "infra": not the agent's fault (restart, git lock, could not start),
         so it is retried on the same tier without using a round, up to autonomy.infra_retries times.
@@ -2293,7 +2441,9 @@ class Engine:
                           f"Every tier used its {max_r} attempts. The last one: {why}. {extra[:1500]}")
             return None
         root = self._root(item)
-        description = ((description or root["description"] or "")
+        # Every answer given on any attempt goes on; each attempt otherwise starts from the root's text,
+        # and answers given on a later attempt would be lost.
+        description = (_strip_answers(description or root["description"] or "") + _answers_block(self._answered(item))
                        + f"\n\n## Previous attempt (#{item['id']}, {why})\n{extra}")
         status = "queued" if self.cfg.data.get("auto_queue_follow_ups", True) else "proposed"
         cur = self.store.get("work_items", item["id"])
@@ -2354,7 +2504,12 @@ class Engine:
         auto = self.cfg["autonomy"]
         root = self._root(item)
         done = self.store.query("SELECT COUNT(*) n FROM consults WHERE root_id=?", (root["id"],))[0]["n"]
-        if not auto.get("consult_orchestrator", True) or done >= int(auto.get("consults_per_item", 2)):
+        cap = int(auto.get("consults_per_item", 2))
+        if situation == "question" and self._answered(item):
+            # You have already answered questions on this item: the orchestrator gets to check the new
+            # one against those answers first, so a repeat does not come back to you.
+            cap += int(auto.get("answered_question_consults", 4))
+        if not auto.get("consult_orchestrator", True) or done >= cap:
             self._to_user(item, situation, detail, "The orchestrator has already been consulted on this item."
                           if done else "")
             return
@@ -2394,7 +2549,10 @@ class Engine:
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
                     pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
-                    background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
+                    background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation],
+                    answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
+                                       for q, w, a in self._answered(item)) or "(none)",
+                    grants=", ".join(_grant_labels(self._grants(item))) or "(none)")
                 sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, about_item=iid,
                                         provider=pname, model=model,
                                         effort=orch.get("effort") if providers.effort_args(prov) else None,
@@ -2455,6 +2613,21 @@ class Engine:
     def _apply_consult(self, item, situation, detail, action, reason, data):
         iid = item["id"]
         self.log("orchestrator", f"#{iid} ({situation}): {action}. {reason[:150]}")
+        if situation == "question" and action == "grant" and item["status"] == "needs_input":
+            want = {"gpu_gb": data.get("gpu_gb") or 0, "services": [s for s in data.get("services") or [] if _loopback(str(s))]}
+            try:
+                want["gpu_gb"] = float(want["gpu_gb"])
+            except (TypeError, ValueError):
+                want["gpu_gb"] = 0.0
+            if want["gpu_gb"] or want["services"]:
+                g = self.grant(item, want, "the orchestrator")
+                self.store.update("work_items", iid, wants="{}")
+                note = (f"The coordinator granted {' and '.join(_grant_labels(g))} for this run and every later "
+                        "attempt. ")
+                self.answer_item(self.store.get("work_items", iid),
+                                 note + (str(data.get("answer") or "").strip() or "Carry on with the work."),
+                                 who="orchestrator")
+                return
         if situation == "question" and action == "answer" and str(data.get("answer", "")).strip():
             if item["status"] == "needs_input":
                 self.answer_item(item, str(data["answer"]), who="orchestrator")
@@ -3032,6 +3205,10 @@ class Engine:
         answer = (answer or "").strip()
         if not answer:
             raise ValueError("write an answer first")
+        want = json.loads(item.get("wants") or "{}")
+        if want and who == "you" and re.fullmatch(r"(?i)\s*(yes|y|ok|okay|allow|allow it|yes,? allow( it)?)[.!]?\s*", answer):
+            self.grant(item, want, "you")
+            answer += f" (granted: {', '.join(_grant_labels(want))}; on this run and every later attempt)"
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
         chat = json.loads(item["chat"] or "[]") + [{"who": who, "text": answer, "ts": time.time()}]
         by = "The user" if who == "you" else "The orchestrator"
@@ -3044,7 +3221,7 @@ class Engine:
                                  "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"]})
             self.store.update("sessions", s["id"], worktree=None)            # handed on to the next session
         self.store.update("work_items", item["id"], status="queued", description=desc, chat=json.dumps(chat),
-                          resume=resume, review="", notes=f"Answered by {'you' if who == 'you' else who}: {answer[:300]}")
+                          resume=resume, review="", wants="{}", notes=f"Answered by {'you' if who == 'you' else who}: {answer[:300]}")
         self.log("item", f"#{item['id']} answered; continues" + (" in its worktree" if resume else ""))
         return item["id"]
 
@@ -3281,7 +3458,11 @@ class Engine:
             if it["id"] in self.consulting:
                 continue                                  # the orchestrator is on it
             who = self._who(it)
-            if st == "needs_input" and json.loads(it["blocked"] or "[]"):
+            if st == "needs_input" and json.loads(it.get("wants") or "{}"):
+                out.append({"who": who, "key": f"g{it['id']}-{it['updated']}", "kind": "command_blocked",
+                            "item": it["id"], "ts": it["updated"],
+                            "commands": _grant_labels(json.loads(it["wants"])), "text": it["review"]})
+            elif st == "needs_input" and json.loads(it["blocked"] or "[]"):
                 out.append({"who": who, "key": f"c{it['id']}-{it['updated']}", "kind": "command_blocked",
                             "item": it["id"], "ts": it["updated"], "commands": json.loads(it["blocked"]),
                             "text": it["review"]})

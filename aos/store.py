@@ -104,7 +104,10 @@ class Store:
                        ("review", "TEXT NOT NULL DEFAULT ''"), ("ended", "REAL"),
                        ("archived", "INTEGER NOT NULL DEFAULT 0"),
                        # A vgac item: the paths VGAC wrote into the main checkout, to be committed.
-                       ("vgac_files", "TEXT NOT NULL DEFAULT '[]'")],
+                       ("vgac_files", "TEXT NOT NULL DEFAULT '[]'"),
+                       # On the first attempt (the root): a GPU and local services granted to every
+                       # attempt at the item, {"gpu_gb", "services"}. On any attempt: what it asks for.
+                       ("grants", "TEXT NOT NULL DEFAULT '{}'"), ("wants", "TEXT NOT NULL DEFAULT '{}'")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
