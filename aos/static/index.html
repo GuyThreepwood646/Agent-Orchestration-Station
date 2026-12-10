@@ -513,6 +513,13 @@ function renderNeeds() {
     }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_held" && e.dirty) btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
+    if (e.kind === "signed_out") {
+      body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`
+        + (e.login ? `<div class="muted" style="margin-top:4px">Sign in opens a window running <span class="mono">${esc(e.login)}</span>. Finish there; AOS notices within about 15 seconds.</div>` : "");
+      const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
+      btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
+        + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
+    }
     return `<div class="need"><span class="muted mono">${ago(e.ts)}</span> ${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div></div>`;
   }).join("") : `<div class="empty">Nothing needs you right now.</div>`;
 }
@@ -631,6 +638,14 @@ function renderChat(scroll) {
   // Last, once the status line below the thread has its final height.
   th.scrollTop = scroll || atBottom ? th.scrollHeight : saved;
   chatArrow();
+}
+async function signIn(provider) {
+  const j = await post("/api/providers/signin", {provider});
+  toast(`A window opened running ${j.result}. Finish signing in there.`);
+}
+async function signInCheck(provider) {
+  const j = await post("/api/providers/signin_check", {provider});
+  toast(j.signed_in ? `${provider} is signed in. Its work carries on.` : `${provider} still says it is signed out.`);
 }
 async function settle(action) {
   if (!confirm(action === "commit" ? "Commit the changed tracked files on the main branch?" : "Stash the changed tracked files (git stash pop brings them back)?")) return;

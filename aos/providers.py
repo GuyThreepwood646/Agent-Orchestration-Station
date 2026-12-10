@@ -405,6 +405,58 @@ def cli_missing(provider):
     return exe if exe and not shutil.which(exe) else ""
 
 
+# How each CLI says it is signed out, and its own commands to check and to sign in. The patterns
+# match lines the CLI itself prints (anchored at a line start or on its result line), never text an
+# agent quotes from a tool's output. A provider entry may set "auth" to override or add one.
+#   signed_out  regexes (multiline) over the session log
+#   status      exits 0 when signed in, without opening a browser
+#   login       an interactive sign-in, run in a console window the user sees
+AUTH = {
+    "claude": {
+        # Claude Code ends at once with an error result: "Not logged in · Please run /login",
+        # an expired OAuth token, a bad API key, or an API 401.
+        "signed_out": [r'^(?=.*"type":"result")(?=.*"is_error":true)(?=.*"result":"[^"]*'
+                       r'(?:Not logged in|Please run /login|Invalid API key|OAuth token has expired|'
+                       r'authentication_error|API Error: 401))'],
+        "status": ["claude", "auth", "status"],
+        "login": ["claude", "auth", "login"],
+    },
+    "agy": {
+        # Antigravity opens a browser sign-in page and waits 60 seconds for it.
+        "signed_out": [r"^Authentication required\. Please visit the URL",
+                       r"^error: authentication failed or timed out"],
+        "status": ["agy", "login", "--status"],
+        "login": ["agy", "login"],
+    },
+    "codex": {
+        # Codex retries the API ten times on a 401, then fails the turn. Only its own error events count.
+        "signed_out": [r'^\{"type":"(?:error|turn\.failed)".*\b401 Unauthorized',
+                       r"^(?:Error: )?Not logged in\b"],
+        "status": ["codex", "login", "status"],
+        "login": ["codex", "login"],
+    },
+}
+
+
+def auth_spec(provider):
+    """The sign-in rules for a provider: its own "auth" entry, else the built-in one for its CLI."""
+    if provider.get("auth") is not None:
+        return provider["auth"] or {}
+    exe = os.path.basename(str((provider.get("cmd") or [""])[0])).lower()
+    exe = re.sub(r"\.(exe|cmd|bat)$", "", exe)
+    return AUTH.get(exe, {})
+
+
+def signed_out(provider, text):
+    """The line where the CLI says it is signed out, or ""."""
+    for pat in auth_spec(provider).get("signed_out") or []:
+        m = re.search(pat, text or "", re.M)
+        if m:
+            line = text[m.start():text.find("\n", m.start()) if "\n" in text[m.start():] else len(text)]
+            return strip_terminal_codes(line).strip()[:300]
+    return ""
+
+
 def effort_args(provider):
     """How a CLI takes a reasoning-effort level, or [] if it has none. Claude Code: --effort."""
     if "effort_args" in provider:

@@ -45,6 +45,10 @@ VGAC_TYPE = "vgac"
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
+class _SignedOut(Exception):
+    """A provider's CLI is signed out (its name is the argument)."""
+
+
 def hook_kind(prov):
     """Which hook format a provider's CLI speaks: its "hooks" setting, else guessed from the program."""
     if "hooks" in prov:
@@ -294,6 +298,11 @@ class Engine:
         self.talking = False       # the orchestrator is answering a chat message
         self.optimizing = False    # the optimization analyst is reading the reports
         self._last_touch_scan = 0
+        self.auth_stopped = set()  # session ids stopped because their CLI asked for a sign-in
+        self._auth_ok = {}         # provider -> when its sign-in check last passed
+        self._auth_lock = threading.Lock()
+        self._deferred_consults = []   # (iid, situation, detail, root) waiting for the orchestrator's sign-in
+        self._last_auth_poll = 0.0
         if moved:
             self.log("engine", f"renamed app: {moved}")
         self._recover()
@@ -374,6 +383,9 @@ class Engine:
                 if time.time() - self._last_look_ingest > 30:
                     self._last_look_ingest = time.time()
                     self.ingest_look_calls()
+                if time.time() - self._last_auth_poll > 15:
+                    self._last_auth_poll = time.time()
+                    self.poll_signins()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -697,6 +709,9 @@ class Engine:
                 return wait
         if prov.get("service") and self.services and not self.services.running(pname):
             return f"{pname} is not running: start it from the Machine panel, or move this item to another tier"
+        why = self.auth_blocked(pname)
+        if why:
+            return why
         tt = self.cfg["task_types"][item["task_type"]]
         if tt.get("max_running"):
             n = self.store.query("SELECT COUNT(*) AS n FROM work_items WHERE status='running' AND task_type=?",
@@ -722,6 +737,161 @@ class Engine:
                 f, other = hits[0]
                 return f"{f} is held by #{other}"
         return ""
+
+    # ------------------------------------------------------------------ provider sign-in
+    # A CLI that is signed out (Claude Code, Codex, Antigravity) fails every session, and Antigravity also
+    # opens a browser sign-in page for each one. When a run says it is signed out, or the CLI's own status
+    # command does, AOS holds that provider: nothing new starts on it, the work that hit it waits in the
+    # queue without counting as a failed attempt, and Needs you asks for a sign-in. A poll of the status
+    # command lifts the hold once the user has signed in.
+    AUTH_RECHECK = 600        # seconds a passed status check is trusted before the next one
+
+    def signed_out_providers(self):
+        """provider -> {"since", "what", "sid"} for every provider held for a sign-in."""
+        return json.loads(self.store.kv_get("signed_out") or "{}")
+
+    def _signed_out_text(self, pname):
+        return f"{pname} is signed out: sign in from Needs you, and this carries on by itself"
+
+    def _auth_status(self, pname):
+        """The CLI's own status check: True signed in, False signed out, None when it has none or it
+        could not run. It never opens a browser."""
+        prov = self.cfg["providers"].get(pname) or {}
+        cmd = providers.auth_spec(prov).get("status")
+        if not cmd or providers.cli_missing(prov):
+            return None
+        try:
+            r = subprocess.run(_resolve_exe(list(cmd)), cwd=self.repo, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.returncode == 0
+
+    def _mark_signed_out(self, pname, what, sid=None):
+        with self._auth_lock:
+            held = self.signed_out_providers()
+            self._auth_ok.pop(pname, None)
+            if pname in held:
+                return
+            held[pname] = {"since": time.time(), "what": what[:300], "sid": sid}
+            self.store.kv_set("signed_out", json.dumps(held))
+        self.log("auth", f"{pname} is signed out ({what[:160]}). Its sessions wait until you sign in: see Needs you.")
+
+    def auth_blocked(self, pname):
+        """Why pname cannot start a session because it is signed out, else "". Asks the CLI's status
+        command at most every AUTH_RECHECK seconds, so a signed-out CLI is caught before a session
+        starts, opens a browser or spends its retries."""
+        if pname in self.signed_out_providers():
+            return self._signed_out_text(pname)
+        if time.time() - self._auth_ok.get(pname, 0) < self.AUTH_RECHECK:
+            return ""
+        ok = self._auth_status(pname)
+        if ok is False:
+            cmd = " ".join(providers.auth_spec(self.cfg["providers"].get(pname) or {}).get("status") or [])
+            self._mark_signed_out(pname, f"`{cmd}` says it is not signed in")
+            return self._signed_out_text(pname)
+        self._auth_ok[pname] = time.time()         # signed in, or no way to tell: let it run
+        return ""
+
+    def _auth_after(self, sid, pname, out):
+        """After a run: True if the CLI said it was signed out. Marks the provider held and the session
+        failed; the caller puts its work back to wait."""
+        line = providers.signed_out(self.cfg["providers"].get(pname) or {}, out)
+        self.auth_stopped.discard(sid)
+        if not line:
+            return False
+        self._mark_signed_out(pname, line, sid)
+        self.store.update("sessions", sid, status="failed", ended=time.time(),
+                          summary=f"Stopped: {pname} is signed out. It said: {line}"[:3000])
+        return True
+
+    def _watch_signin(self, sid, proc, log_path, prov):
+        """Stop a session as soon as its CLI asks for a sign-in, instead of letting it wait out its
+        login timeout or retries. The run's end handles the rest (_auth_after)."""
+        pos, tail = 0, ""
+        while proc.poll() is None:
+            time.sleep(1)
+            try:
+                with open(log_path, "rb") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+            except OSError:
+                continue
+            if not chunk:
+                continue
+            pos += len(chunk)
+            text = tail + chunk.decode("utf-8", "replace")
+            cut = text.rfind("\n") + 1
+            lines, tail = text[:cut], text[cut:][-200_000:]
+            if lines and providers.signed_out(prov, lines):
+                self.auth_stopped.add(sid)
+                Hardware.kill_tree(proc.pid)
+                return
+
+    def _requeue_signed_out(self, item, s):
+        """Put an item whose session found its provider signed out back in the queue, as if it had not
+        run: no attempt is counted, and the next session carries on in the same worktree."""
+        resume = None
+        if s["worktree"] and os.path.isdir(s["worktree"]):
+            resume = json.dumps({"provider": s["provider"], "model": s["model"], "conv": s["conversation_id"],
+                                 "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"]})
+            self.store.update("sessions", s["id"], worktree=None)            # handed on to the next session
+        self.store.update("work_items", item["id"], status="queued", resume=resume,
+                          notes="Waiting: " + self._signed_out_text(s["provider"]))
+        self.log("item", f"#{item['id']} waits: {s['provider']} is signed out")
+
+    def check_signin(self, pname, force=False):
+        """Ask the CLI whether it is signed in again; lift the hold if so. force (the user says they
+        signed in): a CLI with no status command is taken at its word. Returns True when lifted."""
+        if pname not in self.signed_out_providers():
+            return True
+        ok = self._auth_status(pname)
+        if ok is False or (ok is None and not force):
+            return False
+        with self._auth_lock:
+            held = self.signed_out_providers()
+            held.pop(pname, None)
+            self.store.kv_set("signed_out", json.dumps(held))
+            self._auth_ok[pname] = time.time()
+        self.log("auth", f"{pname} is signed in again; its work carries on")
+        for it in self.store.query("SELECT id, notes FROM work_items WHERE status='queued' AND notes LIKE ?",
+                                   (f"Waiting: {pname} is signed out%",)):
+            self.store.update("work_items", it["id"], notes="")
+        self._run_deferred()
+        return True
+
+    def poll_signins(self):
+        for pname in list(self.signed_out_providers()):
+            if pname not in self.cfg["providers"]:
+                self.check_signin(pname, force=True)          # provider removed: nothing to wait for
+            else:
+                self.check_signin(pname)
+        self._run_deferred()
+
+    def _run_deferred(self):
+        """Consults held back while the orchestrator was signed out run once it is signed in."""
+        if not self._deferred_consults or self.auth_blocked(self.cfg["orchestrator"]["provider"]):
+            return
+        todo, self._deferred_consults = self._deferred_consults, []
+        for iid, situation, detail, root in todo:
+            threading.Thread(target=self._consult_run, args=(iid, situation, detail, root), daemon=True).start()
+
+    def open_signin(self, pname):
+        """Open a console window running the CLI's own sign-in, for the user to finish there. AOS never
+        sees the credentials: the CLI stores them, and the poll notices when it is signed in."""
+        prov = self.cfg["providers"].get(pname)
+        if not prov:
+            raise ValueError(f"no provider named {pname}")
+        cmd = providers.auth_spec(prov).get("login")
+        if not cmd:
+            raise ValueError(f"AOS does not know how {pname} signs in: sign in with its own command-line tool, "
+                             "then press I've signed in")
+        line = subprocess.list2cmdline(list(cmd))
+        if os.name != "nt":
+            raise ValueError(f"run `{line}` in a terminal on this computer, then press I've signed in")
+        subprocess.Popen(["cmd", "/k", *cmd], cwd=self.repo, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self.log("auth", f"opened `{line}` in a console window for you to sign in to {pname}")
+        return line
 
     # ------------------------------------------------------------------ VGAC files in the main checkout
     def _vgac_dir(self):
@@ -1013,7 +1183,9 @@ class Engine:
             # What was already uncommitted there, so the report can tell VGAC's new files from it. A resumed
             # session keeps the first snapshot.
             self.store.kv_set(f"vgac_before:{item['id']}", json.dumps(self._vgac_state()))
-        self.store.update("sessions", sid, worktree=wt, branch=branch, log_path=log_path)
+        # conversation_id starts as the one this session resumes, so a session stopped before it ends
+        # (a sign-in) hands it on; the session's own id replaces it when it finishes.
+        self.store.update("sessions", sid, worktree=wt, branch=branch, log_path=log_path, conversation_id=conv)
         self.store.update("work_items", item["id"], status="running", session_id=sid, provider=provider_name,
                           model=model, notes="")
         self.route_log(provider_name, model, f"#{item['id']} {item['title']}", reason)
@@ -1389,6 +1561,8 @@ class Engine:
             threading.Thread(target=feed, daemon=True).start()
         self.procs[sid] = proc
         self.store.update("sessions", sid, pid=proc.pid, status="running")
+        if providers.auth_spec(prov).get("signed_out"):
+            threading.Thread(target=self._watch_signin, args=(sid, proc, log_path, prov), daemon=True).start()
         return proc
 
     def _wait_session(self, sid, proc):
@@ -1424,6 +1598,9 @@ class Engine:
         prov = self.cfg["providers"].get(s["provider"], {})
         with open(s["log_path"], encoding="utf-8", errors="replace") as f:
             out = f.read()
+        if self._auth_after(sid, s["provider"], out):
+            self._requeue_signed_out(item, s)
+            return
         result, conv = providers.parse_output(out)
         wt = s["worktree"]
         if sid in self.killed:
@@ -1724,6 +1901,8 @@ class Engine:
             for item in self.store.query("SELECT * FROM work_items WHERE status='review' AND review='' ORDER BY id"):
                 if item["id"] in self.reviewing:
                     continue
+                if self.auth_blocked(rv["provider"]):
+                    return                                # Needs you asks for the sign-in; reviews wait
                 if self._reviews_running() >= rv.get("max_concurrent", 2):
                     return
                 need = self.resource_need({"cpu": 0.5, "ram_gb": 0.5, "vram_gb": 0}, rv["provider"], rv["model"],
@@ -1780,6 +1959,10 @@ class Engine:
             except OSError:
                 pass
             out = open(log_path, encoding="utf-8", errors="replace").read()
+            if self._auth_after(sid, pname, out):
+                # review stays "" so the review runs again once the reviewer is signed in
+                self.store.update("work_items", item["id"], notes="Waiting for review: " + self._signed_out_text(pname))
+                return
             self._record_usage(sid, out)
             result, _ = providers.parse_output(out)
             data = providers.extract_json(result or "") or providers.extract_json(out) or {}
@@ -1992,6 +2175,8 @@ class Engine:
                 orch = self.cfg["orchestrator"]
                 pname, model = orch["provider"], orch["model"]
                 prov = self.cfg["providers"][pname]
+                if self.auth_blocked(pname):
+                    raise _SignedOut(pname)
                 history = []
                 for a in self._chain(root["id"]):
                     history.append(f"- #{a['id']} {a['tier'] or ''} tier, {a['provider'] or '?'}/{a['model'] or '?'}, "
@@ -2031,12 +2216,20 @@ class Engine:
                 except OSError:
                     pass
                 out = open(log_path, encoding="utf-8", errors="replace").read()
+                if self._auth_after(sid, pname, out):
+                    raise _SignedOut(pname)
                 self._record_usage(sid, out)
                 result, _ = providers.parse_output(out)
                 data = providers.extract_json(result or "") or providers.extract_json(out) or {}
                 action, reason = str(data.get("action", "")), str(data.get("reason", ""))
                 self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                                   exit_code=code, summary=f"{action}: {reason}"[:3000])
+            except _SignedOut as e:
+                # The item stays with the orchestrator (hidden from Needs you) and the consult runs again
+                # once it is signed in. Needs you asks for the sign-in meanwhile.
+                self._deferred_consults.append((iid, situation, detail, root))
+                self.log("orchestrator", f"consult on #{iid} waits: {e.args[0]} is signed out")
+                return
             except Exception as e:
                 self.log("error", f"consult on #{iid}: {e}")
                 action, reason = "ask_user", f"the consult failed: {e}"
@@ -2193,6 +2386,8 @@ class Engine:
         if miss:
             raise ValueError(f"the optimizer is set to {o['provider']}, which is not installed ('{miss}' is not on "
                              "PATH). Install it, or pick another in Settings")
+        if self.auth_blocked(o["provider"]):
+            raise ValueError(f"the optimizer ({o['provider']}) is signed out. Sign in from Needs you, then try again")
         try:
             hours = int(hours or (self.cfg.data.get("optimizer") or {}).get("hours") or 720)
         except (TypeError, ValueError):
@@ -2320,6 +2515,8 @@ class Engine:
             except OSError:
                 pass
             out = open(log_path, encoding="utf-8", errors="replace").read()
+            if self._auth_after(sid, pname, out):
+                raise ValueError(f"{pname} is signed out. Sign in from Needs you, then try again")
             self._record_usage(sid, out)
             result, _ = providers.parse_output(out)
             res = providers.extract_json(result or "")
@@ -2694,6 +2891,9 @@ class Engine:
         if miss:
             raise ValueError(f"the orchestrator is set to {o['provider']}, which is not installed ('{miss}' is "
                              "not on PATH). Install it, or pick another orchestrator in Settings")
+        if self.auth_blocked(o["provider"]):
+            raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, "
+                             "then send your message again")
         self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
         self.talking = True
         threading.Thread(target=self._talk, args=(text,), daemon=True).start()
@@ -2751,6 +2951,11 @@ class Engine:
             self._guard_cleanup(sid, self.repo)
             self._check_checkout(before, sid)
             out = open(log_path, encoding="utf-8", errors="replace").read()
+            if self._auth_after(sid, pname, out):
+                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
+                       "text": f"(I could not answer: {pname} is signed out. Sign in from Needs you, then send "
+                               "your message again.)"}
+                return
             self._record_usage(sid, out)
             result, _ = providers.parse_output(out)
             data = providers.extract_json(result or "")
@@ -2893,6 +3098,15 @@ class Engine:
                         "provider": pname, "text": f"{pname} is set for {', '.join(uses)}, but its command-line tool "
                         f"'{providers.cli_missing(self.cfg['providers'][pname])}' is not installed. Install it, or "
                         "pick another provider in Settings."})
+        uses = self._provider_uses()
+        for pname, h in self.signed_out_providers().items():
+            spec = providers.auth_spec(self.cfg["providers"].get(pname) or {})
+            login = subprocess.list2cmdline(list(spec.get("login") or []))
+            waits = ", ".join(uses.get(pname, [])) or "its sessions"
+            out.append({"who": f"provider: {pname}", "key": f"a{pname}", "kind": "signed_out", "ts": h["since"],
+                        "provider": pname, "login": login, "said": h["what"],
+                        "text": f"{pname} is signed out, so {waits} wait. Sign in, and the work carries on by "
+                                "itself: nothing is lost or counted as failed."})
         for it, pend, deps in self._vgac_waiting_items():
             out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
                         "ts": it["updated"], "paths": pend, "dependents": deps,
@@ -2909,6 +3123,11 @@ class Engine:
     def missing_providers(self):
         """Providers in use whose CLI is not installed: name -> what uses it (the orchestrator, the reviewer,
         queued items). A provider only chosen for an unused tier is not listed."""
+        return {p: u for p, u in self._provider_uses().items()
+                if p in self.cfg["providers"] and providers.cli_missing(self.cfg["providers"][p])}
+
+    def _provider_uses(self):
+        """provider -> what uses it: the orchestrator, the reviewer, queued items."""
         uses = {}
         o, rv = self.cfg["orchestrator"], self.cfg["review"]
         uses.setdefault(o["provider"], []).append("the orchestrator")
@@ -2921,8 +3140,7 @@ class Engine:
                 waiting[pname] = waiting.get(pname, 0) + 1
         for pname, n in waiting.items():
             uses.setdefault(pname, []).append(f"{n} queued item(s)")
-        return {p: u for p, u in uses.items()
-                if p in self.cfg["providers"] and providers.cli_missing(self.cfg["providers"][p])}
+        return uses
 
     def reset_orchestrator(self):
         """Forget the orchestrator's saved conversations and the chat, so the next plan and the next chat
@@ -2987,6 +3205,8 @@ class Engine:
         if miss:
             raise ValueError(f"the orchestrator is set to {o['provider']}, which is not installed ('{miss}' is not on "
                              "PATH). Install it, or pick another orchestrator in Settings")
+        if self.auth_blocked(o["provider"]):
+            raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, then plan again")
         self.planning = True
         threading.Thread(target=self._plan, args=(goal,), daemon=True).start()
 
@@ -3038,6 +3258,8 @@ class Engine:
                 self.log("orchestrator", "plan stopped")
                 return
             out = open(log_path, encoding="utf-8", errors="replace").read()
+            if self._auth_after(sid, pname, out):
+                raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
             self._record_usage(sid, out)
             result, new_conv = providers.parse_output(out)
             if new_conv:

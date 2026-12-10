@@ -172,6 +172,10 @@ def make_handler(app, port):
                     return self._send(200, eng.delete_cleared())
                 if p == "/api/clear":
                     return self._send(200, eng.clear_finished())
+                if p == "/api/providers/signin":
+                    return self._send(200, {"result": eng.open_signin(b.get("provider", ""))})
+                if p == "/api/providers/signin_check":
+                    return self._send(200, {"signed_in": eng.check_signin(b.get("provider", ""), force=True)})
                 if p == "/api/checkout/settle":
                     return self._send(200, {"result": eng.settle_checkout(b.get("action", ""))})
                 if p == "/api/items/retry_all":

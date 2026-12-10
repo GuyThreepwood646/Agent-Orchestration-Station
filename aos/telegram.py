@@ -142,6 +142,7 @@ class Telegram:
                 "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
                 "review_stuck": [("Accept", "accept")],
                 "vgac_commit": [("Commit them", "commit")],
+                "signed_out": [("I've signed in", "check")],
                 "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
                 }.get(k, [])
 
@@ -177,6 +178,10 @@ class Telegram:
             return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
         if k == "provider_missing":
             return f"{tag}{n['text']}\nThis needs the computer: install the tool there, or change the provider in Settings."
+        if k == "signed_out":
+            how = f" (it runs {n['login']})" if n.get("login") else ""
+            return (f"{tag}{n['text']}\nIt said: {n.get('said', '')}\n\nSigning in needs the computer: press Sign in "
+                    f"under Needs you in the dashboard{how}. AOS notices by itself; reply check to look now.")
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
@@ -226,7 +231,8 @@ class Telegram:
             if not mid:
                 return                                   # try again later
             sent.add(key)
-            c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item")}
+            c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item"),
+                                                  "provider": n.get("provider")}
             changed = True
         for eng, m in self._replies():
             key = f"{eng.repo}|oc{m['ts']}"
@@ -352,7 +358,8 @@ class Telegram:
             for eng, n in w:                              # resend each, so each can be replied to
                 mid = self.send(self._format(eng, n))
                 if mid:
-                    self.cfg.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item")}
+                    self.cfg.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"],
+                                                                 "item": n.get("item"), "provider": n.get("provider")}
             self._save()
             return None
         if low.startswith("/plan"):
@@ -503,6 +510,12 @@ class Telegram:
                 if low in ("commit", "commit them") or low in YES:
                     return f"Done: {eng.item_action(iid, 'commit_vgac')}. The items waiting for them can start."
                 return "Reply commit to commit the files, or commit them yourself."
+            if k == "signed_out":
+                if low in ("check", "done", "signed in", "i've signed in", "ive signed in") or low in YES:
+                    p = t.get("provider")
+                    return (f"{p} is signed in. Its work carries on." if eng.check_signin(p, force=True)
+                            else f"{p} still says it is signed out. Sign in on the computer, then reply check.")
+                return "Sign in on the computer, then reply check."
             if k == "plan_failed":
                 return "Send /plan with the goal to try again."
             return "Nothing to do for that message."

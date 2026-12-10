@@ -279,6 +279,24 @@ the queue with that reason, reviews wait if it is the reviewer, planning refuses
 orchestrator, and Needs you (and Telegram) says which provider is missing and what uses it. Nothing
 fails; install the CLI or pick another provider and the work carries on.
 
+**A provider that is signed out.** Claude Code, Codex and Antigravity keep their own sign-ins, and a
+sign-in can expire or be lost. AOS notices in two ways: before a session starts, it runs the
+CLI's own status check (`claude auth status`, `codex login status`, `agy login --status`) at most
+every 10 minutes, and while a session runs, it watches for the CLI saying it is signed out ("Not
+logged in", a 401, or Antigravity's "Authentication required") and stops it at once, instead of
+letting it retry or wait 60 seconds on a browser sign-in page. Either way, AOS holds that provider:
+- Nothing new starts on it. The item that hit it goes back to the queue, and no failed attempt is
+  counted. It carries on later in the same worktree.
+- Reviews wait if it is the reviewer. If it is the orchestrator, chat and planning say so, and a
+  consult waits and runs again once you have signed in.
+- Needs you (and Telegram) shows **Sign in**, which opens a console window running the CLI's own
+  sign-in (`claude auth login`, `codex login`, `agy login`), and **I've signed in**.
+- AOS asks the status command every 15 seconds and carries on by itself once it passes.
+
+AOS never handles the token: the CLI stores it. A provider entry can set its own `auth`, with
+`signed_out` (regexes over the session log), `status` and `login` commands; `"auth": {}` turns the
+check off.
+
 Ollama is off by default and no default tier uses it. Start it from the Machine panel ("Local models
 (Ollama): Start"); items on a tier that uses it wait while it is stopped. "Stop and unload" ends the
 Ollama that AOS started, which unloads its models; one started elsewhere is never stopped, and
@@ -306,6 +324,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_optimize.py` checks the optimization analyst: its settings, the data it reads, and applying its suggestions.
 `tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
+`tests\test_signin.py` checks each CLI's signed-out message, the early stop, the hold and the carry-on after signing in.
 `tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
 `tests\test_restore.py` checks the coordinator's restores: generated files, `RESTORE:` lines and the orchestrator's `restore`.
 `tests\test_vgac.py` checks that an item waits for a vgac item's files to be committed, and the one-click commit.
