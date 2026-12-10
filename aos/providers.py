@@ -12,7 +12,10 @@ import re
 BRIEF_NAME = ".aos-task.md"
 
 # The role in a few lines. It opens every brief, and the guard restates it after the CLI summarizes
-# the conversation, so a long session cannot drift from its job.
+# the conversation, so a long session cannot drift from its job. The cards hold no item-specific
+# text, so every brief of a kind starts with the same words and the CLI's prompt cache can share
+# them across sessions; the item, worktree and branch go in ROLE_SESSION, near the end of the brief.
+# The guard's restatement after a summary carries both parts.
 ROLE_CARDS = {
     "orchestrator": """## Your role: orchestrator (read first; it holds for the whole session)
 You are AOS's orchestrator for {repo}. Your only job is to plan: turn goals into small work
@@ -22,21 +25,34 @@ with your file tools, and run read-only commands when they help (git log, git sh
 git blame, listing and searching). Everything you need is in the
 request or in files it names. Follow the routing rules and the training document in each request.""",
     "implementer": """## Your role: implementer of one work item (read first; it holds for the whole session)
-You own work item #{id}, "{title}", and nothing else, in the worktree {worktree} on branch {branch}.
+You own one work item, named under "This session" near the end of this brief, and nothing else, in
+the worktree and on the branch named there.
 Change only the files the brief clears you to change, only inside that worktree. Do not commit, push,
 switch branches or change git state: the coordinator does that after review. Do not run the full
 test suite. End with the report the brief asks for.""",
     "report": """## Your role: reporter for one work item (read first; it holds for the whole session)
-You own work item #{id}, "{title}". You read and report, with evidence; you change no files and run
-nothing that changes anything. End with the report the brief asks for.""",
+You own one work item, named under "This session" near the end of this brief. You read and report,
+with evidence; you change no files and run nothing that changes anything. End with the report the
+brief asks for.""",
     "reviewer": """## Your role: reviewer of one finished work item (read first; it holds for the whole session)
-You review work item #{id}, "{title}", in {worktree}. You read only: you change no files and no git
-state. End with the JSON verdict the brief asks for.""",
+You review one work item, named under "This session" near the end of this brief, in the worktree
+named there. You read only: you change no files and no git state. End with the JSON verdict the
+brief asks for.""",
     "optimizer": """## Your role: optimization analyst (read first; it holds for the whole session)
 You are AOS's optimization analyst for {repo}. You read AOS's usage and outcome data and suggest
 which model and reasoning effort each kind of session should use, to get the work done well for the
 least spend. You read only: you change no files, no settings and no git state, and you start no
 sessions. End with the JSON the brief asks for.""",
+}
+
+# The item-specific half of a role card: which item, worktree and branch this session has.
+ROLE_SESSION = {
+    "implementer": """## This session
+You own work item #{id}, "{title}", in the worktree {worktree} on branch {branch}.""",
+    "report": """## This session
+You own work item #{id}, "{title}", in the worktree {worktree} (a snapshot on branch {branch}).""",
+    "reviewer": """## This session
+You review work item #{id}, "{title}", in the worktree {worktree}.""",
 }
 
 # Added to the reporter card when the item's task type lets reports run helper scripts (vgac, look):
@@ -53,30 +69,11 @@ KEEP_IN_SUMMARY = """AOS: when you summarize this conversation, keep these exact
 3. What is done, what is left, and the checks run with their results.
 4. Any refusal from aos's guard and what you did instead."""
 
-IMPLEMENTER_BRIEF = """You are an implementer agent. You own exactly ONE work item, in an isolated git worktree
-on branch {branch}. Other agents are working on other items in parallel, in other worktrees.
-Model: {model} ({tier} tier), because {reason}.
-
-## Work item #{id}: {title}
-Type: {task_type}. Attempt {round} on this tier.
-
-{description}
-
-## Pass mark (set before you started)
-{pass_mark}
-
-## Files you are cleared to change
-{files}
-
-## Keep off
-These files belong to other agents' work in flight. Do not edit them:
-{keep_off}
-
-## Shared resources
-{resources}
-
-## Tests
-{tests}
+# The implementer brief in two parts. IMPLEMENTER_RULES is the same for every item of a project, so it
+# goes first with the role card and the skills; IMPLEMENTER_ITEM holds the item and goes last.
+IMPLEMENTER_RULES = """You are an implementer agent. You own exactly ONE work item, in an isolated git worktree
+on its own branch. Other agents are working on other items in parallel, in other worktrees. The work
+item, its pass mark, the files you are cleared to change and its checks are at the end of this brief.
 
 ## Rules
 1. Change only the files you are cleared to change. If you truly must touch another file, keep the
@@ -109,10 +106,35 @@ These files belong to other agents' work in flight. Do not edit them:
 - Tests or checks you ran and their result, or that you ran none.
 - What you did not verify.
 - Anything left undone and any risk.
-{background}"""
+{writing_tests}{background}"""
 
-TEXT_MODE_SUFFIX = """
-## How to answer
+IMPLEMENTER_ITEM = """Model: {model} ({tier} tier), because {reason}.
+
+## Work item #{id}: {title}
+Type: {task_type}. Attempt {round} on this tier.
+
+{description}
+
+## Pass mark (set before you started)
+{pass_mark}
+
+## Files you are cleared to change
+{files}
+
+## Keep off
+These files belong to other agents' work in flight. Do not edit them:
+{keep_off}
+
+## Shared resources
+{resources}
+
+## Tests
+{tests}
+
+When you finish, end with the report the rules above describe."""
+
+# Text-mode agents (Ollama) cannot edit files: how to answer is fixed, the files' contents come last.
+TEXT_MODE_HOW = """## How to answer
 You cannot edit files directly. For every file you change or create, output its COMPLETE new
 contents in exactly this form, and nothing else between the markers:
 
@@ -120,19 +142,19 @@ contents in exactly this form, and nothing else between the markers:
 <entire file contents>
 === END FILE ===
 
-After the file blocks, write the report described above.
+After the file blocks, write the report described above."""
 
-## Current contents of the files you are cleared to change
+TEXT_MODE_CONTENTS = """## Current contents of the files you are cleared to change
 {contents}
 """
 
-PLAN_BRIEF = """You are the orchestrator for a software project. Break the goal below into small,
-independent work items that separate implementer agents will each complete in their own git
+# The plan brief in two parts. PLAN_BRIEF is the same for every plan of a project (rules, task types,
+# guidance, training document, reply format), so it goes first; PLAN_REQUEST holds what changes from
+# plan to plan and goes last.
+PLAN_BRIEF = """You are the orchestrator for a software project. Break the goal at the end of this request into
+small, independent work items that separate implementer agents will each complete in their own git
 worktree, in parallel where possible. Each item gets exactly one fresh session. You plan only:
 do not edit files.
-
-## Goal
-{goal}
 
 ## Routing rules (from the model-router skill)
 {rules}
@@ -140,23 +162,8 @@ do not edit files.
 ## Task types and their model tiers
 {task_types}
 
-## Work already in flight or queued (do not duplicate it, and keep new items off its files)
-{existing}
-
-## Reports from earlier work items
-Read-only reports (audits, reviews, research) are saved as files. Read the ones the goal concerns
-with your file tools before planning. Implementer sessions cannot see these files, so copy into each
-item's description the findings that item must act on (file, line, what to change).
-{reports}
-
-## Tried and dropped (do not propose these again unless the goal says why it will work now)
-{dropped}
-
 ## Project training document
 {training}
-
-## Tracked files in the repository (may be truncated)
-{files}
 
 Guidance:
 1. Size for tokens and for getting it right. Every item is one fresh session: it starts by reading
@@ -215,33 +222,54 @@ Reply with ONLY a JSON object, no prose and no code fence, in this shape:
  "questions": []}}
 """
 
-REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change below
-in this git worktree. Decide whether it meets its pass mark and may go on to be merged and tested
-with other work, or must go back to a fresh implementer. You review only: do not edit any file.
-You may read files in this worktree to check the change in context.
-
-## Work item #{id}: {title}
-Type: {task_type}. Made by {model} ({tier} tier), attempt {round} on this tier.
-
-{description}
-
-## Pass mark (set before the work started)
-{pass_mark}
-
-## Files the item was cleared to change
+PLAN_REQUEST = """## The repository
 {files}
+List and search the files yourself (Glob, Grep, Read) for the parts the goal concerns.
 
-## Targeted tests the coordinator ran after the session
-{tests}
+## Tried and dropped (do not propose these again unless the goal says why it will work now)
+{dropped}
 
-## The implementer's report
-{report}
+## Reports from earlier work items
+Read-only reports (audits, reviews, research) are saved as files. Read the ones the goal concerns
+with your file tools before planning. Implementer sessions cannot see these files, so copy into each
+item's description the findings that item must act on (file, line, what to change).
+{reports}
 
-## Changed files (stat)
-{stat}
+## Work already in flight or queued (do not duplicate it, and keep new items off its files)
+{existing}
 
-## Diff
-{diff}
+## Goal
+{goal}
+
+Reply with ONLY the JSON object described above, no prose and no code fence.
+"""
+
+# A plan that continues an open question round resumes the conversation that asked, which already
+# holds the full request: this sends only the answers and what changed since.
+PLAN_FOLLOWUP = """## Your questions are answered
+The goal you were planning in this conversation:
+{goal}
+
+You asked these before planning the rest of it:
+{questions}
+
+The answers:
+{answers}
+
+## What changed since your last plan
+{changes}
+
+Plan the rest of the goal now. Items you already planned exist (listed above under what changed, or
+in flight); do not repeat them. Follow the same rules and reply in the same JSON shape as before:
+{{"work_items": [...], "questions": []}}
+"""
+
+# The review brief in two parts: the rules and the reply format, the same for every review, first;
+# the item, its report and its diff last.
+REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change given at
+the end of this brief, in this git worktree. Decide whether it meets its pass mark and may go on to be
+merged and tested with other work, or must go back to a fresh implementer. You review only: do not
+edit any file. You may read files in this worktree to check the change in context.
 
 ## Review rules (from the model-router skill)
 {rules}
@@ -261,12 +289,58 @@ Reply with ONLY a JSON object, no prose and no code fence:
 {{"verdict": "accept" or "send_back", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
 """
 
+REVIEW_ITEM = """## Work item #{id}: {title}
+Type: {task_type}. Made by {model} ({tier} tier), attempt {round} on this tier.
 
+{description}
+
+## Pass mark (set before the work started)
+{pass_mark}
+
+## Files the item was cleared to change
+{files}
+
+## Targeted tests the coordinator ran after the session
+{tests}
+Tests in this change: {counts}.
+
+## The implementer's report
+{report}
+
+## Changed files (stat)
+{stat}
+
+## Diff
+{diff}
+
+Reply with ONLY the JSON verdict described above.
+"""
+
+
+# The consult brief: what a consult is, the project background, the options and the reply format
+# first (the same for every consult in one situation); the item and its history last.
 CONSULT_BRIEF = """You are AOS's orchestrator, consulted about one work item that cannot go on by
 itself. Settle it if you can, so the user only hears about what truly needs them. You do not edit
-files or run anything: read files if you need to, then reply.
+files or run anything: read files if you need to, then reply. The situation and the item are at the
+end of this brief.
 
-## Situation
+## Project background (from the training document)
+{background}
+
+## Your options
+{options}
+
+Questions already answered on the item (listed with it) stand. If the new question is one of them
+again, or they settle it, answer it from them (action "answer", or "grant") and do not ask the user
+again.
+
+Reply with ONLY a JSON object, no prose and no code fence:
+{{"action": "...", "reason": "one or two sentences", "answer": "", "description": "", "tier": "",
+ "items": [], "files": [], "question": "", "gpu_gb": 0, "services": []}}
+Fill only the fields your action uses.
+"""
+
+CONSULT_ITEM = """## Situation
 {situation}
 
 ## Work item #{id}: {title}
@@ -283,24 +357,15 @@ Type: {task_type}. Files: {files}
 
 ## Questions already answered on this item (oldest first)
 {answered}
-These answers stand. If the new question is one of these again, or they settle it, answer it from
-them (action "answer", or "grant" below) and do not ask the user again.
 
 ## Granted to this item so far
 {grants}
 
-## Project background (from the training document)
-{background}
-
-## Your options
-{options}
-
-Reply with ONLY a JSON object, no prose and no code fence:
-{{"action": "...", "reason": "one or two sentences", "answer": "", "description": "", "tier": "",
- "items": [], "files": [], "question": "", "gpu_gb": 0, "services": []}}
-Fill only the fields your action uses.
+Reply with ONLY the JSON object described above.
 """
 
+# Chat with the orchestrator: what it may do and the reply format first; the state of the work and
+# the message last. A chat that resumes its CLI conversation gets TALK_FOLLOWUP instead.
 TALK_BRIEF = """You are AOS's orchestrator, and the user is chatting with you while work runs. Answer
 their latest message: explain what is happening, why, and what you would do next. Be brief and plain.
 You do not edit files or run anything that changes anything: read files or run read-only commands
@@ -321,7 +386,13 @@ means plan. Otherwise suggest an action only when it is clearly needed. Kinds:
 - {{"type": "merge"}}: merge and test the ready work now
 - {{"type": "pause"}} or {{"type": "resume"}}: stop or restart starting new sessions
 
-## Now ({now})
+Reply with ONLY a JSON object, no code fence. "actions" lists zero or more of the kinds above, for
+example:
+{{"reply": "Nothing is queued now. Pausing is ready below, so nothing new starts until you resume.",
+ "actions": [{{"type": "pause"}}]}}
+"""
+
+TALK_STATE = """## Now ({now})
 Planning: {planning}. Paused: {paused}.
 
 ### Work items (newest first)
@@ -342,10 +413,28 @@ Planning: {planning}. Paused: {paused}.
 ## Their latest message
 {message}
 
-Reply with ONLY a JSON object, no code fence. "actions" lists zero or more of the kinds above, for
-example:
-{{"reply": "Nothing is queued now. Pausing is ready below, so nothing new starts until you resume.",
- "actions": [{{"type": "pause"}}]}}
+Reply with ONLY the JSON object described above.
+"""
+
+TALK_FOLLOWUP = """## What changed since their last message ({now})
+Planning: {planning}. Paused: {paused}.
+
+### Work items new or changed since then
+{items}
+
+### Waiting on the user now
+{needs}
+
+### Activity since then
+{events}
+
+### Last 24 hours
+{spend}
+{between}
+## Their latest message
+{message}
+
+Reply with ONLY a JSON object, as before: {{"reply": "...", "actions": [...]}}
 """
 
 OPTIMIZE_BRIEF = """You are AOS's optimization analyst. The user pressed "Draw inferences and suggest
@@ -491,7 +580,16 @@ def effort_args(provider):
     return ["--effort", "{effort}"] if os.path.basename(str(cmd[0])).lower().startswith("claude") else []
 
 
-def build_command(provider, model, brief_file, plan=False, conv=None, effort=None):
+def max_turns_args(provider):
+    """How a CLI takes a cap on agent turns, or [] if it has none. Claude Code: --max-turns. A provider
+    entry may set "max_turns_args" ([] for none)."""
+    if "max_turns_args" in provider:
+        return list(provider["max_turns_args"] or [])
+    cmd = provider.get("cmd") or [""]
+    return ["--max-turns", "{turns}"] if os.path.basename(str(cmd[0])).lower().startswith("claude") else []
+
+
+def build_command(provider, model, brief_file, plan=False, conv=None, effort=None, max_turns=None):
     key = "plan_cmd" if plan else "cmd"
     tmpl = list(provider.get(key) or provider["cmd"])
     # Extra flags go before a trailing "-p=..." style prompt argument if there is one.
@@ -504,6 +602,10 @@ def build_command(provider, model, brief_file, plan=False, conv=None, effort=Non
         tmpl[i:i] = resume
     if effort in provider.get("efforts", EFFORTS):
         extra = [a.format(effort=effort) for a in effort_args(provider)]
+        i = idx()
+        tmpl[i:i] = extra
+    if max_turns and int(max_turns) > 0:
+        extra = [a.format(turns=int(max_turns)) for a in max_turns_args(provider)]
         i = idx()
         tmpl[i:i] = extra
     return [a.format(model=model, brief_file=brief_file, conv=conv or "") for a in tmpl]
@@ -615,6 +717,31 @@ def parse_output(text):
     return result, conv
 
 
+def hit_turn_cap(text):
+    """True when the CLI stopped because it reached its turn cap (Claude Code: a result with subtype
+    error_max_turns), rather than finishing or failing."""
+    for line in strip_terminal_codes(text or "").splitlines():
+        line = line.strip()
+        if line.startswith("{") and "error_max_turns" in line:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("subtype") == "error_max_turns":
+                return True
+    return False
+
+
+# How CLIs say a conversation to resume does not exist (expired, deleted, or from another machine).
+CONVERSATION_LOST = re.compile(r"No conversation found|conversation[^\n]{0,80}not found|"
+                               r"session[^\n]{0,80}(?:not found|does not exist)", re.I)
+
+
+def conversation_lost(text):
+    """True when the CLI could not resume the conversation it was given."""
+    return bool(CONVERSATION_LOST.search(strip_terminal_codes(text or "")))
+
+
 def parse_usage(text):
     """Tokens and cost a CLI reports for its whole run, from its json or stream-json output:
     {"input", "cache_read", "cache_write", "output", "cost_usd" (None if the CLI gives none)}, or None.
@@ -682,19 +809,10 @@ def extract_json(text):
     return None
 
 
+# The report brief in two parts, like the implementer's: the rules first, the item last.
 REPORT_BRIEF = """You are a {task_type} agent. You own exactly ONE work item. Your job is to read and report:
-do not edit, create or delete any file. This worktree is a snapshot of the project on branch {branch}.
-Model: {model} ({tier} tier), because {reason}.
-
-## Work item #{id}: {title}
-
-{description}
-
-## Pass mark (set before you started)
-{pass_mark}
-
-## Where to look
-{files}
+do not edit, create or delete any file. The worktree is a snapshot of the project. The work item, its
+pass mark and where to look are at the end of this brief.
 
 ## Rules
 1. Change nothing. If you think a change is needed, say so in the report.
@@ -709,13 +827,27 @@ Model: {model} ({tier} tier), because {reason}.
 - What you did not check.
 {background}"""
 
+REPORT_ITEM = """Model: {model} ({tier} tier), because {reason}.
+
+## Work item #{id}: {title}
+
+{description}
+
+## Pass mark (set before you started)
+{pass_mark}
+
+## Where to look
+{files}
+
+When you finish, end with the report the rules above describe."""
+
 # Added to every brief of a session that can run commands. Images cost a lot of context: each one a
 # session opens stays in its conversation and is read again on every later step, so sessions hand
 # images to look.py (a separate one-off call to a cheap vision model) and keep only its text answer.
 SCRATCH_BRIEF = """## Screenshots, images and bulky output
-- Your scratch folder is {scratch} (also in AOS_SCRATCH; TEMP and TMP point inside it). Save
-  screenshots, renders, logs, dumps and other bulky output there, never among the project files. It is
-  not committed, and it is deleted when this session ends.
+- Your scratch folder is named under "This session" (it is also in AOS_SCRATCH; TEMP and TMP point
+  inside it). Save screenshots, renders, logs, dumps and other bulky output there, never among the
+  project files. It is not committed, and it is deleted when this session ends.
 - Do not open screenshots or renders yourself: every image you open stays in your context and is paid
   for again on every later step. Ask about them with AOS's look command instead, which sends the image
   to a separate cheap vision model and gives you only its text answer:
@@ -731,7 +863,10 @@ SCRATCH_BRIEF = """## Screenshots, images and bulky output
 - Open an image yourself only when look answers UNSURE or contradicts other evidence, and then open
   the smaller copy `python -X utf8 {look} shrink <image>` prints, never the full-size file.
 - Long logs and dumps: write them to a file in the scratch folder and search it (grep, Select-String)
-  instead of printing them whole.
+  instead of printing them whole."""
+
+# The session's own scratch folder and evidence folders, in the "This session" block.
+SCRATCH_WHERE = """Your scratch folder is {scratch}.
 {evidence}"""
 
 SCRATCH_EVIDENCE = """- An image your report or a finding cites as evidence goes in {evidence}: it is kept with this

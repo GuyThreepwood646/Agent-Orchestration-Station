@@ -98,7 +98,7 @@ UNITY_EDITOR_BRIEF = """## How Unity work runs here
 # Placeholders available in provider command templates:
 #   {model}       model name chosen for the session
 #   {brief_file}  absolute path of the task brief written into the worktree
-#   {conv}        conversation/session id to resume (orchestrator only)
+#   {conv}        conversation/session id to resume (orchestrator plans and chat)
 DEFAULTS = {
     "base_branch": "main",
     # Where implementer worktrees go. Empty means "<repo parent>/<repo name>.worktrees".
@@ -120,6 +120,8 @@ DEFAULTS = {
             # How the CLI takes a reasoning-effort level (low, medium, high, xhigh, max), set per tier,
             # for the orchestrator and for the reviewer. [] means the CLI has no such setting.
             "effort_args": ["--effort", "{effort}"],
+            # How the CLI takes a cap on agent turns, used for consults and chat. [] means no such setting.
+            "max_turns_args": ["--max-turns", "{turns}"],
             # Hook format for AOS's guard: claude, agy, or "" for none.
             "hooks": "claude",
             # Claude Code has no command that lists models, so the Settings dropdown uses this list.
@@ -191,6 +193,13 @@ DEFAULTS = {
     # orchestrator's provider, model and effort (the default); otherwise the ones below. hours: how
     # far back the data it reads goes.
     "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720},
+    # The model behind consults (an item stopped with a question, a used-up tier ladder, a stuck review)
+    # and the chat with the orchestrator. Both mostly answer from what the brief gives them, so they
+    # run on a cheaper model than planning. same_as_orchestrator: use the orchestrator's provider, model
+    # and effort instead. effort: "" for the CLI's default. max_turns: the most agent turns one consult
+    # or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
+    "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-5", "effort": "",
+                "max_turns": 15},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",

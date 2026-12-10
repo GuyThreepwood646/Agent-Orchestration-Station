@@ -1,0 +1,51 @@
+"""Stand-in agent CLI that records every call (its arguments and the brief on stdin) as call-<n>.json in
+the folder named by AOS_TEST_CALLS, then answers by the kind of brief:
+  plan       a goal with "ask first" asks a question; each plan has session id p<n>
+  chat       a reply, with session id t<n> so the next message can resume it; a resumed "cap me"
+             stops at the turn cap; resuming the conversation "gone" fails as not found
+  implement  appends a line to each claimed file
+  report     a one-finding report
+  review     accepts
+Plans and chats print a Claude Code style result line with a session id."""
+import json
+import os
+import re
+import sys
+
+out = os.environ["AOS_TEST_CALLS"]
+brief = sys.stdin.read()
+n = len([f for f in os.listdir(out) if f.startswith("call-")]) + 1
+with open(os.path.join(out, f"call-{n}.json"), "w", encoding="utf-8") as f:
+    json.dump({"argv": sys.argv[1:], "brief": brief, "cwd": os.getcwd()}, f)
+
+
+def result(obj, conv):
+    print(json.dumps({"type": "result", "result": json.dumps(obj), "session_id": conv}))
+
+
+resume = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else ""
+if resume == "gone":
+    print(f"No conversation found with session ID: {resume}")
+    sys.exit(1)
+if "## Their latest message" in brief:
+    if resume and "cap me" in brief.split("## Their latest message", 1)[1]:
+        print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": resume}))
+    else:
+        result({"reply": f"Reply {n}.", "actions": []}, f"t{n}")
+elif "## Your questions are answered" in brief:
+    result({"work_items": [{"title": "second part", "description": "d", "task_type": "t", "files": ["b.py"]}],
+            "questions": []}, resume)
+elif "## Goal" in brief:
+    first = "ask first" in brief
+    result({"work_items": [{"title": "first part", "description": "d", "task_type": "t", "files": ["a.py"]}],
+            "questions": ["A or B?"] if first else []}, f"p{n}")
+elif "## Where to look" in brief:
+    print("Meets the pass mark.\n1. a.py:1 \"# module a\"")
+elif "## Diff" in brief:
+    print(json.dumps({"verdict": "accept", "summary": "Fine.", "findings": []}))
+else:
+    files = re.findall(r"^- (\S+)$", brief.split("## Files you are cleared to change", 1)[1].split("## Keep off", 1)[0], re.M)
+    for p in files:
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("# changed\n")
+    print("Done.")

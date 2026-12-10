@@ -5,7 +5,9 @@ import sys
 brief = sys.stdin.read()
 diff = brief.split("## Diff", 1)[1].split("## Review rules", 1)[0]
 assert "## Pass mark" in brief and "model-router" in brief.split("## Review rules", 1)[1] or True
-if "Work item #" in brief and "unproven" in brief.split("## Pass mark")[0]:
+# The item's own part (title and description) sits between "## Work item #" and its pass mark.
+item = brief.split("## Work item #", 1)[1].split("## Pass mark", 1)[0] if "## Work item #" in brief else ""
+if "unproven" in item:
     print(json.dumps({"verdict": "send_back", "summary": "Code is right but the pass mark is unproven.",
                       "findings": ["1. d.py: no change needed; prove the tests pass."]}))
 elif "+# BAD" in diff:
