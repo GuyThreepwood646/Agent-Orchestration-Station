@@ -1,0 +1,346 @@
+# Agent Orchestration Station (AOS)
+
+A local coordinator for several coding agents working on one git repository at once. One
+orchestrator model plans; implementer models (Claude Code, Antigravity `agy`, or Ollama) each do
+one work item in their own worktree; finished work is merged and tested in batches.
+
+## Run it
+
+```powershell
+.\run.ps1
+```
+
+The first run makes a `.venv` and installs `psutil`. The dashboard opens at http://127.0.0.1:8877
+(use `-Port` to change it). Open repositories from the dashboard: type a path or use Browse (a
+folder picker opens on your desktop). Several can be open at once; switch between them with the
+selector at the top. Open repositories are remembered and reopened next time
+(`.aos-app.json`). `.\run.ps1 C:\path\to\repo` still works and opens that one at start.
+
+All open repositories share one hardware budget: CPU cores, RAM, VRAM and `max_sessions` count
+sessions from every open repo. A repo must have at least one commit; its base branch defaults to
+the branch it is on when first opened. A repo with running sessions, a batch or a plan in progress
+cannot be closed. Everything the app stores for a repo is in `<repo>\.aos\`
+(config, SQLite state, logs), which it adds to the repo's local git exclude list. Worktrees go next
+to the repo, in `<repo>.worktrees\`.
+
+## How work flows
+
+1. **Plan.** Type a goal in the Orchestrator box. The orchestrator model reads the repo (read-only,
+   in the main checkout) and returns work items, each with a task type, the files it may change, a
+   pass mark set before any work, an optional targeted check, dependencies and a priority. Its prompt
+   carries the model-router skill's routing and splitting rules, the project's training document,
+   the work in flight and the "tried and dropped" list. Items arrive as *proposed*; approve them, or
+   turn on "Queue orchestrator plans without my approval". You can also add items by hand.
+2. **Route.** Every task type has three tiers (cheap, mid, top), each a provider and model. Items
+   start on the task type's default tier. The orchestrator may start an item higher only with a stated
+   reason; without one it stays on the default (skill section 5). You can change an item's tier while
+   it is proposed or queued.
+3. **Schedule.** Every 2 seconds the scheduler starts queued items when:
+   - their dependencies (or a later attempt at them) are merged,
+   - none of their claimed files is held by another running, in-review or unmerged item,
+   - the provider is under its concurrency limit, and its local service (Ollama) is running,
+   - the CPU cores, RAM and VRAM the task type reserves are free (live readings plus reservations,
+     with the headroom in settings).
+4. **One item, one session, one worktree.** Each item gets a fresh session on a new branch
+   `agent/<item>-s<session>-<slug>` in its own worktree. Its brief follows the skill's standard:
+   pass mark, files to change, files to keep off (those other items hold), shared resources, the
+   targeted check, report format and the training document's Briefs section.
+5. **Watch.** Every 10 seconds the app reads each running worktree's changed files and flags edits to
+   files the item does not hold.
+6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
+   targeted check (without a shell, and only if it starts with an allowed program). A failing check
+   sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
+   the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
+   findings. You can also accept or send back by hand.
+7. **Send-backs and escalation.** A send-back becomes a new item and a new session that starts from
+   the previous attempt's branch, with the findings in its brief. After `review.max_rounds_per_tier`
+   attempts (3) on one tier, the next attempt moves up a tier; after the top tier it waits for you.
+8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
+   branch and runs your test command **once**. If it passes, the base branch fast-forwards. If it
+   fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
+   test failures go back through step 7.
+9. **Routing log.** Every session (implementer, reviewer, orchestrator) adds one row to the
+   model-router skill's `~/.claude/model-router/routing.log`, with its model and reason.
+
+The model-router skill is read from `skill_dir` (default `aos:model-router`, the copy bundled in
+`aos-skills/`) at run time;
+if it is missing, built-in rules are used. The training document is `training_doc`, or
+`<repo>\.aos\TRAINING.md` if that is empty (start from the skill's `templates/training.md`).
+
+## Report task types
+
+`visual-check`, `feature-review`, `code-review` and `research` produce a report, not a change. Their
+sessions run read-only (the provider's `plan_cmd`) in their own worktree, must cite evidence
+(`path:line` and a quote, or a file name for images), hold no file locks and never merge. The report
+shows on the item, which ends as *reported*; items that depend on it may then start.
+
+Each report is also saved as `.aos/reports/<id>-<title>.md`. Every plan request lists those
+files, so a goal such as "review the audits and fix what you agree with" works: the orchestrator reads
+the reports it needs and copies each item's findings into that item's description (implementers cannot
+see `.aos`). A plan that ends without an answer says why (for example a refused command) and
+the next plan starts a fresh orchestrator conversation.
+
+## Headless Unity and Blender
+
+A targeted check or a batch check that starts with `unity` or `blender` runs that program headless:
+
+- `unity -executeMethod Build.Check` becomes `Unity.exe -batchmode -nographics -projectPath <worktree project> -logFile - ... -quit`
+  (`-quit` is added unless the command uses `-runTests`, which quits by itself).
+- `blender scenes/rock.blend -P checks/rock.py` becomes `blender.exe -b --python-exit-code 1 ...`, so a
+  failing script fails the check.
+
+The program is found automatically (the Unity editor matching the project's `ProjectVersion.txt`, the
+newest Blender), or set in Settings. While a tool runs, the app reserves its CPU, RAM and VRAM
+(`tools.<name>`), so it does not start sessions into a machine that a Unity import is filling.
+
+Unity is special: it locks its project folder, and each worktree is a separate project that would
+import everything from scratch. So by default (`tools.unity.where: "batch"`) Unity runs only in the
+integration worktree, one run at a time across all open repos, and that worktree keeps its Library
+between batches. Add Unity checks under "Batch checks" in Settings. "Copy Library once" seeds the
+integration worktree from the main checkout's Library to skip the first import (it can be many GB).
+
+## Providers
+
+Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`.
+
+| Provider | Default command | Kind |
+|---|---|---|
+| claude | `claude -p --model {model} --output-format stream-json --verbose --permission-mode acceptEdits` (brief on stdin) | agent: edits files itself |
+| antigravity | `agy --model {model} --mode accept-edits --output-format stream-json -p=Read the task brief in {brief_file}...` | agent |
+| ollama | `ollama run --nowordwrap --hidethinking {model}` (brief and current file contents on stdin) | text: the app writes the `=== FILE: ... ===` blocks the model returns |
+
+Ollama is off by default and no default tier uses it. Start it from the Machine panel ("Local models
+(Ollama): Start"); items on a tier that uses it wait while it is stopped. "Stop and unload" ends the
+Ollama that AOS started, which unloads its models; one started elsewhere is never stopped, and
+AOS stops its own Ollama when it exits. VRAM for an Ollama model is estimated as
+1.2 x its size on disk + 0.5 GB. If no GPU has that much free, the item still starts with the model
+split between GPU and system RAM (slower), as long as RAM can hold it; turn this off with
+`limits.allow_cpu_offload: false`. Small local models follow the file-block format unreliably and
+sometimes rewrite more than asked; the batch test is what catches that, so give them a test command.
+
+Implementers run with edit permission only, so they cannot run shell commands. That is deliberate:
+testing happens in batches. To let them run commands, change the permission flags in the JSON
+settings (for example `--permission-mode bypassPermissions` for Claude or `--mode auto` for agy).
+
+The orchestrator remembers its conversation between plans (Claude `--resume`, agy `--conversation`).
+
+## Tests
+
+```powershell
+.venv\Scripts\python tests\test_flow.py
+```
+
+Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitting and follow-ups.
+`tests\test_app.py` checks that two open repos share one session and hardware budget.
+`tests\test_review.py` checks review, send-backs, the tier ladder, targeted checks and the routing log.
+`tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
+`tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
+`tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
+`tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
+`tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
+`tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).
+`tests\live_unity.py` runs real headless Unity in a batch (needs a small committed Unity project in `.tmp\unity-real`).
+`tests\live_check.py` runs real Claude and Antigravity sessions on a throwaway repo (costs a few cents).
+
+## Working on its own
+
+AOS tries to settle problems before they reach you (settings in `autonomy`):
+
+- A hiccup that is not the agent's fault (the app restarted, a git lock, a session that could not
+  start) is retried on the same tier, up to `infra_retries` (3) times. Finishing a session is itself
+  retried 3 times over about 30 seconds first, so a passing git lock does not lose the work.
+- A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
+  saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
+  `review.max_rounds_per_tier` tries, then the next tier up.
+- The orchestrator is consulted, at most `consults_per_item` (2) times per item, when an agent asks
+  a question (it answers if the code, training document or goal settle it), when the ladder is used
+  up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
+  sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
+  to you, with its question.
+- Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
+  "Retry all failed" retries everything failed at once.
+
+Every message to you starts with who sent it: session, role, and a few words on what it is working on.
+A batch held by uncommitted changes in the main checkout offers "Commit them" and "Stash them" (on the
+phone: reply commit or stash).
+
+## Reports
+
+The Reports tab shows, per task type, how many items merged on the first try, were retried,
+escalated or dropped, attempts per item, tokens (and how many went to attempts that did not merge) and
+list price per merged item; every escalation (from which provider and model to which, why, and what
+the lower tier spent first); and every orchestrator consult with its decision and cost. Escalations
+and consults are kept in their own tables, so housekeeping does not erase them.
+
+## When agents need you
+
+- **Questions.** An implementer that cannot finish without a decision only you can make keeps its
+  work and ends with `QUESTION: ...`. The item waits as `needs_input` (its files stay claimed). Answer in
+  the chat window: the item continues in the same worktree and branch and, when the provider and model
+  are unchanged and the CLI can resume (Claude, Antigravity), in the same conversation. Text-mode
+  providers get the question and answer in the brief instead. The orchestrator may return up to 3
+  `questions` with a plan when the goal leaves a choice open; it plans what does not depend on them, and
+  your answers send it back to plan the rest in the same conversation.
+- **Needs you.** The header button and the tab title count what waits on you: questions, proposed
+  items, stuck reviews, failed items and plans, held batches. "Turn on desktop alerts" shows a
+  notification for each new one; clicking it opens the chat.
+- **Voice.** In the chat window, "Read aloud" speaks each new question with the browser's voices, and
+  "Speak" dictates your answer with the browser's speech recognition (Edge and Chrome; they send the
+  audio to Microsoft or Google to transcribe). Win+H, Windows dictation, works in any text box too.
+
+## Phone (Telegram)
+
+AOS can message you on Telegram when something needs you, and your replies go back to the agent
+that asked. It is free (Telegram's Bot API has no charges), opens no port, and works while AOS
+runs. Set up in Settings, Phone:
+
+1. In Telegram, message @BotFather, send /newbot, and paste the token into "Bot token". The token is
+   kept in `.aos-app.json` (git-ignored) and never logged. Treat it like a password: anyone with it
+   can act as the bot. If it leaks, send /revoke to @BotFather and save the new one.
+2. Click "Get a pairing code" and send the code to your bot in a private chat within 10 minutes.
+
+Replies: to a question, your answer; to proposed items, yes; to a failed item, retry or cancel; to a
+stuck review, accept or "send back ...". A message that is not a reply answers the only open question,
+if there is exactly one. Commands: /status, /plan <goal> (/plan <repo>: <goal> with several repos
+open), /help.
+
+Who can use it: only your Telegram account, in your private chat with the bot. Telegram stamps every
+message with the sender's account id, which the sender cannot change, and AOS checks both the
+account and the chat. The pairing code is 8 digits, lasts 10 minutes and is void after 5 wrong tries.
+Anyone else who messages the bot is ignored, and you are told once a day per sender. To stop strangers
+adding the bot to groups, send /setjoingroups to @BotFather and choose Disable.
+
+## What review checks
+
+Reviewers judge by reading. Proof that needs running (compiling, tests, timing) is the batch's job, so
+a reviewer that finds no defect accepts and says what the batch's test run should confirm; it never
+sends back only because something is unproven. If a review sends back an attempt that changed nothing
+since the previous one, there is no new round: the item waits for you to accept or send it back.
+
+## Token use
+
+Every session records the tokens its CLI reports (read, from cache, cache write, written) and, where
+the CLI gives one, the list price (Claude does; for others add `providers.<name>.prices.<model>` in USD
+per million tokens: input, cache_read, cache_write, output). Sessions and items show tokens and list
+price; Files and hardware has totals per task type and model. On a subscription the list price is a
+measure of relative cost, not a charge: usage counts toward your plan.
+
+To save tokens the orchestrator plans one coherent change per item, folds trivial changes into the
+item that touches the same files, and writes complete descriptions so implementers do not explore.
+`review.skip_small` skips review for small changes (default 40 lines) of the listed task types
+(default trivial, docs, copy) that stayed in their files and passed their targeted check.
+
+## Safety and controls
+
+- The dashboard is served with a secret made fresh at each launch. Every API call must carry it and
+  come from the dashboard's own address, so other web pages, including other local dev servers,
+  cannot change settings or start batches.
+- **Pause** (top bar) lets running sessions finish but starts no new session, review or automatic
+  batch. **Approve all proposed**, **Edit** (proposed or queued items), **Diff** and **Review again**
+  (items in review) and **New conversation** (the orchestrator forgets its previous plans) are on the
+  Work tab.
+- A batch will not start while the main checkout has uncommitted changes to tracked files on the base
+  branch; after a failed batch, automatic batches wait 10 minutes or until you run one yourself.
+- Closing AOS (Ctrl+C) stops the sessions it started.
+
+## Guard hooks (every provider)
+
+Every session runs `aos/guard.py` as a hook, so it keeps to its role whichever CLI runs it:
+
+- Claude Code: passed with `--settings` (PreToolUse, PreCompact, and SessionStart after compaction).
+- Antigravity: a plugin written to `<worktree>/.agents/plugins/aos-guard` (PreToolUse, and
+  PreInvocation to restate the role once per turn). It is git-ignored and never committed.
+- Ollama runs no tools; its file blocks pass the same protected-path check.
+
+The guard refuses git commands that are the coordinator's job (commit, push, reset, checkout, stash,
+rebase, merge, branch -D ...), writes outside the session's worktree, writes to protected paths
+(`guard.protect`: `.git`, `.aos`, the project's `.claude` settings and hooks, `.agents/hooks.json`),
+and any change at all by the orchestrator, reviewer or report sessions. Refusals are logged in
+`.aos/logs/guard.log` and in the event list. After a session AOS also checks, for every
+provider, that the worktree is still on its branch and still contains its starting commit.
+
+Each brief opens with a short role card (`providers.ROLE_CARDS`); add project rules for a role in
+`.aos/roles/<role>.md`. The project's own committed Claude hooks (`.claude/settings.json`) still
+run in worktrees as well. Turn the guard off with `"guard": {"enabled": false}`.
+
+## How agents write tests
+
+Implementer briefs for code work include test-writing rules (`aos/testing.py`, or the project's
+own `.aos/TESTING.md`) and a list of the existing tests that already touch the item's files, so
+agents extend tests instead of duplicating them. The rules: test behaviour someone relies on, bugs that
+happened, branching logic and costly invariants; not getters, constants, engine or library behaviour;
+one parameterized test for cases that differ only in inputs; the lowest, fastest test level that reaches
+the behaviour; each new test shown to fail on a planted bug; at most `testing.max_new_tests_per_item`
+new cases (default 6) without a stated reason. The reviewer is told how many test cases the change adds
+and removes and sends back tests that break these rules. The orchestrator plans tests inside the item
+that changes the behaviour and writes pass marks as behaviours rather than counts.
+
+## Using the whole machine
+
+- **Reviews have their own slots** (`review.max_concurrent`, default 2), so a wave of reviews never
+  holds back implementer sessions. Provider limits (`providers.<name>.max_concurrent`) and
+  `limits.max_sessions` count implementer sessions only. `max_sessions: 0` means no fixed cap: free
+  CPU and RAM decide, within each provider's limit. Both are in Settings.
+- **Reservations follow measured use.** Every few seconds AOS samples each session's CPU and RAM
+  (including the tests and builds it runs). After 3 sessions of a provider and task type, new sessions
+  reserve the measured average CPU x 1.5 and peak RAM x 1.25 instead of the task type's guess. The
+  Files and hardware tab lists what has been measured.
+- **Unity test runs split across copies of the project** (`tools.unity.shards`, Settings: "Test
+  shards"). A batch check with `-runTests` (and no `-testFilter`) runs as N Unity processes at once,
+  in `_integration`, `_integration-2` ... each with its own Library kept between batches (one full
+  import each the first time). Test classes are shared out by measured run time from earlier runs,
+  or by test count until there are times; derived test classes are included. Results are combined
+  into one pass/fail with the failing tests named. Headless tool runs reserve hardware but never take
+  a session slot, and Unity runs one at a time per project folder, not one at a time overall.
+
+## Bundled skills
+
+`aos-skills/` is a Claude Code plugin with the skills AOS uses out of the box:
+
+| Skill | Used for |
+|---|---|
+| model-router, model-router-media | The orchestrator's planning, routing, briefing and review rules (text and media work) |
+| senior-fullstack-engineer | feature, bugfix, refactor, tests, debugging, code-review |
+| senior-ux-engineer | ui |
+| unity-engineer | unity-scene, build-config |
+| game-mechanics-designer | design |
+| systems-balance-analyst | balance |
+| art-director | visual-check |
+| game-playtester | feature-review |
+| narrative-designer | creative-writing, copy |
+| story-architect | storyboard |
+| vgac-unity-assets | asset-3d (needs the Video Game Asset Creator app running locally) |
+| qa-engineer, release-triage, game-playtest-harness | Hand-offs the skills above point to |
+
+Claude Code sessions get the plugin with `--plugin-dir` and load skills as `aos-skills:<name>`;
+Antigravity sessions get copies in their worktree; text-mode sessions get the text in the brief. A
+project's own skill of the same name (`.claude/skills` or `.agents/skills`) wins over a bundled one,
+and a bundled one wins over a personal skill in `~/.claude/skills`. To use the skills in your own
+Claude Code sessions too, run `claude --plugin-dir <this folder>/aos-skills`, or copy the folders
+under `aos-skills/skills` into `~/.claude/skills`.
+
+## Skills per task type
+
+Each task type can name skills (Settings, Skills column; comma separated, with your installed skills
+offered as you type). AOS finds skills in `~/.claude/skills` and in the project's
+`.claude/skills` and `.agents/skills`. Every session of that type is told to use them, in the way its
+CLI can: Claude Code loads them itself; Antigravity gets a copy in its worktree (git-ignored) and reads
+it; Ollama gets the skill's text in its brief. The first time a repo opens, the types get the
+suggested skills you have installed (for example `senior-fullstack-engineer` for feature, bugfix and
+tests, `unity-engineer` for unity-scene and build-config, `narrative-designer` for copy); after that
+the column is yours.
+
+## Dashboard tables
+
+Work items, Sessions, Batches and Activity fold away by clicking their heading (Work items starts
+folded). Work item rows are one line; click one to see all of it (description, pass mark, check,
+branch, worktree, notes, review). Every table has filters under its headings: a list for columns
+such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
+and batches show when they started and ended. "Clear finished" hides finished items, their sessions
+and finished batches, and "Show cleared" brings them back. Housekeeping runs hourly: finished work
+older than `housekeeping.clear_after_days` (default 7) is cleared, and cleared work older than
+`housekeeping.delete_after_days` (default 30) is deleted for good, with its log files, any worktree
+or branch it left, and activity entries that old. "Delete cleared" does the deletion now. Anything a
+live item still depends on, descends from or starts from is kept. Both day counts are in Settings
+(0 turns a step off). The orchestrator's "tried and dropped" list only sees items not yet deleted, so
+lessons worth keeping belong in the training document.

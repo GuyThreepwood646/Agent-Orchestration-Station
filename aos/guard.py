@@ -1,0 +1,237 @@
+"""AOS's guard: the hook every agent session runs, whatever its provider.
+
+It keeps each session to its role and its worktree, and puts the role back in front of the model
+after the CLI summarizes the conversation. AOS writes one session file per session and
+registers this script with the CLI:
+
+  Claude Code   --settings <file> with PreToolUse, PreCompact and SessionStart (compact) hooks.
+                A refusal exits 2 with the reason on stderr; Claude shows it to the model.
+  Antigravity   a plugin in <cwd>/.agents/plugins/aos-guard with PreToolUse and PreInvocation
+                hooks. A refusal prints {"decision": "deny", "reason": ...}.
+  text mode     (Ollama) runs no tools: AOS applies its file blocks itself, through the same
+                check_write() rules.
+
+Usage: python guard.py <claude|agy> <session-file>. Standalone on purpose (no AOS imports),
+quick, and it never blocks on its own fault: an error allows the call and is logged.
+"""
+import json
+import os
+import re
+import shlex
+import sys
+import time
+
+READ_ONLY_ROLES = {"orchestrator", "reviewer", "report"}
+# git subcommands that only read, or only stage inside the worktree. Everything else (commit, push,
+# reset, checkout, switch, restore, clean, stash, rebase, merge, branch -D, worktree ...) is the
+# coordinator's job: it commits, merges and cleans up, and an agent doing it can lose other work.
+GIT_READ = {"status", "diff", "log", "show", "blame", "ls-files", "grep", "rev-parse", "describe",
+            "shortlog", "cat-file", "ls-tree", "merge-base", "rev-list", "help", "--version", "version"}
+GIT_STAGE = {"add", "mv", "rm"}
+# Commands a read-only role may run (anything else could change files).
+READ_COMMANDS = {"git", "ls", "dir", "cat", "type", "head", "tail", "rg", "grep", "findstr", "find", "wc",
+                 "get-content", "get-childitem", "select-string", "pwd", "echo", "tree", "where", "which",
+                 "cd", "set-location", "pushd", "popd", "sort", "more", "gc", "gci", "sls",
+                 # PowerShell steps that only shape output (no script blocks run here: see below)
+                 "select-object", "select", "sort-object", "measure-object", "measure", "format-table", "ft",
+                 "format-list", "fl", "out-string", "get-item", "gi", "get-itemproperty", "test-path",
+                 "resolve-path", "get-location", "write-output", "convertto-json", "convertfrom-json"}
+WRITE_TOOL = re.compile(r"write|edit|replace|create|delete|remove|move|rename|notebook|patch|apply", re.I)
+SHELL_TOOL = re.compile(r"^(bash|powershell|run_command|shell|terminal|execute|exec_command)", re.I)
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p))
+
+
+def _inside(path, root):
+    path, root = _norm(path), _norm(root)
+    return path == root or path.startswith(root.rstrip("\\/") + os.sep)
+
+
+def check_write(sess, path):
+    """Reason to refuse writing `path` (absolute, or relative to the worktree), or ''."""
+    role = sess.get("role", "implementer")
+    if role in READ_ONLY_ROLES:
+        return f"you are the {role}: you read and report, you do not change files"
+    wt = sess.get("worktree") or ""
+    full = path if os.path.isabs(path) else os.path.join(wt, path)
+    if wt and not _inside(full, wt):
+        return f"{path} is outside your worktree ({wt}); change files only inside it"
+    rel = os.path.relpath(_norm(full), _norm(wt)).replace("\\", "/").casefold() if wt else path.casefold()
+    for p in sess.get("protect", []):
+        p = p.casefold().rstrip("/")
+        if rel == p or rel.startswith(p + "/"):
+            return f"{path} is protected ({p}); it belongs to the coordinator, not to a work item"
+    return ""
+
+
+def _segments(command):
+    return [s for s in re.split(r"&&|\|\||[;|\n]", command) if s.strip()]
+
+
+def _tokens(seg):
+    try:
+        return shlex.split(seg, posix=False)
+    except ValueError:
+        return seg.split()
+
+
+def _prog(tok):
+    t = tok.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return t[:-4] if t.endswith(".exe") else t
+
+
+def check_command(sess, command):
+    """Reason to refuse a shell command, or ''."""
+    role = sess.get("role", "implementer")
+    for seg in _segments(command):
+        toks = [t for t in _tokens(seg) if t]
+        # Skip "cd x" and environment prefixes; look at every git call in the segment.
+        for i, t in enumerate(toks):
+            if _prog(t) != "git":
+                continue
+            j = i + 1
+            while j < len(toks) and toks[j].startswith("-"):
+                j += 2 if toks[j] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+            sub = toks[j].lower() if j < len(toks) else ""
+            if sub in GIT_READ or (sub in GIT_STAGE and role not in READ_ONLY_ROLES):
+                continue
+            if sub == "branch" and all(not a.startswith("-") or a in ("-a", "-r", "-v", "--list", "-vv")
+                                       for a in toks[j + 1:]):
+                continue
+            return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
+                    "Leave git state as it is and say in your report what you needed")
+        if role in READ_ONLY_ROLES and toks:
+            first = _prog(toks[0])
+            if first not in READ_COMMANDS:
+                return f"you are the {role}: run only read-only commands, not '{first}'"
+            if "{" in seg or re.search(r"(^|\s)(>|>>|-outfile|out-file|set-content|add-content)(\s|$)", seg, re.I):
+                return f"you are the {role}: no script blocks or writing output to files"
+        if role not in READ_ONLY_ROLES and re.search(r"(^|\s)(rm|del|rmdir|rd|remove-item)\s", seg, re.I):
+            wt = sess.get("worktree") or ""
+            for t in toks[1:]:
+                t = t.strip("\"'")
+                if t.startswith("-") or t.startswith("/") and len(t) <= 3:
+                    continue
+                if os.path.isabs(t) and wt and not _inside(t, wt):
+                    return f"deleting {t} is outside your worktree"
+    return ""
+
+
+def _paths_in(args):
+    out = []
+    for k, v in (args or {}).items():
+        if isinstance(v, str) and re.search(r"file|path|target|dest", k, re.I) and v.strip():
+            out.append(v)
+        elif isinstance(v, list) and re.search(r"file|path", k, re.I):
+            out += [x for x in v if isinstance(x, str)]
+    return out
+
+
+def _command_in(args):
+    for k in ("command", "CommandLine", "commandLine", "cmd", "script"):
+        if isinstance((args or {}).get(k), str):
+            return args[k]
+    return ""
+
+
+def decide(sess, tool, args):
+    """(reason or '') for one tool call, given its name and arguments."""
+    cmd = _command_in(args)
+    if cmd or SHELL_TOOL.match(tool or ""):
+        return check_command(sess, cmd)
+    if WRITE_TOOL.search(tool or ""):
+        for p in _paths_in(args) or [""]:
+            why = check_write(sess, p) if p else (
+                f"you are the {sess.get('role')}: you do not change files" if sess.get("role") in READ_ONLY_ROLES else "")
+            if why:
+                return why
+    return ""
+
+
+def _log(sess, **rec):
+    path = sess.get("log")
+    if not path:
+        return
+    rec.update(ts=time.time(), sid=sess.get("sid"), role=sess.get("role"))
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def run(fmt, sess, data):
+    """Returns (stdout text, stderr text, exit code)."""
+    if fmt == "claude":
+        ev = data.get("hook_event_name", "")
+        if ev == "PreToolUse":
+            why = decide(sess, data.get("tool_name", ""), data.get("tool_input") or {})
+            if why:
+                _log(sess, event=ev, tool=data.get("tool_name"), decision="deny", reason=why,
+                     detail=json.dumps(data.get("tool_input"))[:300])
+                return "", f"AOS guard: {why}.", 2
+            return "", "", 0
+        if ev == "PreCompact":
+            return sess.get("keep", ""), "", 0
+        if ev == "SessionStart":          # registered for source "compact" only
+            _log(sess, event="compacted", decision="reminded")
+            return sess.get("purpose", ""), "", 0
+        return "", "", 0
+    # Antigravity: camelCase payload, JSON results.
+    ev = data.get("hookEventName", "")
+    if ev == "PreToolUse":
+        call = data.get("toolCall") or {}
+        why = decide(sess, call.get("name", ""), call.get("args") or {})
+        if why:
+            _log(sess, event=ev, tool=call.get("name"), decision="deny", reason=why,
+                 detail=json.dumps(call.get("args"))[:300])
+            return json.dumps({"decision": "deny", "reason": f"AOS guard: {why}."}), "", 0
+        # agy needs an explicit decision: an empty reply counts as a refusal. AOS already runs
+        # agy with --mode accept-edits, so "allow" adds no permissions the session did not have.
+        return ALLOW, "", 0
+    if ev == "PreInvocation":
+        # Once per turn: restate the role, so a summarized conversation still has it.
+        if data.get("invocationNum", 0) == 0 and sess.get("purpose"):
+            return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": sess["purpose"]}}]}), "", 0
+        return "{}", "", 0
+    return "{}", "", 0
+
+
+ALLOW = json.dumps({"decision": "allow"})
+
+
+def read_payload():
+    """One JSON object from stdin. Stops once it parses, so a CLI that keeps stdin open cannot stall it."""
+    buf, dec = b"", json.JSONDecoder()
+    while True:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        buf += chunk
+        try:
+            return dec.raw_decode(buf.decode("utf-8", "replace").strip())[0]
+        except ValueError:
+            continue
+    text = buf.decode("utf-8", "replace").strip()
+    return json.loads(text) if text else {}
+
+
+def main():
+    fmt = sys.argv[1] if len(sys.argv) > 1 else "claude"
+    try:
+        with open(sys.argv[2], encoding="utf-8") as f:
+            sess = json.load(f)
+        out, err, code = run(fmt, sess, read_payload())
+    except Exception as e:               # a fault in the guard never blocks the agent
+        out, err, code = (ALLOW if fmt == "agy" else ""), f"AOS guard error: {e}", 0
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

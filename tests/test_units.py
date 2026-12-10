@@ -1,0 +1,184 @@
+"""Fast checks of the pure helpers and the HTTP guard. No agents, no git. Run: python tests/test_units.py"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+TMP = os.path.join(os.path.dirname(HERE), ".tmp")
+os.makedirs(TMP, exist_ok=True)
+
+from aos import providers, server  # noqa: E402
+from aos.config import DEFAULTS, normalize_task_types  # noqa: E402
+from aos.engine import _clean, argv_starts_with, claims_overlap, repo_overview, split_command  # noqa: E402
+
+# Claims and globs
+assert _clean("./.gitignore") == ".gitignore" and _clean(".github/ci.yml") == ".github/ci.yml"
+assert claims_overlap("src/Foo.cs", "src/foo.cs") == (os.name == "nt")
+assert not claims_overlap("src/*.py", "src/sub/other.py")
+assert claims_overlap("src/**/*.py", "src/sub/other.py")
+assert claims_overlap("src", "src/a.py") and not claims_overlap("docs/*.md", "src/*.py")
+assert not claims_overlap(".gitignore", "gitignore")
+
+# Check allowlist
+s = split_command
+assert argv_starts_with(s("python -m pytest -q"), s("python -m pytest"))
+assert not argv_starts_with(s("python -c print(1)"), s("python -m pytest"))
+assert not argv_starts_with(s("python-evil x"), s("python"))
+assert argv_starts_with(s(r'"C:\Py 3\python.exe" -m pytest'), s("python -m pytest"))
+
+# File blocks: no writes outside the worktree, into .git or onto the brief, in any case
+wt = tempfile.mkdtemp(dir=TMP)
+reply = "".join(f"=== FILE: {p} ===\nx\n=== END FILE ===\n" for p in
+                [".GIT/config", "./.AOS-Task.md", "../evil.txt", "a/../../evil2.txt", "ok/a.py", "  .gitignore"])
+assert providers.apply_file_blocks(wt, reply) == ["ok/a.py", ".gitignore"], providers.apply_file_blocks(wt, reply)
+
+# Text mode sends the files a claimed glob names
+os.makedirs(os.path.join(wt, "src"), exist_ok=True)
+open(os.path.join(wt, "src", "m.py"), "w").write("print(1)")
+assert "src/m.py" in providers.text_mode_contents(wt, ["src/*.py"])
+
+# JSON and output parsing
+assert providers.extract_json('blah ```json\n{"a": [1]}\n``` tail') == {"a": [1]}
+assert providers.extract_json("no json here") is None
+res, conv = providers.parse_output(json.dumps({"type": "result", "result": "done", "session_id": "c1"}))
+assert res == "done" and conv == "c1", (res, conv)
+
+# Report types keep produces after a save that dropped it
+tt = normalize_task_types({"code-review": {k: v for k, v in DEFAULTS["task_types"]["code-review"].items()
+                                           if k != "produces"}})
+assert tt["code-review"].get("produces") == "report"
+tt = normalize_task_types({"code-review": dict(DEFAULTS["task_types"]["code-review"], produces="code")})
+assert tt["code-review"]["produces"] == "code"
+
+# Orchestrator file list skips .meta files and assets but counts them
+ov = repo_overview(["Assets/Scripts/A.cs", "Assets/Scripts/A.cs.meta", "Assets/Art/b.png", "README.md"])
+assert "A.cs.meta" not in ov and "b.png" not in ov and "Assets/Scripts/A.cs" in ov and "Assets/Art: 1" in ov
+
+
+# HTTP guard: token, Host and Origin
+class FakeApp:
+    def summary(self):
+        return {"ok": True}
+
+
+httpd = server.ExclusiveServer(("127.0.0.1", 0), server.make_handler(FakeApp(), 0))
+port = httpd.server_address[1]
+httpd.RequestHandlerClass = server.make_handler(FakeApp(), port)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+
+def call(path, headers=None, method="GET"):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {}, method=method,
+                                 data=b"{}" if method == "POST" else None)
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+code, page = call("/")
+assert code == 200 and server.TOKEN in page and "__AOS_TOKEN__" not in page
+tok = {"X-AOS-Token": server.TOKEN}
+assert call("/api/app")[0] == 403                                       # no token
+assert call("/api/app", tok)[0] == 200
+assert call("/api/app", {**tok, "Origin": "http://localhost:3000"})[0] == 403
+assert call("/api/app", {**tok, "Origin": f"http://127.0.0.1:{port}"})[0] == 200
+assert call("/api/app", {**tok, "Host": f"evil.example:{port}"})[0] == 403
+assert call("/api/batch", {"Origin": f"http://127.0.0.1:{port}"}, "POST")[0] == 403
+httpd.shutdown()
+print("OK")
+
+# Guard decisions (both payload shapes)
+from aos import guard, testing  # noqa: E402
+wt2 = os.path.join(TMP, "wt-guard")
+imp = {"sid": 1, "role": "implementer", "worktree": wt2, "protect": [".git", ".claude/settings.json", ".aos"]}
+rev = dict(imp, role="reviewer")
+D = guard.decide
+assert D(imp, "Bash", {"command": "git status && git diff"}) == ""
+assert "coordinator" in D(imp, "Bash", {"command": "cd x && git reset --hard HEAD~1"})
+assert "coordinator" in D(imp, "run_command", {"CommandLine": "git push origin main"})
+assert "coordinator" in D(imp, "Bash", {"command": "git -C . checkout -- a.py"})
+assert D(imp, "Bash", {"command": "git add a.py"}) == ""
+assert D(imp, "Bash", {"command": "python -m pytest tests/x.py"}) == ""
+assert "outside your worktree" in D(imp, "Write", {"file_path": os.path.join(TMP, "elsewhere.py")})
+assert "protected" in D(imp, "Edit", {"file_path": os.path.join(wt2, ".claude", "settings.json")})
+assert "protected" in D(imp, "write_to_file", {"TargetFile": os.path.join(wt2, ".CLAUDE", "Settings.json")})
+assert D(imp, "Write", {"file_path": os.path.join(wt2, "src", "a.py")}) == ""
+assert "read and report" in D(rev, "Write", {"file_path": os.path.join(wt2, "a.py")})
+assert "read-only" in D(rev, "Bash", {"command": "python fix.py"})
+assert D(rev, "Bash", {"command": "git diff HEAD~1"}) == ""
+assert "coordinator" in D(rev, "Bash", {"command": "git add ."})
+out, err, code = guard.run("claude", imp, {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                           "tool_input": {"command": "git stash"}})
+assert code == 2 and "guard" in err
+out, err, code = guard.run("claude", dict(imp, purpose="ROLE"), {"hook_event_name": "SessionStart", "source": "compact"})
+assert out == "ROLE" and code == 0
+out, _, _ = guard.run("agy", imp, {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command",
+                                    "args": {"CommandLine": "git rebase main"}}})
+assert json.loads(out)["decision"] == "deny"
+out, _, _ = guard.run("agy", dict(imp, purpose="ROLE"), {"hookEventName": "PreInvocation", "invocationNum": 0})
+assert json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"] == "ROLE"
+assert guard.run("agy", dict(imp, purpose="ROLE"), {"hookEventName": "PreInvocation", "invocationNum": 2})[0] == "{}"
+# Protected paths reach text-mode agents too
+assert providers.apply_file_blocks(wt, "=== FILE: .claude/settings.json ===\nx\n=== END FILE ===",
+                                   [".claude/settings.json"]) == []
+
+# Test counting and names
+diff = """diff --git a/tests/test_shop.py b/tests/test_shop.py
+--- a/tests/test_shop.py
++++ b/tests/test_shop.py
++def test_price_never_negative():
++    pass
++@pytest.mark.parametrize("n", [1, 2, 3])
++def test_bulk(n):
+-def test_getter():
+diff --git a/Assets/Tests/ShopTests.cs b/Assets/Tests/ShopTests.cs
++++ b/Assets/Tests/ShopTests.cs
++    [Test]
++    public void Buy_RejectsWhenBroke()
++    [TestCase(1)]
++    [TestCase(2)]
++    public void Sell_Works(int n)
+diff --git a/src/shop.py b/src/shop.py
++def test_helper_not_a_test_file():
+"""
+assert testing.count_changes(diff) == (4, 1), testing.count_changes(diff)
+assert testing.is_test_file("Assets/Tests/EditMode/ShopTests.cs") and not testing.is_test_file("src/shop.py")
+print("OK guard and testing")
+
+# Skills: found in the project and the user's folder, given to each CLI its own way
+from aos import skills  # noqa: E402
+sk_repo = os.path.join(TMP, "skrepo")
+os.makedirs(os.path.join(sk_repo, ".claude", "skills", "demo-skill", "references"), exist_ok=True)
+open(os.path.join(sk_repo, ".claude", "skills", "demo-skill", "SKILL.md"), "w").write(
+    "---\nname: demo-skill\ndescription: \"Does the demo thing well\"\n---\n# Demo\nStep one.\n")
+skills._CACHE.clear()
+found = skills.discover(sk_repo)
+assert found["demo-skill"]["description"] == "Does the demo thing well" and found["demo-skill"]["scope"] == "project"
+wt3 = tempfile.mkdtemp(dir=TMP)
+assert "Skill tool" in skills.brief_section(["demo-skill"], sk_repo, wt3, "claude", False)
+agy_text = skills.brief_section(["demo-skill", "missing-one"], sk_repo, wt3, "agy", False)
+assert os.path.isfile(os.path.join(wt3, ".agents", "plugins", "aos-guard", "skills", "demo-skill", "SKILL.md"))
+assert "read .agents/plugins/aos-guard/skills/demo-skill/SKILL.md" in agy_text and "missing-one" in agy_text
+assert "Step one." in skills.brief_section(["demo-skill"], sk_repo, wt3, "", True)
+assert skills.brief_section(["missing-one"], sk_repo, wt3, "claude", False) == ""
+print("OK skills")
+
+# Token use from each CLI's output
+cl = '{"type":"assistant"}\n{"type":"result","result":"done","usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50},"total_cost_usd":0.01}'
+assert providers.parse_usage(cl) == {"input": 5, "cache_read": 1000, "cache_write": 200, "output": 50, "cost_usd": 0.01}
+ag = '{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":900,"output_tokens":40,"thinking_tokens":60,"cache_read_tokens":300}}}'
+assert providers.parse_usage(ag) == {"input": 900, "cache_read": 300, "cache_write": 0, "output": 100, "cost_usd": None}
+agj = '{"conversation_id":"x","status":"SUCCESS","response":"","usage":{"input_tokens":10,"output_tokens":2},"denied_actions":[]}'
+assert providers.parse_usage(agj)["input"] == 10
+assert providers.parse_usage("plain ollama text") is None
+from aos.engine import _question  # noqa: E402
+assert _question("work done\n**QUESTION:** Up or down?") == "Up or down?"
+assert _question("no questions") == ""
+print("OK usage and questions")

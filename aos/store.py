@@ -1,0 +1,171 @@
+"""SQLite state: work items, sessions, batches, events. One connection, guarded by a lock."""
+import json
+import sqlite3
+import threading
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS work_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  task_type TEXT NOT NULL,
+  files TEXT NOT NULL DEFAULT '[]',
+  depends_on TEXT NOT NULL DEFAULT '[]',
+  priority INTEGER NOT NULL DEFAULT 5,
+  status TEXT NOT NULL,
+  session_id INTEGER,
+  provider TEXT, model TEXT,
+  parent_id INTEGER,
+  notes TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL,
+  updated REAL NOT NULL,
+  ready_at REAL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role TEXT NOT NULL,
+  work_item_id INTEGER,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pid INTEGER,
+  worktree TEXT, branch TEXT, base_commit TEXT,
+  res_cpu REAL NOT NULL DEFAULT 0,
+  res_ram REAL NOT NULL DEFAULT 0,
+  res_vram REAL NOT NULL DEFAULT 0,
+  gpu_index INTEGER,
+  log_path TEXT,
+  touched TEXT NOT NULL DEFAULT '[]',
+  violations TEXT NOT NULL DEFAULT '[]',
+  conversation_id TEXT,
+  exit_code INTEGER,
+  summary TEXT NOT NULL DEFAULT '',
+  started REAL, ended REAL
+);
+CREATE TABLE IF NOT EXISTS batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT NOT NULL,
+  items TEXT NOT NULL DEFAULT '[]',
+  merged TEXT NOT NULL DEFAULT '[]',
+  failed TEXT NOT NULL DEFAULT '[]',
+  test_runs INTEGER NOT NULL DEFAULT 0,
+  log_path TEXT,
+  started REAL, ended REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  kind TEXT NOT NULL,
+  message TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS escalations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, root_id INTEGER, item_id INTEGER, new_item_id INTEGER,
+  title TEXT, task_type TEXT, from_tier TEXT, from_provider TEXT, from_model TEXT,
+  to_tier TEXT, to_provider TEXT, to_model TEXT, reason TEXT,
+  attempts INTEGER, tokens INTEGER, cost REAL
+);
+CREATE TABLE IF NOT EXISTS consults (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, root_id INTEGER, item_id INTEGER, session_id INTEGER,
+  title TEXT, task_type TEXT, situation TEXT, action TEXT, reason TEXT, detail TEXT
+);
+"""
+
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed"}
+
+
+# Statuses an item does not leave by itself.
+FINAL_ITEM = ("merged", "cancelled", "reported", "failed", "no_changes", "conflict", "test_failed", "sent_back",
+              "retried")
+
+class Store:
+    def __init__(self, path):
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self._migrate()
+        self.db.commit()
+
+    # Columns added after the first release; older state files get them on open.
+    ADDED = {
+        "work_items": [("tier", "TEXT"), ("tier_reason", "TEXT NOT NULL DEFAULT ''"),
+                       ("round", "INTEGER NOT NULL DEFAULT 1"), ("pass_mark", "TEXT NOT NULL DEFAULT ''"),
+                       ("tests", "TEXT NOT NULL DEFAULT ''"), ("start_from", "TEXT"),
+                       ("chat", "TEXT NOT NULL DEFAULT '[]'"), ("resume", "TEXT"),
+                       ("review", "TEXT NOT NULL DEFAULT ''"), ("ended", "REAL"),
+                       ("archived", "INTEGER NOT NULL DEFAULT 0")],
+        "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
+        "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
+                     ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                     ("tok_in", "INTEGER"), ("tok_cache_read", "INTEGER"), ("tok_cache_write", "INTEGER"),
+                     ("tok_out", "INTEGER"), ("cost_usd", "REAL")],
+    }
+
+    def _migrate(self):
+        for table, cols in self.ADDED.items():
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            for name, decl in cols:
+                if name not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                    if (table, name) == ("work_items", "ended"):     # best guess for items already finished
+                        self.db.execute(f"UPDATE work_items SET ended=updated WHERE status IN "
+                                        f"({','.join('?' * len(FINAL_ITEM))})", FINAL_ITEM)
+
+    @staticmethod
+    def _row(r):
+        if r is None:
+            return None
+        d = dict(r)
+        for k in JSON_FIELDS & d.keys():
+            d[k] = json.loads(d[k] or "[]")
+        return d
+
+    def _enc(self, fields):
+        return {k: (json.dumps(v) if k in JSON_FIELDS else v) for k, v in fields.items()}
+
+    def insert(self, table, **fields):
+        fields = self._enc(fields)
+        with self.lock:
+            cur = self.db.execute(
+                f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' * len(fields))})",
+                list(fields.values()))
+            self.db.commit()
+            return cur.lastrowid
+
+    def update(self, table, id_, **fields):
+        if table == "work_items":
+            fields.setdefault("updated", time.time())
+            if fields.get("status") in FINAL_ITEM:
+                fields.setdefault("ended", fields["updated"])
+            elif "status" in fields:
+                fields.setdefault("ended", None)
+        fields = self._enc(fields)
+        with self.lock:
+            self.db.execute(f"UPDATE {table} SET {','.join(k + '=?' for k in fields)} WHERE id=?",
+                            [*fields.values(), id_])
+            self.db.commit()
+
+    def get(self, table, id_):
+        with self.lock:
+            return self._row(self.db.execute(f"SELECT * FROM {table} WHERE id=?", (id_,)).fetchone())
+
+    def query(self, sql, args=()):
+        with self.lock:
+            return [self._row(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def event(self, kind, message):
+        with self.lock:
+            self.db.execute("INSERT INTO events (ts, kind, message) VALUES (?,?,?)", (time.time(), kind, message))
+            self.db.commit()
+
+    def kv_get(self, k, default=None):
+        with self.lock:
+            r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+            return r[0] if r else default
+
+    def kv_set(self, k, v):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?,?)", (k, v))
+            self.db.commit()

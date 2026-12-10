@@ -1,0 +1,9 @@
+.venv/
+.tmp/
+.pipcache/
+__pycache__/
+.aos-app.json
+.agentdeck-app.json
+# AOS data, if AOS is ever pointed at this repo itself
+.aos/
+.agentdeck/

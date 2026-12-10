@@ -1,0 +1,250 @@
+"""Headless tools (Unity, Blender) that checks and batch tests can call by name.
+
+A check such as `unity -runTests -testPlatform EditMode` or `blender scenes/rock.blend -P check.py`
+starts with a tool name; the app swaps in the installed program and its headless arguments, takes the
+tool's lock (Unity: one at a time, machine-wide) and reserves its CPU, RAM and VRAM while it runs, so
+the scheduler does not start sessions into a machine that a Unity import is already filling.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Process-wide, so every open repo shares them.
+_LOCKS = {}
+_LOCKS_GUARD = threading.Lock()
+_ACTIVE = {}                  # run id -> reservation dict
+_ACTIVE_GUARD = threading.Lock()
+_NEXT = [0]
+
+
+ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
+
+
+def summarize_test_results(path):
+    """Totals and failed tests from a Unity (NUnit 3) -testResults file."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError) as e:
+        return f"Test results: could not read {path} ({e})"
+    a = root.attrib
+    lines = [f"Test results: {a.get('passed', '?')} passed, {a.get('failed', '?')} failed, "
+             f"{a.get('skipped', '?')} skipped of {a.get('total', '?')}"]
+    for case in root.iter("test-case"):
+        if case.get("result") == "Failed":
+            msg = (case.findtext("failure/message") or "").strip().splitlines()
+            lines.append(f"- {case.get('fullname') or case.get('name')}: {msg[0] if msg else ''}"[:300])
+    return "\n".join(lines[:40])
+
+
+def _lock(name):
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(name, threading.Lock())
+
+
+def active_reservations():
+    """Running tool calls, shaped like sessions so the scheduler can count them."""
+    with _ACTIVE_GUARD:
+        return [dict(r) for r in _ACTIVE.values()]
+
+
+def _unity_version(project):
+    try:
+        text = open(os.path.join(project, "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8").read()
+        m = re.search(r"m_EditorVersion:\s*(\S+)", text)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def find_unity_project(root, depth=3):
+    """The folder holding ProjectSettings/ProjectVersion.txt, relative to root ("" for the root)."""
+    for d in range(depth + 1):
+        pattern = os.path.join(root, *(["*"] * d), "ProjectSettings", "ProjectVersion.txt")
+        hits = [h for h in glob.glob(pattern) if ".worktrees" not in h and "Library" not in h]
+        if hits:
+            proj = os.path.dirname(os.path.dirname(hits[0]))
+            rel = os.path.relpath(proj, root)
+            return "" if rel == "." else rel
+    return None
+
+
+def _unity_editor_roots():
+    """Unity Hub's default folder plus the custom install folder set in the Hub, if any."""
+    roots = [r"C:\Program Files\Unity\Hub\Editor"]
+    cfg = os.path.join(os.environ.get("APPDATA", ""), "UnityHub", "secondaryInstallPath.json")
+    try:
+        extra = json.load(open(cfg, encoding="utf-8"))
+        if isinstance(extra, str) and extra.strip():
+            roots.insert(0, extra.strip())
+    except (OSError, ValueError):
+        pass
+    return roots
+
+
+def detect(name, repo=None):
+    """Best guess at the program path for a tool, or None."""
+    if name == "unity":
+        editors = sorted(e for root in _unity_editor_roots()
+                         for e in glob.glob(os.path.join(root, "*", "Editor", "Unity.exe")))
+        if repo:
+            rel = find_unity_project(repo)
+            ver = _unity_version(os.path.join(repo, rel)) if rel is not None else None
+            match = [e for e in editors if ver and os.sep + ver + os.sep in e]
+            if match:
+                return match[0]
+        return editors[-1] if editors else shutil.which("Unity")
+    if name == "blender":
+        found = sorted(glob.glob(r"C:\Program Files\Blender Foundation\*\blender.exe"))
+        return found[-1] if found else shutil.which("blender")
+    return None
+
+
+class Tools:
+    def __init__(self, cfg, log):
+        self.cfg = cfg
+        self.log = log
+
+    def spec(self, name):
+        return (self.cfg["tools"] or {}).get(name)
+
+    def names(self):
+        return [n for n, t in (self.cfg["tools"] or {}).items() if t.get("enabled", True)]
+
+    def exe(self, name):
+        t = self.spec(name) or {}
+        path = os.path.expanduser(t.get("exe") or "") or detect(name, self.cfg.repo)
+        return path if path and os.path.exists(path) else None
+
+    def status(self):
+        out = {}
+        for name, t in (self.cfg["tools"] or {}).items():
+            out[name] = {"enabled": t.get("enabled", True), "exe": self.exe(name),
+                         "exclusive": t.get("exclusive", False), "where": t.get("where", "anywhere")}
+        if "unity" in out:
+            out["unity"]["project"] = self.unity_project()
+        return out
+
+    def unity_project(self):
+        t = self.spec("unity") or {}
+        rel = t.get("project_path")
+        if rel is None or rel == "":
+            rel = find_unity_project(self.cfg.repo)
+        return rel
+
+    def tool_of(self, argv):
+        """The tool a command starts with, if any."""
+        if argv and argv[0].lower() in self.names():
+            return argv[0].lower()
+        return None
+
+    def build(self, name, argv, cwd):
+        """Expand `unity ...` / `blender ...` into a full headless command line for this worktree."""
+        t = self.spec(name)
+        exe = self.exe(name)
+        if not exe:
+            raise FileNotFoundError(f"{name} is not installed, or its path is not set in Settings")
+        rest = argv[1:]
+        if name == "unity":
+            rel = self.unity_project()
+            if rel is None:
+                raise FileNotFoundError("no Unity project (ProjectSettings/ProjectVersion.txt) found in the repo")
+            project = os.path.normpath(os.path.join(cwd, rel))
+            head = ["-batchmode", "-nographics", "-projectPath", project, "-logFile", "-"]
+            if "-runTests" not in rest and "-quit" not in rest:
+                rest = rest + ["-quit"]     # -runTests quits by itself; everything else must be told to
+            return [exe, *head, *rest], project
+        if name == "blender":
+            # Without --python-exit-code, a failing -P script still exits 0 and the check would pass.
+            return [exe, "-b", "--python-exit-code", "1", *rest], cwd
+        return [exe, *(t.get("args") or []), *rest], cwd
+
+    def seed_library(self, project):
+        """Copy the main checkout's Unity Library into a worktree once, so it does not reimport everything."""
+        t = self.spec("unity") or {}
+        if not t.get("seed_library"):
+            return
+        dst = os.path.join(project, "Library")
+        rel = self.unity_project() or ""
+        src = os.path.join(self.cfg.repo, rel, "Library")
+        if os.path.isdir(dst) or not os.path.isdir(src):
+            return
+        self.log("tools", f"copying Unity Library into {project} (once)")
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"),
+                        dirs_exist_ok=True)
+
+    def _digest(self, name, argv, full, run_cwd):
+        """What a reader needs: test results, then error lines from anywhere in the log (Unity prints
+        compile errors early, then minutes of shutdown noise), then the tail. The full log is saved."""
+        parts = []
+        if name == "unity" and "-testResults" in argv:
+            i = argv.index("-testResults")
+            if i + 1 < len(argv):
+                xml_path = argv[i + 1] if os.path.isabs(argv[i + 1]) else os.path.join(run_cwd, argv[i + 1])
+                parts.append(summarize_test_results(xml_path))
+        errors = list(dict.fromkeys(l.strip() for l in full.splitlines() if ERROR_LINE.search(l)))
+        if errors:
+            parts.append("Error lines:\n" + "\n".join(errors[:60]))
+        logs = os.path.join(self.cfg.dir, "logs")
+        try:
+            os.makedirs(logs, exist_ok=True)
+            saved = os.path.join(logs, f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-{threading.get_ident()}.log")
+            with open(saved, "w", encoding="utf-8") as f:
+                f.write(full)
+            parts.append(f"Full log: {saved}")
+        except OSError:
+            pass
+        parts.append("End of output:\n" + full[-3000:])
+        return "\n\n".join(p for p in parts if p)
+
+    def run(self, name, argv, cwd, timeout_s, fits):
+        """Run a tool call under its lock and reservation. Returns (exit code, output tail)."""
+        t = self.spec(name)
+        cmd, run_cwd = self.build(name, argv, cwd)
+        # Exclusive means one run at a time per project folder (Unity locks its folder), so copies
+        # of a project in different folders can run side by side.
+        lock = _lock(f"{name}:{os.path.normcase(run_cwd)}") if t.get("exclusive") else None
+        need = {"cpu": float(t.get("cpu", 1)), "ram": float(t.get("ram_gb", 1)), "vram": float(t.get("vram_gb", 0))}
+        deadline = time.time() + timeout_s
+        if lock and not lock.acquire(timeout=timeout_s):
+            return -1, f"{name} stayed busy with another check for {timeout_s // 60} minutes"
+        rid = None
+        try:
+            while True:                      # wait for room on the machine, like a session would
+                ok, gpu, why = fits(dict(need))
+                if ok:
+                    break
+                if time.time() > deadline:
+                    return -1, f"no room to run {name}: {why}"
+                time.sleep(5)
+            if name == "unity":
+                self.seed_library(run_cwd)
+            with _ACTIVE_GUARD:
+                _NEXT[0] += 1
+                rid = _NEXT[0]
+                _ACTIVE[rid] = {"id": f"tool{rid}", "role": "tool", "provider": "tool", "model": name,
+                                "res_cpu": need["cpu"], "res_ram": need["ram"], "res_vram": need["vram"],
+                                "gpu_index": gpu, "status": "running", "started": time.time(), "cwd": run_cwd}
+            env = dict(os.environ)
+            if gpu is not None:
+                env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+            self.log("tools", f"{name}: {' '.join(cmd[1:])[:200]}")
+            p = subprocess.run(cmd, cwd=run_cwd if os.path.isdir(run_cwd) else cwd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env,
+                               timeout=max(30, deadline - time.time()))
+            return p.returncode, self._digest(name, argv, p.stdout + p.stderr, run_cwd)
+        except subprocess.TimeoutExpired:
+            return -1, f"{name} timed out"
+        finally:
+            if rid is not None:
+                with _ACTIVE_GUARD:
+                    _ACTIVE.pop(rid, None)
+            if lock:
+                lock.release()

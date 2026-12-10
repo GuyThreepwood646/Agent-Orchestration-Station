@@ -1,0 +1,17 @@
+param(
+    # Optional. You can also open repositories from the dashboard; open ones are remembered.
+    [string]$Repo = "",
+    [int]$Port = 8877
+)
+$here = $PSScriptRoot
+# Keep temp files and caches inside this folder.
+$env:TEMP = Join-Path $here ".tmp"; $env:TMP = $env:TEMP
+$env:PIP_CACHE_DIR = Join-Path $here ".pipcache"
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+$py = Join-Path $here ".venv\Scripts\python.exe"
+if (-not (Test-Path $py)) {
+    python -m venv (Join-Path $here ".venv")
+    & $py -m pip install -q -r (Join-Path $PSScriptRoot "requirements.txt")
+}
+Set-Location $here
+if ($Repo) { & $py -m aos $Repo --port $Port } else { & $py -m aos --port $Port }

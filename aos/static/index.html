@@ -1,0 +1,1127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Orchestration Station</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1f22; --muted: #6b7078; --line: #e2e2de;
+    --accent: #2f5bd3; --ok: #1f8a4c; --warn: #b7791f; --bad: #c0392b; --chip: #eef0f3;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141518; --panel: #1c1e22; --ink: #e6e6e3; --muted: #9aa0a8; --line: #2c2f35;
+            --accent: #7b9cff; --ok: #4cc37f; --warn: #e0a84a; --bad: #ef6b5b; --chip: #262930; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; }
+  header .repo { color: var(--muted); font-family: var(--mono); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  nav button { background: none; border: none; color: var(--muted); padding: 6px 10px; cursor: pointer; font: inherit; border-radius: 6px; }
+  nav button.on { color: var(--ink); background: var(--chip); }
+  main { padding: 16px 20px 40px; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  h2.fold { cursor: pointer; user-select: none; }
+  .tablewrap { overflow-x: auto; }
+  table.ft tr.one td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; vertical-align: middle; }
+  table.ft td.wide { max-width: 320px; } table.ft td.mid { max-width: 200px; }
+  table.ft td.acts { max-width: none; overflow: visible; }
+  table.ft tr.clickable { cursor: pointer; } table.ft tr.clickable:hover td { background: rgba(127,127,127,.07); }
+  table.ft tr.opened td { border-bottom: none; }
+  table.ft tr.detailrow td { white-space: normal; background: rgba(127,127,127,.05); }
+  .detail > div { margin: 3px 0 5px; font-size: 12px; max-width: 1100px; }
+  table.ft tr.frow th { padding: 2px 4px 6px; }
+  table.ft tr.frow input, table.ft tr.frow select { width: 100%; min-width: 64px; font-size: 12px; padding: 2px 4px; }
+  h2.fold.closed { margin-bottom: 0; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 1000px) { .grid2 { grid-template-columns: 1fr; } }
+  .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .meter .lbl b { color: var(--ink); font-weight: 600; }
+  .bar { height: 10px; background: var(--chip); border-radius: 5px; position: relative; overflow: hidden; }
+  .bar i { position: absolute; top: 0; bottom: 0; left: 0; background: var(--accent); }
+  .bar i.res { background: transparent; border-right: 2px solid var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--muted); }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12px; white-space: nowrap; }
+  .s-running, .s-merging, .s-starting { color: var(--accent); }
+  .s-ready, .s-merged, .s-done, .s-reported { color: var(--ok); }
+  .s-failed, .s-conflict, .s-test_failed, .s-lost, .s-error, .s-killed { color: var(--bad); }
+  .s-proposed, .s-no_changes, .s-review, .s-sent_back { color: var(--warn); }
+  .s-needs_input { color: var(--warn); font-weight: 600; }
+  .s-retried { color: var(--muted); }
+  #chat { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 50; align-items: center; justify-content: center; }
+  #chat .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: min(720px, 94vw); height: min(640px, 88vh); display: flex; flex-direction: column; }
+  #chat .top { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 10px; }
+  #chatThread { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 82%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; line-height: 1.4; }
+  .msg.agent { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
+  .msg.you { align-self: flex-end; background: var(--accent); color: var(--panel); }
+  .msg .who { font-size: 11px; opacity: .7; margin-bottom: 3px; }
+  #chatStatus { padding: 0 14px 8px; }
+  #chatReply { padding: 0 14px 12px; }
+  #chatText { width: 100%; min-height: 70px; }
+  .b:disabled { opacity: .45; cursor: default; }
+  #chatMic.on { background: var(--bad); color: var(--panel); }
+  #needsBtn.on { background: var(--warn); color: #111; font-weight: 600; }
+  .need { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .need textarea { width: 100%; min-height: 54px; margin-top: 6px; }
+  button.b { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.b:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  input, select, textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
+  textarea { font-family: inherit; resize: vertical; }
+  .form { display: grid; gap: 8px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .row > .shrink { flex: 0 0 auto; }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+  .files { max-width: 280px; }
+  .notes { max-width: 340px; color: var(--muted); font-size: 12px; }
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 5; }
+  #modal .box { background: var(--panel); width: min(1100px, 94vw); height: 82vh; border-radius: 10px; display: flex; flex-direction: column; }
+  #modal .top { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  #modal pre { margin: 0; padding: 12px 14px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+  .tt td input, .tt td select { padding: 4px 6px; }
+  .tt select.provSel { min-width: 120px; }
+  .tt input[data-f="name"] { min-width: 120px; }
+  .tt select[data-f="default_tier"] { min-width: 80px; }
+  .ttwrap { overflow-x: auto; }
+  .tt select.modelSel { min-width: 240px; }
+  .hidden { display: none; }
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Agent Orchestration Station</h1>
+  <select id="repoSel" title="Open repositories" style="width:auto;max-width:280px"></select>
+  <button class="b" id="repoBtn">Repositories</button>
+  <span class="repo" id="repo"></span>
+  <nav id="tabs">
+    <button data-tab="work" class="on">Work</button>
+    <button data-tab="files">Files and hardware</button>
+    <button data-tab="reports">Reports</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+  <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
+  <button class="b" id="pauseBtn" title="Running sessions finish; no new session, review or automatic batch starts">Pause</button>
+  <button class="b" id="batchBtn">Merge and test ready work</button>
+</header>
+
+<main>
+  <section>
+    <h2>Machine</h2>
+    <div class="meters" id="meters"></div>
+    <div id="services" style="margin-top:10px;font-size:13px"></div>
+  </section>
+
+  <section id="repoPanel" class="hidden">
+    <h2>Repositories</h2>
+    <div class="form">
+      <div class="row">
+        <input id="repoPath" placeholder="Path to a git repository, e.g. F:\Projects\mygame">
+        <button class="b shrink" id="browseBtn">Browse...</button>
+        <button class="b primary shrink" id="openBtn">Open</button>
+      </div>
+      <div class="muted" id="repoHint">Each open repository has its own work items, sessions and settings. All open repositories share this machine's CPU, RAM and GPU budget.</div>
+      <div id="openList"></div>
+      <div id="recentList"></div>
+    </div>
+  </section>
+
+  <div data-pane="work">
+    <section id="needsPanel" style="display:none;margin-bottom:16px;border:1px solid var(--warn)">
+      <h2>Needs you <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(questions, approvals and failures waiting on you)</span>
+        <button class="b shrink" id="retryAllBtn" style="float:right;margin-left:6px;display:none">Retry all failed</button>
+        <button class="b shrink" id="alertBtn" style="float:right" title="Show a desktop notification when something new needs you">Turn on desktop alerts</button></h2>
+      <div id="needsList"></div>
+    </section>
+    <div class="grid2">
+      <section>
+        <h2>Orchestrator</h2>
+        <div class="form">
+          <div class="muted" id="orchInfo"></div>
+          <textarea id="goal" rows="4" placeholder="Describe the goal. The orchestrator breaks it into work items, each with its own session and worktree."></textarea>
+          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchResetBtn" title="The orchestrator resumes its last conversation; this makes the next plan start fresh">New conversation</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
+        </div>
+      </section>
+      <section>
+        <h2>Add a work item yourself</h2>
+        <div class="form">
+          <div class="row">
+            <input id="niTitle" placeholder="Title">
+            <select id="niType" class="shrink" style="width:140px"></select>
+            <select id="niTier" class="shrink" style="width:130px" title="Model tier">
+              <option value="">Default tier</option><option value="cheap">Cheap</option><option value="mid">Mid</option><option value="top">Top</option>
+            </select>
+            <input id="niPrio" class="shrink" style="width:70px" type="number" min="1" max="9" value="5" title="Priority, 1 is most urgent">
+          </div>
+          <input id="niFiles" placeholder="Files it may change, comma separated (globs allowed)">
+          <textarea id="niDesc" rows="2" placeholder="What to do"></textarea>
+          <input id="niPass" placeholder="Pass mark: what done looks like, e.g. parser tests pass and empty input returns []">
+          <input id="niTests" placeholder="Targeted check (optional), e.g. python -m pytest tests/test_parser.py -q">
+          <div class="row"><input id="niDeps" placeholder="Depends on item ids, e.g. 3, 4"><button class="b primary shrink" id="addBtn">Queue it</button></div>
+        </div>
+      </section>
+    </div>
+
+    <section style="margin-top:16px">
+      <h2 class="fold" data-fold="items" title="Show or hide"><span class="arrow"></span> Work items <span id="itemsCount" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+      <div id="itemsBody">
+        <div class="row" style="margin-bottom:8px;align-items:center">
+          <button class="b shrink" id="clearBtn" title="Hide finished items, their sessions and finished batches. Nothing is deleted.">Clear finished</button>
+          <label class="shrink"><input type="checkbox" id="showCleared" style="width:auto"> Show cleared</label>
+          <button class="b shrink" id="deleteClearedBtn" title="Delete all cleared work for good: rows, logs and leftover worktrees">Delete cleared</button>
+          <span class="muted shrink" id="clearedNote" style="font-size:12px"></span>
+          <span class="muted shrink" style="font-size:12px">Click a row to see all of it.</span>
+        </div>
+        <div id="itemsTable"></div>
+      </div>
+    </section>
+
+    <section style="margin-top:16px">
+      <h2 class="fold" data-fold="sessions" data-open="1" title="Show or hide"><span class="arrow"></span> Sessions</h2>
+      <div id="sessionsBody"><div id="sessions"></div></div>
+    </section>
+
+    <div class="grid2" style="margin-top:16px">
+      <section><h2 class="fold" data-fold="batches" data-open="1" title="Show or hide"><span class="arrow"></span> Batches (merge and test)</h2><div id="batchesBody"><div id="batches"></div></div></section>
+      <section><h2 class="fold" data-fold="events" data-open="1" title="Show or hide"><span class="arrow"></span> Activity</h2>
+        <div id="eventsBody"><div id="eventsFilter" style="margin-bottom:6px;display:flex;gap:6px"></div><div id="events" style="max-height:340px;overflow:auto"></div></div></section>
+    </div>
+  </div>
+
+  <div data-pane="files" class="hidden">
+    <div class="grid2">
+      <section><h2>Files held by agents</h2><div id="locks"></div></section>
+      <section><h2>Hardware reserved by sessions</h2><div id="reserv"></div></section>
+      <section><h2>Token use</h2><div id="tokenUse"></div></section>
+    </div>
+  </div>
+
+  <div data-pane="reports" class="hidden">
+    <section><h2>How work went, by task type <button class="b shrink" id="repRefresh" style="float:right">Refresh</button></h2>
+      <div class="muted" style="margin-bottom:6px">One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
+      <div id="repSummary"></div></section>
+    <section><h2>Escalations</h2>
+      <div class="muted" style="margin-bottom:6px">Each time an item moved up a tier: the model that could not do it, the one it went to, and what the lower tier spent first.</div>
+      <div id="repEsc"></div></section>
+    <section><h2>Orchestrator consults</h2>
+      <div class="muted" style="margin-bottom:6px">Questions, used-up retries and stuck reviews the orchestrator settled before they reached you.</div>
+      <div id="repCons"></div></section>
+  </div>
+  <div data-pane="settings" class="hidden">
+    <section>
+      <h2>Phone (Telegram)</h2>
+      <div class="muted" style="margin-bottom:8px">AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories.</div>
+      <div class="form">
+        <div class="row"><label class="shrink muted" style="width:110px">1. Bot token</label>
+          <input id="tgToken" type="password" autocomplete="off" placeholder="In Telegram, message @BotFather, send /newbot, and paste the token it gives you">
+          <button class="b shrink" id="tgSave">Save</button></div>
+        <div class="row"><label class="shrink muted" style="width:110px">2. Pair</label>
+          <button class="b shrink" id="tgPair">Get a pairing code</button>
+          <span id="tgPairHelp" class="muted"></span></div>
+        <div class="row"><label class="shrink muted" style="width:110px">Status</label>
+          <span id="tgStatus" class="muted"></span><span style="flex:1"></span>
+          <button class="b shrink" id="tgTest">Send a test</button> <button class="b shrink" id="tgUnpair">Unpair</button> <button class="b shrink" id="tgClear">Remove token</button></div>
+      </div>
+    </section>
+    <section>
+      <h2>Orchestrator and implementers</h2>
+      <div class="form">
+        <div class="row pm">
+          <label class="shrink muted" style="width:110px">Orchestrator</label>
+          <select id="orchProv" class="shrink provSel" style="width:150px"></select>
+          <select id="orchModel" class="modelSel"></select>
+          <button class="b shrink" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button>
+        </div>
+        <div class="row pm">
+          <label class="shrink" style="width:110px"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
+          <select id="revProv" class="shrink provSel" style="width:150px"></select>
+          <select id="revModel" class="modelSel"></select>
+          <label class="shrink muted" title="Attempts on one tier before the next attempt moves up a tier">Rounds per tier</label>
+          <input id="revRounds" type="number" min="1" max="9" class="shrink" style="width:60px">
+          <label class="shrink muted" title="Reviews run in their own slots, so they never hold back implementer sessions">Review slots</label>
+          <input id="revSlots" type="number" min="1" max="20" class="shrink" style="width:60px">
+        </div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Implementer sessions at once across all open repos. 0 = no fixed cap: free CPU and RAM decide, within each provider's own limit">Max sessions</label>
+          <input id="maxSess" type="number" min="0" max="64" class="shrink" style="width:70px">
+          <span class="shrink muted">(0 = the hardware decides)</span>
+          <label class="shrink muted" title="Sessions of one provider at once, across all repos: your plan's rate limits and spend are the real ceiling">Per provider</label>
+          <span id="provCaps" class="shrink"></span>
+        </div>
+        <div class="muted" id="modelsNote" style="font-size:12px"></div>
+        <div class="muted" style="font-size:12px">Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier.</div>
+        <div class="ttwrap"><table class="tt">
+          <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th></th></tr></thead>
+          <tbody id="ttBody"></tbody>
+        </table>
+        <datalist id="skillList"></datalist></div>
+        <div class="row"><span></span><button class="b shrink" id="ttAdd">Add task type</button></div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px">Training doc</label>
+          <input id="trainingDoc" placeholder="Path to the project's orchestrator training document (empty = .aos\TRAINING.md)">
+        </div>
+        <div class="muted" id="policyNote" style="font-size:12px"></div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px">Unity</label>
+          <input id="unityExe" placeholder="Unity.exe path (empty = find the editor matching the project)">
+          <input id="unityProj" class="shrink" style="width:180px" placeholder="Project folder in repo (auto)">
+          <select id="unityWhere" class="shrink" style="width:170px"><option value="batch">Batch only</option><option value="anywhere">Batch and item checks</option></select>
+          <label class="shrink" title="Copy the main checkout's Library into the integration worktree once, to skip a full import (can be many GB)"><input type="checkbox" id="unitySeed" style="width:auto"> Copy Library once</label>
+          <label class="shrink muted" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label>
+          <input id="unityShards" type="number" min="1" max="16" class="shrink" style="width:60px">
+        </div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px">Blender</label>
+          <input id="blenderExe" placeholder="blender.exe path (empty = find it)">
+        </div>
+        <div class="muted" id="toolsNote" style="font-size:12px"></div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px">Batch checks</label>
+          <textarea id="batchChecks" rows="2" class="mono" placeholder="Extra checks run once per batch after the test command, one per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea>
+        </div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px">Test command</label>
+          <input id="testCmd" placeholder="e.g. python -m pytest -q   (empty = merge without testing)">
+        </div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px">Base branch</label>
+          <input id="baseBranch" class="shrink" style="width:160px">
+          <label class="shrink muted" title="Finished work older than this is cleared (hidden) automatically. 0 = never">Clear finished after</label>
+          <input id="hkClear" type="number" min="0" class="shrink" style="width:60px">
+          <span class="shrink muted">days, delete cleared after</span>
+          <input id="hkDelete" type="number" min="0" class="shrink" style="width:60px" title="Cleared work older than this is deleted for good, with its logs and leftover worktrees. 0 = never">
+          <span class="shrink muted">days.</span>
+        </div>
+        <div class="row">
+          <label class="shrink muted">Batch when</label>
+          <input id="bMin" type="number" class="shrink" style="width:70px" title="ready items">
+          <span class="shrink muted">items ready, or after</span>
+          <input id="bWait" type="number" class="shrink" style="width:70px">
+          <span class="shrink muted">minutes</span>
+          <label class="shrink"><input type="checkbox" id="bAuto" style="width:auto"> automatic</label>
+        </div>
+        <div class="row">
+          <label class="shrink"><input type="checkbox" id="autoApprove" style="width:auto"> Queue orchestrator plans without my approval</label>
+          <label class="shrink"><input type="checkbox" id="enforceLocks" style="width:auto"> Hold items whose files another agent holds</label>
+          <span></span>
+          <button class="b primary shrink" id="saveSimple">Save</button>
+        </div>
+      </div>
+    </section>
+    <section style="margin-top:16px">
+      <h2>All settings (JSON)</h2>
+      <div class="form">
+        <div class="muted">Provider command templates take {model}, {brief_file} and {conv}. "kind": "agent" means the CLI edits files itself; "text" means the app applies FILE blocks from its reply.</div>
+        <textarea id="rawCfg" rows="24" class="mono" spellcheck="false"></textarea>
+        <div class="row"><span></span><button class="b shrink" id="reloadRaw">Reload</button><button class="b primary shrink" id="saveRaw">Save JSON</button></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<div id="modal"><div class="box"><div class="top"><b id="modalTitle"></b><span><button class="b" id="modalRefresh">Refresh</button> <button class="b" id="modalClose">Close</button></span></div><pre id="modalBody"></pre><textarea id="modalEdit" style="display:none;flex:1;margin:12px 14px;font-family:var(--mono);font-size:12px"></textarea><div id="modalSaveRow" style="display:none;padding:0 14px 12px;text-align:right"><button class="b primary" id="modalSave">Save changes</button></div></div></div>
+<div id="chat"><div class="box">
+  <div class="top"><b id="chatTitle"></b><span><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label> <button class="b" id="chatLog">Open log</button> <button class="b" id="chatClose">Close</button></span></div>
+  <div id="chatThread"></div>
+  <div id="chatStatus" class="muted"></div>
+  <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Ctrl+Enter sends."></textarea>
+    <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// Every API call carries this launch's token; the server refuses calls without it.
+const TOKEN = "__AOS_TOKEN__";
+const _fetch = window.fetch.bind(window);
+window.fetch = (url, opts = {}) => _fetch(url, {...opts, headers: {...(opts.headers || {}), "X-AOS-Token": TOKEN}});
+let S = null, A = null, cfgLoaded = false, modalSrc = null, panelForced = false;
+let repo = localStorage.getItem("aos.repo") || "";
+const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repo);
+
+// ---- Needs you: a count in the header and the tab title, a list with answer boxes, desktop alerts.
+const seenNeeds = new Set(JSON.parse(localStorage.getItem("aos.seenNeeds") || "[]"));
+let needsPrimed = false;
+function openNeeds() { $("#needsPanel").style.display = ""; document.querySelector('nav button[data-tab="work"]').click(); $("#needsPanel").scrollIntoView({behavior: "smooth"}); }
+function renderNeeds() {
+  const n = S.needs_you || [];
+  $("#needsBtn").textContent = n.length ? `Needs you (${n.length})` : "Needs you";
+  // Shown whenever something waits on you; hidden when nothing does (or you closed it until the next new entry).
+  const panel = $("#needsPanel"), sig = n.map(e => e.key).join("|");
+  if (!n.length) panel.style.display = "none";
+  else if (sig !== renderNeeds.sig && n.some(e => !renderNeeds.keys || !renderNeeds.keys.has(e.key))) panel.style.display = "";
+  renderNeeds.sig = sig; renderNeeds.keys = new Set(n.map(e => e.key));
+  const nFailed = n.filter(e => e.kind === "item_failed").length;
+  $("#retryAllBtn").style.display = nFailed > 1 ? "" : "none";
+  $("#retryAllBtn").textContent = `Retry all failed (${nFailed})`;
+  $("#needsBtn").classList.toggle("on", n.length > 0);
+  document.title = (n.length ? `(${n.length}) ` : "") + "AOS";
+  if ("Notification" in window) $("#alertBtn").style.display = Notification.permission === "granted" ? "none" : "";
+  // Alert once per new entry (not for what was already waiting when the page opened).
+  const fresh = n.filter(e => !seenNeeds.has(e.key));
+  if (needsPrimed && fresh.length && "Notification" in window && Notification.permission === "granted") {
+    const nt = new Notification("AOS needs you", {body: fresh.map(e => e.text).join("\n").slice(0, 300), tag: "aos"});
+    const f = fresh[0];
+    nt.onclick = () => { window.focus(); f.kind === "item_question" ? openChat("item", f.item) : f.kind === "orchestrator_questions" ? openChat("orch") : openNeeds(); nt.close(); };
+  }
+  fresh.forEach(e => seenNeeds.add(e.key));
+  localStorage.setItem("aos.seenNeeds", JSON.stringify([...seenNeeds].slice(-300)));
+  needsPrimed = true;
+  const a = document.activeElement;
+  if (a && a.closest && a.closest("#needsList")) return;          // do not redraw under someone typing an answer
+  $("#needsList").innerHTML = n.length ? n.map(e => {
+    let body = "", btns = "";
+    if (e.kind === "item_question") {
+      body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(e.question)}</div>`;
+      btns = `<button class="b primary" onclick="openChat('item', ${e.item})">Answer</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
+    } else if (e.kind === "orchestrator_questions") {
+      body = `<div class="muted" style="margin-top:4px">Goal: ${esc(e.goal.slice(0, 300))}</div><ol style="margin:6px 0 0 18px">${e.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ol>`;
+      btns = `<button class="b primary" onclick="openChat('orch')">Answer</button> <button class="b" onclick="post('/api/orchestrator/dismiss')">Dismiss</button>`;
+    } else if (e.kind === "proposed") {
+      btns = `<button class="b primary" onclick="post('/api/items/approve_all')">Approve all</button> <button class="b" onclick="showItems()">Look at them first</button>`;
+    } else if (e.kind === "review_stuck") {
+      btns = `<button class="b primary" onclick="act(${e.item},'accept')">Accept</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="act(${e.item},'rereview')">Review again</button>`;
+    } else if (e.kind === "item_failed") {
+      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
+    }
+    if (e.kind === "batch_held" && e.dirty) btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
+    return `<div class="need"><span class="muted mono">${ago(e.ts)}</span> ${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div></div>`;
+  }).join("") : `<div class="empty">Nothing needs you right now.</div>`;
+}
+function showItems(id) {
+  const h = document.querySelector('h2[data-fold="items"]');
+  if ($("#itemsBody").style.display === "none") h.click();
+  if (id) { openItems.add(id); render(); }
+  h.scrollIntoView({behavior: "smooth"});
+}
+// ---- Chat: the thread of questions and answers for one item, or for the orchestrator.
+let chatFor = null;          // {kind: "item", id} or {kind: "orch"}
+// Voice: the browser's own speech synthesis reads questions aloud, and its speech recognition
+// (Edge and Chrome) fills the answer box. Both are optional and remembered in this browser.
+let spokenKey = "";
+$("#chatSpeak").checked = localStorage.getItem("aos.readAloud") === "1";
+$("#chatSpeak").onchange = e => { localStorage.setItem("aos.readAloud", e.target.checked ? "1" : "0"); if (!e.target.checked) speechSynthesis.cancel(); else spokenKey = ""; renderChat(false); };
+function speak(text) {
+  if (!$("#chatSpeak").checked || !("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(String(text).replace(/[`*_#>]/g, "").slice(0, 2000));
+  u.rate = 1.05;
+  speechSynthesis.speak(u);
+}
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+function stopMic() { if (rec) { rec.stop(); } }
+$("#chatMic").onclick = () => {
+  if (!SR) return toast("This browser has no speech recognition. Use Edge or Chrome, or press Win+H for Windows dictation.");
+  if (rec) return stopMic();
+  speechSynthesis.cancel();
+  rec = new SR();
+  rec.lang = navigator.language || "en-US"; rec.continuous = true; rec.interimResults = true;
+  const box = $("#chatText"), before = box.value ? box.value.replace(/\s*$/, " ") : "";
+  rec.onresult = ev => {
+    let text = "";
+    for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+    box.value = before + text.trim();
+    $("#chatMicState").textContent = ev.results[ev.results.length - 1].isFinal ? "Listening..." : "Hearing you...";
+  };
+  rec.onerror = ev => { toast(ev.error === "not-allowed" ? "The browser was not allowed to use the microphone." : `Speech recognition stopped: ${ev.error}.`); };
+  rec.onend = () => { rec = null; $("#chatMic").classList.remove("on"); $("#chatMic").textContent = "Speak"; $("#chatMicState").textContent = ""; };
+  rec.start();
+  $("#chatMic").classList.add("on"); $("#chatMic").textContent = "Stop"; $("#chatMicState").textContent = "Listening...";
+};
+function openChat(kind, id) { chatFor = {kind, id}; $("#chat").style.display = "flex"; $("#chatText").value = ""; renderChat(true); $("#chatText").focus(); }
+function renderChat(scroll) {
+  if (!chatFor || !S) return;
+  let thread = [], title = "", waiting = false, status = "", logSid = null;
+  if (chatFor.kind === "item") {
+    const it = S.items.find(i => i.id === chatFor.id);
+    if (!it) { $("#chatStatus").textContent = "This item is no longer listed."; return; }
+    const ne = (S.needs_you || []).find(e => e.item === it.id);
+    title = ne && ne.who ? ne.who : `#${it.id} ${it.title}`;
+    thread = JSON.parse(it.chat || "[]");
+    waiting = it.status === "needs_input";
+    logSid = it.session_id;
+    status = waiting ? "Waiting for your answer. The session's work is kept in its worktree; your answer continues it there."
+      : it.status === "running" || it.status === "queued" ? `Working on it (${it.status}). New questions appear here.`
+      : `Status: ${it.status}. ${it.notes || ""}`;
+  } else {
+    const oq = (S.needs_you || []).find(e => e.kind === "orchestrator_questions");
+    title = "Orchestrator";
+    thread = (S.orch_chat || []).slice();
+    if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
+    waiting = !!oq;
+    status = waiting ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
+      : S.planning ? "Planning..." : "No open questions.";
+  }
+  $("#chatTitle").textContent = title;
+  $("#chatLog").style.display = logSid ? "" : "none";
+  $("#chatLog").onclick = () => showLog("session", logSid);
+  $("#chatCancel").style.display = chatFor.kind === "item" && waiting ? "" : "none";
+  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}</div>${esc(m.text)}</div>`).join("")
+    : `<div class="empty">No messages yet.</div>`;
+  const th = $("#chatThread");
+  if (th.innerHTML !== html) { th.innerHTML = html; scroll = true; }
+  const last = thread[thread.length - 1];
+  const lastKey = last ? `${chatFor.kind}${chatFor.id}:${last.ts}` : "";
+  if (last && last.who !== "you" && waiting && lastKey !== spokenKey) { spokenKey = lastKey; speak(last.text); }
+  if (scroll) th.scrollTop = th.scrollHeight;
+  $("#chatStatus").textContent = status;
+  $("#chatSend").disabled = $("#chatText").disabled = $("#chatMic").disabled = !waiting;
+  if (!waiting) stopMic();
+}
+async function settle(action) {
+  if (!confirm(action === "commit" ? "Commit the changed tracked files on the main branch?" : "Stash the changed tracked files (git stash pop brings them back)?")) return;
+  const j = await post("/api/checkout/settle", {action}); toast("Changes " + j.result + ".");
+}
+async function sendChat() {
+  const t = $("#chatText").value.trim();
+  if (!t) return toast("Write an answer first.");
+  stopMic();
+  if (chatFor.kind === "item") await post(`/api/items/${chatFor.id}/answer`, {text: t});
+  else await post("/api/orchestrator/answer", {text: t});
+  $("#chatText").value = ""; toast("Sent.");
+}
+// ---- Phone (Telegram)
+async function tgRender(st) {
+  st = st || await (await fetch("/api/telegram")).json();
+  if (st.off) { $("#tgStatus").textContent = "The phone bridge is not running."; return; }
+  $("#tgToken").placeholder = st.token_set ? "Token saved. Paste a new one to replace it." : "In Telegram, message @BotFather, send /newbot, and paste the token it gives you";
+  $("#tgPair").disabled = !st.token_set || st.paired;
+  $("#tgTest").disabled = $("#tgUnpair").disabled = !st.paired;
+  $("#tgClear").disabled = !st.token_set;
+  $("#tgPairHelp").innerHTML = st.code ? `Send <b class="mono">${esc(st.code)}</b> to ${st.bot ? "@" + esc(st.bot) : "your bot"} in Telegram within 10 minutes.` : "";
+  $("#tgStatus").textContent = !st.token_set ? "Not set up." : st.paired ? `Paired${st.chat_name ? " with " + st.chat_name : ""}${st.bot ? " via @" + st.bot : ""}.` : `Bot ${st.bot ? "@" + st.bot : ""} ready; not paired yet.`;
+  if (st.error) $("#tgStatus").textContent += " Problem: " + st.error;
+  clearTimeout(tgRender._h);
+  if (st.code) tgRender._h = setTimeout(tgRender, 3000);       // pick up the pairing as soon as it happens
+}
+$("#tgSave").onclick = async () => { const t = $("#tgToken").value.trim(); if (!t) return toast("Paste the bot token first."); tgRender(await post("/api/telegram/token", {token: t})); $("#tgToken").value = ""; };
+$("#tgPair").onclick = async () => tgRender(await post("/api/telegram/pair"));
+$("#tgTest").onclick = async () => { tgRender(await post("/api/telegram/test")); toast("Test message sent."); };
+$("#tgUnpair").onclick = async () => { if (confirm("Stop messaging this phone?")) tgRender(await post("/api/telegram/unpair")); };
+$("#tgClear").onclick = async () => { if (confirm("Remove the bot token and unpair?")) tgRender(await post("/api/telegram/token", {token: ""})); };
+document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => tgRender());
+// ---- Reports
+async function loadReports() {
+  const r = await (await fetch(q("/api/reports"))).json();
+  const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "";
+  $("#repSummary").innerHTML = r.summary.length ? `<table><thead><tr><th>Task type</th><th>Items</th><th>Merged</th><th>First try</th><th>Retried</th><th>Escalated</th><th>Dropped</th><th>Open</th><th>Attempts per item</th><th>Tokens</th><th>Wasted tokens</th><th>List price</th><th>Per merged item</th></tr></thead><tbody>` +
+    r.summary.map(s => `<tr><td>${esc(s.task_type)}</td><td>${s.items}</td><td>${s.merged}</td><td>${pct(s.first_try, s.merged)}</td><td>${s.retried}</td><td>${s.escalated}</td><td>${s.dropped}</td><td>${s.open}</td>
+      <td>${(s.attempts / s.items).toFixed(1)}</td><td class="mono">${ktok(s.tokens)}</td><td class="mono">${ktok(s.wasted_tokens)} <span class="muted">${pct(s.wasted_tokens, s.tokens)}</span></td><td class="mono">${usd(s.cost)}</td><td class="mono">${s.merged ? usd(s.cost / s.merged) : ""}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No finished work yet.</div>`;
+  $("#repEsc").innerHTML = r.escalations.length ? `<table><thead><tr><th>When</th><th>Item</th><th>Task type</th><th>From</th><th>To</th><th>Why</th><th>Attempts before</th><th>Spent before</th><th>Spent after</th><th>Outcome</th></tr></thead><tbody>` +
+    r.escalations.map(e => `<tr><td class="mono muted">${when(e.ts)}</td><td>#${e.root_id} ${esc((e.title || "").slice(0, 60))}</td><td>${esc(e.task_type)}</td>
+      <td class="mono">${esc(e.from_tier)}: ${esc(e.from_provider || "")}/${esc(e.from_model || "")}</td><td class="mono">${esc(e.to_tier)}: ${esc(e.to_provider || "")}/${esc(e.to_model || "")}</td>
+      <td>${esc((e.reason || "").slice(0, 140))}</td><td>${e.attempts}</td><td class="mono">${ktok(e.tokens)} ${usd(e.cost)}</td><td class="mono">${ktok(e.after_tokens)}</td><td class="s-${esc(e.outcome)}">${esc(e.outcome)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No escalations yet.</div>`;
+  $("#repCons").innerHTML = r.consults.length ? `<table><thead><tr><th>When</th><th>Item</th><th>Situation</th><th>Decision</th><th>Reason</th><th>Model</th><th>Tokens</th><th>List price</th></tr></thead><tbody>` +
+    r.consults.map(c => `<tr><td class="mono muted">${when(c.ts)}</td><td>#${c.item_id} ${esc((c.title || "").slice(0, 60))}</td><td>${esc(c.situation.replace("_", " "))}</td><td><b>${esc(c.action.replace("_", " "))}</b></td>
+      <td>${esc((c.reason || "").slice(0, 200))}</td><td class="mono">${esc(c.provider || "")}/${esc(c.model || "")}</td><td class="mono">${ktok(c.tokens)}</td><td class="mono">${usd(c.cost_usd)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No consults yet.</div>`;
+}
+$("#repRefresh").onclick = loadReports;
+document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadReports);
+$("#chatSend").onclick = sendChat;
+$("#chatText").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendChat(); };
+$("#chatClose").onclick = () => { $("#chat").style.display = "none"; chatFor = null; stopMic(); speechSynthesis.cancel(); };
+$("#chatCancel").onclick = async () => { if (confirm("Cancel this item?")) { await act(chatFor.id, "cancel"); $("#chatClose").click(); } };
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
+async function post(url, body) {
+  if (!url.startsWith("/api/repos") && !url.startsWith("/api/telegram") && url !== "/api/browse") url = q(url);
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(j.error || ("Error " + r.status)); throw new Error(j.error); }
+  refresh(); return j;
+}
+const ago = t => { if (!t) return ""; const s = Math.round(Date.now()/1000 - t); return s < 60 ? s + "s" : s < 3600 ? Math.round(s/60) + "m" : Math.round(s/3600) + "h"; };
+const dur = (a, b) => { if (!a) return ""; const s = Math.round((b || Date.now()/1000) - a); return s < 60 ? s + "s" : Math.floor(s/60) + "m " + (s%60) + "s"; };
+const ktok = n => !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+const usd = c => c == null ? "" : "$" + (c < 1 ? c.toFixed(3) : c.toFixed(2));
+const stok = s => (s.tok_in || 0) + (s.tok_cache_read || 0) + (s.tok_cache_write || 0) + (s.tok_out || 0);
+const when = t => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+// Table filters (per table, per column), open item rows, and whether cleared work is shown.
+const FILT = {}, openItems = new Set();
+let showCleared = false;
+function ftable(key, cols, rows, opts) {
+  const f = FILT[key] || (FILT[key] = {});
+  const match = (c, i, r) => {
+    const want = f[i];
+    if (!want || !c.f) return true;
+    const v = String(c.v(r) || "");
+    return c.f === "select" ? v === want : v.toLowerCase().includes(want.toLowerCase());
+  };
+  const shown = rows.filter(r => cols.every((c, i) => match(c, i, r)));
+  const head = `<tr>${cols.map(c => `<th>${esc(c.h)}</th>`).join("")}</tr>`;
+  const filt = `<tr class="frow">${cols.map((c, i) => {
+    if (c.f === "select") {
+      const vals = [...new Set(rows.map(r => String(c.v(r) || "")))].filter(Boolean).sort();
+      return `<th><select data-ft="${key}" data-col="${i}"><option value="">All</option>${vals.map(v => `<option value="${esc(v)}" ${v === f[i] ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></th>`;
+    }
+    if (c.f === "text") return `<th><input data-ft="${key}" data-col="${i}" placeholder="Filter" value="${esc(f[i] || "")}"></th>`;
+    return "<th></th>";
+  }).join("")}</tr>`;
+  const body = shown.map(r => {
+    const k = opts.key ? opts.key(r) : null;
+    const open = k != null && opts.open && opts.open.has(k);
+    let tr = `<tr class="one${opts.detail ? " clickable" : ""}${open ? " opened" : ""}"${k != null ? ` data-row="${key}:${k}"` : ""}>${cols.map(c => `<td class="${c.cls || ""}">${c.td(r)}</td>`).join("")}</tr>`;
+    if (open) tr += `<tr class="detailrow"><td colspan="${cols.length}">${opts.detail(r)}</td></tr>`;
+    return tr;
+  }).join("");
+  const note = shown.length < rows.length ? `<div class="muted" style="font-size:12px;margin-top:4px">Showing ${shown.length} of ${rows.length}.</div>` : "";
+  return `<div class="tablewrap"><table class="ft"><thead>${head}${filt}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="muted">Nothing matches the filters.</td></tr>`}</tbody></table></div>${note}`;
+}
+const chip = st => `<span class="chip s-${esc(st)}">${esc(String(st).replace("_"," "))}</span>`;
+
+function meter(label, used, total, reserved, unit) {
+  const pu = Math.min(100, used / total * 100), pr = Math.min(100, reserved / total * 100);
+  return `<div class="meter"><div class="lbl"><span>${esc(label)}</span><span><b>${used.toFixed(1)}</b> / ${total.toFixed(1)} ${unit}${reserved ? ` &middot; ${reserved.toFixed(1)} reserved` : ""}</span></div>
+    <div class="bar"><i style="width:${pu}%"></i>${reserved ? `<i class="res" style="width:${pr}%"></i>` : ""}</div></div>`;
+}
+
+function renderMeters(h, r, sessions) {
+  let m = meter("CPU", h.cpu_pct, 100, r.cpu / h.cpu_count * 100, "%")
+        + meter("RAM", h.ram_total_gb - h.ram_avail_gb, h.ram_total_gb, r.ram, "GB");
+  for (const g of h.gpus) {
+    const rv = sessions.filter(s => s.gpu_index === g.index).reduce((a, s) => a + s.res_vram, 0);
+    m += meter(`GPU ${g.index} ${g.name} (${g.util_pct}% busy)`, g.vram_used_gb, g.vram_total_gb, rv, "GB VRAM");
+  }
+  if (!h.gpus.length) m += `<div class="muted">No NVIDIA GPU found. Local models will run on CPU.</div>`;
+  $("#meters").innerHTML = m;
+}
+
+function renderServices() {
+  const sv = (A && A.services) || {};
+  $("#services").innerHTML = Object.entries(sv).map(([name, st]) => {
+    const label = name === "ollama" ? "Local models (Ollama)" : name;
+    if (!st.installed) return `<span class="muted">${esc(label)}: not installed</span>`;
+    const state = st.running ? `<span class="s-running">running</span>${st.started_here ? "" : ' <span class="muted">(started outside AOS)</span>'}`
+                             : `<span class="muted">stopped</span>`;
+    const btn = st.running ? (st.started_here ? `<button class="b" onclick="svc('${name}','stop')">Stop and unload</button>` : "")
+                           : `<button class="b" onclick="svc('${name}','start')">Start</button>`;
+    return `<div class="row" style="gap:10px"><span class="shrink">${esc(label)}: ${state}</span><span class="shrink">${btn}</span><span class="muted" style="font-size:12px">Items on a tier that uses it wait while it is stopped.</span></div>`;
+  }).join("");
+}
+async function svc(name, action) {
+  toast(action === "start" ? `Starting ${name}...` : `Stopping ${name}...`);
+  const j = await post(`/api/services/${name}/${action}`);
+  toast(`${name}: ${j.result}`); modelsFor = null; if (S) loadModels(true);
+}
+function renderRepos() {
+  const sel = $("#repoSel");
+  const opts = A.repos.map(r => `<option value="${esc(r.path)}" ${r.path === repo ? "selected" : ""}>${esc(r.name)}${r.running ? ` (${r.running} running)` : ""}</option>`).join("");
+  if (sel.innerHTML !== opts) sel.innerHTML = opts;
+  sel.classList.toggle("hidden", !A.repos.length);
+  const none = !A.repos.length;
+  $("#repoPanel").classList.toggle("hidden", !(none || panelForced));
+  $("#tabs").classList.toggle("hidden", none);
+  $("#batchBtn").classList.toggle("hidden", none);
+  document.querySelectorAll("[data-pane]").forEach(p => { if (none) p.classList.add("hidden"); });
+  $("#openList").innerHTML = A.repos.length ? `<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
+    A.repos.map(r => `<tr><td class="mono">${esc(r.path)}</td><td>${r.running}</td><td>${r.queued}</td><td>${r.proposed}</td><td>${r.ready}</td>
+      <td style="white-space:nowrap"><button class="b" onclick="switchRepo(${esc(JSON.stringify(r.path))})">Show</button> <button class="b" onclick="closeRepo(${esc(JSON.stringify(r.path))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "";
+  $("#recentList").innerHTML = A.recent.length ? `<div class="muted" style="margin:6px 0 4px">Recent</div>` +
+    A.recent.map(p => `<div class="row" style="padding:2px 0"><span class="mono">${esc(p)}</span><button class="b shrink" onclick="openRepo(${esc(JSON.stringify(p))})">Open</button></div>`).join("") : "";
+}
+
+function render() {
+  const h = S.hardware, r = S.reserved;
+  $("#repo").textContent = S.repo;
+  renderMeters(h, r, S.sessions.filter(s => s.status === "running").concat(S.other_repo_sessions || [], S.tool_runs || []));
+  const tr = S.tool_runs || [];
+  if (tr.length) $("#meters").insertAdjacentHTML("beforeend", `<div class="muted" style="font-size:12px">Running headless: ${tr.map(t => esc(t.model)).join(", ")}</div>`);
+  const runningS = S.sessions.filter(s => s.status === "running");
+  $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
+  $("#pauseBtn").classList.toggle("primary", !!S.paused);
+  $("#approveAllBtn").style.display = S.items.some(i => i.status === "proposed") ? "" : "none";
+  $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
+  $("#batchBtn").disabled = S.batch_running;
+  $("#batchBtn").textContent = S.batch_running ? "Batch running..." : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
+
+  const o = S.config.orchestrator;
+  const pol = S.policy || {};
+  $("#orchInfo").innerHTML = `Runs on <b>${esc(o.provider)}</b> / <span class="mono">${esc(o.model)}</span>, read-only, in the main checkout.`
+    + `<br>Rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
+    + ` &middot; Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
+    + ` &middot; Review: ${S.config.review.enabled ? esc(S.config.review.model) : "off"}`;
+  $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
+  $("#planBtn").disabled = S.planning;
+
+  const types = Object.keys(S.config.task_types);
+  const sel = $("#niType");
+  if (sel.options.length !== types.length) sel.innerHTML = types.map(t => `<option>${esc(t)}</option>`).join("");
+
+  // Work items (the section starts folded; the heading shows a count by status)
+  const byStatus = {};
+  S.items.forEach(i => byStatus[i.status] = (byStatus[i.status] || 0) + 1);
+  $("#itemsCount").textContent = S.items.length ? "(" + Object.entries(byStatus).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(", ") + ")" : "";
+  const cl = S.cleared || {};
+  $("#showCleared").checked = showCleared;
+  $("#clearedNote").textContent = (cl.work_items || cl.sessions || cl.batches)
+    ? `${cl.work_items || 0} items, ${cl.sessions || 0} sessions and ${cl.batches || 0} batch(es) cleared` : "";
+  const order = ["needs_input","review","proposed","queued","running","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","cancelled"];
+  const finished = ["failed","no_changes","cancelled","conflict","test_failed","sent_back"];
+  const items = [...S.items].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.priority - b.priority || b.id - a.id);
+  const routeOf = i => {
+    const tt = S.config.task_types[i.task_type] || {tiers: {}};
+    const tier = i.tier || tt.default_tier || "cheap";
+    const route = (tt.tiers && tt.tiers[tier]) || {};
+    return {tier, model: `${i.provider || route.provider || ""}/${i.model || route.model || ""}`};
+  };
+  const itemActs = i => {
+    const {tier} = routeOf(i), acts = [];
+    if (i.status === "review") {
+      acts.push(`<button class="b primary" onclick="act(${i.id},'accept')">Accept</button>`);
+      acts.push(`<button class="b" onclick="sendBack(${i.id})">Send back</button>`);
+      acts.push(`<button class="b" onclick="showDiff(${i.id})">Diff</button>`);
+      if (i.review) acts.push(`<button class="b" onclick="act(${i.id},'rereview')">Review again</button>`);
+    }
+    if (i.status === "needs_input") acts.push(`<button class="b primary" onclick="openChat('item', ${i.id})">Answer</button>`);
+    else if ((i.chat || "[]") !== "[]") acts.push(`<button class="b" onclick="openChat('item', ${i.id})">Chat</button>`);
+    if (i.status === "proposed") acts.push(`<button class="b primary" onclick="act(${i.id},'approve')">Approve</button>`);
+    if (["proposed","queued"].includes(i.status)) {
+      acts.push(`<button class="b" onclick="editItem(${i.id})">Edit</button>`);
+      acts.push(`<select class="b" style="width:auto" title="Model tier" onchange="setTier(${i.id}, this.value)">${["cheap","mid","top"].map(t => `<option ${t === tier ? "selected" : ""}>${t}</option>`).join("")}</select>`);
+    }
+    if (["proposed","queued","running","ready","review"].includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'cancel')">Cancel</button>`);
+    if (finished.includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'requeue')">Retry</button>`);
+    if (finished.includes(i.status) && i.session_id && i.worktree) acts.push(`<button class="b" onclick="act(${i.id},'cleanup')">Remove worktree</button>`);
+    if (i.session_id) acts.push(`<button class="b" onclick="showLog('session',${i.session_id})">Log</button>`);
+    if (i.description || i.review) acts.push(`<button class="b" onclick="showText(${i.id})">Full text</button>`);
+    return acts.join(" ");
+  };
+  const itemDetail = i => {
+    const {tier} = routeOf(i);
+    const long = i.status === "reported";
+    return `<div class="detail">
+      ${i.description ? `<div style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc(i.description.slice(0, 3000))}${i.description.length > 3000 ? "..." : ""}</div>` : ""}
+      ${i.pass_mark ? `<div><span class="muted">Pass mark:</span> ${esc(i.pass_mark)}</div>` : ""}
+      ${i.tests ? `<div class="mono"><span class="muted">Check:</span> ${esc(i.tests)}</div>` : ""}
+      <div><span class="muted">Tier:</span> ${esc(tier)}${i.round > 1 ? ", attempt " + i.round : ""}${i.tier_reason ? " (" + esc(i.tier_reason) + ")" : ""}
+        ${i.depends_on.length ? ` &middot; <span class="muted">after</span> ${i.depends_on.map(d => "#" + d).join(", ")}` : ""}
+        ${i.branch ? ` &middot; <span class="muted">branch</span> <span class="mono">${esc(i.branch)}</span>` : ""}
+        ${i.worktree ? ` &middot; <span class="muted">worktree</span> <span class="mono">${esc(i.worktree)}</span>` : ""}</div>
+      <div class="mono"><span class="muted">Files:</span> ${i.files.map(esc).join(", ") || "none declared"}</div>
+      ${i.notes ? `<div><span class="muted">Notes:</span> ${esc(i.notes)}</div>` : ""}
+      ${i.review ? `<div style="white-space:pre-wrap;${long ? "max-height:320px;overflow:auto" : ""}">${esc(i.review.slice(0, long ? 8000 : 3000))}</div>` : ""}
+    </div>`;
+  };
+  $("#itemsTable").innerHTML = items.length ? ftable("items", [
+      {h: "#", v: i => String(i.id), td: i => `<span class="mono">${i.id}</span>`},
+      {h: "Status", f: "select", v: i => i.status, td: i => chip(i.status)},
+      {h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
+      {h: "Tier", f: "select", v: i => routeOf(i).tier, td: i => esc(routeOf(i).tier) + (i.round > 1 ? ` <span class="muted">#${i.round}</span>` : "")},
+      {h: "Model", f: "select", v: i => routeOf(i).model, td: i => `<span class="mono">${esc(routeOf(i).model)}</span>`},
+      {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>`, cls: "wide"},
+      {h: "Files", f: "text", v: i => i.files.join(" "), td: i => `<span class="mono">${esc(i.files[0] || "")}</span>${i.files.length > 1 ? ` <span class="muted">+${i.files.length - 1}</span>` : ""}`, cls: "mid"},
+      {h: "Branch", f: "text", v: i => i.branch || "", td: i => `<span class="mono muted">${esc(i.branch || "")}</span>`, cls: "mid"},
+      {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "wide"},
+      {h: "Tokens", v: i => "", td: i => i.tokens ? `<span class="mono" title="${i.n_sessions} session(s) for this item, review included${i.cost != null ? "; list price " + usd(i.cost) : ""}">${ktok(i.tokens)}</span>` : ""},
+      {h: "Created", v: i => "", td: i => `<span class="muted mono">${when(i.created)}</span>`},
+      {h: "Ended", v: i => "", td: i => `<span class="muted mono">${when(i.ended)}</span>`},
+      {h: "", v: i => "", td: itemActs, cls: "acts"},
+    ], items, {key: i => i.id, open: openItems, detail: itemDetail})
+    : `<div class="empty">No work items${showCleared ? "" : " (finished ones may be cleared)"}. Ask the orchestrator for a plan, or add one.</div>`;
+
+  // Sessions
+  $("#sessions").innerHTML = S.sessions.length ? ftable("sessions", [
+      {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
+      {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
+      {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : ""}</span>`},
+      {h: "Provider / model", f: "select", v: s => `${s.provider}/${s.model}`, td: s => `<span class="mono">${esc(s.provider)}/${esc(s.model)}</span>${s.tier ? ` <span class="muted" title="${esc(s.reason)}">${esc(s.tier)}</span>` : ""}`},
+      {h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
+      {h: "Branch", f: "text", v: s => s.branch || "", td: s => `<span class="mono muted" title="${esc(s.worktree || "")}">${esc(s.branch || "")}</span>`, cls: "mid"},
+      {h: "Started", v: s => "", td: s => `<span class="muted mono">${when(s.started)}</span>`},
+      {h: "Ended", v: s => "", td: s => `<span class="muted mono">${when(s.ended)}</span>`},
+      {h: "Time", v: s => "", td: s => `<span class="muted">${dur(s.started, s.ended)}</span>`},
+      {h: "Tokens", v: s => "", td: s => s.tok_out != null ? `<span class="mono" title="read ${ktok(s.tok_in + s.tok_cache_read)} (${ktok(s.tok_cache_read)} from cache), cache write ${ktok(s.tok_cache_write)}, written ${ktok(s.tok_out)}">${ktok(stok(s))}</span>` : ""},
+      {h: "List price", v: s => "", td: s => `<span class="mono muted" title="What this would cost at API list prices. On a subscription it counts toward your plan's usage instead.">${usd(s.cost_usd)}</span>`},
+      {h: "Live use", v: s => "", td: s => s.usage ? `<span class="mono">${s.usage.cpu_pct}% CPU, ${s.usage.ram_gb} GB</span>` : ""},
+      {h: "Reserved", v: s => "", td: s => s.role === "implementer" ? `<span class="mono muted">${s.res_cpu} cores, ${s.res_ram} GB${s.res_vram ? `, ${s.res_vram} GB VRAM` : ""}</span>` : ""},
+      {h: "Editing", f: "text", v: s => (s.touched || []).join(" "), td: s => (s.touched || []).length ? `<span class="mono${(s.violations || []).length ? " warn" : ""}" title="${esc((s.touched || []).join("\n"))}">${esc(s.touched[0])}${s.touched.length > 1 ? ` +${s.touched.length - 1}` : ""}</span>` : "", cls: "mid"},
+      {h: "", v: s => "", td: s => `<button class="b" onclick="showLog('session',${s.id})">Log</button>${s.status === "running" ? ` <button class="b" onclick="kill(${s.id})">Stop</button>` : ""}`, cls: "acts"},
+    ], S.sessions, {}) : `<div class="empty">No sessions${showCleared ? "" : " (finished ones may be cleared)"}.</div>`;
+
+  $("#batches").innerHTML = S.batches.length ? ftable("batches", [
+      {h: "Batch", v: b => String(b.id), td: b => `<span class="mono">${b.id}</span>`},
+      {h: "Status", f: "select", v: b => b.status, td: b => chip(b.status)},
+      {h: "Items", f: "text", v: b => b.items.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.items.map(i => "#" + i).join(" ")}</span>`},
+      {h: "Merged", f: "text", v: b => b.merged.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.merged.map(i => "#" + i).join(" ")}</span>`},
+      {h: "Sent back", f: "text", v: b => b.failed.map(i => "#" + i).join(" "), td: b => `<span class="mono bad">${b.failed.map(i => "#" + i).join(" ")}</span>`},
+      {h: "Runs", v: b => "", td: b => String(b.test_runs)},
+      {h: "Started", v: b => "", td: b => `<span class="muted mono">${when(b.started)}</span>`},
+      {h: "Ended", v: b => "", td: b => `<span class="muted mono">${when(b.ended)}</span>`},
+      {h: "", v: b => "", td: b => `<button class="b" onclick="showLog('batch',${b.id})">Log</button>`, cls: "acts"},
+    ], S.batches, {}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`;
+
+  const ef = FILT.events || (FILT.events = {});
+  const kinds = [...new Set(S.events.map(e => e.kind))].sort();
+  const evs = S.events.filter(e => (!ef.kind || e.kind === ef.kind) && (!ef.text || e.message.toLowerCase().includes(ef.text.toLowerCase())));
+  $("#eventsFilter").innerHTML = `<select data-ft="events" data-col="kind" class="b" style="width:auto"><option value="">All kinds</option>${kinds.map(k => `<option ${k === ef.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
+    <input data-ft="events" data-col="text" placeholder="Filter text" value="${esc(ef.text || "")}" style="width:220px">`;
+  $("#events").innerHTML = evs.map(e => `<div style="padding:3px 0;border-bottom:1px solid var(--line)"><span class="muted mono" title="${esc(when(e.ts))}">${ago(e.ts)}</span> <span class="chip">${esc(e.kind)}</span> ${esc(e.message)}</div>`).join("") || `<div class="empty">Nothing ${S.events.length ? "matches" : "yet"}.</div>`;
+
+  $("#locks").innerHTML = S.locks.length ? `<table><thead><tr><th>Path</th><th>Held by</th><th>Kind</th></tr></thead><tbody>` +
+    S.locks.map(l => `<tr><td class="mono">${esc(l.path)}</td><td class="mono">#${l.item} / s${l.session}</td><td class="${l.kind === "claim" ? "" : "warn"}">${esc(l.kind)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No files are held right now.</div>`;
+  $("#reserv").innerHTML = runningS.length ? `<table><thead><tr><th>Session</th><th>Model</th><th>Reserved</th><th>Actual</th></tr></thead><tbody>` +
+    runningS.map(s => `<tr><td class="mono">s${s.id}</td><td class="mono">${esc(s.provider)}/${esc(s.model)}</td>
+      <td class="mono">${s.res_cpu} cores, ${s.res_ram} GB${s.res_vram ? `, ${s.res_vram} GB VRAM` : ""}${s.gpu_index != null ? ` (GPU ${s.gpu_index})` : ""}</td>
+      <td class="mono">${s.usage ? `${s.usage.cpu_pct}% CPU, ${s.usage.ram_gb} GB, ${s.usage.procs} proc` : ""}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No running sessions.</div>`;
+  renderNeeds();
+  renderChat(false);
+  const tu = S.token_use || [];
+  const tot = tu.reduce((a, r) => ({n: a.n + r.sessions, i: a.i + r.tok_input, o: a.o + r.tok_out, c: a.c + (r.cost || 0)}), {n: 0, i: 0, o: 0, c: 0});
+  $("#tokenUse").innerHTML = tu.length ? `<div class="muted" style="margin-bottom:6px">All recorded sessions: ${tot.n}, ${ktok(tot.i)} tokens read, ${ktok(tot.o)} written, ${usd(tot.c)} at list prices. Claude and Antigravity sessions count toward your plans' usage; the list price shows relative cost.</div>` +
+    `<table><thead><tr><th>Work</th><th>Provider / model</th><th>Sessions</th><th>Read per session</th><th>Written per session</th><th>List price per session</th><th>List price total</th></tr></thead><tbody>` +
+    tu.map(r => `<tr><td>${esc(r.kind)}</td><td class="mono">${esc(r.provider)}/${esc(r.model)}</td><td>${r.sessions}</td><td class="mono">${ktok(Math.round(r.tok_input / r.sessions))}</td><td class="mono">${ktok(Math.round(r.tok_out / r.sessions))}</td>
+      <td class="mono">${r.cost != null && r.sessions > r.no_cost ? usd(r.cost / (r.sessions - r.no_cost)) : '<span class="muted">not reported</span>'}</td><td class="mono">${usd(r.cost)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No token use recorded yet.</div>`;
+  const lu = S.learned_usage || [];
+  $("#reserv").insertAdjacentHTML("beforeend", `<div class="muted" style="margin:10px 0 4px">Measured use per provider and task type. After ${3} sessions, new sessions reserve this (with a margin) instead of the task type's guess.</div>` +
+    (lu.length ? `<table><thead><tr><th>Provider</th><th>Task type</th><th>Sessions</th><th>Average CPU</th><th>Peak RAM</th><th>Reserves</th></tr></thead><tbody>` +
+      lu.map(r => `<tr><td class="mono">${esc(r.provider)}</td><td>${esc(r.kind)}</td><td>${r.sessions}</td><td class="mono">${r.cpu} cores</td><td class="mono">${r.ram} GB</td>
+        <td class="mono">${r.cpu_res != null ? `${r.cpu_res} cores, ${r.ram_res} GB` : '<span class="muted">guess until 3 sessions</span>'}</td></tr>`).join("") + `</tbody></table>`
+      : `<div class="empty">Nothing measured yet.</div>`));
+
+  if (!cfgLoaded) loadCfgForms();
+}
+
+function loadCfgForms() {
+  const c = S.config; cfgLoaded = true;
+  const provs = Object.keys(c.providers);
+  $("#orchProv").innerHTML = provs.map(p => `<option ${p === c.orchestrator.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#orchModel").innerHTML = modelOptions(c.orchestrator.provider, c.orchestrator.model);
+  $("#revOn").checked = c.review.enabled; $("#revRounds").value = c.review.max_rounds_per_tier;
+  $("#revSlots").value = c.review.max_concurrent || 2;
+  $("#maxSess").value = c.limits.max_sessions;
+  $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
+    `<label class="muted" style="margin-right:8px">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${v.max_concurrent || 1}"></label>`).join("");
+  $("#revProv").innerHTML = provs.map(p => `<option ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#revModel").innerHTML = modelOptions(c.review.provider, c.review.model);
+  $("#trainingDoc").value = c.training_doc || "";
+  const tl = c.tools || {}, ts = S.tools || {};
+  $("#unityExe").value = (tl.unity || {}).exe || ""; $("#unityProj").value = (tl.unity || {}).project_path || "";
+  $("#unityWhere").value = (tl.unity || {}).where || "batch"; $("#unitySeed").checked = !!(tl.unity || {}).seed_library;
+  $("#unityShards").value = (tl.unity || {}).shards || 1;
+  $("#hkClear").value = (c.housekeeping || {}).clear_after_days ?? 7;
+  $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 30;
+  $("#blenderExe").value = (tl.blender || {}).exe || "";
+  $("#batchChecks").value = (c.batch_checks || []).join("\n");
+  $("#toolsNote").textContent = Object.entries(ts).map(([n, t]) => `${n}: ${t.exe ? t.exe : "not found"}`
+    + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
+    + ". Checks starting with 'unity' or 'blender' run headless; Unity runs one at a time.";
+  const pol = S.policy || {};
+  $("#policyNote").textContent = (pol.skill_found ? `Rules come from the model-router skill in ${pol.skill_dir}.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
+    + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
+  $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs)).join("");
+  $("#skillList").innerHTML = ((S && S.skills_available) || []).map(s => `<option value="${esc(s.name)}">${esc(s.description.slice(0, 90))}</option>`).join("");
+  $("#testCmd").value = c.test_command; $("#baseBranch").value = c.base_branch;
+  $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
+  $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
+  $("#rawCfg").value = JSON.stringify(c, null, 2);
+  if (modelsFor !== repo) loadModels(false);
+}
+// Model dropdowns. M holds each provider's models as listed by its CLI (or the fixed list in settings).
+let M = {}, modelsFor = null;
+function modelOptions(provider, value) {
+  const list = (M[provider] && M[provider].models) || [];
+  let html = list.map(m => `<option value="${esc(m.id)}" ${m.id === value ? "selected" : ""}>${esc(m.id)}${m.label && m.label !== m.id ? ` (${esc(m.label)})` : ""}</option>`).join("");
+  if (value && !list.some(m => m.id === value)) html = `<option value="${esc(value)}" selected>${esc(value)}${list.length ? " (not listed)" : ""}</option>` + html;
+  if (!value && !list.length) html = `<option value="">(no models listed)</option>`;
+  return html + `<option value="__other">Other...</option>`;
+}
+function refreshModelSelects() {
+  document.querySelectorAll("select.modelSel").forEach(sel => {
+    const prov = sel.closest(".pm").querySelector(".provSel").value;
+    sel.innerHTML = modelOptions(prov, sel.value === "__other" ? "" : sel.value);
+  });
+  const notes = Object.entries(M).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
+  $("#modelsNote").textContent = notes.length ? "Could not list some models. " + notes.join("; ") : "";
+}
+async function loadModels(refresh) {
+  const r = await fetch(q("/api/models" + (refresh ? "?refresh=1" : "")));
+  if (r.ok) { M = await r.json(); modelsFor = repo; refreshModelSelects(); }
+}
+document.addEventListener("change", e => {
+  const t = e.target;
+  if (t.matches("select.provSel")) {
+    const sel = t.closest(".pm").querySelector(".modelSel");
+    const first = ((M[t.value] || {}).models || [])[0];
+    sel.innerHTML = modelOptions(t.value, first ? first.id : "");
+  } else if (t.matches("select.modelSel") && t.value === "__other") {
+    const name = (prompt("Model name, exactly as the CLI expects it:") || "").trim();
+    t.innerHTML = modelOptions(t.closest(".pm").querySelector(".provSel").value, name);
+  }
+});
+
+function tierCell(tier, r, provs) {
+  r = r || {provider: "claude", model: ""};
+  return `<td><div class="pm" data-tier="${tier}" style="display:grid;gap:3px">
+    <select class="provSel">${provs.map(p => `<option ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+    <select class="modelSel">${modelOptions(r.provider, r.model)}</select></div></td>`;
+}
+function ttRow(k, t, provs) {
+  const tiers = t.tiers || {};
+  return `<tr data-orig="${esc(k)}"><td><input data-f="name" value="${esc(k)}"></td>
+    <td><select data-f="default_tier">${["cheap","mid","top"].map(x => `<option ${x === (t.default_tier || "cheap") ? "selected" : ""}>${x}</option>`).join("")}</select></td>
+    ${["cheap","mid","top"].map(x => tierCell(x, tiers[x], provs)).join("")}
+    <td><input data-f="cpu" type="number" step="0.5" value="${t.cpu}" style="width:60px"></td>
+    <td><input data-f="ram_gb" type="number" step="0.5" value="${t.ram_gb}" style="width:60px"></td><td><input data-f="vram_gb" type="number" step="0.5" value="${t.vram_gb}" style="width:60px"></td>
+    <td><input data-f="skills" list="skillList" value="${esc((t.skills || []).join(", "))}" placeholder="none" style="min-width:170px" title="${esc((t.skills || []).map(n => { const s = ((S && S.skills_available) || []).find(x => x.name === n); return n + ": " + (s ? s.description : "not installed"); }).join("\n"))}"></td>
+    <td><input data-f="about" value="${esc(t.about || "")}"></td><td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
+}
+
+let curTab = "work";
+function showPanes() {
+  const none = !A || !A.repos.length;
+  document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || p.dataset.pane !== curTab));
+}
+// Rebuilding the tables every 2 seconds would close an open dropdown or clear selected text, so
+// wait while the user is in a control or has text selected.
+function busy() {
+  const a = document.activeElement;
+  // A filter text box keeps working through a redraw (render restores it); an open dropdown would close.
+  if (a && a.tagName === "INPUT" && a.dataset.ft) return false;
+  if (a && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName) && a.closest("#itemsBody, #sessionsBody, #batchesBody, #eventsBody")) return true;
+  if ($("#modal").style.display === "flex") return true;
+  return String(window.getSelection() || "").length > 0;
+}
+const _renderAll = render;
+render = function () {
+  const a = document.activeElement, fk = a && a.dataset && a.dataset.ft ? [a.dataset.ft, a.dataset.col, a.selectionStart] : null;
+  _renderAll();
+  if (fk) {
+    const el = document.querySelector(`[data-ft="${fk[0]}"][data-col="${fk[1]}"]`);
+    if (el) { el.focus(); if (el.setSelectionRange && fk[2] != null) el.setSelectionRange(fk[2], fk[2]); }
+  }
+};
+document.addEventListener("input", e => {
+  const t = e.target;
+  if (!t.dataset || !t.dataset.ft || !S) return;
+  (FILT[t.dataset.ft] || (FILT[t.dataset.ft] = {}))[t.dataset.col] = t.value;
+  render();
+});
+document.addEventListener("click", e => {
+  const tr = e.target.closest("tr[data-row]");
+  if (!tr || e.target.closest("button, select, input, a, textarea")) return;
+  if (String(window.getSelection() || "").length) return;          // selecting text, not toggling
+  const [key, id] = tr.dataset.row.split(":");
+  if (key !== "items") return;
+  openItems.has(+id) ? openItems.delete(+id) : openItems.add(+id);
+  render();
+});
+function setFold(h, open) {
+  $(`#${h.dataset.fold}Body`).style.display = open ? "" : "none";
+  h.classList.toggle("closed", !open);
+  h.querySelector(".arrow").innerHTML = open ? "&#9662;" : "&#9656;";
+}
+document.querySelectorAll("h2[data-fold]").forEach(h => {
+  setFold(h, h.dataset.open === "1");                       // Work items starts folded, the rest open
+  h.onclick = () => setFold(h, $(`#${h.dataset.fold}Body`).style.display === "none");
+});
+async function refresh() {
+  if (S && busy()) return;
+  try {
+    A = await (await fetch("/api/app")).json();
+    if (!A.repos.some(r => r.path === repo)) { repo = A.repos.length ? A.repos[0].path : ""; cfgLoaded = false; }
+    localStorage.setItem("aos.repo", repo);
+    renderRepos(); showPanes();
+    renderServices();
+    if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
+    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : ""));
+    if (!r.ok) return;
+    S = await r.json(); render();
+  } catch (e) { $("#repo").textContent = "Disconnected from aos"; }
+}
+function switchRepo(p) { repo = p; cfgLoaded = false; panelForced = false; refresh(); }
+async function openRepo(p) {
+  p = (p || "").trim(); if (!p) return toast("Type or browse to a repository folder.");
+  try { const j = await post("/api/repos/open", {path: p}); $("#repoPath").value = ""; switchRepo(j.path); toast("Opened " + j.path); } catch (e) {}
+}
+async function closeRepo(p) {
+  if (!confirm(`Close ${p}? Its work items and history stay in its .aos folder and come back when you reopen it.`)) return;
+  await post("/api/repos/close", {path: p});
+}
+async function act(id, a, text) { await post(`/api/items/${id}/${a}`, text ? {text} : {}); }
+async function sendBack(id) {
+  const t = prompt("What must change? One finding per line; a new session gets these on the same tier (or the next tier after the set number of rounds).");
+  if (t && t.trim()) await act(id, "send_back", t.trim());
+}
+async function setTier(id, tier) { document.activeElement.blur(); await act(id, "set_tier", tier); toast(`Item #${id} will run on the ${tier} tier.`); }
+async function kill(id) { if (confirm(`Stop session s${id}? Its item will be cancelled.`)) await post(`/api/sessions/${id}/kill`); }
+function openModal(title, text, editable) {
+  modalSrc = null;
+  $("#modalTitle").textContent = title;
+  $("#modalBody").style.display = editable ? "none" : "";
+  $("#modalEdit").style.display = editable ? "" : "none";
+  $("#modalSaveRow").style.display = editable ? "" : "none";
+  $("#modalRefresh").style.display = "none";
+  if (editable) $("#modalEdit").value = text; else $("#modalBody").textContent = text;
+  $("#modal").style.display = "flex";
+}
+function showText(id) {
+  const i = S.items.find(x => x.id === id);
+  openModal(`#${id} ${i.title}`, `Description\n\n${i.description || "(none)"}\n\nReview / report\n\n${i.review || "(none)"}\n\nNotes\n\n${i.notes || ""}`);
+}
+async function showDiff(id) {
+  const r = await fetch(q(`/api/diff?id=${id}`));
+  openModal(`#${id} changes against the base branch`, r.ok ? await r.text() : (await r.json()).error);
+}
+let editing = null;
+function editItem(id) {
+  const i = S.items.find(x => x.id === id);
+  editing = id;
+  const f = {title: i.title, task_type: i.task_type, priority: i.priority, files: i.files, depends_on: i.depends_on,
+             pass_mark: i.pass_mark, tests: i.tests, description: i.description};
+  openModal(`Edit #${id} (JSON)`, JSON.stringify(f, null, 2), true);
+}
+$("#modalSave").onclick = async () => {
+  let v; try { v = JSON.parse($("#modalEdit").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
+  await act(editing, "edit", JSON.stringify(v)); $("#modal").style.display = "none"; toast(`Item #${editing} saved.`); refresh();
+};
+async function showLog(kind, id) {
+  $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
+  modalSrc = [kind, id];
+  $("#modalTitle").textContent = (kind === "batch" ? "Batch " : "Session s") + id + " log";
+  $("#modal").style.display = "flex"; await loadLog(true);
+}
+// The log view follows the log live: it reloads every 2 seconds while open, keeps to the bottom unless
+// you have scrolled up, and leaves the text alone while you are selecting some of it.
+async function loadLog(first) {
+  if (!modalSrc) return;
+  const [k, id] = modalSrc;
+  const r = await fetch(q(`/api/log?kind=${k}&id=${id}`));
+  if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id) return;      // closed or switched meanwhile
+  const pre = $("#modalBody"), text = r.ok ? await r.text() : "No log yet.";
+  if (text === pre.textContent) return;
+  const sel = window.getSelection();
+  if (!first && sel && String(sel).length && pre.contains(sel.anchorNode)) return;
+  const atBottom = first || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  pre.textContent = text;
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+setInterval(() => { if (modalSrc && $("#modal").style.display === "flex") loadLog(false); }, 2000);
+$("#modalClose").onclick = () => { $("#modal").style.display = "none"; modalSrc = null; };
+$("#modalRefresh").onclick = () => loadLog(false);
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  curTab = b.dataset.tab; showPanes();
+});
+$("#modelsRefresh").onclick = async () => { toast("Asking each CLI for its models..."); await loadModels(true); toast("Model lists updated."); };
+$("#repoSel").onchange = e => switchRepo(e.target.value);
+$("#repoBtn").onclick = () => { panelForced = !panelForced; renderRepos(); };
+$("#openBtn").onclick = () => openRepo($("#repoPath").value);
+$("#repoPath").onkeydown = e => { if (e.key === "Enter") openRepo($("#repoPath").value); };
+$("#browseBtn").onclick = async () => {
+  toast("A folder picker opened on your desktop (it may be behind this window).");
+  const j = await post("/api/browse", {initial: $("#repoPath").value || repo});
+  if (j.path) { $("#repoPath").value = j.path; openRepo(j.path); }
+};
+$("#batchBtn").onclick = () => post("/api/batch");
+$("#retryAllBtn").onclick = async () => { const j = await post("/api/items/retry_all"); toast(`Retrying ${j.items.length} item(s).`); };
+$("#needsBtn").onclick = () => openNeeds();
+$("#alertBtn").onclick = async () => {
+  if (!("Notification" in window)) return toast("This browser cannot show desktop notifications.");
+  const r = await Notification.requestPermission();
+  toast(r === "granted" ? "Desktop alerts are on." : "Desktop alerts were not allowed by the browser.");
+  renderNeeds();
+};
+$("#clearBtn").onclick = async () => {
+  if (!confirm("Hide finished work items, their sessions and finished batches? Nothing is deleted: tick Show cleared to see them again.")) return;
+  const j = await post("/api/clear");
+  toast(`Cleared ${j.items} item(s), ${j.sessions} session(s) and ${j.batches} batch(es).`);
+};
+$("#deleteClearedBtn").onclick = async () => {
+  const cl = (S && S.cleared) || {};
+  if (!confirm(`Delete ${cl.work_items || 0} cleared item(s), ${cl.sessions || 0} session(s) and ${cl.batches || 0} batch(es) for good, with their logs and any worktrees or branches they left? This cannot be undone. Work that a live item still depends on is kept.`)) return;
+  const j = await post("/api/clear/delete");
+  toast(`Deleted ${j.items} item(s), ${j.sessions} session(s) and ${j.batches} batch(es).`);
+};
+$("#showCleared").onchange = e => { showCleared = e.target.checked; refresh(); };
+$("#pauseBtn").onclick = async () => { await post("/api/pause", {on: !S.paused}); refresh(); };
+$("#approveAllBtn").onclick = async () => { const j = await post("/api/items/approve_all"); toast(`Approved ${j.ids.length} item(s).`); };
+$("#orchResetBtn").onclick = async () => { await post("/api/orchestrator/reset"); toast("The next plan starts a fresh orchestrator conversation."); };
+// The goal box empties once the orchestrator has taken the goal (it stays if the request failed, so
+// nothing is lost); the goal being planned shows under the box until the plan is done.
+let lastGoal = "";
+$("#planBtn").onclick = async () => {
+  const g = $("#goal").value.trim();
+  if (!g) return toast("Describe a goal first.");
+  await post("/api/plan", {goal: g});           // throws (and keeps the text) if it was refused
+  lastGoal = g; $("#goal").value = "";
+  toast("Orchestrator is planning.");
+};
+$("#addBtn").onclick = async () => {
+  const title = $("#niTitle").value.trim(); if (!title) return toast("Give the item a title.");
+  await post("/api/items", {title, task_type: $("#niType").value, tier: $("#niTier").value, priority: +$("#niPrio").value || 5,
+    description: $("#niDesc").value, pass_mark: $("#niPass").value.trim(), tests: $("#niTests").value.trim(),
+    files: $("#niFiles").value.split(/[,\n]/).map(s => s.trim()).filter(Boolean),
+    depends_on: $("#niDeps").value.split(/[,\s]+/).map(Number).filter(Boolean)});
+  ["#niTitle","#niFiles","#niDesc","#niDeps","#niPass","#niTests"].forEach(s => $(s).value = ""); $("#niTier").value = ""; toast("Queued.");
+};
+$("#ttAdd").onclick = () => {
+  const r = {provider: "claude", model: "claude-haiku-5-5"};
+  $("#ttBody").insertAdjacentHTML("beforeend", ttRow("new-type", {default_tier: "cheap", tiers: {cheap: r, mid: r, top: r}, cpu: 1, ram_gb: 1, vram_gb: 0}, Object.keys(S.config.providers)));
+};
+$("#saveSimple").onclick = async () => {
+  const c = structuredClone(S.config);
+  const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.value || s.value === "__other");
+  if (badModel) return toast("Pick a model for the orchestrator and every task type first.");
+  c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim()};
+  c.task_types = {};
+  for (const tr of $("#ttBody").children) {
+    const g = f => tr.querySelector(`[data-f="${f}"]`).value;
+    const name = g("name").trim(); if (!name) continue;
+    const tiers = {};
+    tr.querySelectorAll(".pm[data-tier]").forEach(pm => {
+      tiers[pm.dataset.tier] = {provider: pm.querySelector(".provSel").value, model: pm.querySelector(".modelSel").value.trim()};
+    });
+    // Start from the saved entry so fields this form does not show (such as produces: "report") survive.
+    const before = structuredClone(S.config.task_types[tr.dataset.orig] || {});
+    const skills = g("skills").split(",").map(x => x.trim()).filter(Boolean);
+    c.task_types[name] = {...before, default_tier: g("default_tier"), tiers, cpu: +g("cpu"), ram_gb: +g("ram_gb"), vram_gb: +g("vram_gb"), about: g("about"), skills};
+  }
+  c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(),
+               max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2)};
+  c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
+  c.providers = structuredClone(c.providers);
+  document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
+  c.training_doc = $("#trainingDoc").value.trim();
+  c.tools = structuredClone(c.tools || {});
+  c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), project_path: $("#unityProj").value.trim(),
+                   where: $("#unityWhere").value, seed_library: $("#unitySeed").checked,
+                   shards: Math.max(1, +$("#unityShards").value || 1)};
+  c.tools.blender = {...(c.tools.blender || {}), exe: $("#blenderExe").value.trim()};
+  c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
+  c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
+  c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
+  c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
+  c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
+  await post("/api/config", c); cfgLoaded = false; toast("Saved.");
+};
+$("#saveRaw").onclick = async () => {
+  let c; try { c = JSON.parse($("#rawCfg").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
+  await post("/api/config", c); cfgLoaded = false; toast("Saved.");
+};
+$("#reloadRaw").onclick = () => { cfgLoaded = false; refresh(); };
+
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

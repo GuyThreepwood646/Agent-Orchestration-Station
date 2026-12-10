@@ -1,0 +1,92 @@
+"""Thin git helpers: worktrees, commits, merges, changed files."""
+import os
+import subprocess
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+IDENT = ["-c", "user.name=aos", "-c", "user.email=aos@localhost"]
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def git(cwd, *args, check=True, ident=False):
+    cmd = ["git", *(IDENT if ident else []), *args]
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", creationflags=NO_WINDOW)
+    if check and p.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed in {cwd}:\n{p.stderr.strip() or p.stdout.strip()}")
+    return p.stdout.strip() if check else p
+
+
+def has_identity(cwd):
+    return bool(git(cwd, "config", "user.email", check=False).stdout.strip())
+
+
+def ensure_repo(repo):
+    if git(repo, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
+        raise GitError(f"{repo} is not a git repository")
+    if git(repo, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode != 0:
+        raise GitError(f"{repo} has no commits yet. Make a first commit, then open it again.")
+    common = git(repo, "rev-parse", "--git-common-dir")
+    common = common if os.path.isabs(common) else os.path.join(repo, common)
+    excl = os.path.join(common, "info", "exclude")
+    os.makedirs(os.path.dirname(excl), exist_ok=True)
+    existing = open(excl, encoding="utf-8").read() if os.path.exists(excl) else ""
+    add = [p for p in (".aos/", ".aos-task.md", ".agents/plugins/aos-guard/")
+           if p not in existing.split()]
+    if add:
+        with open(excl, "a", encoding="utf-8") as f:
+            f.write(("\n" if existing and not existing.endswith("\n") else "") + "\n".join(add) + "\n")
+
+
+def rev(repo, ref):
+    return git(repo, "rev-parse", ref)
+
+
+def current_branch(repo):
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+
+def add_worktree(repo, path, branch, base):
+    git(repo, "worktree", "add", "-b", branch, path, base)
+
+
+def remove_worktree(repo, path, branch=None):
+    if path and os.path.exists(path):
+        git(repo, "worktree", "remove", "--force", path, check=False)
+    git(repo, "worktree", "prune", check=False)
+    if branch:
+        git(repo, "branch", "-D", branch, check=False)
+
+
+def status_files(wt):
+    """Files changed but not yet committed in a worktree (live view of what an agent is touching)."""
+    out = git(wt, "status", "--porcelain", "-uall", check=False).stdout
+    files = []
+    for line in out.splitlines():
+        path = line[3:]
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        path = path.strip().strip('"')
+        if path and path != ".aos-task.md":
+            files.append(path)
+    return files
+
+
+def commit_all(wt, message):
+    git(wt, "add", "-A")
+    git(wt, "reset", "-q", "--", ".aos-task.md", check=False)
+    if git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        return False
+    git(wt, "commit", "-q", "-m", message, ident=not has_identity(wt))
+    return True
+
+
+def changed_since(wt, base):
+    out = git(wt, "diff", "--name-only", f"{base}..HEAD", check=False).stdout
+    return [l.strip() for l in out.splitlines() if l.strip()]
+
+
+def is_ancestor(repo, a, b):
+    return git(repo, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0

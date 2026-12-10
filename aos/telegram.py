@@ -1,0 +1,362 @@
+"""Phone bridge over a Telegram bot: what needs you is sent to your phone, and your replies go back to
+the item or the orchestrator that asked.
+
+Free: Telegram's Bot API has no message charges. AOS polls Telegram from this computer (long
+polling), so no port is opened and nothing runs in the cloud; it works while AOS runs.
+
+Only you are listened to. Pairing: Settings shows a one-time 8-digit code (10 minutes, void after 5
+wrong tries); you send it to your bot in a private chat, and your Telegram account and that chat
+become the only ones AOS reads or writes. Telegram stamps each message with the sender's
+account id, which the sender cannot change. Anyone else is ignored, and you are told once a day per
+sender that they tried.
+
+The bot token lives in the app settings file (.aos-app.json, git-ignored) and is never logged."""
+import json
+import os
+import random
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+
+API = os.environ.get("AOS_TELEGRAM_API", "https://api.telegram.org")
+HELP = ("Reply to one of my messages to answer it.\n"
+        "Replies: to a question, your answer; to proposed items, yes to approve them all; to a failed item, "
+        "retry or cancel; to a review that needs you, accept, or send back followed by what to fix.\n"
+        "Commands:\n/status  what waits on you\n/plan <goal>  ask the orchestrator to plan "
+        "(with several repos open: /plan <repo>: <goal>)\n/help  this message")
+YES = {"yes", "y", "ok", "okay", "approve", "approved", "go", "go ahead", "sure", "yep"}
+
+
+class Telegram:
+    def __init__(self, app):
+        self.app = app
+        self.pair_code = None
+        self.pair_until = 0
+        self.last_error = ""
+        self.username = ""
+        self._stop = threading.Event()
+        self._offset = None
+        self._lock = threading.Lock()
+        self._bad_tries = 0
+        self._strangers = {}
+        threading.Thread(target=self._poll_loop, daemon=True).start()
+        threading.Thread(target=self._push_loop, daemon=True).start()
+
+    # ------------------------------------------------------------------ settings
+    @property
+    def cfg(self):
+        return self.app.settings.setdefault("telegram", {})
+
+    def _save(self):
+        self.app._save()
+
+    def status(self):
+        c = self.cfg
+        return {"token_set": bool(c.get("token")), "paired": bool(c.get("chat_id")), "bot": self.username,
+                "chat_name": c.get("chat_name", ""), "pairing": bool(self.pair_code and time.time() < self.pair_until),
+                "code": self.pair_code if self.pair_code and time.time() < self.pair_until else "",
+                "error": self.last_error}
+
+    def set_token(self, token):
+        token = (token or "").strip()
+        if token and not re.fullmatch(r"\d+:[\w-]{20,}", token):
+            raise ValueError("that does not look like a bot token (digits, a colon, then letters)")
+        with self._lock:
+            if token != self.cfg.get("token"):
+                self.cfg.update({"token": token, "chat_id": None, "user_id": None, "chat_name": "", "sent": [],
+                                 "msgs": {}})
+                self.username, self.last_error, self._offset = "", "", None
+                self._save()
+        if token:
+            me = self._call("getMe")
+            self.username = (me or {}).get("username", "")
+
+    def start_pairing(self):
+        if not self.cfg.get("token"):
+            raise ValueError("save the bot token first")
+        self.pair_code = f"{random.SystemRandom().randrange(10**7, 10**8)}"
+        self._bad_tries = 0
+        self.pair_until = time.time() + 600
+        return self.pair_code
+
+    def unpair(self):
+        with self._lock:
+            self.cfg.update({"chat_id": None, "user_id": None, "chat_name": ""})
+            self._save()
+
+    def test(self):
+        if not self.cfg.get("chat_id"):
+            raise ValueError("pair your phone first")
+        self.send("AOS test message. Replies to my messages go back to the agents. /help lists what I understand.")
+
+    # ------------------------------------------------------------------ Bot API
+    def _call(self, method, wait_s=15, **params):
+        token = self.cfg.get("token")
+        if not token:
+            return None
+        req = urllib.request.Request(f"{API}/bot{token}/{method}", data=json.dumps(params).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=wait_s) as r:
+                body = json.load(r)
+        except urllib.error.HTTPError as e:
+            try:
+                desc = json.load(e).get("description", "")
+            except ValueError:
+                desc = ""
+            self.last_error = f"Telegram said {e.code}: {desc}" + (
+                " (another copy of AOS may be using this bot)" if e.code == 409 else "")
+            return None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            self.last_error = f"could not reach Telegram: {getattr(e, 'reason', e)}"
+            return None
+        self.last_error = ""
+        return body.get("result")
+
+    def send(self, text, reply_to=None):
+        chat = self.cfg.get("chat_id")
+        if not chat:
+            return None
+        params = {"chat_id": chat, "text": text[:4000]}
+        if reply_to:
+            params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        m = self._call("sendMessage", **params)
+        return m and m.get("message_id")
+
+    # ------------------------------------------------------------------ outgoing
+    def _repo_tag(self, eng):
+        return f"[{os.path.basename(eng.repo)}] " if len(self.app.engines) > 1 else ""
+
+    def _waiting(self):
+        out = []
+        for eng in list(self.app.engines.values()):
+            try:
+                for n in eng.needs_you():
+                    out.append((eng, n))
+            except Exception:
+                pass
+        return out
+
+    def _format(self, eng, n):
+        tag = self._repo_tag(eng) + (f"{n['who']}\n" if n.get("who") else "")
+        k = n["kind"]
+        if k == "item_question":
+            return f"{tag}{n['text']}\n\n{n['question']}\n\nReply to this message with your answer."
+        if k == "orchestrator_questions":
+            qs = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(n["questions"]))
+            return f"{tag}The orchestrator asks, before planning the rest of: {n['goal'][:300]}\n\n{qs}\n\nReply to this message with your answers."
+        if k == "proposed":
+            return f"{tag}{n['text']}.\nReply yes to approve them all, or look at them in the dashboard first."
+        if k == "item_failed":
+            return f"{tag}{n['text']}\nReply retry or cancel."
+        if k == "review_stuck":
+            return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
+        if k == "batch_held" and n.get("dirty"):
+            return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
+        return f"{tag}{n['text']}"
+
+    def _push_loop(self):
+        while not self._stop.wait(5):
+            try:
+                self._push()
+            except Exception as e:                       # never let the bridge stop the app
+                self.last_error = f"sending failed: {e}"
+
+    def _push(self):
+        c = self.cfg
+        if not (c.get("token") and c.get("chat_id")):
+            return
+        sent = set(c.get("sent") or [])
+        changed = False
+        for eng, n in self._waiting():
+            key = f"{eng.repo}|{n['key']}"
+            if key in sent:
+                continue
+            mid = self.send(self._format(eng, n))
+            if not mid:
+                return                                   # try again later
+            sent.add(key)
+            c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item")}
+            changed = True
+        if changed:
+            c["sent"] = list(sent)[-500:]
+            msgs = c["msgs"]
+            for old in sorted(msgs, key=int)[:-300]:
+                del msgs[old]
+            self._save()
+
+    # ------------------------------------------------------------------ incoming
+    def _poll_loop(self):
+        while not self._stop.is_set():
+            if not self.cfg.get("token"):
+                self._stop.wait(3)
+                continue
+            params = {"timeout": 25, "allowed_updates": ["message"]}
+            if self._offset is not None:
+                params["offset"] = self._offset
+            try:
+                ups = self._call("getUpdates", wait_s=35, **params)
+            except Exception as e:
+                self.last_error, ups = f"polling failed: {e}", None
+            if ups is None:
+                self._stop.wait(10)
+                continue
+            for u in ups:
+                self._offset = u["update_id"] + 1
+                try:
+                    self._handle(u.get("message") or {})
+                except Exception as e:
+                    self.last_error = f"handling a message failed: {e}"
+
+    def _handle(self, msg):
+        text = (msg.get("text") or "").strip()
+        chat = (msg.get("chat") or {}).get("id")
+        user = (msg.get("from") or {}).get("id")
+        if not text or chat is None or user is None:
+            return
+        c = self.cfg
+        # Telegram stamps every message with the sender's account id; it cannot be set by the sender.
+        # Only a private chat counts (in a group, others could write in the same chat).
+        private = (msg.get("chat") or {}).get("type", "private") == "private"
+        if not c.get("chat_id"):
+            # Unpaired: only a current pairing code is accepted; everything else gets no answer.
+            code = re.sub(r"^/(start|pair)\s*", "", text).strip()
+            if not (self.pair_code and time.time() < self.pair_until and private):
+                return
+            if code != self.pair_code:
+                self._bad_tries += 1
+                if self._bad_tries >= 5:                  # guessing: the code is void, make a new one
+                    self.pair_code, self.last_error = None, "pairing cancelled after 5 wrong codes"
+                return
+            if code == self.pair_code:
+                with self._lock:
+                    c.update({"chat_id": chat, "user_id": user, "chat_name": (msg.get("from") or {}).get("first_name", ""),
+                              "sent": [f"{e.repo}|{n['key']}" for e, n in self._waiting()], "msgs": {}})
+                    self.pair_code = None
+                    self._save()
+                waiting = len(c["sent"])
+                self.send("Paired with AOS. I will message you here when something needs you."
+                          + (f" {waiting} thing(s) wait now: send /status to see them." if waiting else "")
+                          + "\n\n" + HELP)
+            return
+        if chat != c["chat_id"] or user != c.get("user_id", user) or not private:
+            self._stranger(msg)
+            return
+        reply = self._dispatch(text, msg)
+        if reply:
+            self.send(reply, reply_to=msg.get("message_id"))
+
+    def _stranger(self, msg):
+        """Someone else wrote to the bot: ignored, and you hear about it once per sender a day."""
+        frm = msg.get("from") or {}
+        key = str(frm.get("id"))
+        if time.time() - self._strangers.get(key, 0) < 86400:
+            return
+        self._strangers[key] = time.time()
+        who = " ".join(x for x in (frm.get("first_name"), frm.get("last_name")) if x) or "someone"
+        handle = f" (@{frm['username']})" if frm.get("username") else ""
+        self.send(f"Note: {who}{handle}, Telegram id {key}, messaged this bot. I ignored it; only you can "
+                  "control AOS here. If you did not expect this, remove the token in Settings and "
+                  "make a new bot with @BotFather.")
+
+    def _dispatch(self, text, msg):
+        low = text.lower().strip(" .!")
+        if low in ("/help", "/start", "help"):
+            return HELP
+        if low == "/status":
+            w = self._waiting()
+            if not w:
+                return "Nothing needs you right now."
+            for eng, n in w:                              # resend each, so each can be replied to
+                mid = self.send(self._format(eng, n))
+                if mid:
+                    self.cfg.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item")}
+            self._save()
+            return None
+        if low.startswith("/plan"):
+            return self._plan(text[5:].strip())
+        ref = (msg.get("reply_to_message") or {}).get("message_id")
+        target = self.cfg.get("msgs", {}).get(str(ref)) if ref else None
+        if not target:
+            # Not a reply: if exactly one question is open anywhere, this answers it.
+            qs = [(e, n) for e, n in self._waiting() if n["kind"] in ("item_question", "orchestrator_questions")]
+            if len(qs) == 1:
+                e, n = qs[0]
+                target = {"repo": e.repo, "kind": n["kind"], "item": n.get("item")}
+            else:
+                return ("Reply to one of my messages so I know which it answers"
+                        + (f" ({len(qs)} questions are open; /status lists them)." if qs else ".") + "\n/help for more.")
+        try:
+            eng = self.app.get(target["repo"])
+        except ValueError:
+            return "That repository is no longer open in AOS."
+        return self._act(eng, target, text, low)
+
+    def _act(self, eng, t, text, low):
+        k, iid = t["kind"], t.get("item")
+        item = eng.store.get("work_items", iid) if iid else None
+        try:
+            if k == "item_question":
+                if not item or item["status"] != "needs_input":
+                    return f"#{iid} is no longer waiting for an answer (it is {item['status'] if item else 'gone'})."
+                eng.item_action(iid, "answer", text)
+                return f"Sent to #{iid}. It carries on with your answer."
+            if k == "orchestrator_questions":
+                eng.answer_orchestrator(text)
+                return "Sent. The orchestrator is planning the rest."
+            if k == "proposed":
+                if low in YES:
+                    return f"Approved {len(eng.approve_all())} proposed item(s)."
+                return "Reply yes to approve them all; anything else, use the dashboard."
+            if k == "item_failed":
+                if low in ("retry", "try again", "again"):
+                    new = eng.item_action(iid, "requeue")
+                    return f"Retrying #{iid}" + (f" as #{new}." if new else ".")
+                if low == "cancel":
+                    eng.item_action(iid, "cancel")
+                    return f"Cancelled #{iid}."
+                return "Reply retry or cancel."
+            if k == "review_stuck":
+                if low in ("accept", "accepted") or low in YES:
+                    eng.item_action(iid, "accept")
+                    return f"Accepted #{iid}; it merges with the next batch."
+                m = re.match(r"(?is)send\s*back[:\s-]*(.*)", text)
+                if m:
+                    eng.item_action(iid, "send_back", m.group(1).strip() or "Sent back by you.")
+                    return f"Sent #{iid} back."
+                return "Reply accept, or send back followed by what to fix."
+            if k == "batch_held":
+                if low in ("commit", "stash"):
+                    return f"Done: changes {eng.settle_checkout(low)}. Automatic batches carry on."
+                return "Reply commit or stash."
+            if k == "plan_failed":
+                return "Send /plan with the goal to try again."
+            return "Nothing to do for that message."
+        except ValueError as e:
+            return f"Could not do that: {e}"
+
+    def _plan(self, rest):
+        engines = list(self.app.engines.values())
+        if not engines:
+            return "No repository is open in AOS."
+        eng = engines[0] if len(engines) == 1 else None
+        m = re.match(r"^([\w .-]+?):\s+(.+)$", rest, re.S)
+        if m and len(engines) > 1:
+            name = m.group(1).strip().lower()
+            eng = next((e for e in engines if os.path.basename(e.repo).lower() == name), None)
+            rest = m.group(2)
+        if not eng:
+            names = ", ".join(os.path.basename(e.repo) for e in engines)
+            return f"Several repositories are open ({names}). Send /plan <repo>: <goal>."
+        if not rest.strip():
+            return "Send /plan followed by the goal."
+        try:
+            eng.plan(rest.strip())
+        except ValueError as e:
+            return f"Could not plan: {e}"
+        return f"The orchestrator is planning {os.path.basename(eng.repo)}. Its items wait for your approval."
+
+    def stop(self):
+        self._stop.set()

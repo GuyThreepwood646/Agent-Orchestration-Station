@@ -1,0 +1,351 @@
+"""Configuration: providers, orchestrator, task types, limits, batching.
+
+Stored as JSON at <repo>/.aos/config.json. Missing keys are filled from DEFAULTS,
+so an older file keeps working when new settings are added.
+"""
+import copy
+import json
+import os
+import threading
+
+_SAVE_LOCK = threading.RLock()
+
+def _tt(default, cheap, mid, top, report=False, cpu=1, ram=1.0, about=""):
+    """A task type entry. A tier is a Claude model name, or a (provider, model) pair."""
+    pick = lambda m: {"provider": m[0], "model": m[1]} if isinstance(m, tuple) else {"provider": "claude", "model": m}
+    tt = {"default_tier": default, "cpu": cpu, "ram_gb": ram, "vram_gb": 0, "about": about,
+          "tiers": {"cheap": pick(cheap), "mid": pick(mid), "top": pick(top)}}
+    if report:
+        tt["produces"] = "report"
+    return tt
+
+
+# Placeholders available in provider command templates:
+#   {model}       model name chosen for the session
+#   {brief_file}  absolute path of the task brief written into the worktree
+#   {conv}        conversation/session id to resume (orchestrator only)
+DEFAULTS = {
+    "base_branch": "main",
+    # Where implementer worktrees go. Empty means "<repo parent>/<repo name>.worktrees".
+    "worktree_root": "",
+    # Run once per batch in the integration worktree. Empty means "no tests, merge directly".
+    "test_command": "",
+    # Optional, run in the integration worktree before tests (for example "npm ci").
+    "setup_command": "",
+    "test_timeout_minutes": 30,
+    "providers": {
+        "claude": {
+            # agent: the CLI edits files itself. text: the app applies FILE blocks from the reply.
+            "kind": "agent",
+            "cmd": ["claude", "-p", "--model", "{model}", "--output-format", "stream-json",
+                    "--verbose", "--permission-mode", "acceptEdits"],
+            "plan_cmd": ["claude", "-p", "--model", "{model}", "--output-format", "json",
+                         "--allowedTools", "Read,Glob,Grep"],
+            "resume_args": ["--resume", "{conv}"],
+            # Hook format for AOS's guard: claude, agy, or "" for none.
+            "hooks": "claude",
+            # Claude Code has no command that lists models, so the Settings dropdown uses this list.
+            "models_cmd": [],
+            "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2",
+                       "opus", "sonnet", "haiku"],
+            # stdin: the brief is piped in. arg: the command line points the CLI at {brief_file}.
+            "prompt_via": "stdin",
+            "local": False,
+            "max_concurrent": 4,
+        },
+        "antigravity": {
+            "kind": "agent",
+            "cmd": ["agy", "--model", "{model}", "--mode", "accept-edits", "--output-format",
+                    "stream-json", "-p=Read the task brief in {brief_file} and carry it out exactly."],
+            "plan_cmd": ["agy", "--model", "{model}", "--mode", "plan", "--output-format", "json",
+                         "-p=Read the request in {brief_file} and answer it exactly as it asks."],
+            "resume_args": ["--conversation", "{conv}"],
+            "hooks": "agy",
+            "models_cmd": ["agy", "models"],
+            "models": [],
+            "prompt_via": "arg",
+            "local": False,
+            "max_concurrent": 3,
+        },
+        "ollama": {
+            "kind": "text",
+            "cmd": ["ollama", "run", "--nowordwrap", "--hidethinking", "{model}"],
+            "plan_cmd": ["ollama", "run", "{model}"],
+            "resume_args": [],
+            "models_cmd": ["ollama", "list"],
+            "models": [],
+            "prompt_via": "stdin",
+            "local": True,
+            "max_concurrent": 2,
+            # A local service: AOS never starts it on its own. Start it from the Machine panel;
+            # until then, items routed to it wait.
+            # check_port: where the running service listens (OLLAMA_HOST overrides it).
+            "service": {"start": ["ollama", "serve"], "check_port": 11434, "host_env": "OLLAMA_HOST"},
+        },
+    },
+    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+    # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
+    # more than the cheapest tier (model-router skill, review-and-trials.md).
+    "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
+               # Attempts at one tier before the next attempt moves up a tier (skill section 9).
+               "max_rounds_per_tier": 3,
+               # Reviews run in their own slots, so a wave of reviews never holds back implementers.
+               "max_concurrent": 2,
+               # A review costs more than a small cheap-tier item. Skip it for these task types when the
+               # change is at most max_changed_lines, stayed inside its files, and its targeted check
+               # passed (or it named none). Empty list: review everything.
+               "skip_small": {"task_types": ["trivial", "docs", "copy"], "max_changed_lines": 40}},
+    # Each task type has a ladder of three tiers. Items start on the task type's default tier and
+    # move up after repeated failures; the orchestrator must give a reason to start an item higher.
+    # Resources are what one session of this type reserves; vram_gb 0 on ollama means "estimate".
+    "task_types": {
+        "feature":  {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
+                     "about": "New behaviour across a few files",
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        "bugfix":   {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
+                     "about": "Fix a defect with a known reproduction",
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        "tests":    {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
+                     "about": "Write or extend automated tests",
+                     "tiers": {"cheap": {"provider": "antigravity", "model": "gemini-4-neon-low"},
+                               "mid": {"provider": "antigravity", "model": "gemini-4-neon-high"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        "refactor": {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
+                     "about": "Restructure code without changing behaviour",
+                     "tiers": {"cheap": {"provider": "antigravity", "model": "gemini-4-carbon-low"},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        "design":   {"default_tier": "mid", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
+                     "about": "Interfaces, designs and test oracles that later work is judged by",
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "mid": {"provider": "claude", "model": "claude-opus-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        "docs":     {"default_tier": "cheap", "cpu": 2, "ram_gb": 2.0, "vram_gb": 0,
+                     "about": "Comments, READMEs, small text-only edits",
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        "trivial":  {"default_tier": "cheap", "cpu": 2, "ram_gb": 2.0, "vram_gb": 0,
+                     "about": "One-file mechanical change",
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+        # Report types read and report; they change no files and are never merged.
+        "visual-check":     _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                about="Judge screenshots, renders or images against a written checklist; never by their maker"),
+        "feature-review":   _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                about="Does a finished feature meet its design and player intent"),
+        "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
+                                about="Audit one small area for defects, with file:line citations"),
+        "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
+                                report=True, about="Look things up and report, with sources"),
+        "creative-writing": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
+                                about="Story, dialogue, lore and other prose, in the project's voice"),
+        "storyboard":       _tt("cheap", "claude-sonnet-5-5", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-5",
+                                about="Shot lists and boards; the mid tier can generate frame images"),
+        "asset-3d":         _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=2, ram=4,
+                                about="3D assets as Blender scripts, checked by a headless Blender render"),
+        "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+                                about="Find and fix the cause of a failure that is not yet understood"),
+        "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+                                about="Screens and flows; follow with a visual-check item"),
+        "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
+                                about="Unity scenes, prefabs and assets; checked with headless Unity"),
+        "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+                                about="Build scripts, CI, packages and project settings"),
+        "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
+                                about="Numbers, tuning and simulations"),
+        "copy":             _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5",
+                                about="UI text, labels and localization strings"),
+    },
+    # Bumped when default task types are added; older configs get the new types once.
+    "task_types_version": 2,
+    # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
+    # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
+    # integration worktree (Unity: each worktree is a separate project that would reimport everything);
+    # "anywhere" also allows it in item checks. exclusive: one run at a time across all repos.
+    "tools": {
+        "unity": {"enabled": True, "exe": "", "project_path": "", "exclusive": True, "where": "batch",
+                  "cpu": 4, "ram_gb": 8.0, "vram_gb": 2.0, "timeout_minutes": 45,
+                  # Copy the main checkout's Library into the integration worktree once (can be many GB).
+                  "seed_library": False,
+                  # A batch check with -runTests is split across this many copies of the project,
+                  # run at the same time (each copy keeps its own Library). 1 = no split.
+                  "shards": 1},
+        "blender": {"enabled": True, "exe": "", "exclusive": False, "where": "anywhere",
+                    "cpu": 2, "ram_gb": 4.0, "vram_gb": 2.0, "timeout_minutes": 15},
+    },
+    # Extra checks run once per batch after test_command, for example
+    # "unity -runTests -testPlatform EditMode -testResults results.xml".
+    "batch_checks": [],
+    # Housekeeping, checked hourly. Finished work older than clear_after_days is cleared (hidden);
+    # cleared work older than delete_after_days is deleted for good, with its logs, any worktree or
+    # branch left behind, and activity entries that old. 0 turns a step off.
+    "housekeeping": {"clear_after_days": 7, "delete_after_days": 30},
+    # Working on its own. A failed attempt is retried up the tier ladder; a hiccup (app restart, a git
+    # lock, a session that could not start) is retried on the same tier up to infra_retries times. When
+    # the ladder is used up, a review and its implementer keep disagreeing, or an agent asks a question,
+    # the orchestrator is consulted first (at most consults_per_item times per item); only what it
+    # cannot settle comes to you.
+    "autonomy": {"retry_failures": True, "infra_retries": 3, "consult_orchestrator": True,
+                 "consults_per_item": 2},
+    # Every session runs AOS's guard as a hook (Claude Code and Antigravity; Ollama's file blocks
+    # get the same checks): it keeps the session to its role and worktree, refuses git commands that are
+    # the coordinator's job, and restates the role after the CLI summarizes the conversation. Files
+    # under "protect" are the coordinator's or the project's own guard rails, never a work item's.
+    "guard": {"enabled": True,
+              "protect": [".git", ".aos", ".agents/plugins/aos-guard", ".agents/hooks.json",
+                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"]},
+    # How agents write tests. The rules come from .aos/TESTING.md if the project has one,
+    # else AOS's built-in rules. New test cases an item may add before the reviewer wants a
+    # reason (a table of cases in one parameterized test counts once).
+    "testing": {"policy_doc": "", "max_new_tests_per_item": 6},
+    # The model-router skill. Its rules are read from here at run time, so edits to the skill apply.
+    # The model-router skill the orchestrator, briefs and reviews follow. "aos:model-router" is the
+    # copy bundled in aos-skills/; a path points at another copy.
+    "skill_dir": "aos:model-router",
+    # The project's orchestrator training document (skill template templates/training.md).
+    # Empty means <repo>/.aos/TRAINING.md if it exists. Its "Briefs" section is pasted
+    # into every implementer brief; the whole document goes to the orchestrator.
+    "training_doc": "",
+    # One row per session, shared with the model-router skill. Empty turns it off.
+    "routing_log": "~/.claude/model-router/routing.log",
+    # Targeted tests the orchestrator names for an item are run by the app in the item's worktree,
+    # but only if the command starts with one of these. Empty means "the first word of test_command".
+    "allowed_test_prefixes": [],
+    "targeted_test_timeout_minutes": 10,
+    "limits": {
+        "max_sessions": 6,
+        "cpu_headroom_pct": 15,
+        "ram_headroom_gb": 4.0,
+        "vram_headroom_gb": 1.0,
+        "session_timeout_minutes": 60,
+        # A local model that fits on no GPU may run split between GPU and system RAM (slower).
+        "allow_cpu_offload": True,
+    },
+    "batch": {
+        "auto": True,
+        "min_items": 3,          # start a batch once this many items are ready...
+        "max_wait_minutes": 20,  # ...or once the oldest ready item has waited this long
+        "max_items": 8,
+    },
+    # Plans from the orchestrator land as "proposed" until approved, unless this is on.
+    "auto_approve_plans": False,
+    # Refuse to start an item whose claimed files overlap a running item's claims.
+    "enforce_file_locks": True,
+}
+
+
+TIERS = ("cheap", "mid", "top")
+
+
+def normalize_task_types(task_types):
+    """Older configs gave a task type one provider and model. Turn that into a tier ladder: the old
+    model becomes the cheap tier and the higher tiers come from the default type of the same name."""
+    out = {}
+    for name, tt in task_types.items():
+        tt = copy.deepcopy(tt)
+        if "tiers" not in tt:
+            base = DEFAULTS["task_types"].get(name, DEFAULTS["task_types"]["feature"])
+            tiers = copy.deepcopy(base["tiers"])
+            if tt.get("provider") and tt.get("model"):
+                tiers["cheap"] = {"provider": tt.pop("provider"), "model": tt.pop("model")}
+            tt["tiers"] = tiers
+            tt.setdefault("default_tier", "cheap")
+        for t in TIERS:
+            tt["tiers"].setdefault(t, tt["tiers"].get("cheap") or next(iter(tt["tiers"].values())))
+        if tt.get("default_tier") not in TIERS:
+            tt["default_tier"] = "cheap"
+        # Older dashboards dropped "produces" on Save; restore it for the default report types unless
+        # it was set on purpose (for example "produces": "code").
+        base = DEFAULTS["task_types"].get(name, {})
+        if "produces" in base and "produces" not in tt:
+            tt["produces"] = base["produces"]
+        out[name] = tt
+    return out
+
+
+def _merge(base, over):
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("task_types", "providers"):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+class Config:
+    def __init__(self, repo):
+        self.repo = os.path.abspath(repo)
+        self.dir = os.path.join(self.repo, ".aos")
+        self.path = os.path.join(self.dir, "config.json")
+        os.makedirs(self.dir, exist_ok=True)
+        self.data = copy.deepcopy(DEFAULTS)
+        if os.path.exists(self.path):
+            with open(self.path, encoding="utf-8") as f:
+                self.data = _merge(DEFAULTS, json.load(f))
+            loaded_version = json.load(open(self.path, encoding="utf-8")).get("task_types_version", 1)
+            if loaded_version < DEFAULTS["task_types_version"]:
+                for name, tt in DEFAULTS["task_types"].items():
+                    self.data["task_types"].setdefault(name, copy.deepcopy(tt))
+                self.data["task_types_version"] = DEFAULTS["task_types_version"]
+            self.data["task_types"] = normalize_task_types(self.data["task_types"])
+            if self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]:
+                self.save()
+        else:
+            self._seed_skills()
+            self.save()
+
+    def _seed_skills(self):
+        """Once per repo: give each task type the suggested skills that are installed. After that the
+        Skills column in Settings is the user's to change."""
+        if self.data.get("skills_seeded"):
+            return False
+        from . import skills
+        installed = skills.discover(self.repo)
+        for name, tt in self.data["task_types"].items():
+            if "skills" not in tt:
+                tt["skills"] = skills.suggested_for(name, installed)
+        self.data["skills_seeded"] = True
+        return True
+
+    def __getitem__(self, k):
+        return self.data[k]
+
+    def update(self, new):
+        # Build the whole new config first, then swap it in: other threads see the old or the new one,
+        # never half of each.
+        data = _merge(DEFAULTS, new)
+        data["task_types"] = normalize_task_types(data["task_types"])
+        with _SAVE_LOCK:
+            self.data = data
+            self.save()
+
+    def route(self, task_type, tier=None):
+        """(provider, model, tier) for a task type on a tier; the task type's default tier if none."""
+        tt = self.data["task_types"][task_type]
+        tier = tier if tier in TIERS else tt["default_tier"]
+        r = tt["tiers"][tier]
+        return r["provider"], r["model"], tier
+
+    def save(self):
+        with _SAVE_LOCK:
+            self._save()
+
+    def _save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2)
+        os.replace(tmp, self.path)
+
+    @property
+    def worktree_root(self):
+        root = self.data.get("worktree_root") or os.path.join(
+            os.path.dirname(self.repo), os.path.basename(self.repo) + ".worktrees")
+        os.makedirs(root, exist_ok=True)
+        return root

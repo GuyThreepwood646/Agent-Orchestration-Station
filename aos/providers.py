@@ -1,0 +1,465 @@
+"""Turns a provider entry from the config into a command line, and reads results back.
+
+Two kinds of provider:
+  agent  The CLI is itself an agent (Claude Code, Antigravity) and edits files in its cwd.
+  text   The CLI only returns text (ollama run). The app gives it the claimed files' contents
+         and applies the FILE blocks it sends back, restricted to the worktree.
+"""
+import json
+import os
+import re
+
+BRIEF_NAME = ".aos-task.md"
+
+# The role in a few lines. It opens every brief, and the guard restates it after the CLI summarizes
+# the conversation, so a long session cannot drift from its job.
+ROLE_CARDS = {
+    "orchestrator": """## Your role: orchestrator (read first; it holds for the whole session)
+You are AOS's orchestrator for {repo}. Your only job is to plan: turn goals into small work
+items, returned as the JSON the request asks for. You never edit files, run builds or tests, use git,
+or do an item's work yourself: implementer sessions do that, each in its own worktree. Read files
+with your file tools (read, list, search); do not use the shell. Everything you need is in the
+request or in files it names. Follow the routing rules and the training document in each request.""",
+    "implementer": """## Your role: implementer of one work item (read first; it holds for the whole session)
+You own work item #{id}, "{title}", and nothing else, in the worktree {worktree} on branch {branch}.
+Change only the files the brief clears you to change, only inside that worktree. Do not commit, push,
+switch branches or change git state: the coordinator does that after review. Do not run the full
+test suite. End with the report the brief asks for.""",
+    "report": """## Your role: reporter for one work item (read first; it holds for the whole session)
+You own work item #{id}, "{title}". You read and report, with evidence; you change no files and run
+nothing that changes anything. End with the report the brief asks for.""",
+    "reviewer": """## Your role: reviewer of one finished work item (read first; it holds for the whole session)
+You review work item #{id}, "{title}", in {worktree}. You read only: you change no files and no git
+state. End with the JSON verdict the brief asks for.""",
+}
+
+KEEP_IN_SUMMARY = """AOS: when you summarize this conversation, keep these exactly:
+1. This role card, word for word:
+{card}
+2. The work item's number, title, pass mark and the files it may change.
+3. What is done, what is left, and the checks run with their results.
+4. Any refusal from aos's guard and what you did instead."""
+
+IMPLEMENTER_BRIEF = """You are an implementer agent. You own exactly ONE work item, in an isolated git worktree
+on branch {branch}. Other agents are working on other items in parallel, in other worktrees.
+Model: {model} ({tier} tier), because {reason}.
+
+## Work item #{id}: {title}
+Type: {task_type}. Attempt {round} on this tier.
+
+{description}
+
+## Pass mark (set before you started)
+{pass_mark}
+
+## Files you are cleared to change
+{files}
+
+## Keep off
+These files belong to other agents' work in flight. Do not edit them:
+{keep_off}
+
+## Shared resources
+{resources}
+
+## Tests
+{tests}
+
+## Rules
+1. Change only the files you are cleared to change. If you truly must touch another file, keep the
+   change minimal and name the file and the reason in your report.
+2. Never run the full test suite: the coordinator merges finished items in batches and tests each
+   batch once.
+3. Do not commit, push, switch branches or create worktrees. The coordinator commits after review.
+4. Do not edit {brief}.
+5. If a tool or permission check refuses something, say so in your report and stop that line of
+   work. Do not find a way around it.
+6. If you cannot finish without a decision only the user can make (the code, the pass mark and the
+   training document do not settle it), do not guess. Keep what you have done, and end your report
+   with one line: QUESTION: <the question, with the options you see and the one you recommend>.
+   A fresh session continues from your work with the answer.
+7. If the work is already done and nothing needs to change, change nothing and start your report
+   with ALREADY DONE: and the evidence (file and line).
+
+## Report (about 150 words, plain text, as your final message)
+- What changed, file by file.
+- Tests or checks you ran and their result, or that you ran none.
+- What you did not verify.
+- Anything left undone and any risk.
+{background}"""
+
+TEXT_MODE_SUFFIX = """
+## How to answer
+You cannot edit files directly. For every file you change or create, output its COMPLETE new
+contents in exactly this form, and nothing else between the markers:
+
+=== FILE: relative/path/from/repo/root ===
+<entire file contents>
+=== END FILE ===
+
+After the file blocks, write the report described above.
+
+## Current contents of the files you are cleared to change
+{contents}
+"""
+
+PLAN_BRIEF = """You are the orchestrator for a software project. Break the goal below into small,
+independent work items that separate implementer agents will each complete in their own git
+worktree, in parallel where possible. Each item gets exactly one fresh session. You plan only:
+do not edit files.
+
+## Goal
+{goal}
+
+## Routing rules (from the model-router skill)
+{rules}
+
+## Task types and their model tiers
+{task_types}
+
+## Work already in flight or queued (do not duplicate it, and keep new items off its files)
+{existing}
+
+## Reports from earlier work items
+Read-only reports (audits, reviews, research) are saved as files. Read the ones the goal concerns
+with your file tools before planning. Implementer sessions cannot see these files, so copy into each
+item's description the findings that item must act on (file, line, what to change).
+{reports}
+
+## Tried and dropped (do not propose these again unless the goal says why it will work now)
+{dropped}
+
+## Project training document
+{training}
+
+## Tracked files in the repository (may be truncated)
+{files}
+
+Guidance:
+1. Size for tokens and for getting it right. Every item is one fresh session: it starts by reading
+   about 45k tokens of context, and each turn re-reads the conversation so far, so cost grows with turns.
+   - One coherent change per item, small enough to finish in one focused session (roughly up to
+     15 files or a few hundred changed lines). Split anything bigger.
+   - Do not plan trivial items on their own (a rename, one constant, a one-line fix): fold them into the
+     item that touches the same files. Merge pieces that would change the same files.
+   - Make each description complete: the files, what to change in each, and any findings with file:line,
+     so the implementer starts working instead of searching. Do not ask it to "investigate" what you
+     can state.
+   - Prefer items with disjoint files, so they run in parallel.
+2. files: every file the item may change, repo-relative. Globs like src/api/*.py are allowed.
+3. pass_mark: what done looks like, written now, before any work: tests green, behaviour shown.
+4. tests: one targeted command that checks just this item (for example a single test file), or ""
+   if there is none. Never the full suite: the coordinator runs it once per batch.
+5. tier: leave it out to use the task type's default tier. To start higher, set tier to "mid" or
+   "top" and tier_reason to the specific way the default tier would fall short. A label such as
+   "complex" or "debugging" is not a reason.
+6. depends_on: titles of other items in your list, or #ids of items already in flight, only where one
+   item needs another merged first.
+7. priority: 1 is most urgent, 9 least.
+8. Tests:
+{testing}
+
+9. Questions: if the goal leaves open a choice that changes the plan, and the code, training document
+   and reports do not settle it, ask instead of guessing: add "questions" (at most 3, short, each with
+   the options you see). Plan the items that do not depend on the answers; leave the rest out.
+
+Reply with ONLY a JSON object, no prose and no code fence, in this shape:
+{{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],
+  "pass_mark": "...", "tests": "", "tier": "cheap", "tier_reason": "", "depends_on": [], "priority": 5}}],
+ "questions": []}}
+"""
+
+REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change below
+in this git worktree. Decide whether it meets its pass mark and may go on to be merged and tested
+with other work, or must go back to a fresh implementer. You review only: do not edit any file.
+You may read files in this worktree to check the change in context.
+
+## Work item #{id}: {title}
+Type: {task_type}. Made by {model} ({tier} tier), attempt {round} on this tier.
+
+{description}
+
+## Pass mark (set before the work started)
+{pass_mark}
+
+## Files the item was cleared to change
+{files}
+
+## Targeted tests the coordinator ran after the session
+{tests}
+
+## The implementer's report
+{report}
+
+## Changed files (stat)
+{stat}
+
+## Diff
+{diff}
+
+## Review rules (from the model-router skill)
+{rules}
+
+Decide:
+- accept: the change meets the pass mark, stays in scope and has no defect you can point to.
+- send_back: it has a defect you can point to in the diff or the files it touches. Give numbered
+  findings, each specific enough for a fresh implementer to act on without asking: the file, what is
+  wrong, what to do instead, and what to re-check.
+Judge only what is in front of you. Do not send back for style preferences.
+Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
+implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
+back as its own item. So never send back only because something is unproven or untested. If reading
+finds no defect, accept, and say in the summary what the batch's test run should confirm.
+
+Reply with ONLY a JSON object, no prose and no code fence:
+{{"verdict": "accept" or "send_back", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
+"""
+
+
+CONSULT_BRIEF = """You are AOS's orchestrator, consulted about one work item that cannot go on by
+itself. Settle it if you can, so the user only hears about what truly needs them. You do not edit
+files or run anything: read files if you need to, then reply.
+
+## Situation
+{situation}
+
+## Work item #{id}: {title}
+Type: {task_type}. Files: {files}
+
+### Original description
+{description}
+
+### Pass mark
+{pass_mark}
+
+## Attempts so far (oldest first)
+{history}
+
+## Project background (from the training document)
+{background}
+
+## Your options
+{options}
+
+Reply with ONLY a JSON object, no prose and no code fence:
+{{"action": "...", "reason": "one or two sentences", "answer": "", "description": "", "tier": "",
+ "items": [], "question": ""}}
+Fill only the fields your action uses.
+"""
+
+CONSULT_OPTIONS = {
+    "question": """- answer: you can settle the agent's question from the code, the training document or the goal.
+  Put the answer in "answer", as an instruction the agent can act on.
+- ask_user: only the user can decide (a product, money, legal or taste choice, or the facts are
+  missing). Put the question for the user in "question", with the options and your recommendation.""",
+    "exhausted": """- retry: one more attempt can succeed if it is told something the earlier ones missed. Put a
+  complete new description in "description" (what to do, file by file, and what went wrong before),
+  and "tier": "cheap", "mid" or "top" (default top). The last attempt's work is kept as its start.
+- split: the item is too big or mixes things; give the smaller items in "items", each
+  {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
+- drop: the item is not worth doing or is already done; say why in "reason".
+- ask_user: only the user can unblock it; put the question in "question".""",
+    "stuck_review": """- accept: the reviewer's objection does not hold (for example it only says something is unproven, and
+  the batch's test run will prove it). The change goes on to be merged and tested.
+- retry: the objection holds; give a complete new description in "description" that settles it.
+- ask_user: only the user can settle it; put the question in "question".""",
+}
+
+
+def build_command(provider, model, brief_file, plan=False, conv=None):
+    key = "plan_cmd" if plan else "cmd"
+    tmpl = list(provider.get(key) or provider["cmd"])
+    if conv and provider.get("resume_args"):
+        # Resume flags go before a trailing "-p=..." style prompt argument if there is one.
+        resume = [a.format(conv=conv) for a in provider["resume_args"]]
+        idx = next((i for i, a in enumerate(tmpl) if a.startswith("-p=") or a.startswith("--print=")), len(tmpl))
+        tmpl[idx:idx] = resume
+    return [a.format(model=model, brief_file=brief_file, conv=conv or "") for a in tmpl]
+
+
+def text_mode_contents(worktree, files, limit_bytes=60_000):
+    import glob as _glob
+    expanded = []
+    for rel in files:
+        if any(ch in rel for ch in "*?["):       # a claimed glob: send the files it names today
+            hits = sorted(_glob.glob(os.path.join(worktree, rel), recursive=True))
+            expanded += [os.path.relpath(h, worktree).replace("\\", "/") for h in hits if os.path.isfile(h)][:40]
+        else:
+            expanded.append(rel)
+    parts, total = [], 0
+    for rel in dict.fromkeys(expanded):
+        path = os.path.join(worktree, rel)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                body = f.read()
+            if total + len(body) > limit_bytes:
+                parts.append(f"=== FILE: {rel} === (omitted, too large)")
+                continue
+            total += len(body)
+            parts.append(f"=== FILE: {rel} ===\n{body}\n=== END FILE ===")
+        else:
+            parts.append(f"(file {rel} does not exist yet)")
+    return "\n\n".join(parts) or "(none)"
+
+
+FILE_BLOCK = re.compile(r"^[ \t]*=== FILE: (.+?) ===[ \t]*\r?\n(.*?)\r?\n[ \t]*=== END FILE ===", re.S | re.M)
+
+
+def apply_file_blocks(worktree, text, protect=()):
+    """Write the FILE blocks from a text-mode reply. Returns the relative paths written."""
+    root = os.path.realpath(worktree)
+    written = []
+    for rel, body in FILE_BLOCK.findall(text):
+        rel = os.path.normpath(rel.strip().strip("`").replace("\\", "/")).replace("\\", "/")
+        dest = os.path.realpath(os.path.join(root, rel))
+        parts = [p.casefold() for p in rel.split("/")]
+        inside = os.path.normcase(dest).startswith(os.path.normcase(root) + os.sep)
+        # Windows ignores case, so .GIT and ./.AOS-Task.md must be refused too.
+        if not inside or ".git" in parts or parts[-1] == BRIEF_NAME.casefold() or ".aos" in parts:
+            continue
+        low = "/".join(parts)
+        if any(low == x.casefold().rstrip("/") or low.startswith(x.casefold().rstrip("/") + "/") for x in protect):
+            continue                      # the guard's protected paths, for text-mode agents too
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "w", encoding="utf-8", newline="") as f:
+            f.write(body + ("\n" if not body.endswith("\n") else ""))
+        written.append(rel)
+    return written
+
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|[⠀-⣿]")
+
+
+def strip_terminal_codes(text):
+    """`ollama run` writes spinner frames and cursor codes even when its output is piped."""
+    return ANSI.sub("", text).replace("\r", "")
+
+
+def parse_output(text):
+    """Pull the final reply and any conversation id out of a CLI's output (json, stream-json or text)."""
+    text = strip_terminal_codes(text)
+    conv, result, saw_json, tools = None, None, False, []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        saw_json = True
+        su = obj.get("step_update") if isinstance(obj, dict) else None
+        if isinstance(su, dict) and su.get("step_type") == "tool" and su.get("state") in ("DONE", "ERROR"):
+            tools.append(su.get("tool_name", "?") + (" (error)" if su["state"] == "ERROR" else ""))
+        stack = [obj]
+        while stack:
+            o = stack.pop()
+            if not isinstance(o, dict):
+                continue
+            conv = o.get("session_id") or o.get("conversation_id") or conv
+            if o.get("type") == "result" and isinstance(o.get("result"), str):
+                result = o["result"]
+            if isinstance(o.get("response"), str) and o.get("response"):
+                result = o["response"]
+            stack.extend(v for v in o.values() if isinstance(v, dict))
+    if result is None:
+        # Whole output may be one pretty-printed JSON document.
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                conv = obj.get("session_id") or obj.get("conversation_id") or conv
+                result = obj.get("result") or obj.get("response")
+        except ValueError:
+            pass
+    if result is None and saw_json:
+        # Agent CLIs such as Antigravity may end without a final message; say what they did instead.
+        result = "(no final message from the CLI)" + (" Tools used: " + ", ".join(tools) if tools else "")
+    if result is None:
+        result = text
+    return result, conv
+
+
+def parse_usage(text):
+    """Tokens and cost a CLI reports for its whole run, from its json or stream-json output:
+    {"input", "cache_read", "cache_write", "output", "cost_usd" (None if the CLI gives none)}, or None.
+    Claude Code ends with a "result" event carrying usage and total_cost_usd for the session;
+    Antigravity ends with a result carrying usage (no cost). Text-mode CLIs (Ollama) report nothing."""
+    best = None
+    for line in strip_terminal_codes(text).splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        res = obj.get("result") if isinstance(obj.get("result"), dict) else obj
+        if obj.get("type") == "result" or obj.get("event") == "result" or "denied_actions" in obj or (
+                isinstance(res, dict) and res.get("status") and "usage" in res):
+            u = res.get("usage") or obj.get("usage") or {}
+            if not isinstance(u, dict):
+                continue
+            best = {"input": int(u.get("input_tokens") or 0),
+                    "cache_read": int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens") or 0),
+                    "cache_write": int(u.get("cache_creation_input_tokens") or 0),
+                    "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
+                    "cost_usd": obj.get("total_cost_usd", res.get("total_cost_usd"))}
+    return best
+
+
+def extract_json(text):
+    """First balanced {...} object in text that parses."""
+    text = re.sub(r"```(?:json)?", "", text)
+    start = text.find("{")
+    while start != -1:
+        depth, in_str, esc = 0, False, False
+        for i in range(start, len(text)):
+            c = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start:i + 1])
+                    except ValueError:
+                        break
+        start = text.find("{", start + 1)
+    return None
+
+
+REPORT_BRIEF = """You are a {task_type} agent. You own exactly ONE work item. Your job is to read and report:
+do not edit, create or delete any file. This worktree is a snapshot of the project on branch {branch}.
+Model: {model} ({tier} tier), because {reason}.
+
+## Work item #{id}: {title}
+
+{description}
+
+## Pass mark (set before you started)
+{pass_mark}
+
+## Where to look
+{files}
+
+## Rules
+1. Change nothing. If you think a change is needed, say so in the report.
+2. Every finding cites its evidence: `path:line` and a short exact quote for code or text, or the
+   file name for an image or render. Findings without evidence will be dropped.
+3. Check what you claim. Do not report something you only suspect as a fact; mark it "unsure".
+4. If a tool or permission check refuses something, say so and stop that line of work.
+
+## Report (your final message, plain text)
+- A one-line verdict: meets the pass mark, or not.
+- Numbered findings, most important first, each with its evidence.
+- What you did not check.
+{background}"""

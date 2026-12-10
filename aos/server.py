@@ -1,0 +1,207 @@
+"""Local HTTP API and dashboard. Binds to 127.0.0.1 only.
+
+Repo-specific calls take the repository path in the `repo` query parameter.
+"""
+import hmac
+import json
+import os
+import re
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from .app import browse_folder
+
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+# A fresh secret each launch, written into the page the server hands out. Every API call must carry
+# it, so a web page from another site or local server cannot drive AOS (it cannot read the page).
+TOKEN = secrets.token_urlsafe(32)
+
+
+def make_handler(app, port):
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    allowed_origins = {f"http://{h}" for h in allowed_hosts}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(n) or b"{}")
+
+        def _parse(self):
+            u = urlsplit(self.path)
+            return u.path, {k: v[0] for k, v in parse_qs(u.query).items()}
+
+        def _refused(self, api):
+            """Host stops DNS-rebinding pages; Origin and the token stop other sites and local pages."""
+            if self.headers.get("Host", "") not in allowed_hosts:
+                return "bad host"
+            origin = self.headers.get("Origin")
+            if origin and origin not in allowed_origins:
+                return "bad origin"
+            if api and not hmac.compare_digest(self.headers.get("X-AOS-Token", ""), TOKEN):
+                return "missing or wrong token"
+            return ""
+
+        def do_GET(self):
+            path, q = self._parse()
+            why = self._refused(api=path.startswith("/api/"))
+            if why:
+                return self._send(403, {"error": why})
+            try:
+                if path in ("/", "/index.html"):
+                    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+                        page = f.read().replace("__AOS_TOKEN__", TOKEN)
+                    return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                if path == "/api/telegram":
+                    tg = getattr(app, "telegram", None)
+                    return self._send(200, tg.status() if tg else {"off": True})
+                if path == "/api/app":
+                    return self._send(200, app.summary())
+                if path == "/api/models":
+                    provs = app.get(q["repo"]).cfg["providers"] if q.get("repo") else None
+                    from .config import DEFAULTS
+                    return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
+                if path == "/api/state":
+                    return self._send(200, app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1"))
+                if path == "/api/reports":
+                    return self._send(200, app.get(q.get("repo")).reports())
+                if path == "/api/diff":
+                    return self._send(200, app.get(q.get("repo")).diff(int(q.get("id", 0))).encode("utf-8"),
+                                      "text/plain; charset=utf-8")
+                if path == "/api/log":
+                    eng = app.get(q.get("repo"))
+                    row = eng.store.get("batches" if q.get("kind") == "batch" else "sessions", int(q.get("id", 0)))
+                    p = row and row.get("log_path")
+                    if not p or not os.path.exists(p):
+                        return self._send(404, {"error": "no log"})
+                    with open(p, "rb") as f:
+                        f.seek(0, 2)
+                        f.seek(max(0, f.tell() - 200_000))
+                        return self._send(200, f.read(), "text/plain; charset=utf-8")
+                self._send(404, {"error": "not found"})
+            except ValueError as e:
+                self._send(400, {"error": str(e)})
+
+        def do_POST(self):
+            why = self._refused(api=True)
+            if why:
+                return self._send(403, {"error": why})
+            p, q = self._parse()
+            try:
+                b = self._body()
+                if p == "/api/repos/open":
+                    return self._send(200, {"path": app.open(b["path"]).repo})
+                if p == "/api/repos/close":
+                    app.close(b["path"])
+                    return self._send(200, {"ok": True})
+                m = re.match(r"^/api/services/(\w+)/(start|stop)$", p)
+                if m:
+                    svc = app.services
+                    result = svc.start(m.group(1)) if m.group(2) == "start" else svc.stop(m.group(1))
+                    app.models.cache.pop(m.group(1), None)      # list its models afresh
+                    return self._send(200, {"result": result})
+                if p.startswith("/api/telegram/"):
+                    tg = getattr(app, "telegram", None)
+                    if not tg:
+                        raise ValueError("the phone bridge is not running")
+                    act = p.rsplit("/", 1)[1]
+                    if act == "token":
+                        tg.set_token(b.get("token", ""))
+                    elif act == "pair":
+                        tg.start_pairing()
+                    elif act == "unpair":
+                        tg.unpair()
+                    elif act == "test":
+                        tg.test()
+                    else:
+                        raise ValueError("unknown phone action")
+                    return self._send(200, tg.status())
+                if p == "/api/browse":
+                    return self._send(200, {"path": browse_folder(b.get("initial"))})
+                eng = app.get(q.get("repo"))
+                if p == "/api/config":
+                    eng.cfg.update(b)
+                    return self._send(200, {"ok": True})
+                if p == "/api/plan":
+                    eng.plan(b["goal"])
+                    return self._send(200, {"ok": True})
+                if p == "/api/items":
+                    iid = eng.create_item(b["title"], b.get("description", ""), b.get("task_type", "feature"),
+                                          b.get("files", []), b.get("depends_on", []), b.get("priority", 5),
+                                          "proposed" if b.get("status") == "proposed" else "queued",
+                                          tier=b.get("tier") or None,
+                                          tier_reason="user override" if b.get("tier") else "",
+                                          pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""))
+                    return self._send(200, {"id": iid})
+                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer)$", p)
+                if m:
+                    return self._send(200, {"id": eng.item_action(int(m.group(1)), m.group(2), b.get("text"))})
+                m = re.match(r"^/api/sessions/(\d+)/kill$", p)
+                if m:
+                    eng.kill_session(int(m.group(1)))
+                    return self._send(200, {"ok": True})
+                if p == "/api/clear/delete":
+                    return self._send(200, eng.delete_cleared())
+                if p == "/api/clear":
+                    return self._send(200, eng.clear_finished())
+                if p == "/api/checkout/settle":
+                    return self._send(200, {"result": eng.settle_checkout(b.get("action", ""))})
+                if p == "/api/items/retry_all":
+                    return self._send(200, {"items": eng.retry_all()})
+                if p == "/api/items/approve_all":
+                    return self._send(200, {"ids": eng.approve_all()})
+                if p == "/api/pause":
+                    eng.set_paused(b.get("on"))
+                    return self._send(200, {"ok": True})
+                if p == "/api/orchestrator/answer":
+                    eng.answer_orchestrator(b.get("text", ""))
+                    return self._send(200, {"ok": True})
+                if p == "/api/orchestrator/dismiss":
+                    eng.dismiss_orchestrator_questions()
+                    return self._send(200, {"ok": True})
+                if p == "/api/orchestrator/reset":
+                    eng.reset_orchestrator()
+                    return self._send(200, {"ok": True})
+                if p == "/api/batch":
+                    return self._send(200, {"id": eng.run_batch()})
+                self._send(404, {"error": "not found"})
+            except (ValueError, KeyError) as e:
+                self._send(400, {"error": str(e)})
+            except Exception as e:
+                self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
+    return Handler
+
+
+class ExclusiveServer(ThreadingHTTPServer):
+    """On Windows, the default address reuse lets a second server share the port silently.
+    Refuse instead, so two AOS processes never run side by side by accident."""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        import socket
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def bind(app, port):
+    """Claim the port first, so a second copy of AOS stops before it touches any repo."""
+    return ExclusiveServer(("127.0.0.1", port), make_handler(app, port))
+
+
+def serve(httpd, port):
+    print(f"AOS: dashboard at http://127.0.0.1:{port}")
+    httpd.serve_forever()

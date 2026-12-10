@@ -1,0 +1,2324 @@
+"""The coordinator: schedules work items into sessions, tracks files and hardware, runs the
+orchestrator, and merges finished work in tested batches.
+
+Lifecycle of a work item:
+  proposed -> queued -> running -> review -> ready -> merging -> merged
+                           |          |                  +-> conflict / test_failed  (follow-up queued)
+                           |          +-> sent_back  (follow-up queued, from this item's branch)
+                           +-> failed / no_changes / cancelled
+Every item runs in exactly one fresh session with its own worktree and branch. A retry, a
+send-back or a fix after a failed batch is a NEW item with a NEW session. Follow-ups stay on the
+same model tier for up to review.max_rounds_per_tier attempts, then move up a tier (model-router
+skill, section 9).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+from . import git_ops, providers, shards, skills, testing
+from .config import TIERS, Config
+from .hardware import Hardware
+from .policy import Policy
+from .store import Store
+from .tools import Tools, active_reservations
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+# One lock for every open repo, so two repos never both pass the budget check for the same room.
+SCHED_LOCK = threading.RLock()
+ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input")     # these hold their files
+GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
+AGY_PLUGIN = ".agents/plugins/aos-guard"
+NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "design", "balance", "trivial"}
+
+
+def hook_kind(prov):
+    """Which hook format a provider's CLI speaks: its "hooks" setting, else guessed from the program."""
+    if "hooks" in prov:
+        return prov["hooks"] or ""
+    prog = os.path.basename(str((prov.get("cmd") or [""])[0])).lower().removesuffix(".exe")
+    return {"claude": "claude", "agy": "agy"}.get(prog, "")
+
+
+# Statuses with nothing left to do. failed, conflict and test_failed are final but wait on you.
+SETTLED_ITEM = ("merged", "cancelled", "reported", "no_changes", "sent_back", "retried")
+
+
+def _question(report):
+    """The last 'QUESTION:' line of an agent's report, with anything after it, or ''."""
+    m = list(re.finditer(r"(?im)^\W*QUESTION:[\s*_]*(.+)", report or ""))
+    if not m:
+        return ""
+    return (report[m[-1].start(1):]).strip()[:2000]
+
+
+def _protected(path, protect):
+    p = path.replace("\\", "/").casefold()
+    return any(p == x.casefold().rstrip("/") or p.startswith(x.casefold().rstrip("/") + "/") for x in protect)   # items that hold their file claims
+INTEGRATION_BRANCH = "aos/integration"
+
+
+def slug(s, n=30):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:n] or "item"
+
+
+def _clean(p):
+    """Repo-relative path with forward slashes. Only a leading './' is removed: '.gitignore' and
+    '.github/...' keep their dot."""
+    return re.sub(r"^(\./)+", "", p.strip().replace("\\", "/")).rstrip("/")
+
+
+def _norm(p):
+    """_clean, lower-cased on Windows, where paths ignore case. For comparing, not for storing."""
+    p = _clean(p)
+    return p.lower() if os.name == "nt" else p
+
+
+def _static_prefix(p):
+    m = re.search(r"[*?\[]", p)
+    return p if not m else p[:m.start()]
+
+
+_GLOB_CACHE = {}
+
+
+def glob_match(path, pattern):
+    """Path glob: '*' and '?' stay inside one folder, '**' crosses folders (unlike fnmatch)."""
+    rx = _GLOB_CACHE.get(pattern)
+    if rx is None:
+        out, i = "", 0
+        while i < len(pattern):
+            c = pattern[i]
+            if pattern.startswith("**/", i):
+                out, i = out + "(?:.*/)?", i + 3
+            elif pattern.startswith("**", i):
+                out, i = out + ".*", i + 2
+            elif c == "*":
+                out, i = out + "[^/]*", i + 1
+            elif c == "?":
+                out, i = out + "[^/]", i + 1
+            elif c == "[":
+                j = pattern.find("]", i + 1)
+                if j == -1:
+                    out, i = out + re.escape(c), i + 1
+                else:
+                    out, i = out + "[" + pattern[i + 1:j].replace("!", "^", 1) + "]", j + 1
+            else:
+                out, i = out + re.escape(c), i + 1
+        rx = _GLOB_CACHE[pattern] = re.compile(out + r"\Z")
+    return bool(rx.match(path))
+
+
+def claims_overlap(a, b):
+    """True if two claimed paths or globs could name the same file."""
+    a, b = _norm(a), _norm(b)
+    if not a or not b or a == b:
+        return True
+    if glob_match(a, b) or glob_match(b, a):
+        return True
+    if a.startswith(b + "/") or b.startswith(a + "/"):     # one is a directory holding the other
+        return True
+    pa, pb = _static_prefix(a), _static_prefix(b)
+    if pa != a and pb != b:                                # both globs: compare fixed prefixes
+        return pa.startswith(pb) or pb.startswith(pa)
+    return False
+
+
+def file_claimed(path, claims):
+    return any(claims_overlap(path, c) for c in claims)
+
+
+NOISE = re.compile(r"\.meta$|(^|/)(Library|Temp|Logs|obj|node_modules)/|\.(png|jpe?g|tga|psd|wav|ogg|mp3|fbx|"
+                   r"blend\d?|asset|unity|prefab|mat|anim|controller|ttf|otf|dll|so|lib)$", re.I)
+
+
+def repo_overview(files, limit=500):
+    """What the orchestrator needs to see: source and text files (no .meta files, binary assets or
+    build output), then a count of all tracked files per folder so nothing is silently missing."""
+    keep = [f for f in files if not NOISE.search(f)]
+    out = "\n".join(keep[:limit])
+    if len(keep) > limit:
+        out += f"\n... and {len(keep) - limit} more source files"
+    folders = {}
+    for f in files:
+        top = "/".join(f.split("/")[:2]) if f.count("/") >= 2 else (f.split("/")[0] if "/" in f else "(root)")
+        folders[top] = folders.get(top, 0) + 1
+    out += "\n\nAll tracked files by folder (assets included):\n" + "\n".join(
+        f"{k}: {v}" for k, v in sorted(folders.items(), key=lambda kv: -kv[1])[:60])
+    return out
+
+
+def _prog(a):
+    a = os.path.basename(a.replace("\\", "/")).lower()
+    return a[:-4] if a.endswith(".exe") else a
+
+
+def argv_starts_with(argv, prefix):
+    """Whole-word prefix match: the program by name (any folder, with or without .exe), then each
+    following argument exactly. 'python' does not match 'python-evil'."""
+    if not argv or not prefix or len(argv) < len(prefix):
+        return False
+    return _prog(argv[0]) == _prog(prefix[0]) and argv[1:len(prefix)] == prefix[1:]
+
+
+def split_command(cmd):
+    """Split a command line into arguments without a shell, keeping Windows backslashes."""
+    import shlex
+    parts = shlex.split(cmd, posix=False)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
+def _resolve_exe(cmd):
+    exe = shutil.which(cmd[0])
+    if not exe:
+        raise FileNotFoundError(f"'{cmd[0]}' was not found on PATH")
+    return [exe, *cmd[1:]]
+
+
+class Engine:
+    def __init__(self, repo, hw=None, peers=None, services=None):
+        repo = os.path.abspath(repo)
+        git_ops.ensure_repo(repo)
+        from . import migrate
+        moved = migrate.repo_data(repo)          # data from before the rename (agentdeck)
+        new = not os.path.exists(os.path.join(repo, ".aos", "config.json"))
+        self.cfg = Config(repo)
+        self.repo = self.cfg.repo
+        self._lockf = self._take_repo_lock()
+        if new:
+            # Use whatever branch the repo is on as the base, instead of assuming "main".
+            branch = git_ops.current_branch(self.repo)
+            if branch and branch != "HEAD":
+                self.cfg.data["base_branch"] = branch
+                self.cfg.save()
+        self.logs = os.path.join(self.cfg.dir, "logs")
+        self.guard_dir = os.path.join(self.cfg.dir, "guard")
+        os.makedirs(self.logs, exist_ok=True)
+        self.store = Store(os.path.join(self.cfg.dir, "state.db"))
+        self.hw = hw or Hardware()
+        # Live sessions of the other open repos: they share this machine, so they share its budget.
+        self.peers = peers or (lambda: [])
+        self.policy = Policy(self.cfg)
+        self.tools = Tools(self.cfg, self.log)
+        self.services = services     # None (tests, embedding): treat every provider as available
+        self.reviewing = set()     # item ids with a review in progress
+        self.consulting = set()    # item ids the orchestrator is being consulted on
+        self.consult_lock = threading.Lock()
+        self.batch_hold = None     # (until, reason): auto-batch waits after an error
+        self._usage = {}           # sid -> {"key", "n", "cpu", "ram"} while a session runs
+        self._last_sample = 0.0
+        self._last_housekeeping = time.time() - 3300      # first run a few minutes after opening
+        self.paused = False        # when on, no new sessions, reviews or auto batches start
+        self.stopped = False
+        self.procs = {}            # session id -> Popen
+        self.killed = set()
+        self.batch_lock = threading.Lock()
+        self.planning = False
+        self._last_touch_scan = 0
+        if moved:
+            self.log("engine", f"renamed app: {moved}")
+        self._recover()
+        threading.Thread(target=self._backfill_usage, daemon=True).start()
+        threading.Thread(target=self._loop, daemon=True, name="scheduler").start()
+
+    # ------------------------------------------------------------------ housekeeping
+    def _recover(self):
+        """Sessions or batches that were live when the app stopped cannot be reattached."""
+        for s in self.store.query("SELECT * FROM sessions WHERE status IN ('starting','running')"):
+            self.store.update("sessions", s["id"], status="lost", ended=time.time())
+            if s["pid"] and Hardware.started_near(s["pid"], s["started"]):
+                Hardware.kill_tree(s["pid"])
+            if s["work_item_id"] and s["role"] == "implementer":
+                it = self.store.get("work_items", s["work_item_id"])
+                if it and it["status"] == "running":
+                    self._failed(it, "the app restarted while its session was running", "infra")
+        for b in self.store.query("SELECT * FROM batches WHERE status='running'"):
+            self.store.update("batches", b["id"], status="aborted", ended=time.time())
+        with self.store.lock:
+            self.store.db.execute("UPDATE work_items SET status='ready' WHERE status='merging'")
+            self.store.db.commit()
+
+    def log(self, kind, msg):
+        self.store.event(kind, msg)
+
+    def live_sessions(self):
+        return self.store.query("SELECT * FROM sessions WHERE status IN ('starting','running')")
+
+    def busy(self):
+        return bool(self.live_sessions()) or self.batch_lock.locked() or self.planning
+
+    def _take_repo_lock(self):
+        """One AOS process per repo: two schedulers on one state file would double-start work."""
+        path = os.path.join(self.cfg.dir, "lock")
+        f = open(path, "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            raise RuntimeError(f"{self.repo} is already open in another AOS window or process")
+        return f
+
+    def stop(self, kill_sessions=False):
+        self.stopped = True
+        if kill_sessions:
+            for sid, proc in list(self.procs.items()):
+                self.killed.add(sid)
+                Hardware.kill_tree(proc.pid)
+        try:
+            self._lockf.close()        # closing the file releases the lock
+        except Exception:
+            pass
+
+    def _loop(self):
+        while not self.stopped:
+            try:
+                self.schedule()
+                self.schedule_reviews()
+                if time.time() - self._last_touch_scan > 10:
+                    self._last_touch_scan = time.time()
+                    self.scan_touches()
+                self.maybe_auto_batch()
+                self._enforce_timeouts()
+                if time.time() - self._last_housekeeping > 3600:
+                    self._last_housekeeping = time.time()
+                    self.housekeeping()
+                if time.time() - self._last_sample > 5:
+                    self._last_sample = time.time()
+                    self._sample_usage()
+            except Exception:
+                self.log("error", "scheduler: " + traceback.format_exc(limit=3))
+            time.sleep(2)
+
+    # ------------------------------------------------------------------ work items
+    def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
+                    priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
+                    round_=1, pass_mark="", tests="", start_from=None):
+        if task_type not in self.cfg["task_types"]:
+            raise ValueError(f"unknown task type '{task_type}'")
+        default = self.cfg["task_types"][task_type]["default_tier"]
+        tier = tier if tier in TIERS else default
+        now = time.time()
+        iid = self.store.insert("work_items", title=title, description=description, task_type=task_type,
+                                files=[_clean(f) for f in files if f.strip()], depends_on=list(depends_on),
+                                priority=int(priority), status=status, parent_id=parent_id, notes=notes,
+                                created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
+                                round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
+                                start_from=start_from)
+        self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
+        return iid
+
+    def item_action(self, iid, action, text=None):
+        item = self.store.get("work_items", iid)
+        if not item:
+            raise ValueError("no such item")
+        if action == "approve" and item["status"] == "proposed":
+            self.store.update("work_items", iid, status="queued")
+        elif action == "cancel":
+            if item["status"] == "running" and item["session_id"]:
+                self.kill_session(item["session_id"])
+            if item["status"] in ("merging",):
+                raise ValueError("item is in a running batch")
+            self.store.update("work_items", iid, status="cancelled")
+        elif action == "set_tier" and item["status"] in ("proposed", "queued"):
+            if text not in TIERS:
+                raise ValueError("tier must be cheap, mid or top")
+            self.store.update("work_items", iid, tier=text, tier_reason="user override")
+        elif action == "edit" and item["status"] in ("proposed", "queued"):
+            ch = json.loads(text or "{}")
+            upd = {}
+            for k in ("title", "description", "pass_mark", "tests"):
+                if k in ch:
+                    upd[k] = str(ch[k])
+            if "files" in ch:
+                upd["files"] = [_clean(str(f)) for f in ch["files"] if str(f).strip()]
+            if "depends_on" in ch:
+                upd["depends_on"] = [int(str(d).strip("#")) for d in ch["depends_on"] if str(d).strip("# ").isdigit()]
+            if "priority" in ch:
+                upd["priority"] = int(ch["priority"])
+            if ch.get("task_type") in self.cfg["task_types"]:
+                upd["task_type"] = ch["task_type"]
+            self.store.update("work_items", iid, **upd)
+        elif action == "answer" and item["status"] == "needs_input":
+            return self.answer_item(item, text)
+        elif action == "rereview" and item["status"] == "review":
+            if item["id"] in self.reviewing:
+                raise ValueError("a review is already running")
+            self.store.update("work_items", iid, review="", notes="Review queued again.")
+        elif action == "accept" and item["status"] == "review":
+            self.store.update("work_items", iid, status="ready", ready_at=time.time(),
+                              review="Accepted by you.", notes="Accepted by you; waiting for a batch.")
+        elif action == "send_back" and item["status"] == "review":
+            findings = [l.strip() for l in (text or "").splitlines() if l.strip()] or ["1. Sent back by you."]
+            return self._send_back(item, findings, "sent back by you")
+        elif action == "requeue":
+            # Retrying is new work, so it is a new item and will get a new session.
+            if item["status"] not in ("failed", "no_changes", "cancelled", "conflict", "test_failed", "sent_back"):
+                raise ValueError(f"cannot requeue an item that is {item['status']}")
+            return self._next_attempt(item, "user retry", "You asked for a retry.", None, force=True)
+        elif action == "cleanup":
+            s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+            if s and s["status"] not in ("running", "starting"):
+                needed = s["branch"] and self.store.query(
+                    "SELECT id FROM work_items WHERE start_from=? AND status NOT IN ('merged','cancelled')",
+                    (s["branch"],))
+                # A later attempt starts from this branch: remove the worktree but keep the branch.
+                git_ops.remove_worktree(self.repo, s["worktree"], None if needed else s["branch"])
+                self.store.update("sessions", s["id"], worktree=None)
+        else:
+            raise ValueError(f"cannot {action} an item that is {item['status']}")
+        self.log("item", f"#{iid} {action}")
+        return iid
+
+    # ------------------------------------------------------------------ locks and resources
+    def active_claims(self, exclude_item=None):
+        """Item id -> claimed paths, for items that still own their files (running or unmerged)."""
+        out = {}
+        for it in self.store.query(f"SELECT * FROM work_items WHERE status IN {ACTIVE_ITEM}"):
+            if it["id"] != exclude_item and not self.is_report(it):
+                out[it["id"]] = it["files"]
+        return out
+
+    def is_report(self, item):
+        """Report task types read and report; they hold no files and never merge."""
+        return self.cfg["task_types"].get(item["task_type"], {}).get("produces") == "report"
+
+    def lock_conflicts(self, item):
+        hits = []
+        for other_id, claims in self.active_claims(item["id"]).items():
+            for f in item["files"]:
+                if file_claimed(f, claims):
+                    hits.append((f, other_id))
+        return hits
+
+    def resource_need(self, tt, provider_name, model, kind=None):
+        need = {"cpu": float(tt.get("cpu", 1)), "ram": float(tt.get("ram_gb", 1)), "vram": float(tt.get("vram_gb", 0))}
+        prov = self.cfg["providers"].get(provider_name, {})
+        learned = self.learned_usage(provider_name, kind) if kind else None
+        if learned and not prov.get("local"):
+            # Measured from earlier sessions of this kind, with a margin. A local model's memory is
+            # estimated from the model instead, because it depends on which model is loaded.
+            need["cpu"], need["ram"] = learned["cpu_res"], learned["ram_res"]
+        if prov.get("local") and provider_name == "ollama" and need["vram"] <= 0:
+            same_model_running = [s for s in self.live_sessions() + self.peers()
+                                  if s["provider"] == "ollama" and s["model"] == model]
+            if same_model_running:
+                need["vram"] = 0.5          # Ollama shares one loaded copy of a model
+            else:
+                size = self.hw.ollama_model_gb(model)
+                need["vram"] = round((size or 5.0) * 1.2 + 0.5, 1)
+        return need
+
+    def _fits_tool(self, need):
+        """Room for a headless tool run: hardware only, not a session slot."""
+        return self.fits(need, role="tool")
+
+    def fits(self, need, role="implementer"):
+        """Returns (ok, gpu_index or None, reason). max_sessions counts implementer sessions only
+        (reviews have their own slots); 0 means no fixed cap, so the hardware decides."""
+        snap = self.hw.snapshot()
+        lim = self.cfg["limits"]
+        running = self.live_sessions() + self.peers()
+        tool_runs = active_reservations()          # headless Unity or Blender checks in progress
+        workers = sum(1 for s in running if s["role"] == "implementer")
+        if role == "implementer" and lim["max_sessions"] and workers >= lim["max_sessions"]:
+            return False, None, "max sessions reached"
+        running = running + tool_runs
+        res_cpu = sum(s["res_cpu"] for s in running)
+        res_ram = sum(s["res_ram"] for s in running)
+        if running and res_cpu + need["cpu"] > snap["cpu_count"]:
+            return False, None, "CPU cores fully reserved"
+        if running and snap["cpu_pct"] > 100 - lim["cpu_headroom_pct"]:
+            return False, None, f"CPU busy ({snap['cpu_pct']:.0f}%)"
+        if res_ram + need["ram"] > snap["ram_total_gb"] - lim["ram_headroom_gb"]:
+            return False, None, "RAM fully reserved"
+        if need["ram"] > snap["ram_avail_gb"] - lim["ram_headroom_gb"]:
+            return False, None, f"RAM low ({snap['ram_avail_gb']:.1f} GB free)"
+        if need["vram"] <= 0:
+            return True, None, ""
+        if not snap["gpus"]:
+            # No NVIDIA GPU visible: a local model runs on CPU and RAM instead.
+            if need["ram"] + need["vram"] > snap["ram_avail_gb"] - lim["ram_headroom_gb"]:
+                return False, None, "no GPU and not enough RAM for the model"
+            return True, None, ""
+        best, best_free = None, -1.0
+        for g in snap["gpus"]:
+            reserved = sum(s["res_vram"] for s in running if s["gpu_index"] == g["index"])
+            free = g["vram_total_gb"] - max(g["vram_used_gb"], reserved) - lim["vram_headroom_gb"]
+            if free >= need["vram"] and free > best_free:
+                best, best_free = g["index"], free
+        if best is None:
+            # Ollama splits a model that does not fit between GPU and system RAM. Allow that when RAM
+            # can hold the whole model, so a busy GPU slows the item down instead of blocking it.
+            if (self.cfg["limits"].get("allow_cpu_offload", True)
+                    and res_ram + need["ram"] + need["vram"] <= snap["ram_total_gb"] - lim["ram_headroom_gb"]
+                    and need["ram"] + need["vram"] <= snap["ram_avail_gb"] - lim["ram_headroom_gb"]):
+                need["ram"] += need["vram"]
+                need["vram"] = 0
+                return True, None, "offloaded to system RAM"
+            return False, None, f"no GPU with {need['vram']:.1f} GB VRAM free"
+        return True, best, ""
+
+    # ------------------------------------------------------------------ scheduling
+    def schedule(self):
+        if self.paused:
+            return
+        with SCHED_LOCK:
+            queued = self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY priority, created")
+            if not queued:
+                return
+            merged = {r["id"] for r in self.store.query(
+                "SELECT id FROM work_items WHERE status IN ('merged','reported')")}
+            per_provider = self._per_provider()
+            for item in queued:
+                wait = self._why_waiting(item, merged, per_provider)
+                if wait:
+                    if item["notes"] != "Waiting: " + wait:
+                        self.store.update("work_items", item["id"], notes="Waiting: " + wait)
+                    if wait.startswith("max sessions"):
+                        break
+                    continue
+                tt = self.cfg["task_types"][item["task_type"]]
+                pname, model, tier = self.cfg.route(item["task_type"], item["tier"])
+                need = self.resource_need(tt, pname, model, kind=item["task_type"])
+                ok, gpu, reason = self.fits(need)
+                if not ok:
+                    self.store.update("work_items", item["id"], notes="Waiting: " + reason)
+                    if reason.startswith("max sessions"):
+                        break
+                    continue
+                try:
+                    self.start_session(item, (pname, model, tier), need, gpu)
+                    per_provider[pname] = per_provider.get(pname, 0) + 1
+                except Exception as e:
+                    self.log("error", f"#{item['id']} could not start: {e}")
+                    self._failed(self.store.get("work_items", item["id"]), f"could not start: {e}", "infra")
+
+    # ------------------------------------------------------------------ measured usage
+    USAGE_MIN_SESSIONS = 3
+
+    def _usage_key(self, s):
+        if s["role"] == "reviewer":
+            return f"usage:{s['provider']}:review"
+        if s["role"] == "implementer" and s["work_item_id"]:
+            it = self.store.get("work_items", s["work_item_id"])
+            return f"usage:{s['provider']}:{it['task_type']}" if it else None
+        return None
+
+    def _sample_usage(self):
+        """Every few seconds: each running session's CPU (cores) and RAM, including the tests and
+        builds it runs. When a session ends, its average CPU and peak RAM update a running average
+        for its provider and task type, which later reservations use instead of the configured guess."""
+        live = {s["id"]: s for s in self.live_sessions() if s["pid"]}
+        for sid, s in live.items():
+            u = Hardware.process_usage(s["pid"])
+            if not u:
+                continue
+            rec = self._usage.setdefault(sid, {"key": self._usage_key(s), "n": 0, "cpu": 0.0, "ram": 0.0})
+            rec["n"] += 1
+            rec["cpu"] += u["cpu_pct"] / 100.0
+            rec["ram"] = max(rec["ram"], u["ram_gb"])
+        for sid in [k for k in self._usage if k not in live]:
+            rec = self._usage.pop(sid)
+            if rec["key"] and rec["n"] >= 3:         # at least ~15 s of samples
+                self._learn(rec["key"], rec["cpu"] / rec["n"], rec["ram"])
+
+    def _learn(self, key, cpu, ram):
+        old = json.loads(self.store.kv_get(key) or "{}")
+        n = old.get("n", 0)
+        a = 0.3 if n >= 3 else 1.0 / (n + 1)       # plain mean for the first few, then a moving average
+        new = {"n": n + 1, "cpu": round(old.get("cpu", cpu) * (1 - a) + cpu * a, 3),
+               "ram": round(old.get("ram", ram) * (1 - a) + ram * a, 3)}
+        self.store.kv_set(key, json.dumps(new))
+
+    def learned_usage(self, provider, kind):
+        rec = json.loads(self.store.kv_get(f"usage:{provider}:{kind}") or "{}")
+        if rec.get("n", 0) < self.USAGE_MIN_SESSIONS:
+            return None
+        rec["cpu_res"] = round(max(0.25, rec["cpu"] * 1.5), 2)     # bursts: tests, builds
+        rec["ram_res"] = round(max(0.25, rec["ram"] * 1.25), 2)
+        return rec
+
+    def learned_all(self):
+        out = []
+        for r in self.store.query("SELECT k, v FROM kv WHERE k LIKE 'usage:%'"):
+            _, prov, kind = r["k"].split(":", 2)
+            rec = json.loads(r["v"] or "{}")
+            res = self.learned_usage(prov, kind)
+            out.append({"provider": prov, "kind": kind, "sessions": rec.get("n", 0), "cpu": rec.get("cpu"),
+                        "ram": rec.get("ram"), "cpu_res": res and res["cpu_res"], "ram_res": res and res["ram_res"]})
+        return sorted(out, key=lambda r: (r["provider"], r["kind"]))
+
+    def _per_provider(self):
+        """Live implementer sessions per provider across every open repo: max_concurrent is a
+        machine-wide limit. Reviews have their own slots (review.max_concurrent)."""
+        out = {}
+        for s in self.live_sessions() + self.peers():
+            if s["role"] == "implementer":
+                out[s["provider"]] = out.get(s["provider"], 0) + 1
+        return out
+
+    def _reviews_running(self):
+        return sum(1 for s in self.live_sessions() + self.peers() if s["role"] == "reviewer")
+
+    def _chain_merged(self, iid, merged):
+        seen = set()
+        while iid and iid not in seen:
+            if iid in merged:
+                return True
+            seen.add(iid)
+            kids = self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id DESC LIMIT 1", (iid,))
+            iid = kids[0]["id"] if kids else None
+        return False
+
+    def _why_waiting(self, item, merged, per_provider):
+        if item["task_type"] not in self.cfg["task_types"]:
+            return f"unknown task type {item['task_type']}"
+        pname, _, _ = self.cfg.route(item["task_type"], item["tier"])
+        prov = self.cfg["providers"].get(pname)
+        if not prov:
+            return f"unknown provider {pname}"
+        # A dependency counts as merged when it, or a later attempt at it, has merged.
+        pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
+        if pending:
+            return "depends on " + ", ".join(f"#{d}" for d in pending)
+        if prov.get("service") and self.services and not self.services.running(pname):
+            return f"{pname} is not running: start it from the Machine panel, or move this item to another tier"
+        if per_provider.get(pname, 0) >= prov.get("max_concurrent", 99):
+            return f"{pname} at its concurrency limit"
+        if self.cfg["enforce_file_locks"] and not self.is_report(item):
+            hits = self.lock_conflicts(item)
+            if hits:
+                f, other = hits[0]
+                return f"{f} is held by #{other}"
+        return ""
+
+    # ------------------------------------------------------------------ sessions
+    def _tier_reason(self, item):
+        return item["tier_reason"] or f"it is the default tier for {item['task_type']} work"
+
+    def start_session(self, item, route, need, gpu):
+        provider_name, model, tier = route
+        prov = self.cfg["providers"][provider_name]
+        base_commit = git_ops.rev(self.repo, self.cfg["base_branch"])
+        res = json.loads(item["resume"] or "null")
+        if res and not os.path.isdir(res["worktree"]):
+            res = None
+        if res:
+            base_commit = res["base_commit"]
+        elif item["start_from"]:
+            # A follow-up continues from the previous attempt's branch instead of starting over.
+            start = git_ops.git(self.repo, "rev-parse", "--verify", "-q", item["start_from"], check=False)
+            if start.returncode == 0:
+                base_commit = start.stdout.strip()
+        reason = self._tier_reason(item)
+        sid = self.store.insert("sessions", role="implementer", work_item_id=item["id"], provider=provider_name,
+                                model=model, status="starting", res_cpu=need["cpu"], res_ram=need["ram"],
+                                res_vram=need["vram"], gpu_index=gpu, base_commit=base_commit, started=time.time(),
+                                tier=tier, reason=reason)
+        if res:                                      # an answered question: carry on where it stopped
+            branch, wt = res["branch"], res["worktree"]
+            self.store.update("work_items", item["id"], resume=None)
+        else:
+            branch = f"agent/{item['id']}-s{sid}-{slug(item['title'])}"
+            wt = os.path.join(self.cfg.worktree_root, f"s{sid}-item{item['id']}")
+            git_ops.add_worktree(self.repo, wt, branch, base_commit)
+        conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
+        brief = os.path.join(wt, providers.BRIEF_NAME)
+        report = self.is_report(item)
+        text = self._implementer_brief(item, branch, model, tier, reason, gpu, need, prov)
+        if report:
+            bg = self.policy.brief_background()
+            text = providers.REPORT_BRIEF.format(
+                id=item["id"], title=item["title"], task_type=item["task_type"], branch=branch, model=model,
+                tier=tier, reason=reason, description=item["description"] or "(no further description)",
+                pass_mark=item["pass_mark"] or "(none set) Answer what the item asks, with evidence.",
+                files="\n".join(f"- {f}" for f in item["files"]) or "- (anywhere relevant in the project)",
+                background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+        elif prov["kind"] == "text":
+            text += providers.TEXT_MODE_SUFFIX.format(contents=providers.text_mode_contents(wt, item["files"]))
+        role = "report" if report else "implementer"
+        card = self._role_card(role, id=item["id"], title=item["title"], worktree=wt, branch=branch)
+        use = skills.brief_section(self.cfg["task_types"][item["task_type"]].get("skills") or [], self.repo, wt,
+                                   hook_kind(prov), prov.get("kind") == "text")
+        text = card + "\n\n" + (use + "\n\n" if use else "") + text
+        with open(brief, "w", encoding="utf-8") as f:
+            f.write(text)
+        self._guard_session(sid, role, wt, card)
+        log_path = os.path.join(self.logs, f"session-{sid}.log")
+        self.store.update("sessions", sid, worktree=wt, branch=branch, log_path=log_path)
+        self.store.update("work_items", item["id"], status="running", session_id=sid, provider=provider_name,
+                          model=model, notes="")
+        self.route_log(provider_name, model, f"#{item['id']} {item['title']}", reason)
+        cmd = providers.build_command(prov, model, brief, plan=report, conv=conv)   # report types run read-only
+        if hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
+            cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
+        proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov)
+        self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
+                            f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
+        threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
+        return sid
+
+    def _implementer_brief(self, item, branch, model, tier, reason, gpu, need, prov):
+        keep_off = sorted({f for claims in self.active_claims(item["id"]).values() for f in claims})
+        if gpu is not None:
+            resources = f"GPU {gpu} is reserved for this session. Use no other GPU."
+        elif prov.get("local"):
+            resources = "The model runs partly in system RAM. Start no other GPU or heavy CPU job."
+        else:
+            resources = "No GPU is reserved for you. Start no GPU job, server or long-running process."
+        resources += " Keep temporary files inside this worktree."
+        if self.tools.unity_project() is not None:
+            resources += (" This is a Unity project: every file or folder you add, move or rename under Assets/ "
+                          "needs its .meta file added, moved or renamed with it (keep a moved asset's guid).")
+        if item["tests"]:
+            tests = (f"The coordinator runs this targeted check in your worktree when you finish:\n  {item['tests']}\n"
+                     "Run it yourself first if your tools allow it.")
+        else:
+            tests = "No targeted check was named. Check your change by reading it carefully."
+        if self._writes_tests(item):
+            inv = testing.inventory(self.repo, item["files"])
+            tests += ("\n\n### Writing tests\n" + testing.rules(self.cfg, self.repo)
+                      + "\n\n### Existing tests that already touch these files\n"
+                      + (inv or "(none found by name; search the test folders before adding one)"))
+        bg = self.policy.brief_background()
+        return providers.IMPLEMENTER_BRIEF.format(
+            id=item["id"], title=item["title"], task_type=item["task_type"], branch=branch, model=model, tier=tier,
+            reason=reason, round=item["round"],
+            description=item["description"] or "(no further description)",
+            pass_mark=item["pass_mark"] or "(none set) Make exactly the change described, small and focused.",
+            files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared: keep the change small and focused)",
+            keep_off="\n".join(f"- {f}" for f in keep_off[:60]) or "- (nothing else is in flight)",
+            resources=resources, tests=tests, brief=providers.BRIEF_NAME,
+            background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+
+    # ------------------------------------------------------------------ routing log
+    def route_log(self, provider, model, description, reason):
+        """One row per session in the model-router skill's shared routing log."""
+        path = self.cfg["routing_log"]
+        if not path:
+            return
+        path = os.path.expanduser(path)
+        word = next((w for w in ("haiku", "sonnet", "opus", "fable") if w in model.lower()), None)
+        word = word if provider == "claude" and word else f"{provider}:{model}"
+        clean = lambda v: re.sub(r"[|'\n\r]+", " ", str(v)).strip()[:120]
+        row = " | ".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), os.path.basename(self.repo),
+                          clean(word), clean(description), clean(reason)])
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(row + "\n")
+        except OSError as e:
+            self.log("error", f"routing log: {e}")
+
+    # ------------------------------------------------------------------ guard and role cards
+    def _writes_tests(self, item):
+        """Code work gets the test rules; prose, art and report work does not."""
+        tt = self.cfg["task_types"].get(item["task_type"], {})
+        if "writes_tests" in tt:
+            return bool(tt["writes_tests"])
+        return item["task_type"] not in NO_TEST_TYPES and not self.is_report(item)
+
+    def _role_card(self, role, **kw):
+        """The role in a few lines: first in every brief, and restated by the guard after the CLI
+        summarizes the conversation. A project can add to it in .aos/roles/<role>.md."""
+        text = providers.ROLE_CARDS[role].format(repo=self.repo, **kw)
+        extra = os.path.join(self.cfg.dir, "roles", f"{role}.md")
+        if os.path.isfile(extra):
+            text += "\n" + open(extra, encoding="utf-8").read().strip()
+        return text
+
+    def _guard_session(self, sid, role, cwd, card):
+        """Write the guard's session file. _spawn registers the hooks that read it."""
+        if not self.cfg["guard"]["enabled"]:
+            return
+        os.makedirs(self.guard_dir, exist_ok=True)
+        where = "the orchestrator brief in .aos" if role == "orchestrator" else providers.BRIEF_NAME
+        sess = {"sid": sid, "role": role, "worktree": cwd, "repo": self.repo,
+                "protect": list(self.cfg["guard"]["protect"]),
+                "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
+                           + f"\n\nIf you need the full task again, read {where}.",
+                "keep": providers.KEEP_IN_SUMMARY.format(card=card),
+                "log": os.path.join(self.logs, "guard.log")}
+        with open(os.path.join(self.guard_dir, f"s{sid}.json"), "w", encoding="utf-8") as f:
+            json.dump(sess, f, indent=1)
+
+    def _guard_hooks(self, sid, cmd, cwd, prov):
+        """Register the guard with the CLI. Returns the command to run."""
+        sess = os.path.join(self.guard_dir, f"s{sid}.json")
+        if not self.cfg["guard"]["enabled"] or not os.path.isfile(sess):
+            return cmd
+        py, script = sys.executable.replace("\\", "/"), GUARD_SCRIPT.replace("\\", "/")
+        kind = hook_kind(prov)
+        run = f'"{py}" "{script}" {kind} "{sess.replace(chr(92), "/")}"'
+        if kind == "claude":
+            hook = [{"type": "command", "command": run, "timeout": 20}]
+            settings = {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hook}],
+                                  "PreCompact": [{"matcher": "", "hooks": hook}],
+                                  "SessionStart": [{"matcher": "compact", "hooks": hook}]}}
+            path = os.path.join(self.guard_dir, f"s{sid}-claude.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(settings, f, indent=1)
+            return cmd[:1] + ["--settings", path] + cmd[1:]
+        if kind == "agy":
+            h = {"type": "command", "command": run, "timeout": 20}
+            plug = os.path.join(cwd, *AGY_PLUGIN.split("/"))
+            os.makedirs(plug, exist_ok=True)
+            with open(os.path.join(plug, "plugin.json"), "w", encoding="utf-8") as f:
+                json.dump({"name": "aos-guard"}, f)
+            with open(os.path.join(plug, "hooks.json"), "w", encoding="utf-8") as f:
+                json.dump({"aos-guard": {"PreToolUse": [{"matcher": "*", "hooks": [h]}],
+                                               "PreInvocation": [h]}}, f, indent=1)
+        return cmd
+
+    def _guard_cleanup(self, sid, cwd):
+        """Take the agy plugin out of a folder that outlives the session (the main checkout)."""
+        shutil.rmtree(os.path.join(cwd, *AGY_PLUGIN.split("/")), ignore_errors=True)
+
+    def guard_denials(self, sid):
+        path = os.path.join(self.logs, "guard.log")
+        if not os.path.isfile(path):
+            return []
+        out = []
+        for line in open(path, encoding="utf-8", errors="replace"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("sid") == sid and r.get("decision") == "deny":
+                out.append(r)
+        return out
+
+    @staticmethod
+    def _test_counts(diff):
+        added, removed = testing.count_changes(diff)
+        return f"{added} test case(s) added, {removed} removed" if added or removed else "no test cases added or removed"
+
+    # ------------------------------------------------------------------ token use
+    def _record_usage(self, sid, out=None):
+        """Store the tokens and cost a finished session's CLI reported. Cost comes from the CLI when it
+        gives one, else from the provider's optional price list (USD per million tokens)."""
+        s = self.store.get("sessions", sid)
+        if out is None:
+            try:
+                out = open(s["log_path"], encoding="utf-8", errors="replace").read()
+            except (OSError, TypeError):
+                return
+        u = providers.parse_usage(out)
+        if not u:
+            return
+        cost = u["cost_usd"]
+        if cost is None:
+            p = (self.cfg["providers"].get(s["provider"], {}).get("prices") or {}).get(s["model"])
+            if p:
+                cost = (u["input"] * p.get("input", 0) + u["cache_read"] * p.get("cache_read", 0)
+                        + u["cache_write"] * p.get("cache_write", p.get("input", 0))
+                        + u["output"] * p.get("output", 0)) / 1e6
+        self.store.update("sessions", sid, tok_in=u["input"], tok_cache_read=u["cache_read"],
+                          tok_cache_write=u["cache_write"], tok_out=u["output"],
+                          cost_usd=round(cost, 5) if cost is not None else None)
+
+    def _backfill_usage(self):
+        """Once, for sessions that finished before AOS recorded tokens."""
+        for s in self.store.query("SELECT id FROM sessions WHERE tok_out IS NULL AND ended IS NOT NULL "
+                                  "AND log_path IS NOT NULL ORDER BY id DESC LIMIT 400"):
+            try:
+                self._record_usage(s["id"])
+            except Exception:
+                pass
+
+    def usage_summary(self):
+        """Token use by task type and model (implementers and reports), by reviewer, and in total."""
+        rows = self.store.query(
+            "SELECT CASE WHEN s.role='implementer' THEN COALESCE(w.task_type, '?') ELSE s.role END AS kind, "
+            "s.provider, s.model, COUNT(*) AS sessions, SUM(COALESCE(s.tok_in,0)+COALESCE(s.tok_cache_read,0)"
+            "+COALESCE(s.tok_cache_write,0)) AS tok_input, SUM(COALESCE(s.tok_out,0)) AS tok_out, "
+            "SUM(s.cost_usd) AS cost, SUM(CASE WHEN s.cost_usd IS NULL THEN 1 ELSE 0 END) AS no_cost "
+            "FROM sessions s LEFT JOIN work_items w ON w.id = s.work_item_id "
+            "WHERE s.tok_out IS NOT NULL GROUP BY kind, s.provider, s.model ORDER BY cost DESC")
+        return rows
+
+    def _checkout_snapshot(self):
+        st = git_ops.git(self.repo, "status", "--porcelain", "--untracked-files=no", check=False).stdout
+        return (git_ops.current_branch(self.repo), git_ops.rev(self.repo, "HEAD"), st)
+
+    def _check_checkout(self, before, sid):
+        """The orchestrator runs in the main checkout and must leave it as it was."""
+        after = self._checkout_snapshot()
+        if after[:2] != before[:2]:
+            self.log("guard", f"s{sid}: the main checkout's branch or HEAD changed during planning "
+                              f"({before[0]} {before[1][:8]} -> {after[0]} {after[1][:8]}); check it")
+        elif after[2] != before[2]:
+            self.log("guard", f"s{sid}: files in the main checkout changed during planning (by you or the "
+                              "orchestrator); check git status")
+
+    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov):
+        cmd = self._guard_hooks(sid, cmd, cwd, prov)
+        env = dict(os.environ)
+        if gpu is not None and prov.get("local"):
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu)   # honoured by CLIs that load models in-process
+        logf = open(log_path, "ab")
+        logf.write(f"$ {' '.join(cmd)}\n(cwd {cwd})\n\n".encode())
+        logf.flush()
+        proc = subprocess.Popen(_resolve_exe(cmd), cwd=cwd, env=env,
+                                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                                stdout=logf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW | NEW_GROUP)
+        logf.close()
+        if stdin_text is not None:
+            def feed():
+                try:
+                    proc.stdin.write(stdin_text.encode("utf-8"))
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            threading.Thread(target=feed, daemon=True).start()
+        self.procs[sid] = proc
+        self.store.update("sessions", sid, pid=proc.pid, status="running")
+        return proc
+
+    def _wait_session(self, sid, proc):
+        code = proc.wait()
+        self.procs.pop(sid, None)
+        for attempt in range(3):
+            try:
+                self._finish_session(sid, code)
+                return
+            except Exception as e:
+                # Usually passing (a git index lock held by an editor, antivirus or another git): try again
+                # a little later before giving up on the session's work.
+                self.log("error", f"s{sid} finish failed (try {attempt + 1} of 3): {e}")
+                err = e
+                time.sleep(5 * (attempt + 1))
+        s = self.store.get("sessions", sid)
+        self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code)
+        if s["work_item_id"]:
+            self._failed(self.store.get("work_items", s["work_item_id"]), f"finishing the session failed: {err}",
+                         "infra")
+
+    def _finish_session(self, sid, code):
+        s = self.store.get("sessions", sid)
+        item = self.store.get("work_items", s["work_item_id"])
+        prov = self.cfg["providers"].get(s["provider"], {})
+        with open(s["log_path"], encoding="utf-8", errors="replace") as f:
+            out = f.read()
+        result, conv = providers.parse_output(out)
+        wt = s["worktree"]
+        if sid in self.killed:
+            self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
+            self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
+            self.log("session", f"s{sid} stopped")
+            return
+        if self.is_report(item):
+            self._finish_report(item, s, code, result, conv)
+            return
+        written = providers.apply_file_blocks(wt, result, self.cfg["guard"]["protect"]) if prov.get("kind") == "text" else []
+        try:
+            os.remove(os.path.join(wt, providers.BRIEF_NAME))
+        except OSError:
+            pass
+        # Provider-neutral checks: still on the branch AOS made, still built on its start.
+        broke = []
+        if git_ops.current_branch(wt) != s["branch"]:
+            broke.append(f"the worktree is on {git_ops.current_branch(wt)}, not {s['branch']}")
+        elif s["base_commit"] and git_ops.git(wt, "merge-base", "--is-ancestor", s["base_commit"], "HEAD",
+                                              check=False).returncode != 0:
+            broke.append("the branch history was rewritten (it no longer contains its starting commit)")
+        if broke:
+            self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
+                              summary="Guard: " + "; ".join(broke))
+            self.log("guard", f"s{sid}: " + "; ".join(broke))
+            self._failed(item, "guard: " + "; ".join(broke), "attempt")
+            return
+        git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}).")
+        changed = git_ops.changed_since(wt, s["base_commit"])
+        if not changed and item["start_from"]:
+            # A follow-up that starts from an earlier attempt carries that attempt's work: if it found
+            # nothing more to change, the inherited work still goes on to review.
+            base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
+            changed = git_ops.changed_since(wt, base) if base else []
+        all_changed = changed
+        if item["start_from"]:
+            # Check every file the attempts changed, not only this round's.
+            mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
+            all_changed = git_ops.changed_since(wt, mb) if mb else changed
+        violations = [f for f in all_changed if item["files"] and not file_claimed(f, item["files"])]
+        violations += [f for f in all_changed if _protected(f, self.cfg["guard"]["protect"]) and f not in violations]
+        denials = self.guard_denials(sid)
+        if denials:
+            self.log("guard", f"s{sid}: refused {len(denials)} call(s): " + "; ".join(
+                d["reason"][:80] for d in denials[:3]))
+        summary = (result or "").strip()[-3000:]
+        status = "done" if code == 0 else "failed"
+        self._record_usage(sid, out)
+        self.store.update("sessions", sid, status=status, ended=time.time(), exit_code=code, touched=changed,
+                          violations=violations, conversation_id=conv, summary=summary)
+        self.log("session", f"s{sid} {status} (exit {code}), {len(changed)} file(s) changed"
+                 + (f", {len(written)} written from text reply" if written else ""))
+        question = _question(result)
+        if question and code == 0:
+            # The worktree and branch stay as they are; the answer continues in them, resuming this
+            # conversation when the CLI can (see answer_item).
+            chat = json.loads(item["chat"] or "[]") + [{"who": "agent", "text": question, "ts": time.time(), "sid": sid}]
+            self.store.update("work_items", item["id"], status="needs_input", review=question, chat=json.dumps(chat),
+                              notes=f"Question: {question}"[:500])
+            self.log("item", f"#{item['id']} asks: {question[:200]}")
+            self._consult(self.store.get("work_items", item["id"]), "question", question)
+            return
+        if not changed:
+            if code:
+                self._failed(item, f"the CLI exited with code {code} and changed nothing", "attempt",
+                             extra=f"The previous session ended with exit code {code} without changing a file. "
+                                   f"End of its report:\n{summary[-1500:]}")
+            elif re.search(r"(?im)^\W*ALREADY DONE:", summary):
+                self.store.update("work_items", item["id"], status="no_changes",
+                                  notes="Already done: " + summary[:400])
+            else:
+                self._failed(item, "it finished without changing any file", "attempt",
+                             extra="The previous session changed no file and did not say the work was already done. "
+                                   f"Its report:\n{summary[-1500:]}\nDo the work, or if it is truly already done, "
+                                   "say ALREADY DONE: with the evidence.")
+            return
+        note = f"Changed {len(changed)} file(s)."
+        if violations:
+            note += " Outside its claim: " + ", ".join(violations[:5]) + "."
+        if code:
+            self._free_worktree(s, keep_branch=True)
+            self._failed(item, f"the CLI exited with code {code}", "attempt",
+                         extra=f"The previous session ended with exit code {code}. Its work so far is in your "
+                               f"worktree. End of its report:\n{summary[-1500:]}", start_from=s["branch"])
+            return
+        # Targeted tests first: a failure goes straight back, with no need to spend a review on it.
+        ok, test_note = self._run_targeted_tests(item, s)
+        if ok is False:
+            self._send_back(item, [f"1. The targeted check `{item['tests']}` failed. Make it pass. "
+                                   f"End of its output:\n{test_note}"], "targeted tests failed")
+            return
+        skip = self._review_skip(item, wt, s, ok, violations)
+        if self.cfg["review"]["enabled"] and not skip:
+            self.store.update("work_items", item["id"], status="review", review="",
+                              notes=note + " Waiting for review." + (f" {test_note}" if ok else ""))
+        elif skip:
+            self.store.update("work_items", item["id"], status="ready", ready_at=time.time(),
+                              review=f"Review skipped: {skip}.", notes=note + f" Review skipped: {skip}.")
+        else:
+            self.store.update("work_items", item["id"], status="ready", ready_at=time.time(), notes=note)
+
+    def _finish_report(self, item, s, code, result, conv):
+        self._record_usage(s["id"])
+        report = (result or "").strip()
+        ok = code == 0 and bool(report)
+        git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])      # nothing to merge
+        self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
+                          exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
+        self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=report[:8000],
+                          notes="Report ready." if ok else f"No report (exit {code}).")
+        if ok:
+            self._write_report(self.store.get("work_items", item["id"]))
+        self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
+
+    # ------------------------------------------------------------------ reports for the orchestrator
+    @property
+    def reports_dir(self):
+        return os.path.join(self.cfg.dir, "reports")
+
+    def _report_path(self, item):
+        return os.path.join(self.reports_dir, f"{item['id']}-{slug(item['title'])}.md")
+
+    def _write_report(self, item):
+        os.makedirs(self.reports_dir, exist_ok=True)
+        with open(self._report_path(item), "w", encoding="utf-8") as f:
+            f.write(f"# Report on item #{item['id']}: {item['title']}\n\nType: {item['task_type']}. "
+                    f"Files it covered: {', '.join(item['files']) or '(anywhere)'}\n\n{item['review']}\n")
+
+    def reports_index(self):
+        """The reports the orchestrator may read, as files (written now if missing). The report text is
+        not pasted into the plan request: there can be many, and the orchestrator reads the ones it needs."""
+        rows = self.store.query("SELECT * FROM work_items WHERE status='reported' ORDER BY id")
+        lines = []
+        for it in rows:
+            path = self._report_path(it)
+            if not os.path.isfile(path):
+                self._write_report(it)
+            first = next((l.strip(" *#-") for l in (it["review"] or "").splitlines() if l.strip()), "")[:160]
+            lines.append(f"- #{it['id']} {it['title']} ({len(it['review'] or '')} chars): {path}\n  {first}")
+        return "\n".join(lines)
+
+    def _test_allowed(self, cmd, where="item"):
+        argv = split_command(cmd)
+        tool = self.tools.tool_of(argv)
+        if tool:
+            if where == "item" and self.tools.spec(tool).get("where") == "batch":
+                return False, f"{tool} checks run only in the batch (tools.{tool}.where is 'batch')"
+            return True, ""
+        prefixes = self.cfg["allowed_test_prefixes"] or ([self._default_prefix()] if self.cfg["test_command"].strip() else [])
+        if not prefixes:
+            return False, "no allowed test command: set test_command or allowed_test_prefixes"
+        if not any(argv_starts_with(argv, split_command(p)) for p in prefixes if p.strip()):
+            return False, f"it does not start with an allowed command ({', '.join(prefixes)})"
+        return True, ""
+
+    def _default_prefix(self):
+        """From test_command: the runner itself, e.g. 'python -m pytest' or 'npm', so a planned check
+        cannot be 'python -c <anything>' unless allowed_test_prefixes says so."""
+        argv = split_command(self.cfg["test_command"])
+        if len(argv) >= 3 and argv[1] == "-m":
+            argv = argv[:3]
+        else:
+            argv = argv[:1]
+        return " ".join(f'"{a}"' if " " in a else a for a in argv)
+
+    def _review_skip(self, item, wt, s, check_ok, violations):
+        """Why this item may skip review, or '' (see review.skip_small)."""
+        rule = self.cfg["review"].get("skip_small") or {}
+        if item["task_type"] not in (rule.get("task_types") or []) or violations or check_ok is False:
+            return ""
+        if (item["tests"] or "").strip() and check_ok is not True:
+            return ""
+        base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
+        stat = git_ops.git(wt, "diff", "--numstat", f"{base}..HEAD", check=False).stdout if base else ""
+        lines = sum(int(a) + int(b) for a, b, *_ in (l.split("\t") for l in stat.splitlines())
+                    if a.isdigit() and b.isdigit())
+        limit = int(rule.get("max_changed_lines", 40))
+        if lines > limit:
+            return ""
+        return (f"small {item['task_type']} change ({lines} lines)"
+                + (", targeted check passed" if check_ok else ""))
+
+    def _run_targeted_tests(self, item, session):
+        """Returns (True, note) on pass, (False, output tail) on fail, (None, note) when not run."""
+        cmd = (item["tests"] or "").strip()
+        if not cmd:
+            return None, ""
+        allowed, why = self._test_allowed(cmd)
+        if not allowed:
+            note = f"Targeted check not run: {why}."
+            self.store.update("sessions", session["id"], tests_output=note)
+            return None, note
+        try:
+            # No shell: ; & | > inside the command are plain text for the program, so a planned check
+            # cannot chain a second command.
+            argv = split_command(cmd)
+            tool = self.tools.tool_of(argv)
+            if tool:
+                t = self.tools.spec(tool)
+                code, out = self.tools.run(tool, argv, session["worktree"], t.get("timeout_minutes", 15) * 60,
+                                           self._fits_tool)
+                out = out[-3000:]
+            else:
+                exe = shutil.which(argv[0]) if argv else None
+                if not exe:
+                    raise FileNotFoundError(f"'{argv[0] if argv else cmd}' was not found")
+                p = subprocess.run([exe, *argv[1:]], cwd=session["worktree"], capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                                   timeout=self.cfg["targeted_test_timeout_minutes"] * 60)
+                out, code = (p.stdout + p.stderr)[-3000:], p.returncode
+        except subprocess.TimeoutExpired:
+            out, code = "timed out", -1
+        except (OSError, ValueError) as e:
+            out, code = f"could not run: {e}", -1
+        self.store.update("sessions", session["id"], tests_output=f"$ {cmd}\nexit {code}\n{out}")
+        self.log("tests", f"#{item['id']} targeted check {'passed' if code == 0 else 'failed'}: {cmd}")
+        return (True, "Targeted check passed.") if code == 0 else (False, out[-1500:])
+
+    # ------------------------------------------------------------------ review
+    def schedule_reviews(self):
+        if not self.cfg["review"]["enabled"] or self.paused:
+            return
+        rv = self.cfg["review"]
+        prov = self.cfg["providers"].get(rv["provider"])
+        if not prov:
+            return
+        if prov.get("service") and self.services and not self.services.running(rv["provider"]):
+            return
+        with SCHED_LOCK:
+            for item in self.store.query("SELECT * FROM work_items WHERE status='review' AND review='' ORDER BY id"):
+                if item["id"] in self.reviewing:
+                    continue
+                if self._reviews_running() >= rv.get("max_concurrent", 2):
+                    return
+                need = self.resource_need({"cpu": 0.5, "ram_gb": 0.5, "vram_gb": 0}, rv["provider"], rv["model"],
+                                          kind="review")
+                ok, gpu, _ = self.fits(need, role="reviewer")
+                if not ok:
+                    return
+                # The session row exists before the thread starts, so the next check counts it.
+                sid = self.store.insert("sessions", role="reviewer", work_item_id=item["id"], provider=rv["provider"],
+                                        model=rv["model"], status="starting", started=time.time(),
+                                        res_cpu=need["cpu"], res_ram=need["ram"], res_vram=need["vram"],
+                                        gpu_index=gpu, tier="review", reason="review before merge")
+                self.reviewing.add(item["id"])
+                threading.Thread(target=self._review, args=(item, sid), daemon=True).start()
+
+    def _review(self, item, sid):
+        rv = self.cfg["review"]
+        pname, model = rv["provider"], rv["model"]
+        prov = self.cfg["providers"][pname]
+        impl = self.store.get("sessions", item["session_id"])
+        wt = impl["worktree"]
+        try:
+            base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
+            stat = git_ops.git(wt, "diff", "--stat", f"{base}..HEAD")
+            diff = full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
+            if len(diff) > 60000:
+                diff = diff[:60000] + "\n... (diff truncated; read the files in the worktree for the rest)"
+            text = providers.REVIEW_BRIEF.format(
+                id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
+                tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
+                pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
+                files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
+                tests=impl["tests_output"] or "(none named)", report=(impl["summary"] or "(no report)")[-3000:],
+                stat=stat or "(empty)", diff=diff or "(empty)", rules=self.policy.review_rules()
+                + "\n\n## Tests\n" + testing.REVIEW_RULES.format(
+                    counts=self._test_counts(full_diff), budget=self.cfg["testing"]["max_new_tests_per_item"]))
+            card = self._role_card("reviewer", id=item["id"], title=item["title"], worktree=wt, branch=impl["branch"])
+            text = card + "\n\n" + text
+            brief = os.path.join(wt, providers.BRIEF_NAME)
+            with open(brief, "w", encoding="utf-8") as f:
+                f.write(text)
+            self._guard_session(sid, "reviewer", wt, card)
+            log_path = os.path.join(self.logs, f"review-{sid}.log")
+            self.store.update("sessions", sid, log_path=log_path, worktree=wt)
+            self.route_log(pname, model, f"review #{item['id']} {item['title']}", "review before merge")
+            proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True), wt, log_path,
+                               text if prov.get("prompt_via") == "stdin" else None, None, prov)
+            code = proc.wait()
+            self.procs.pop(sid, None)
+            try:
+                os.remove(brief)
+            except OSError:
+                pass
+            out = open(log_path, encoding="utf-8", errors="replace").read()
+            self._record_usage(sid, out)
+            result, _ = providers.parse_output(out)
+            data = providers.extract_json(result or "") or providers.extract_json(out) or {}
+            verdict = data.get("verdict")
+            summary = str(data.get("summary", "")).strip()
+            findings = [str(f) for f in data.get("findings", []) if str(f).strip()]
+            self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
+                              exit_code=code, summary=(summary + "\n" + "\n".join(findings)).strip()[:3000])
+            if sid in self.killed:
+                self.store.update("work_items", item["id"], review="Review stopped.",
+                                  notes="Review was stopped. Accept or send back yourself.")
+            elif verdict == "accept":
+                self.store.update("work_items", item["id"], status="ready", ready_at=time.time(),
+                                  review=f"Accepted: {summary}", notes=f"Review accepted it. {summary}"[:500])
+                self.log("review", f"#{item['id']} accepted by {model}")
+            elif verdict == "send_back" and self._unchanged_attempt(item):
+                # The attempt changed nothing since the last send-back, so another round would repeat
+                # it: the reviewer and the implementer disagree, and you decide.
+                self.store.update("work_items", item["id"], review=(
+                    "Sent back again, but this attempt changed nothing since the last one, so another round "
+                    f"would only repeat it. Reviewer: {summary} " + " ".join(findings))[:4000],
+                    notes="Review and implementer disagree and nothing changed.")
+                self.log("review", f"#{item['id']}: sent back again with no new change")
+                self._consult(self.store.get("work_items", item["id"]), "stuck_review",
+                              f"The reviewer sent it back again: {summary} " + " ".join(findings))
+            elif verdict == "send_back":
+                self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"))
+            else:
+                self.store.update("work_items", item["id"], review="The reviewer gave no verdict.",
+                                  notes=f"The reviewer gave no verdict (exit {code}). Accept or send back yourself.")
+                self.log("review", f"#{item['id']}: reviewer gave no verdict; see review-{sid}.log")
+        except Exception as e:
+            self.log("error", f"review of #{item['id']}: {e}")
+            self.store.update("work_items", item["id"], review=f"Review failed: {e}"[:500],
+                              notes="Review failed. Accept or send back yourself.")
+            if sid:
+                self.store.update("sessions", sid, status="failed", ended=time.time())
+        finally:
+            self.reviewing.discard(item["id"])
+
+    def _unchanged_attempt(self, item):
+        """True if this follow-up's branch holds exactly the previous attempt's files: it made no change."""
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if not (s and s["branch"] and item["start_from"]):
+            return False
+        trees = [git_ops.git(self.repo, "rev-parse", "-q", "--verify", f"{ref}^{{tree}}", check=False).stdout.strip()
+                 for ref in (s["branch"], item["start_from"])]
+        return bool(trees[0]) and trees[0] == trees[1]
+
+    # ------------------------------------------------------------------ send-backs and escalation
+    def _send_back(self, item, findings, why):
+        """The attempt failed review or its check: record why, free its worktree (the branch stays as the
+        next attempt's starting point) and queue the next attempt as a new item."""
+        text = "\n".join(findings)
+        self.store.update("work_items", item["id"], status="sent_back", review=text[:4000],
+                          notes=f"Sent back: {why}"[:500])
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if s and s["worktree"]:
+            git_ops.remove_worktree(self.repo, s["worktree"])
+            self.store.update("sessions", s["id"], worktree=None)
+        self.log("review", f"#{item['id']} sent back: {why}"[:300])
+        extra = ("A previous attempt is already in your worktree (it starts from that attempt's branch). "
+                 "Keep what is right and fix these findings:\n" + text)
+        return self._next_attempt(item, why, extra, s["branch"] if s else None)
+
+    def _root(self, item):
+        while item["parent_id"]:
+            parent = self.store.get("work_items", item["parent_id"])
+            if not parent:
+                break
+            item = parent
+        return item
+
+    def _failed(self, item, why, kind, extra="", start_from=None):
+        """An attempt failed. kind "infra": not the agent's fault (restart, git lock, could not start),
+        so it is retried on the same tier without using a round, up to autonomy.infra_retries times.
+        kind "attempt": retried up the tier ladder like a send-back. With retry_failures off, or once
+        infra retries are used up, it waits for you."""
+        if not item:
+            return None
+        self.store.update("work_items", item["id"], status="failed", notes=why[:500])
+        item = self.store.get("work_items", item["id"])
+        auto = self.cfg["autonomy"]
+        if not auto.get("retry_failures", True):
+            return None
+        if kind == "infra":
+            n, p = 0, item
+            while p and (p["tier_reason"] or "").startswith("infra retry"):
+                n += 1
+                p = self.store.get("work_items", p["parent_id"]) if p["parent_id"] else None
+            if n >= int(auto.get("infra_retries", 3)):
+                self.store.update("work_items", item["id"], notes=f"{why}. Retried {n} times; left for you."[:500])
+                return None
+            return self._next_attempt(item, f"infra retry: {why}", extra or f"The previous attempt stopped: {why}. "
+                                      "Start the work again.", start_from, infra=True)
+        return self._next_attempt(item, why, extra or f"The previous attempt failed: {why}.", start_from)
+
+    def _next_attempt(self, item, why, extra, start_from, force=False, infra=False, tier_override=None,
+                      description=None):
+        """Same tier for up to max_rounds_per_tier attempts, then the next tier up; after the top tier
+        has used its rounds the orchestrator is consulted, and only then does the item wait for you
+        (unless you asked for the retry yourself)."""
+        max_r = int(self.cfg["review"].get("max_rounds_per_tier", 3))
+        tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
+        rnd = item["round"] or 1
+        if tier_override in TIERS:
+            new_tier, new_round, reason = tier_override, 1, f"orchestrator: {why}"
+        elif infra:
+            new_tier, new_round, reason = tier, rnd, why
+        elif why.startswith("redo after conflict"):
+            new_tier, new_round, reason = tier, rnd, item["tier_reason"]
+        elif rnd < max_r:
+            new_tier, new_round, reason = tier, rnd + 1, f"retry: {why}"
+        elif TIERS.index(tier) < len(TIERS) - 1:
+            new_tier, new_round, reason = TIERS[TIERS.index(tier) + 1], 1, f"escalate after {max_r} rounds"
+        elif force:
+            new_tier, new_round, reason = tier, rnd + 1, "user retry on top tier"
+        else:
+            self.log("review", f"#{item['id']} failed {max_r} rounds on the top tier")
+            current = self.store.get("work_items", item["id"])["notes"] or ""
+            self.store.update("work_items", item["id"], notes=current + f" Failed {max_r} rounds on the top tier.")
+            self._consult(self.store.get("work_items", item["id"]), "exhausted",
+                          f"Every tier used its {max_r} attempts. The last one: {why}. {extra[:1500]}")
+            return None
+        root = self._root(item)
+        description = ((description or root["description"] or "")
+                       + f"\n\n## Previous attempt (#{item['id']}, {why})\n{extra}")
+        status = "queued" if self.cfg.data.get("auto_queue_follow_ups", True) else "proposed"
+        cur = self.store.get("work_items", item["id"])
+        if cur and cur["status"] in ("failed", "no_changes", "conflict", "test_failed", "needs_input", "review"):
+            # Replaced by the next attempt: nothing left to decide here.
+            self.store.update("work_items", item["id"], status="retried",
+                              notes=f"{cur['status']}: {cur['notes'] or ''}"[:500])
+        new = self.create_item(root["title"], description, item["task_type"], item["files"], item["depends_on"],
+                               max(1, item["priority"] - 1), status, parent_id=item["id"],
+                               notes=f"Attempt after #{item['id']}: {why}"[:300], tier=new_tier,
+                               tier_reason=reason, round_=new_round, pass_mark=item["pass_mark"],
+                               tests=item["tests"], start_from=start_from)
+        if TIERS.index(new_tier) > TIERS.index(tier):
+            self._record_escalation(item, root, tier, new_tier, why, new)
+        return new
+
+    # ------------------------------------------------------------------ escalations and consults
+    def _chain(self, root_id):
+        """Every attempt that grew from root_id, root first."""
+        out, todo = [], [root_id]
+        while todo:
+            i = todo.pop(0)
+            it = self.store.get("work_items", i)
+            if it:
+                out.append(it)
+                todo += [r["id"] for r in self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id", (i,))]
+        return out
+
+    def _spent(self, item_ids):
+        if not item_ids:
+            return 0, None, 0
+        r = self.store.query(
+            f"SELECT SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) t, "
+            f"SUM(cost_usd) c, COUNT(*) n FROM sessions WHERE work_item_id IN ({','.join('?' * len(item_ids))})",
+            list(item_ids))[0]
+        return r["t"] or 0, r["c"], r["n"] or 0
+
+    def _record_escalation(self, item, root, from_tier, to_tier, why, new_id):
+        tt = self.cfg["task_types"].get(item["task_type"], {}).get("tiers", {})
+        ids = [i["id"] for i in self._chain(root["id"]) if (i["tier"] or from_tier) == from_tier]
+        tokens, cost, _ = self._spent(ids)
+        f, t = tt.get(from_tier, {}), tt.get(to_tier, {})
+        self.store.insert("escalations", ts=time.time(), root_id=root["id"], item_id=item["id"], new_item_id=new_id,
+                          title=root["title"], task_type=item["task_type"], from_tier=from_tier,
+                          from_provider=item["provider"] or f.get("provider"), from_model=item["model"] or f.get("model"),
+                          to_tier=to_tier, to_provider=t.get("provider"), to_model=t.get("model"), reason=why[:500],
+                          attempts=len(ids), tokens=tokens, cost=cost)
+        self.log("review", f"#{item['id']} escalated {from_tier} -> {to_tier} ({item['task_type']}) after "
+                           f"{len(ids)} attempt(s), {tokens} tokens: {why[:120]}")
+
+    def _consult(self, item, situation, detail):
+        """Ask the orchestrator to settle an item before it comes to you. Runs in the background; the
+        item waits meanwhile (it is not listed under Needs you until the orchestrator has answered)."""
+        auto = self.cfg["autonomy"]
+        root = self._root(item)
+        done = self.store.query("SELECT COUNT(*) n FROM consults WHERE root_id=?", (root["id"],))[0]["n"]
+        if not auto.get("consult_orchestrator", True) or done >= int(auto.get("consults_per_item", 2)):
+            self._to_user(item, situation, detail, "The orchestrator has already been consulted on this item."
+                          if done else "")
+            return
+        self.consulting.add(item["id"])
+        threading.Thread(target=self._consult_run, args=(item["id"], situation, detail, root), daemon=True).start()
+
+    def _to_user(self, item, situation, detail, why=""):
+        item = self.store.get("work_items", item["id"])
+        if situation == "question":
+            note = f"Question for you: {item['review']}"
+        elif situation == "stuck_review":
+            note = "Review and implementer disagree: accept or send back yourself."
+        else:
+            note = "Left for you: " + detail[:300]
+        self.store.update("work_items", item["id"], notes=((why + " ") if why else "") + note[:450])
+
+    def _consult_run(self, iid, situation, detail, root):
+        sid = None
+        action, reason, data = "ask_user", "", {}
+        with self.consult_lock:
+            try:
+                item = self.store.get("work_items", iid)
+                orch = self.cfg["orchestrator"]
+                pname, model = orch["provider"], orch["model"]
+                prov = self.cfg["providers"][pname]
+                history = []
+                for a in self._chain(root["id"]):
+                    history.append(f"- #{a['id']} {a['tier'] or ''} tier, {a['provider'] or '?'}/{a['model'] or '?'}, "
+                                   f"round {a['round']}: {a['status']}. {(a['notes'] or '')[:300]}"
+                                   + (f"\n  Review: {a['review'][:600]}" if a["review"] else ""))
+                sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
+                       "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
+                       "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}"}[situation]
+                text = providers.CONSULT_BRIEF.format(
+                    situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
+                    files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
+                    pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
+                    background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
+                sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, provider=pname, model=model,
+                                        status="starting", worktree=self.repo, started=time.time(),
+                                        reason=f"consult on #{iid}: {situation}")
+                card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
+                text = card + "\n\n" + text
+                brief = os.path.join(self.cfg.dir, f"consult-brief-{sid}.md")
+                with open(brief, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self._guard_session(sid, "orchestrator", self.repo, card)
+                before = self._checkout_snapshot()
+                log_path = os.path.join(self.logs, f"consult-{sid}.log")
+                self.store.update("sessions", sid, log_path=log_path, status="running")
+                self.log("orchestrator", f"consulted on #{iid} ({situation})")
+                proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True), self.repo, log_path,
+                                   text if prov.get("prompt_via") == "stdin" else None, None, prov)
+                code = proc.wait()
+                self.procs.pop(sid, None)
+                self._guard_cleanup(sid, self.repo)
+                self._check_checkout(before, sid)
+                try:
+                    os.remove(brief)
+                except OSError:
+                    pass
+                out = open(log_path, encoding="utf-8", errors="replace").read()
+                self._record_usage(sid, out)
+                result, _ = providers.parse_output(out)
+                data = providers.extract_json(result or "") or providers.extract_json(out) or {}
+                action, reason = str(data.get("action", "")), str(data.get("reason", ""))
+                self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
+                                  exit_code=code, summary=f"{action}: {reason}"[:3000])
+            except Exception as e:
+                self.log("error", f"consult on #{iid}: {e}")
+                action, reason = "ask_user", f"the consult failed: {e}"
+                if sid:
+                    self.store.update("sessions", sid, status="failed", ended=time.time())
+        item = self.store.get("work_items", iid)
+        self.store.insert("consults", ts=time.time(), root_id=root["id"], item_id=iid, session_id=sid,
+                          title=root["title"], task_type=item["task_type"] if item else "", situation=situation,
+                          action=action or "none", reason=reason[:1000], detail=json.dumps(data)[:4000])
+        try:
+            self._apply_consult(item, situation, detail, action, reason, data)
+        except Exception as e:
+            self.log("error", f"applying the consult on #{iid}: {e}")
+            self._to_user(item, situation, detail, f"The orchestrator's answer could not be used ({e}).")
+        finally:
+            self.consulting.discard(iid)
+
+    def _apply_consult(self, item, situation, detail, action, reason, data):
+        iid = item["id"]
+        self.log("orchestrator", f"#{iid} ({situation}): {action}. {reason[:150]}")
+        if situation == "question" and action == "answer" and str(data.get("answer", "")).strip():
+            if item["status"] == "needs_input":
+                self.answer_item(item, str(data["answer"]), who="orchestrator")
+            return
+        if situation == "stuck_review" and action == "accept":
+            self.store.update("work_items", iid, status="ready", ready_at=time.time(),
+                              review=f"Accepted by the orchestrator: {reason}",
+                              notes=f"The orchestrator accepted it: {reason}"[:500])
+            return
+        if action == "retry" and situation in ("exhausted", "stuck_review"):
+            s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+            desc = str(data.get("description", "")).strip()
+            if desc:
+                self._next_attempt(item, f"retry advised: {reason}"[:200], "The orchestrator reviewed the earlier "
+                                   f"attempts and advised: {reason}", s["branch"] if s else None,
+                                   tier_override=str(data.get("tier") or "top"), description=desc)
+                return
+        if action == "split" and situation == "exhausted" and isinstance(data.get("items"), list) and data["items"]:
+            status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            made = []
+            for w in data["items"][:8]:
+                tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else item["task_type"]
+                made.append(self.create_item(str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
+                                             w.get("files") or item["files"], [], item["priority"], status,
+                                             notes=f"Split from #{iid} by the orchestrator", pass_mark=str(w.get("pass_mark", "")),
+                                             tests=str(w.get("tests", "")) if w.get("tests") else ""))
+            self.store.update("work_items", iid, status="cancelled",
+                              notes=f"Split by the orchestrator into {', '.join('#' + str(m) for m in made)}: {reason}"[:500])
+            return
+        if action == "drop" and situation == "exhausted":
+            self.store.update("work_items", iid, status="cancelled", notes=f"Dropped by the orchestrator: {reason}"[:500])
+            return
+        # ask_user, or nothing usable: it comes to you, with the orchestrator's question when it gave one.
+        q = str(data.get("question", "")).strip()
+        if q:
+            chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": q, "ts": time.time()}]
+            self.store.update("work_items", iid, status="needs_input", review=q, chat=json.dumps(chat),
+                              notes=f"Question for you (from the orchestrator): {q}"[:500])
+        else:
+            self._to_user(item, situation, detail, f"The orchestrator could not settle it: {reason}" if reason else "")
+
+    def reports(self):
+        """Escalations, orchestrator consults, and per task type how work went and what it cost."""
+        items = self.store.query("SELECT id, parent_id, task_type, status, tier, provider, model, title, created "
+                                 "FROM work_items")
+        per = {r["work_item_id"]: r for r in self.store.query(
+            "SELECT work_item_id, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)"
+            "+COALESCE(tok_out,0)) t, SUM(cost_usd) c, COUNT(*) n FROM sessions WHERE work_item_id IS NOT NULL "
+            "GROUP BY work_item_id")}
+        kids = {}
+        for i in items:
+            kids.setdefault(i["parent_id"], []).append(i)
+        summary = {}
+        for root in kids.get(None, []):
+            chain, todo = [], [root]
+            while todo:
+                x = todo.pop(0)
+                chain.append(x)
+                todo += kids.get(x["id"], [])
+            last = chain[-1]
+            if self.is_report(root):
+                continue
+            s = summary.setdefault(root["task_type"], {"task_type": root["task_type"], "items": 0, "open": 0,
+                                                     "merged": 0, "first_try": 0, "retried": 0, "escalated": 0,
+                                                     "dropped": 0, "attempts": 0, "tokens": 0, "cost": 0.0,
+                                                     "wasted_tokens": 0})
+            s["items"] += 1
+            s["attempts"] += len(chain)
+            tiers = [TIERS.index(c["tier"]) for c in chain if c["tier"] in TIERS]
+            s["retried"] += len(chain) > 1
+            s["escalated"] += bool(tiers) and max(tiers) > tiers[0]
+            merged = last["status"] == "merged"
+            s["merged"] += merged
+            s["first_try"] += merged and len(chain) == 1
+            s["dropped"] += last["status"] == "cancelled"
+            s["open"] += last["status"] not in SETTLED_ITEM and last["status"] not in ("failed",)
+            for c in chain:
+                r = per.get(c["id"]) or {}
+                s["tokens"] += r.get("t") or 0
+                s["cost"] += r.get("c") or 0
+                if c is not last or not merged:
+                    s["wasted_tokens"] += r.get("t") or 0
+        esc = self.store.query("SELECT * FROM escalations ORDER BY id DESC LIMIT 300")
+        status = {i["id"]: i for i in items}
+        for e in esc:
+            chain_last = e["new_item_id"]
+            while chain_last in status and kids.get(chain_last):
+                chain_last = kids[chain_last][-1]["id"]
+            e["outcome"] = status[chain_last]["status"] if chain_last in status else "deleted"
+            spent = per.get(e["new_item_id"]) or {}
+            e["after_tokens"] = spent.get("t") or 0
+        consults = self.store.query(
+            "SELECT c.*, s.tok_in, s.tok_cache_read, s.tok_cache_write, s.tok_out, s.cost_usd, s.model, s.provider "
+            "FROM consults c LEFT JOIN sessions s ON s.id = c.session_id ORDER BY c.id DESC LIMIT 300")
+        for c in consults:
+            c["tokens"] = sum(c.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
+        return {"summary": sorted(summary.values(), key=lambda r: -r["items"]), "escalations": esc,
+                "consults": consults}
+
+    def retry_all(self):
+        """Retry every failed item that waits on you."""
+        ids = [i["id"] for i in self.store.query(
+            "SELECT id FROM work_items WHERE archived=0 AND status IN ('failed','no_changes','conflict','test_failed')")]
+        made = []
+        for iid in ids:
+            try:
+                made.append(self.item_action(iid, "requeue"))
+            except ValueError:
+                pass
+        self.log("item", f"retried {len(made)} item(s)")
+        return made
+
+    def approve_all(self):
+        ids = [i["id"] for i in self.store.query("SELECT id FROM work_items WHERE status='proposed'")]
+        for iid in ids:
+            self.store.update("work_items", iid, status="queued")
+        self.log("item", f"approved {len(ids)} item(s)")
+        return ids
+
+    def set_paused(self, on):
+        """Paused: running sessions finish, but no new session, review or automatic batch starts."""
+        self.paused = bool(on)
+        self.log("engine", "paused: running work finishes, nothing new starts" if on else "resumed")
+
+    def answer_item(self, item, answer, who="you"):
+        """Queue the item again with the answer. The next session works in the same worktree and branch
+        and, when the provider and model are unchanged and the CLI can resume, in the same conversation;
+        the brief carries the question and answer either way."""
+        answer = (answer or "").strip()
+        if not answer:
+            raise ValueError("write an answer first")
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        chat = json.loads(item["chat"] or "[]") + [{"who": who, "text": answer, "ts": time.time()}]
+        by = "The user" if who == "you" else "The orchestrator"
+        desc = (item["description"] or "") + (f"\n\n## Your question and the answer\nYou asked: "
+                                              f"{item['review']}\n{by} answered: {answer}\nContinue the work "
+                                              "with that answer. Your earlier work is already in the worktree.")
+        resume = None
+        if s and s["worktree"] and os.path.isdir(s["worktree"]):
+            resume = json.dumps({"provider": s["provider"], "model": s["model"], "conv": s["conversation_id"],
+                                 "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"]})
+            self.store.update("sessions", s["id"], worktree=None)            # handed on to the next session
+        self.store.update("work_items", item["id"], status="queued", description=desc, chat=json.dumps(chat),
+                          resume=resume, review="", notes=f"Answered by {'you' if who == 'you' else who}: {answer[:300]}")
+        self.log("item", f"#{item['id']} answered; continues" + (" in its worktree" if resume else ""))
+        return item["id"]
+
+    def orchestrator_questions(self):
+        return json.loads(self.store.kv_get("orch_questions") or "null")
+
+    def answer_orchestrator(self, answers):
+        """Plan again with the orchestrator's questions answered (the same conversation, so it keeps
+        what it read)."""
+        q = self.orchestrator_questions()
+        if not q:
+            raise ValueError("the orchestrator has no open questions")
+        if not (answers or "").strip():
+            raise ValueError("write your answers first")
+        self.store.kv_set("orch_questions", "")
+        qa = "\n".join(f"- {x}" for x in q["questions"])
+        thread = json.loads(self.store.kv_get("orch_chat") or "[]")
+        thread += [{"who": "agent", "text": qa, "ts": q["ts"]}, {"who": "you", "text": answers.strip(), "ts": time.time()}]
+        self.store.kv_set("orch_chat", json.dumps(thread[-40:]))
+        self.plan(f"{q['goal']}\n\nYou asked:\n{qa}\n\nMy answers:\n{answers.strip()}\n\n"
+                  "Plan the rest of the goal now (items you already planned exist; do not repeat them).")
+
+    def dismiss_orchestrator_questions(self):
+        self.store.kv_set("orch_questions", "")
+
+    def _who(self, item=None, role=None, sid=None, about=None):
+        """A short header saying who is talking: session, role and about five words of what it is on."""
+        if item:
+            sid = sid or item["session_id"]
+            chat = json.loads(item.get("chat") or "[]")
+            role = role or ("orchestrator" if chat and chat[-1].get("who") == "orchestrator" else None)
+            if not role:
+                s = self.store.get("sessions", sid) if sid else None
+                role = (s or {}).get("role") or "implementer"
+            about = f"#{item['id']} " + " ".join((item["title"] or "").split()[:5])
+        words = " ".join((about or "").split()[:6])
+        return " ".join(x for x in (f"s{sid}" if sid else "", role or "", "-", words) if x).replace(" - ", ": ", 1)
+
+    def settle_checkout(self, action):
+        """Commit or stash the tracked changes in the main checkout that hold automatic batches."""
+        if not self._main_checkout_blocker():
+            self.batch_hold = None
+            return "nothing to do: the main checkout is clean"
+        if action == "commit":
+            git_ops.git(self.repo, "add", "-u")
+            git_ops.git(self.repo, "commit", "-m", "Local changes committed from aos before a batch")
+            done = "committed"
+        elif action == "stash":
+            git_ops.git(self.repo, "stash", "push", "-m", "AOS: local changes before a batch")
+            done = "stashed (git stash pop brings them back)"
+        else:
+            raise ValueError("commit or stash")
+        self.batch_hold = None
+        self.log("batch", f"main checkout changes {done}")
+        return done
+
+    def needs_you(self):
+        """Everything waiting on the user, newest first, for the alert list."""
+        out = []
+        q = self.orchestrator_questions()
+        if q:
+            out.append({"key": f"oq{q['sid']}", "kind": "orchestrator_questions", "ts": q["ts"],
+                        "who": self._who(role="orchestrator", sid=q["sid"], about="planning: " + q["goal"]),
+                        "text": "The orchestrator has questions before planning the rest", "questions": q["questions"],
+                        "goal": q["goal"]})
+        last = self.store.query("SELECT * FROM sessions WHERE role='orchestrator' ORDER BY id DESC LIMIT 1")
+        if last and last[0]["status"] == "failed" and not self.planning:
+            out.append({"key": f"of{last[0]['id']}", "kind": "plan_failed", "ts": last[0]["ended"] or 0,
+                        "who": self._who(role="orchestrator", sid=last[0]["id"], about="planning"),
+                        "text": "The last plan failed: " + (last[0]["summary"] or "")[:400]})
+        for it in self.store.query("SELECT * FROM work_items WHERE archived=0 AND status IN "
+                                   "('needs_input','review','failed','proposed') ORDER BY id DESC"):
+            st = it["status"]
+            if it["id"] in self.consulting:
+                continue                                  # the orchestrator is on it
+            who = self._who(it)
+            if st == "needs_input":
+                out.append({"who": who, "key": f"q{it['id']}", "kind": "item_question", "item": it["id"], "ts": it["updated"],
+                            "text": f"#{it['id']} {it['title']} asks:", "question": it["review"]})
+            elif st == "review" and it["review"] and it["id"] not in self.reviewing and not (it["notes"] or "").startswith("Waiting for review"):
+                out.append({"who": who, "key": f"r{it['id']}", "kind": "review_stuck", "item": it["id"], "ts": it["updated"],
+                            "text": f"#{it['id']} {it['title']}: {it['review'][:200]} Accept or send it back."})
+            elif st == "failed":
+                out.append({"who": who, "key": f"f{it['id']}", "kind": "item_failed", "item": it["id"], "ts": it["updated"],
+                            "text": f"#{it['id']} {it['title']} failed: {(it['notes'] or '')[:200]}"})
+        proposed = [it for it in self.store.query("SELECT id FROM work_items WHERE archived=0 AND status='proposed'")]
+        if proposed:
+            out.append({"who": "orchestrator: plan awaiting approval", "key": "p" + ",".join(str(p["id"]) for p in proposed), "kind": "proposed",
+                        "ts": time.time(), "text": f"{len(proposed)} proposed item(s) wait for your approval"})
+        if self.batch_hold and time.time() < self.batch_hold[0]:
+            out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
+                        "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
+                        "text": "Automatic batches are waiting: " + self.batch_hold[1]})
+        return out
+
+    def reset_orchestrator(self):
+        """Forget the orchestrator's saved conversations, so the next plan starts fresh."""
+        for row in self.store.query("SELECT k FROM kv WHERE k LIKE 'orch_conv:%'"):
+            self.store.kv_set(row["k"], "")
+        self.log("orchestrator", "conversation reset; the next plan starts fresh")
+
+    def diff(self, iid):
+        item = self.store.get("work_items", iid)
+        s = item and item["session_id"] and self.store.get("sessions", item["session_id"])
+        wt = s and s["worktree"]
+        if not wt or not os.path.isdir(wt):
+            raise ValueError("this item has no worktree (it was merged or removed)")
+        base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
+        return (git_ops.git(wt, "diff", "--stat", f"{base}..HEAD") + "\n\n"
+                + git_ops.git(wt, "diff", f"{base}..HEAD"))[:400_000]
+
+    def kill_session(self, sid):
+        s = self.store.get("sessions", sid)
+        if not s or s["status"] not in ("starting", "running"):
+            return
+        self.killed.add(sid)
+        if s["pid"]:
+            Hardware.kill_tree(s["pid"])
+
+    def _enforce_timeouts(self):
+        limit = self.cfg["limits"]["session_timeout_minutes"] * 60
+        for s in self.store.query("SELECT * FROM sessions WHERE status='running'"):
+            if s["started"] and time.time() - s["started"] > limit:
+                self.log("session", f"s{s['id']} timed out")
+                self.kill_session(s["id"])
+
+    def scan_touches(self):
+        """Watch what running agents are actually editing and flag edits to files another item holds."""
+        for s in self.store.query("SELECT * FROM sessions WHERE status='running' AND role='implementer'"):
+            if not s["worktree"] or not os.path.isdir(s["worktree"]):
+                continue
+            touched = git_ops.status_files(s["worktree"])
+            item = self.store.get("work_items", s["work_item_id"])
+            others = self.active_claims(item["id"])
+            viol = sorted({f for f in touched
+                           if (item["files"] and not file_claimed(f, item["files"]))
+                           or any(file_claimed(f, c) for c in others.values())})
+            new = set(viol) - set(s["violations"])
+            if new:
+                self.log("lock", f"s{s['id']} (#{item['id']}) is editing files it does not hold: {', '.join(sorted(new))}")
+            self.store.update("sessions", s["id"], touched=touched, violations=viol)
+
+    # ------------------------------------------------------------------ orchestrator
+    def plan(self, goal):
+        if self.planning:
+            raise ValueError("the orchestrator is already planning")
+        self.planning = True
+        threading.Thread(target=self._plan, args=(goal,), daemon=True).start()
+
+    def _plan(self, goal):
+        orch = self.cfg["orchestrator"]
+        pname, model = orch["provider"], orch["model"]
+        sid = None
+        try:
+            prov = self.cfg["providers"][pname]
+            tts = "\n".join(
+                f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
+                + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
+                for k, v in self.cfg["task_types"].items())
+            existing = self.store.query("SELECT id,title,status,files FROM work_items WHERE status NOT IN "
+                                        "('merged','cancelled') ORDER BY id")
+            ex = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
+                           for i in existing) or "(none)"
+            flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
+            text = providers.PLAN_BRIEF.format(
+                goal=goal, task_types=tts, existing=ex, files=flist or "(empty)", rules=self.policy.plan_rules(),
+                dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
+                reports=self.reports_index() or "(none)",
+                training=self.policy.training() or "(none: no training document for this project)",
+                testing=testing.PLAN_RULES)
+            conv = self.store.kv_get(f"orch_conv:{pname}:{model}")
+            sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="starting",
+                                    worktree=self.repo, started=time.time(), conversation_id=conv)
+            card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
+            text = card + "\n\n" + text
+            brief = os.path.join(self.cfg.dir, "orchestrator-brief.md")
+            with open(brief, "w", encoding="utf-8") as f:
+                f.write(text)
+            self._guard_session(sid, "orchestrator", self.repo, card)
+            before = self._checkout_snapshot()
+            log_path = os.path.join(self.logs, f"orchestrator-{sid}.log")
+            self.store.update("sessions", sid, log_path=log_path)
+            self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
+            self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
+            cmd = providers.build_command(prov, model, brief, plan=True, conv=conv)
+            proc = self._spawn(sid, cmd, self.repo, log_path,
+                               text if prov.get("prompt_via") == "stdin" else None, None, prov)
+            code = proc.wait()
+            self.procs.pop(sid, None)
+            self._guard_cleanup(sid, self.repo)
+            self._check_checkout(before, sid)
+            if sid in self.killed:
+                self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
+                self.log("orchestrator", "plan stopped")
+                return
+            out = open(log_path, encoding="utf-8", errors="replace").read()
+            self._record_usage(sid, out)
+            result, new_conv = providers.parse_output(out)
+            if new_conv:
+                self.store.kv_set(f"orch_conv:{pname}:{model}", new_conv)
+            data = providers.extract_json(result or "") or providers.extract_json(out)
+            if not data or not isinstance(data.get("work_items"), list):
+                # Whatever went wrong, the next plan should not resume this conversation.
+                self.store.kv_set(f"orch_conv:{pname}:{model}", "")
+                why = [f"AOS's guard refused: {d['reason']}" for d in self.guard_denials(sid)][:3]
+                denied = providers.extract_json(out.splitlines()[-1] if out.strip() else "") or {}
+                why += [f"{prov.get('cmd', ['the CLI'])[0]} refused a {d.get('display_name') or d.get('action')} call "
+                        "(headless sessions cannot ask for permission)" for d in denied.get("denied_actions", [])][:2]
+                raise ValueError("the orchestrator ended without a plan"
+                                 + (": " + "; ".join(why) if why else f" (exit {code})") + f". Log: {log_path}")
+            qs = [str(q).strip() for q in (data.get("questions") or []) if str(q).strip()][:3]
+            if qs:
+                self.store.kv_set("orch_questions", json.dumps({"goal": goal, "questions": qs, "sid": sid,
+                                                                "ts": time.time()}))
+                self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
+            status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            # Titles may name items later in the list or work already in flight, so create every item
+            # first (held as proposed), then wire the dependencies, then release them.
+            by_title = {i["title"].strip().lower(): i["id"] for i in existing}
+            made, wanted = [], []
+            for w in data["work_items"]:
+                tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
+                tier, reason = self._planned_tier(tt, w)
+                title = str(w.get("title", "untitled"))[:200]
+                iid = self.create_item(title, str(w.get("description", "")), tt,
+                                       [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
+                                       notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
+                                       pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests", "") or ""))
+                by_title[title.strip().lower()] = iid
+                made.append(iid)
+                wanted.append(w.get("depends_on") or [])
+            for iid, deps_in in zip(made, wanted):
+                deps, unknown = [], []
+                for d in deps_in:
+                    if isinstance(d, int) or (isinstance(d, str) and re.fullmatch(r"#?\d+", d.strip())):
+                        deps.append(int(str(d).strip("#")))
+                    elif str(d).strip().lower() in by_title:
+                        deps.append(by_title[str(d).strip().lower()])
+                    else:
+                        unknown.append(str(d))
+                deps = [d for d in deps if d != iid]
+                note = f"Planned by orchestrator s{sid}." + (f" Unknown dependency: {', '.join(unknown)}." if unknown else "")
+                self.store.update("work_items", iid, depends_on=deps, status=status, notes=note)
+            self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
+                              summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
+            self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
+        except Exception as e:
+            self.log("error", f"orchestrator: {e}")
+            if sid:
+                self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
+        finally:
+            self.planning = False
+
+    def _planned_tier(self, task_type, w):
+        """A tier above the task type's default needs a stated reason (skill section 5); without one
+        the item starts on the default tier."""
+        default = self.cfg["task_types"][task_type]["default_tier"]
+        tier = w.get("tier") if w.get("tier") in TIERS else default
+        reason = str(w.get("tier_reason", "") or "").strip()
+        if TIERS.index(tier) > TIERS.index(default) and len(reason) < 12:
+            self.log("orchestrator", f"'{w.get('title')}': asked for {tier} tier without a reason; kept {default}")
+            return default, ""
+        return tier, reason if tier != default else ""
+
+    # ------------------------------------------------------------------ batch merge and test
+    def maybe_auto_batch(self):
+        b = self.cfg["batch"]
+        if not b["auto"] or self.batch_lock.locked() or self.paused:
+            return
+        if self.batch_hold and time.time() < self.batch_hold[0]:
+            return                       # a batch just failed for a reason retrying will not fix
+        ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at")
+        if not ready:
+            return
+        oldest_wait = (time.time() - (ready[0]["ready_at"] or time.time())) / 60
+        nothing_else_coming = not self.store.query(
+            "SELECT id FROM work_items WHERE status IN ('queued','running','review')")
+        if len(ready) >= b["min_items"] or oldest_wait >= b["max_wait_minutes"] or nothing_else_coming:
+            try:
+                self.run_batch()
+            except ValueError as e:
+                self.batch_hold = (time.time() + 300, str(e))
+                self.log("batch", f"auto batch held for 5 minutes: {e}")
+
+    def _unity_sharded(self, argv, wt, n, note):
+        """Run one Unity test command as n shards in n copies of the integration worktree at once.
+        Returns (exit code, summary)."""
+        rel = self.tools.unity_project() or ""
+        classes = shards.test_classes(os.path.join(wt, rel))
+        if len(classes) < 2:
+            return self.tools.run("unity", argv, wt, self.tools.spec("unity").get("timeout_minutes", 45) * 60,
+                                  self._fits_tool)
+        n = min(n, len(classes))
+        durations = json.loads(self.store.kv_get("unity_test_durations") or "{}")
+        shares, load = shards.plan(classes, n, durations)
+        filt = shards.filters(shares)
+        head = git_ops.rev(wt, "HEAD")
+        copies = [wt]
+        for k in range(2, n + 1):
+            cp = f"{wt}-{k}"
+            if not os.path.isdir(cp):
+                git_ops.git(self.repo, "worktree", "prune", check=False)
+                git_ops.git(self.repo, "worktree", "add", "-f", "--detach", cp, head)
+            else:
+                git_ops.git(cp, "checkout", "-q", "-f", "--detach", head)
+                git_ops.git(cp, "clean", "-q", "-fd")       # keeps the ignored Library
+            copies.append(cp)
+        note(f"split into {n} shards: " + ", ".join(
+            f"{len(s)} classes (~{l:.0f})" for s, l in zip(shares, load)))
+        rest = list(argv)
+        if "-testResults" in rest:                        # each shard writes its own results file
+            i = rest.index("-testResults")
+            del rest[i:i + 2]
+        results, runs = [None] * n, []
+        timeout = self.tools.spec("unity").get("timeout_minutes", 45) * 60
+
+        def one(k):
+            xml = os.path.join(copies[k], f"aos-results-{k + 1}.xml")
+            try:
+                os.remove(xml)
+            except OSError:
+                pass
+            results[k] = (self.tools.run("unity", rest + ["-testFilter", filt[k], "-testResults", xml],
+                                         copies[k], timeout, self._fits_tool), xml)
+        t0 = time.time()
+        for k in range(n):
+            th = threading.Thread(target=one, args=(k,), daemon=True)
+            th.start()
+            runs.append(th)
+        for th in runs:
+            th.join()
+        total = {"total": 0, "passed": 0, "failed": 0, "skipped": 0}
+        failed, times, worst, parts = [], dict(durations), 0, []
+        for k, ((code, out), xml) in enumerate(results):
+            tot, fl, dur = shards.read_results(xml)
+            times.update(dur)
+            if tot is None:
+                worst = worst or code or 1                 # no results file: the shard did not run tests
+                parts.append(f"--- shard {k + 1}: exit {code}, no results file\n{out[-4000:]}")
+                continue
+            for key in total:
+                total[key] += tot[key]
+            failed += fl
+            if code != 0:
+                worst = worst or code
+                parts.append(f"--- shard {k + 1}: exit {code}\n{out[-3000:]}")
+        self.store.kv_set("unity_test_durations", json.dumps(times))
+        head_line = (f"Tests (all {n} shards, {time.time() - t0:.0f} s): {total['passed']} passed, "
+                     f"{total['failed']} failed, {total['skipped']} skipped of {total['total']}")
+        lines = [head_line] + [f"- {name}: {msg}"[:300] for name, msg in failed[:40]]
+        return worst, "\n".join(lines + parts)
+
+    def _main_checkout_blocker(self):
+        """A fast-forward of the checked-out base branch fails over uncommitted edits to tracked files."""
+        if git_ops.current_branch(self.repo) != self.cfg["base_branch"]:
+            return ""
+        dirty = git_ops.git(self.repo, "status", "--porcelain", "--untracked-files=no", check=False).stdout
+        dirty = [l[3:] for l in dirty.splitlines() if l.strip()]
+        if dirty:
+            return (f"the main checkout has uncommitted changes on {self.cfg['base_branch']} "
+                    f"({', '.join(dirty[:3])}{'...' if len(dirty) > 3 else ''}); commit or stash them first")
+        return ""
+
+    def run_batch(self):
+        blocker = self._main_checkout_blocker()
+        if blocker:
+            raise ValueError(blocker)
+        self.batch_hold = None
+        if not self.batch_lock.acquire(blocking=False):
+            raise ValueError("a batch is already running")
+        ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at LIMIT ?",
+                                 (self.cfg["batch"]["max_items"],))
+        if not ready:
+            self.batch_lock.release()
+            raise ValueError("nothing is ready to merge")
+        for it in ready:
+            self.store.update("work_items", it["id"], status="merging")
+        bid = self.store.insert("batches", status="running", items=[i["id"] for i in ready], started=time.time())
+        threading.Thread(target=self._batch, args=(bid, ready), daemon=True).start()
+        return bid
+
+    def _batch(self, bid, items):
+        log_path = os.path.join(self.logs, f"batch-{bid}.log")
+        self.store.update("batches", bid, log_path=log_path)
+        logf = open(log_path, "a", encoding="utf-8")
+
+        def note(msg):
+            logf.write(msg + "\n")
+            logf.flush()
+
+        sessions = {i["id"]: self.store.get("sessions", i["session_id"]) for i in items}
+        base = self.cfg["base_branch"]
+        wt = os.path.join(self.cfg.worktree_root, "_integration")
+        runs = 0
+        try:
+            base_head = git_ops.rev(self.repo, base)
+            if not os.path.isdir(wt):
+                git_ops.git(self.repo, "worktree", "prune", check=False)
+                git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
+
+            def build(subset):
+                git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
+                git_ops.git(wt, "clean", "-q", "-fd")
+                conflicts = []
+                for it in subset:
+                    br = sessions[it["id"]]["branch"]
+                    r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge #{it['id']} {it['title']}",
+                                    br, check=False, ident=not git_ops.has_identity(wt))
+                    if r.returncode != 0:
+                        git_ops.git(wt, "merge", "--abort", check=False)
+                        conflicts.append(it)
+                        note(f"conflict merging #{it['id']} ({br})")
+                return conflicts
+
+            def test(subset):
+                nonlocal runs
+                if build(subset):
+                    return False
+                checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
+                if not checks:
+                    return True
+                runs += 1
+                self.store.update("batches", bid, test_runs=runs)
+                ids = ", ".join(f"#{i['id']}" for i in subset)
+                note(f"\n=== test run {runs}: base + {ids or 'nothing'} ===")
+                timeout = self.cfg["test_timeout_minutes"] * 60
+                for c in [self.cfg["setup_command"].strip(), *checks]:
+                    if not c:
+                        continue
+                    note(f"$ {c}")
+                    tool = self.tools.tool_of(split_command(c))
+                    if tool:
+                        t = self.tools.spec(tool)
+                        argv = split_command(c)
+                        if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
+                                and int(t.get("shards", 1) or 1) > 1):
+                            code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
+                        else:
+                            code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
+                        note(out[-20000:])
+                        if tool == "unity":
+                            st = git_ops.git(wt, "status", "--porcelain", "--untracked-files=all", check=False).stdout
+                            metas = [l[3:] for l in st.splitlines() if l.startswith("??") and l.endswith(".meta")]
+                            if metas:
+                                note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
+                                     "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
+                    else:
+                        try:
+                            p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
+                                               encoding="utf-8", errors="replace", timeout=timeout,
+                                               creationflags=NO_WINDOW)
+                        except subprocess.TimeoutExpired:
+                            note("timed out")
+                            return False
+                        note((p.stdout + p.stderr)[-20000:])
+                        code = p.returncode
+                    if code != 0:
+                        note(f"exit {code}: FAIL")
+                        return False
+                note("PASS")
+                return True
+
+            # 1. Merge everything once; anything that conflicts drops out of the batch.
+            conflicted = build(items)
+            candidates = [i for i in items if i not in conflicted]
+
+            # 2. Test the whole batch once. Only if it fails, split it to find the culprits.
+            def resolve(good, cand):
+                if not cand:
+                    return good, []
+                if test(good + cand):
+                    return good + cand, []
+                if len(cand) == 1:
+                    return good, cand
+                mid = len(cand) // 2
+                good, fa = resolve(good, cand[:mid])
+                good, fb = resolve(good, cand[mid:])
+                return good, fa + fb
+
+            good, failing = resolve([], candidates)
+
+            # 3. Fast-forward the base branch to the tested combination.
+            if good:
+                build(good)
+                new_head = git_ops.rev(wt, "HEAD")
+                if git_ops.rev(self.repo, base) != base_head:
+                    raise RuntimeError(f"{base} moved while the batch ran; items go back to ready")
+                if git_ops.current_branch(self.repo) == base:
+                    git_ops.git(self.repo, "merge", "-q", "--ff-only", new_head)
+                else:
+                    git_ops.git(self.repo, "branch", "-f", base, new_head)
+                note(f"\n{base} advanced to {new_head[:10]}")
+            for it in good:
+                self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
+                s = sessions[it["id"]]
+                git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
+                self.store.update("sessions", s["id"], worktree=None)
+                self._drop_ancestor_branches(it)
+            tail = ""
+            if failing:
+                logf.flush()
+                tail = open(log_path, encoding="utf-8", errors="replace").read()[-4000:]
+            for it in conflicted:
+                self.store.update("work_items", it["id"], status="conflict", notes=f"Batch {bid}: conflict.")
+                self._free_worktree(sessions[it["id"]], keep_branch=False)
+                self._next_attempt(it, "redo after conflict",
+                                   f"The previous attempt (#{it['id']}) conflicted with work merged meanwhile. "
+                                   "Re-implement it on top of the current code.", None)
+            for it in failing:
+                self.store.update("work_items", it["id"], status="test_failed", notes=f"Batch {bid}: tests failed.",
+                                  review="The full test suite failed with this item merged.")
+                self._free_worktree(sessions[it["id"]], keep_branch=True)
+                self._next_attempt(it, "tests failed in batch",
+                                   "A previous attempt is already in your worktree. With it merged, the test suite "
+                                   "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
+                                   sessions[it["id"]]["branch"])
+            self.store.update("batches", bid, status="done", merged=[i["id"] for i in good],
+                              failed=[i["id"] for i in conflicted + failing], ended=time.time(), test_runs=runs)
+            self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
+                              f"test failures {len(failing)}, {runs} test run(s)")
+        except Exception as e:
+            note(f"ERROR: {e}")
+            for it in items:
+                if self.store.get("work_items", it["id"])["status"] == "merging":
+                    self.store.update("work_items", it["id"], status="ready")
+            self.store.update("batches", bid, status="error", ended=time.time(), test_runs=runs)
+            self.log("error", f"batch {bid}: {e}")
+            # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
+            self.batch_hold = (time.time() + 600, str(e))
+        finally:
+            logf.close()
+            self.batch_lock.release()
+
+    def _free_worktree(self, session, keep_branch):
+        if session and session["worktree"]:
+            git_ops.remove_worktree(self.repo, session["worktree"], None if keep_branch else session["branch"])
+            self.store.update("sessions", session["id"], worktree=None)
+
+    def _drop_ancestor_branches(self, item):
+        """Once an attempt merges, the branches of the attempts it grew from are no longer needed."""
+        p = item
+        while p["parent_id"]:
+            p = self.store.get("work_items", p["parent_id"])
+            if not p:
+                break
+            s = self.store.get("sessions", p["session_id"]) if p["session_id"] else None
+            if s and s["branch"] and p["status"] in ("sent_back", "test_failed", "conflict"):
+                git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
+                self.store.update("sessions", s["id"], worktree=None)
+
+    # ------------------------------------------------------------------ view
+    def housekeeping(self):
+        """Hourly: clear finished work past clear_after_days, delete cleared work past delete_after_days."""
+        hk = self.cfg["housekeeping"]
+        if hk.get("clear_after_days"):
+            self.clear_finished(older_than_days=hk["clear_after_days"])
+        if hk.get("delete_after_days"):
+            self.delete_cleared(older_than_days=hk["delete_after_days"])
+
+    def delete_cleared(self, older_than_days=0):
+        """Delete cleared items, sessions and batches whose work ended more than older_than_days ago
+        (0: all cleared work), with their log files and any worktree or branch they left. Kept: an item
+        another live item depends on, descends from or starts from, and a session such an item needs."""
+        cutoff = time.time() - older_than_days * 86400
+        live = self.store.query("SELECT id, parent_id, depends_on, start_from FROM work_items WHERE archived=0")
+        keep = {i["parent_id"] for i in live if i["parent_id"]} | {d for i in live for d in i["depends_on"]}
+        needed_branches = {i["start_from"] for i in live if i["start_from"]}
+        items = [i for i in self.store.query(
+            "SELECT id FROM work_items WHERE archived=1 AND COALESCE(ended, updated, created) < ?", (cutoff,))
+            if i["id"] not in keep]
+        gone = {i["id"] for i in items}
+        sessions = [s for s in self.store.query(
+            "SELECT * FROM sessions WHERE archived=1 AND status NOT IN ('starting','running') "
+            "AND COALESCE(ended, started, 0) < ?", (cutoff,))
+            if s["work_item_id"] is None or s["work_item_id"] in gone]
+        batches = self.store.query("SELECT * FROM batches WHERE archived=1 AND COALESCE(ended, started, 0) < ?",
+                                   (cutoff,))
+        for s in sessions:
+            if s["worktree"] or (s["branch"] and s["branch"] not in needed_branches):
+                git_ops.remove_worktree(self.repo, s["worktree"],
+                                        s["branch"] if s["branch"] not in needed_branches else None)
+            for p in (s["log_path"], os.path.join(self.guard_dir, f"s{s['id']}.json"),
+                      os.path.join(self.guard_dir, f"s{s['id']}-claude.json")):
+                if p:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        for b in batches:
+            if b["log_path"]:
+                try:
+                    os.remove(b["log_path"])
+                except OSError:
+                    pass
+        with self.store.lock:
+            db = self.store.db
+            for table, rows in (("sessions", sessions), ("work_items", items), ("batches", batches)):
+                ids = [r["id"] for r in rows]
+                for k in range(0, len(ids), 500):
+                    chunk = ids[k:k + 500]
+                    db.execute(f"DELETE FROM {table} WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+            n_events = db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount if older_than_days else 0
+            db.commit()
+        if items or sessions or batches or n_events:
+            self.log("engine", f"deleted {len(items)} cleared item(s), {len(sessions)} session(s), "
+                               f"{len(batches)} batch(es) and {n_events} old activity entries")
+        return {"items": len(items), "sessions": len(sessions), "batches": len(batches), "events": n_events}
+
+    def clear_finished(self, older_than_days=0):
+        """Hide settled work from the dashboard: items whose whole line of attempts is settled, sessions
+        that are over and whose item is hidden (or have none), and finished batches. "Show cleared"
+        brings them back. Never cleared: running or waiting work, items that wait on a decision of
+        yours (failed, conflict, test failed: retry or cancel them), and earlier attempts of an item
+        that is still open, so the history of live work stays in view."""
+        cutoff = time.time() - older_than_days * 86400
+        rows = self.store.query("SELECT id, parent_id, status, archived, COALESCE(ended, updated, created) AS t "
+                                "FROM work_items")
+        parent = {r["id"]: r["parent_id"] for r in rows}
+        keep = set()
+        for r in rows:
+            if r["status"] not in SETTLED_ITEM:          # open or waiting on you: keep it and its ancestors
+                p = r["id"]
+                while p and p not in keep:
+                    keep.add(p)
+                    p = parent.get(p)
+        ids = [r["id"] for r in rows if not r["archived"] and r["id"] not in keep and r["t"] < cutoff]
+        with self.store.lock:
+            db = self.store.db
+            n_items = 0
+            for k in range(0, len(ids), 500):
+                chunk = ids[k:k + 500]
+                n_items += db.execute(f"UPDATE work_items SET archived=1 WHERE id IN ({','.join('?' * len(chunk))})",
+                                      chunk).rowcount
+            n_sess = db.execute(
+                "UPDATE sessions SET archived=1 WHERE archived=0 AND status NOT IN ('starting','running') AND "
+                "COALESCE(ended, started, 0) < ? AND "
+                "(work_item_id IS NULL OR work_item_id IN (SELECT id FROM work_items WHERE archived=1))",
+                (cutoff,)).rowcount
+            n_batch = db.execute("UPDATE batches SET archived=1 WHERE archived=0 AND status != 'running' "
+                                 "AND COALESCE(ended, started, 0) < ?", (cutoff,)).rowcount
+            db.commit()
+        if n_items or n_sess or n_batch or not older_than_days:
+            self.log("engine", f"cleared {n_items} finished item(s), {n_sess} session(s), {n_batch} batch(es)"
+                               + (f" older than {older_than_days} days" if older_than_days else ""))
+        return {"items": n_items, "sessions": n_sess, "batches": n_batch}
+
+    def state(self, show_cleared=False):
+        hide = "" if show_cleared else "WHERE archived=0 "
+        sessions = self.store.query(f"SELECT * FROM sessions {hide}ORDER BY id DESC LIMIT 300")
+        for s in sessions:
+            s["usage"] = Hardware.process_usage(s["pid"]) if s["status"] == "running" and s["pid"] else None
+        items = self.store.query(f"SELECT * FROM work_items {hide}ORDER BY id DESC LIMIT 500")
+        per_item = {r["work_item_id"]: r for r in self.store.query(
+            "SELECT work_item_id, COUNT(*) AS n, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)"
+            "+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) AS tokens, SUM(cost_usd) AS cost "
+            "FROM sessions WHERE work_item_id IS NOT NULL GROUP BY work_item_id")}
+        for i in items:
+            r = per_item.get(i["id"]) or {}
+            i["tokens"], i["cost"], i["n_sessions"] = r.get("tokens") or 0, r.get("cost"), r.get("n") or 0
+        sids = [i["session_id"] for i in items if i["session_id"]]
+        if sids:                 # each item's branch and worktree, from its latest session
+            where = {r["id"]: r for r in self.store.query(
+                f"SELECT id, branch, worktree FROM sessions WHERE id IN ({','.join('?' * len(sids))})", sids)}
+            for i in items:
+                s = where.get(i["session_id"]) or {}
+                i["branch"], i["worktree"] = s.get("branch"), s.get("worktree")
+        locks = []
+        for it in items:
+            if it["status"] in ACTIVE_ITEM:
+                s = next((x for x in sessions if x["id"] == it["session_id"]), None)
+                for f in it["files"]:
+                    locks.append({"path": f, "item": it["id"], "session": it["session_id"], "kind": "claim"})
+                for f in (s or {}).get("touched", []):
+                    if not file_claimed(f, it["files"]):
+                        locks.append({"path": f, "item": it["id"], "session": it["session_id"], "kind": "unclaimed edit"})
+        return {
+            "repo": self.repo,
+            "config": self.cfg.data,
+            "hardware": self.hw.snapshot(),
+            # Machine-wide: this repo's sessions plus those of the other open repos.
+            "reserved": {k: sum(s["res_" + k] for s in self.live_sessions() + self.peers() + active_reservations())
+                         for k in ("cpu", "ram", "vram")},
+            "other_repo_sessions": [{"repo": s.get("repo"), "id": s["id"], "model": s["model"],
+                                     "gpu_index": s["gpu_index"], "res_vram": s["res_vram"]} for s in self.peers()],
+            "planning": self.planning,
+            "tools": self.tools.status(),
+            "tool_runs": active_reservations(),
+            "policy": {"skill_found": self.policy.skill_found(), "skill_dir": self.policy.skill_dir,
+                       "training_path": self.policy.training_path(),
+                       "training_found": os.path.isfile(self.policy.training_path())},
+            "batch_running": self.batch_lock.locked(),
+            "paused": self.paused,
+            "learned_usage": self.learned_all(),
+            "token_use": self.usage_summary(),
+            "needs_you": self.needs_you(),
+            "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
+            "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
+                                 for s in skills.discover(self.repo).values()],
+            "batch_hold": self.batch_hold[1] if self.batch_hold and time.time() < self.batch_hold[0] else "",
+            "items": items,
+            "sessions": sessions,
+            "locks": locks,
+            "batches": self.store.query(f"SELECT * FROM batches {hide}ORDER BY id DESC LIMIT 50"),
+            "cleared": {t: self.store.query(f"SELECT COUNT(*) AS n FROM {t} WHERE archived=1")[0]["n"]
+                        for t in ("work_items", "sessions", "batches")},
+            "events": self.store.query("SELECT * FROM events ORDER BY id DESC LIMIT 150"),
+        }
