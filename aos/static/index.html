@@ -51,7 +51,7 @@
   .mono { font-family: var(--mono); font-size: 12px; }
   .muted { color: var(--muted); }
   .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12px; white-space: nowrap; }
-  .s-running, .s-merging, .s-starting { color: var(--accent); }
+  .s-running, .s-merging, .s-starting, .s-waiting_vgac { color: var(--accent); }
   .s-ready, .s-merged, .s-done, .s-reported { color: var(--ok); }
   .s-failed, .s-conflict, .s-test_failed, .s-lost, .s-error, .s-killed { color: var(--bad); }
   .s-proposed, .s-no_changes, .s-review, .s-sent_back { color: var(--warn); }
@@ -681,7 +681,7 @@ function renderChat(scroll) {
     waiting = it.status === "needs_input";
     logSid = it.session_id;
     status = waiting ? "Waiting for your answer. The session's work is kept in its worktree; your answer continues it there."
-      : it.status === "running" || it.status === "queued" ? `Working on it (${it.status}). New questions appear here.`
+      : it.status === "running" || it.status === "queued" || it.status === "waiting_vgac" ? `Working on it (${it.status === "waiting_vgac" ? "waiting for VGAC builds" : it.status}). New questions appear here.`
       : `Status: ${it.status}. ${it.notes || ""}`;
   } else {
     const oq = (S.needs_you || []).find(e => e.kind === "orchestrator_questions");
@@ -1295,7 +1295,7 @@ function render() {
   $("#showCleared").checked = showCleared;
   $("#clearedNote").textContent = (cl.work_items || cl.sessions || cl.batches)
     ? `${cl.work_items || 0} items, ${cl.sessions || 0} sessions and ${cl.batches || 0} batch(es) cleared` : "";
-  const order = ["needs_input","review","proposed","queued","running","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","cancelled"];
+  const order = ["needs_input","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","cancelled"];
   const finished = ["failed","no_changes","cancelled","conflict","test_failed","sent_back"];
   const items = [...S.items].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.priority - b.priority || b.id - a.id);
   const routeOf = i => {
@@ -1319,7 +1319,7 @@ function render() {
       acts.push(`<button class="b" onclick="editItem(${i.id})">Edit</button>`);
       acts.push(`<select class="b" style="width:auto" title="Model tier" onchange="setTier(${i.id}, this.value)">${["cheap","mid","top"].map(t => `<option ${t === tier ? "selected" : ""}>${t}</option>`).join("")}</select>`);
     }
-    if (["proposed","queued","running","ready","review"].includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'cancel')">Cancel</button>`);
+    if (["proposed","queued","running","waiting_vgac","ready","review"].includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'cancel')">Cancel</button>`);
     if (finished.includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'requeue')">Retry</button>`);
     if (finished.includes(i.status) && i.session_id && i.worktree) acts.push(`<button class="b" onclick="act(${i.id},'cleanup')">Remove worktree</button>`);
     if (i.session_id) acts.push(`<button class="b" onclick="showLog('session',${i.session_id})">Log</button>`);

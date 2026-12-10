@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 from . import git_ops, guard, providers, shards, skills, testing
@@ -35,7 +36,7 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
 SCHED_LOCK = threading.RLock()
-ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input")     # these hold their files
+ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input", "waiting_vgac")     # these hold their files
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
@@ -43,6 +44,39 @@ AGY_PLUGIN = ".agents/plugins/aos-guard"
 # to the base branch before an item that depends on it can see them in a fresh worktree.
 VGAC_TYPE = "vgac"
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
+
+
+# The Claude Code tools a lean session gets (lean_sessions): work sessions change files, the others only
+# read (the guard keeps their shell read-only). A task type's "tools" replaces these for its work sessions.
+WORK_TOOLS = "Bash,PowerShell,Read,Edit,Write,Grep,Glob"
+READ_TOOLS = "Bash,PowerShell,Read,Grep,Glob"
+
+
+def _tool_list(tools):
+    items = tools.split(",") if isinstance(tools, str) else list(tools or [])
+    return [t.strip() for t in items if t and t.strip()]
+
+
+def mcp_definitions(names, repo):
+    """{name: server} for the named MCP servers, from the repo's .mcp.json, the user's ~/.claude.json
+    (its own servers, then this project's) in that order. A name found nowhere is left out."""
+    found = {}
+    sources = [os.path.join(repo, ".mcp.json"), os.path.join(os.path.expanduser("~"), ".claude.json")]
+    for path in sources:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        tables = [data.get("mcpServers") or {}]
+        for key, proj in (data.get("projects") or {}).items():
+            if os.path.normcase(os.path.abspath(key)) == os.path.normcase(os.path.abspath(repo)):
+                tables.append((proj or {}).get("mcpServers") or {})
+        for table in tables:
+            for n in names or []:
+                if n in table and n not in found:
+                    found[n] = table[n]
+    return found
 
 
 class _SignedOut(Exception):
@@ -110,6 +144,27 @@ def _refused_commands(out):
         if pre and pre not in [p for p, _ in out_]:
             out_.append((pre, c.strip()[:200]))
     return out_
+
+
+# AOS waits on VGAC for a vgac session (it ends its turn with "VGAC_WAIT: <asset id> ..."), then resumes the
+# same conversation with the builds' state: no model turns are spent waiting and no session slot is held.
+VGAC_POLL_SECONDS = 60
+VGAC_WAIT_HOURS = 6              # past this, the session is resumed with whatever state the builds are in
+VGAC_FINISHED = ("done", "paused", "error", "idle", "missing")
+VGAC_PROBLEM = ("paused", "error", "missing")
+VGAC_SECTION = "## VGAC builds (from AOS)"
+VGAC_SECTION_END = "(End of the VGAC build state.)"
+
+
+def _vgac_wait_ids(report):
+    """The asset ids on the report's last 'VGAC_WAIT:' line, or []."""
+    m = list(re.finditer(r"(?im)^\W*VGAC_WAIT:[\s*_`]*(.+)$", report or ""))
+    return list(dict.fromkeys(re.findall(r"[0-9A-Fa-f][0-9A-Fa-f-]{7,}", m[-1].group(1)))) if m else []
+
+
+def _vgac_base(task_type):
+    url = ((task_type or {}).get("needs_service") or {}).get("url") or "http://127.0.0.1:8765/api/health"
+    return re.sub(r"/api/health/?$", "", url).rstrip("/")
 
 
 def _question(report):
@@ -303,6 +358,7 @@ class Engine:
         self._auth_lock = threading.Lock()
         self._deferred_consults = []   # (iid, situation, detail, root) waiting for the orchestrator's sign-in
         self._last_auth_poll = 0.0
+        self._last_vgac_poll = 0.0
         if moved:
             self.log("engine", f"renamed app: {moved}")
         self._recover()
@@ -386,6 +442,9 @@ class Engine:
                 if time.time() - self._last_auth_poll > 15:
                     self._last_auth_poll = time.time()
                     self.poll_signins()
+                if time.time() - self._last_vgac_poll > VGAC_POLL_SECONDS:
+                    self._last_vgac_poll = time.time()
+                    self.poll_vgac_waits()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -415,6 +474,12 @@ class Engine:
         if action == "approve" and item["status"] == "proposed":
             self.store.update("work_items", iid, status="queued")
         elif action == "cancel":
+            if item["status"] == "waiting_vgac":
+                w = json.loads(self.store.kv_get(f"vgac_wait:{iid}") or "null") or {}
+                r = json.loads(w.get("resume") or "null") or {}
+                if r.get("worktree"):
+                    git_ops.remove_worktree(self.repo, r["worktree"], r.get("branch"))
+                self.store.kv_set(f"vgac_wait:{iid}", "")
             if item["status"] == "running" and item["session_id"]:
                 self.kill_session(item["session_id"])
             if item["status"] in ("merging",):
@@ -728,6 +793,11 @@ class Engine:
                                  (item["task_type"],))[0]["n"]
             if n >= tt["max_running"]:
                 return f"{item['task_type']} items run {tt['max_running']} at a time"
+        if item["task_type"] == VGAC_TYPE and not item["resume"] and tt.get("max_pending_builds"):
+            pending = self.vgac_pending_builds()
+            if pending >= tt["max_pending_builds"]:
+                return (f"VGAC already has {pending} builds from waiting items (at most {tt['max_pending_builds']}); "
+                        "this item starts when some finish")
         if tt.get("needs_tool") and not self.tools.exe(tt["needs_tool"]):
             return f"{tt['needs_tool']} is not installed, or its path is not set in Settings"
         if tt.get("lane"):
@@ -1180,8 +1250,11 @@ class Engine:
         scripts = guard.helper_scripts(self.cfg["task_types"][item["task_type"]].get("report_commands")) if report else []
         if scripts:
             card += "\n" + providers.REPORT_COMMANDS_NOTE.format(scripts=" and ".join(scripts))
+        lean = self._lean_on(prov)
         use = skills.brief_section(self.cfg["task_types"][item["task_type"]].get("skills") or [], self.repo, wt,
-                                   hook_kind(prov), prov.get("kind") == "text")
+                                   hook_kind(prov), prov.get("kind") == "text", inline=lean)
+        if lean and conv:
+            use = ""                     # the resumed conversation already holds the skills in its first brief
         text = card + "\n\n" + (use + "\n\n" if use else "") + text
         if self.cfg["task_types"][item["task_type"]].get("brief"):
             text += "\n\n" + self.cfg["task_types"][item["task_type"]]["brief"].replace("{repo}", self.repo).replace(
@@ -1210,7 +1283,10 @@ class Engine:
         cmd = providers.build_command(prov, model, brief, plan=plan, conv=conv, effort=effort)
         if effort and providers.effort_args(prov):
             self.store.update("sessions", sid, effort=effort)
-        if hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
+        if lean:
+            cmd = self._lean(cmd, prov, sid, tt.get("tools") or (READ_TOOLS if report else WORK_TOOLS),
+                             tt.get("mcp_servers") or [], skills_off=True)
+        elif hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
         extra_env = self._unity_lane_env(wt) if tt.get("needs_tool") == "unity" else {}
         extra_env.update(self._scratch_env(sid, scratch))
@@ -1289,6 +1365,25 @@ class Engine:
         if os.path.isfile(extra):
             text += "\n" + open(extra, encoding="utf-8").read().strip()
         return text
+
+    def _lean_on(self, prov):
+        return hook_kind(prov) == "claude" and prov.get("kind") == "agent" and bool(self.cfg.data.get("lean_sessions", True))
+
+    def _lean(self, cmd, prov, sid, tools, mcp_servers=(), skills_off=False):
+        """Start Claude Code with only `tools`, only the named MCP servers (none of the user's others and
+        no claude.ai connectors), and with skills_off, no skills listed: the brief carries the ones the
+        task type uses. Without this every session begins with every tool, connector and skill installed
+        (about 50k tokens), and pays for them again on each turn."""
+        if not self._lean_on(prov):
+            return cmd
+        os.makedirs(self.guard_dir, exist_ok=True)
+        path = os.path.join(self.guard_dir, f"s{sid}-mcp.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": mcp_definitions(mcp_servers, self.repo)}, f, indent=1)
+        extra = ["--strict-mcp-config", "--mcp-config", path, "--tools", ",".join(_tool_list(tools))]
+        if skills_off:
+            extra.append("--disable-slash-commands")
+        return cmd[:1] + extra + cmd[1:]
 
     def _guard_session(self, sid, role, cwd, card, allow_run=None):
         """Write the guard's session file. _spawn registers the hooks that read it."""
@@ -1779,6 +1874,10 @@ class Engine:
         except OSError as e:
             self.log("error", f"s{s['id']} scratch folder: {e}")
         ok = code == 0 and bool(report)
+        waits = _vgac_wait_ids(report) if ok and item["task_type"] == VGAC_TYPE else []
+        if waits:
+            self._park_for_vgac(item, s, code, report, conv, waits)
+            return
         git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])      # nothing to merge
         # Before the item counts as reported: an item that depends on it must not start in between.
         if item["task_type"] == VGAC_TYPE:
@@ -1793,6 +1892,99 @@ class Engine:
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))
         self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
+
+    # ------------------------------------------------------------------ waiting on VGAC
+    def _park_for_vgac(self, item, s, code, report, conv, assets):
+        """The session started its builds and ended its turn: the item waits, holding its worktree and
+        conversation, until poll_vgac_waits resumes it."""
+        resume = json.dumps({"provider": s["provider"], "model": s["model"], "conv": conv, "worktree": s["worktree"],
+                             "branch": s["branch"], "base_commit": s["base_commit"]})
+        self.store.kv_set(f"vgac_wait:{item['id']}", json.dumps({"assets": assets, "since": time.time(),
+                                                                 "sid": s["id"], "resume": resume}))
+        # The worktree is handed on to the resumed session, as answer_item does.
+        self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
+                          exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
+        self.store.update("work_items", item["id"], status="waiting_vgac",
+                          notes=f"Waiting for VGAC: {len(assets)} build(s) started")
+        self.log("session", f"s{s['id']} started {len(assets)} VGAC build(s) for #{item['id']}; AOS waits on them")
+
+    def vgac_pending_builds(self):
+        """Builds that items waiting on VGAC have started, counted from what they said they wait for."""
+        n = 0
+        for it in self.store.query("SELECT id FROM work_items WHERE status='waiting_vgac'"):
+            w = json.loads(self.store.kv_get(f"vgac_wait:{it['id']}") or "null") or {}
+            n += len(w.get("assets") or [])
+        return n
+
+    def _vgac_states(self, base, assets):
+        """[{id, name, status, stage, reason}] for each asset, or None when VGAC does not answer."""
+        out = []
+        for aid in assets:
+            try:
+                with urllib.request.urlopen(f"{base}/api/assets/{aid}", timeout=5) as r:
+                    a = json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                out.append({"id": aid, "name": "", "status": "missing" if e.code == 404 else "error",
+                            "stage": "", "reason": f"VGAC answered {e.code} for this asset"})
+                continue
+            except (OSError, ValueError):
+                return None
+            ap = a.get("autopilot") or {}
+            out.append({"id": aid, "name": a.get("name") or "", "status": ap.get("status") or "idle",
+                        "stage": ap.get("stage") or "", "reason": ap.get("reason") or ""})
+        return out
+
+    def poll_vgac_waits(self):
+        """Resume each waiting item once a build stops on a problem, all of them finish, or it has waited
+        VGAC_WAIT_HOURS. While VGAC does not answer, the items keep waiting and say why."""
+        rows = self.store.query("SELECT * FROM work_items WHERE status='waiting_vgac'")
+        if not rows:
+            return
+        base = _vgac_base(self.cfg["task_types"].get(VGAC_TYPE))
+        for it in rows:
+            w = json.loads(self.store.kv_get(f"vgac_wait:{it['id']}") or "null")
+            if not w:
+                self._resume_from_vgac(it, None, [], "AOS no longer has the list of builds this item waited for.")
+                continue
+            states = self._vgac_states(base, w["assets"])
+            if states is None:
+                note = "Waiting for VGAC: it is not answering. Open it, and the builds are checked again."
+                if it["notes"] != note:
+                    self.store.update("work_items", it["id"], notes=note)
+                continue
+            problems = [x for x in states if x["status"] in VGAC_PROBLEM]
+            finished = [x for x in states if x["status"] in VGAC_FINISHED]
+            if problems:
+                why = f"{len(problems)} build(s) stopped and need you; the others may still be running."
+            elif len(finished) == len(states):
+                why = "Every build finished."
+            elif time.time() - w["since"] > VGAC_WAIT_HOURS * 3600:
+                why = f"The builds have run for more than {VGAC_WAIT_HOURS} hours; this is where they are."
+            else:
+                note = f"Waiting for VGAC: {len(finished)} of {len(states)} build(s) finished"
+                if it["notes"] != note:
+                    self.store.update("work_items", it["id"], notes=note)
+                continue
+            self._resume_from_vgac(it, w, states, why)
+
+    def _resume_from_vgac(self, item, wait, states, why):
+        lines = [f"- {x['name'] or '(no name)'} ({x['id']}): {x['status']}"
+                 + (f" at {x['stage']}" if x["stage"] else "") + (f". {x['reason']}" if x["reason"] else "")
+                 for x in states]
+        section = (f"{VGAC_SECTION}\n{why}\n" + "\n".join(lines)
+                   + "\nContinue the work: `vgac.py status <id>` gives a build's details. Fix the builds that "
+                     "stopped as the skill says. If builds are still running when you are done, end your turn "
+                     "with a line `VGAC_WAIT: <their ids>` again; when all are finished, write the report the "
+                     f"brief asks for.\n{VGAC_SECTION_END}")
+        desc = re.sub(r"\n*" + re.escape(VGAC_SECTION) + r".*?" + re.escape(VGAC_SECTION_END), "",
+                      item["description"] or "", flags=re.S)
+        resume = (wait or {}).get("resume")
+        if resume and not os.path.isdir(json.loads(resume).get("worktree") or ""):
+            resume = None
+        self.store.kv_set(f"vgac_wait:{item['id']}", "")
+        self.store.update("work_items", item["id"], status="queued", description=desc.rstrip() + "\n\n" + section,
+                          resume=resume, notes=f"VGAC: {why}"[:500])
+        self.log("item", f"#{item['id']} resumes: {why}")
 
     # ------------------------------------------------------------------ reports for the orchestrator
     @property
@@ -1963,7 +2155,7 @@ class Engine:
             self.route_log(pname, model, f"review #{item['id']} {item['title']}", "review before merge")
             if rv.get("effort") and providers.effort_args(prov):
                 self.store.update("sessions", sid, effort=rv["effort"])
-            proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), wt, log_path,
+            proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid, READ_TOOLS + ",Skill"), wt, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()
             self.procs.pop(sid, None)
@@ -2218,7 +2410,7 @@ class Engine:
                 log_path = os.path.join(self.logs, f"consult-{sid}.log")
                 self.store.update("sessions", sid, log_path=log_path, status="running")
                 self.log("orchestrator", f"consulted on #{iid} ({situation})")
-                proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True, effort=orch.get("effort")), self.repo, log_path,
+                proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=orch.get("effort")), prov, sid, READ_TOOLS + ",Skill"), self.repo, log_path,
                                    text if prov.get("prompt_via") == "stdin" else None, None, prov)
                 code = proc.wait()
                 self.procs.pop(sid, None)
@@ -2514,7 +2706,7 @@ class Engine:
             log_path = os.path.join(self.logs, f"optimize-{sid}.log")
             self.store.update("sessions", sid, log_path=log_path)
             self.log("optimizer", f"s{sid} reading {hours} hours of reports on {pname}/{model}")
-            cmd = providers.build_command(prov, model, brief, plan=True, effort=o.get("effort"))
+            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")), prov, sid, READ_TOOLS + ",Skill")
             if use_plugin:
                 cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]
             proc = self._spawn(sid, cmd, self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None,
@@ -2957,7 +3149,7 @@ class Engine:
             before = self._checkout_snapshot()
             log_path = os.path.join(self.logs, f"talk-{sid}.log")
             self.store.update("sessions", sid, log_path=log_path)
-            proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")),
+            proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")), prov, sid, READ_TOOLS + ",Skill"),
                                self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()
             self.procs.pop(sid, None)
@@ -3259,7 +3451,7 @@ class Engine:
             self.store.update("sessions", sid, log_path=log_path)
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
-            cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort"))
+            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort")), prov, sid, READ_TOOLS + ",Skill")
             proc = self._spawn(sid, cmd, self.repo, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()
@@ -3660,7 +3852,8 @@ class Engine:
                 git_ops.remove_worktree(self.repo, s["worktree"],
                                         s["branch"] if s["branch"] not in needed_branches else None)
             for p in (s["log_path"], os.path.join(self.guard_dir, f"s{s['id']}.json"),
-                      os.path.join(self.guard_dir, f"s{s['id']}-claude.json")):
+                      os.path.join(self.guard_dir, f"s{s['id']}-claude.json"),
+                      os.path.join(self.guard_dir, f"s{s['id']}-mcp.json")):
                 if p:
                     try:
                         os.remove(p)

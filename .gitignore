@@ -8,6 +8,8 @@ voice/models/
 voice/reference/
 voice/voices/
 voice/samples/
+# Local security audit reports, not for the repo
+docs/security-audit-*.md
 .aos-app.json
 .agentdeck-app.json
 # AOS data, if AOS is ever pointed at this repo itself

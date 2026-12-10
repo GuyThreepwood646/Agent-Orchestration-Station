@@ -168,7 +168,21 @@ assert os.path.isfile(os.path.join(wt3, ".agents", "plugins", "aos-guard", "skil
 assert "read .agents/plugins/aos-guard/skills/demo-skill/SKILL.md" in agy_text and "missing-one" in agy_text
 assert "Step one." in skills.brief_section(["demo-skill"], sk_repo, wt3, "", True)
 assert skills.brief_section(["missing-one"], sk_repo, wt3, "claude", False) == ""
+# Lean Claude Code sessions start with skills off, so the brief carries the whole skill and its folder.
+_inl = skills.brief_section(["demo-skill"], sk_repo, wt3, "claude", False, inline=True)
+assert "Step one." in _inl and "Skill tool" not in _inl and "name: demo-skill" not in _inl, _inl
+assert found["demo-skill"]["dir"].replace("\\", "/") in _inl
 print("OK skills")
+
+# Lean sessions: only the role's tools, only named MCP servers, no connectors or skill list.
+from aos.engine import READ_TOOLS, WORK_TOOLS, mcp_definitions  # noqa: E402
+_mr = tempfile.mkdtemp(dir=TMP)
+json.dump({"mcpServers": {"unity-mcp": {"command": "u"}, "other": {"command": "o"}}},
+          open(os.path.join(_mr, ".mcp.json"), "w"))
+assert mcp_definitions(["unity-mcp", "nowhere"], _mr) == {"unity-mcp": {"command": "u"}}
+assert mcp_definitions([], _mr) == {}
+assert "Edit" in WORK_TOOLS and "Edit" not in READ_TOOLS and "Write" not in READ_TOOLS
+print("OK lean sessions")
 
 # Token use from each CLI's output
 cl = '{"type":"assistant"}\n{"type":"result","result":"done","usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50},"total_cost_usd":0.01}'
@@ -288,7 +302,46 @@ json.dump(_old, open(os.path.join(_vr, ".aos", "config.json"), "w"))
 _e = Engine(_vr)
 _tt = _e.cfg["task_types"]
 assert _tt["vgac"]["skills"] == ["vgac-unity-assets"] and _tt["asset-3d"]["skills"] == [], (_tt["vgac"].get("skills"), _tt["asset-3d"].get("skills"))
-assert _tt["vgac"]["produces"] == "report" and _tt["vgac"]["max_running"] == 1
+assert _tt["vgac"]["produces"] == "report" and _tt["vgac"]["max_running"] == 2
+assert "all of them up front" in _tt["vgac"]["brief"] and "one at a time" not in _tt["vgac"]["brief"]
+# The real Claude provider gets the lean flags (a fake provider never reaches this code).
+_cp = _e.cfg["providers"]["claude"]
+assert _e._lean_on(_cp)
+_lc = _e._lean(["claude", "-p"], _cp, 999, "Read,Grep", ["nowhere"], skills_off=True)
+assert _lc[:6] == ["claude", "--strict-mcp-config", "--mcp-config", os.path.join(_e.guard_dir, "s999-mcp.json"),
+                   "--tools", "Read,Grep"] and "--disable-slash-commands" in _lc, _lc
+assert json.load(open(os.path.join(_e.guard_dir, "s999-mcp.json"))) == {"mcpServers": {}}
+_e.cfg.data["lean_sessions"] = False
+assert not _e._lean_on(_cp) and _e._lean(["claude", "-p"], _cp, 999, "Read") == ["claude", "-p"]
+_e.cfg.data["lean_sessions"] = True
+# A version 5 config saved the one-at-a-time vgac type: it moves to queueing on both cards, and a user's own
+# changes (tier, an edited brief elsewhere, a different max_running) stay.
+from aos.config import VGAC_ABOUT, VGAC_ABOUT_OLD, VGAC_QUEUE, VGAC_QUEUE_OLD
+_v5 = tempfile.mkdtemp(dir=TMP)
+os.makedirs(os.path.join(_v5, ".aos"))
+_vg = dict(DEFAULTS["task_types"]["vgac"], max_running=1, about=VGAC_ABOUT_OLD,
+           brief="My note.\n" + DEFAULTS["task_types"]["vgac"]["brief"].replace(VGAC_QUEUE, VGAC_QUEUE_OLD))
+_vg["tiers"] = dict(_vg["tiers"], cheap={"provider": "claude", "model": "claude-haiku-5-5"})
+json.dump({"task_types_version": 5, "skills_seeded": True, "task_types": dict(DEFAULTS["task_types"], vgac=_vg)},
+          open(os.path.join(_v5, ".aos", "config.json"), "w"))
+from aos.config import Config as _Cfg
+_m = _Cfg(_v5)["task_types"]["vgac"]
+assert _m["max_running"] == 2 and _m["about"] == VGAC_ABOUT, (_m["max_running"], _m["about"])
+assert _m["brief"].startswith("My note.\n") and VGAC_QUEUE in _m["brief"] and VGAC_QUEUE_OLD not in _m["brief"]
+assert _m["tiers"]["cheap"]["model"] == "claude-haiku-5-5"
+assert json.load(open(os.path.join(_v5, ".aos", "config.json")))["task_types_version"] == DEFAULTS["task_types_version"]
+_vg3 = dict(_vg, max_running=3)
+json.dump({"task_types_version": 5, "skills_seeded": True, "task_types": dict(DEFAULTS["task_types"], vgac=_vg3)},
+          open(os.path.join(_v5, ".aos", "config.json"), "w"))
+assert _Cfg(_v5)["task_types"]["vgac"]["max_running"] == 3
+# Version 6 waited on the builds inside the session; version 7 hands the waiting to AOS.
+from aos.config import VGAC_QUEUE_V6
+_vg6 = dict(_vg, max_running=2, brief=DEFAULTS["task_types"]["vgac"]["brief"].replace(VGAC_QUEUE, VGAC_QUEUE_V6))
+_vg6.pop("max_pending_builds", None)
+json.dump({"task_types_version": 6, "skills_seeded": True, "task_types": dict(DEFAULTS["task_types"], vgac=_vg6)},
+          open(os.path.join(_v5, ".aos", "config.json"), "w"))
+_m6 = _Cfg(_v5)["task_types"]["vgac"]
+assert "VGAC_WAIT:" in _m6["brief"] and VGAC_QUEUE_V6 not in _m6["brief"] and _m6["max_pending_builds"] == 6
 for _c, _ok in [('python -X utf8 "C:/x y/vgac-unity-assets/scripts/vgac.py" health', True),
                 ("py F:/s/vgac.py status 3", True), ("python evil.py", False), ('python -c "x"', False),
                 ("python F:/s/vgac.py.bak", False)]:
@@ -343,7 +396,9 @@ _e.cfg.update(_c)
 assert _e._why_waiting(_i, set(), {}) == "", _e._why_waiting(_i, set(), {})
 _j = _e.create_item("make a chest", task_type="vgac")
 _e.store.update("work_items", _j, status="running")
-assert "1 at a time" in _e._why_waiting(_i, set(), {})
+assert _e._why_waiting(_i, set(), {}) == "", _e._why_waiting(_i, set(), {})     # 2 at a time now
+_e.store.update("work_items", _e.create_item("make a lamp", task_type="vgac"), status="running")
+assert "2 at a time" in _e._why_waiting(_i, set(), {}), _e._why_waiting(_i, set(), {})
 assert "vgac" in providers.PLAN_BRIEF and "asset-3d (Blender)" in providers.PLAN_BRIEF
 _srv.shutdown()
 _e.store.close() if hasattr(_e.store, "close") else None

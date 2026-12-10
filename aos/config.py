@@ -23,6 +23,31 @@ def _tt(default, cheap, mid, top, report=False, cpu=1, ram=1.0, about="", **extr
     return tt
 
 
+# How a vgac session paces its builds. Earlier texts are kept so a saved brief that still has one is moved
+# to the current one (Config, loaded_version < 7): version 5 and before built one at a time, version 6
+# waited on all the builds inside the session.
+VGAC_QUEUE_OLD = """- VGAC builds one asset at a time, about 15 to 30 minutes each. Wait for each build with the helper and
+  fix failed checks as the skill says; do not start several at once.
+"""
+VGAC_QUEUE_V6 = """- VGAC has two graphics cards and queues jobs on each, so start every asset this item lists before waiting
+  on any: one `vgac.py make` per asset, all of them up front (the approved list is your yes for all of them).
+  Then wait on all their ids together (`vgac.py wait <id> <id> ...`) and fix failed checks as the skill says,
+  while the others keep building. A build takes about 15 to 30 minutes, and several run at once.
+"""
+VGAC_QUEUE = """- VGAC has two graphics cards and queues jobs on each, so start every asset this item lists before waiting
+  on any: one `vgac.py make` per asset, all of them up front (the approved list is your yes for all of them).
+- Then do not wait for the builds yourself: end your turn with one line `VGAC_WAIT: <asset id> <asset id> ...`
+  naming every build still running. AOS watches VGAC and continues this conversation when a build stops on
+  a problem or all of them finish, with each build's state. A build takes about 15 to 30 minutes.
+- When you are continued, fix the builds that stopped as the skill says, and end with `VGAC_WAIT:` again
+  while any are still running. Write the report only when every build is finished.
+"""
+VGAC_QUEUE_PREVIOUS = (VGAC_QUEUE_OLD, VGAC_QUEUE_V6)
+VGAC_ABOUT_OLD = ("New textured, rigged or animated 3D assets (creatures, characters, props, items, vehicles, "
+                  "buildings, plants, textures) made with VGAC; one at a time")
+VGAC_ABOUT = ("New textured, rigged or animated 3D assets (creatures, characters, props, items, vehicles, "
+              "buildings, plants, textures) made with VGAC; each item queues all its assets at once")
+
 VGAC_BRIEF = """## How VGAC work runs here
 - Use VGAC only through the vgac-unity-assets skill's helper (`python -X utf8 <skill dir>/scripts/vgac.py ...`).
   It is the one command you may run besides reading. You change no files in your worktree yourself.
@@ -32,9 +57,7 @@ VGAC_BRIEF = """## How VGAC work runs here
   (`vgac.py projects`, then `project-unity`). Hand off then imports each asset there by itself; when the
   Unity Editor has it open, the import waits in Assets/VGAC/<Name>/_incoming/ until the Editor takes it.
 - Do not wire assets into scenes, prefabs or code: a separate unity-scene item does that after you.
-- VGAC builds one asset at a time, about 15 to 30 minutes each. Wait for each build with the helper and
-  fix failed checks as the skill says; do not start several at once.
-- Report, per asset: what was made, its VGAC asset id, the prefab path under Assets, the Animator
+""" + VGAC_QUEUE + """- Report, per asset: what was made, its VGAC asset id, the prefab path under Assets, the Animator
   parameters and sockets it has, every check that failed and what you did, and what you did not verify.
   End with the list of new files under Assets that the user must commit (VGAC writes them into the main
   project directly).
@@ -238,10 +261,10 @@ DEFAULTS = {
         # its game project is linked to, not into a worktree: so a vgac item changes no files itself and
         # reports what was made, and wiring it into the game is a separate unity-scene item.
         "vgac":             _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
-                                about="New textured, rigged or animated 3D assets (creatures, characters, props, "
-                                      "items, vehicles, buildings, plants, textures) made with VGAC; one at a time",
+                                about=VGAC_ABOUT,
                                 needs_service={"name": "VGAC", "url": "http://127.0.0.1:8765/api/health"},
-                                max_running=1, report_commands=[VGAC_HELPER], timeout_minutes=240,
+                                max_running=2, max_pending_builds=6, report_commands=[VGAC_HELPER],
+                                timeout_minutes=240,
                                 brief=VGAC_BRIEF),
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Find and fix the cause of a failure that is not yet understood"),
@@ -265,7 +288,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 5,
+    "task_types_version": 7,
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -366,6 +389,11 @@ DEFAULTS = {
     "auto_approve_plans": False,
     # Refuse to start an item whose claimed files overlap a running item's claims.
     "enforce_file_locks": True,
+    # Claude Code sessions start with only the tools their role needs, no MCP servers or claude.ai
+    # connectors (Gmail, Drive...) unless the task type names them in "mcp_servers", and, for work
+    # sessions, the task type's own skills written into the brief instead of every installed skill listed.
+    # A task type can set "tools" (a comma list of Claude Code tools) for its work sessions.
+    "lean_sessions": True,
 }
 
 
@@ -435,6 +463,16 @@ class Config:
                         tt = self.data["task_types"].get(name)
                         if tt is not None and LOOK_HELPER not in (tt.get("report_commands") or []):
                             tt["report_commands"] = (tt.get("report_commands") or []) + [LOOK_HELPER]
+                vg = self.data["task_types"].get("vgac")
+                if loaded_version < 7 and vg is not None:   # VGAC queues on both cards, and AOS does the waiting
+                    for old in VGAC_QUEUE_PREVIOUS:
+                        if old in (vg.get("brief") or ""):
+                            vg["brief"] = vg["brief"].replace(old, VGAC_QUEUE)
+                    vg.setdefault("max_pending_builds", 6)
+                    if vg.get("about") == VGAC_ABOUT_OLD:
+                        vg["about"] = VGAC_ABOUT
+                    if vg.get("max_running") == 1:
+                        vg["max_running"] = 2
                 self.data["task_types_version"] = DEFAULTS["task_types_version"]
             self.data["task_types"] = normalize_task_types(self.data["task_types"])
             if self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]:

@@ -73,9 +73,11 @@ def suggested_for(task_type, installed):
     return [s for s in SUGGESTED.get(task_type, []) if s in installed]
 
 
-def brief_section(names, repo, worktree, hooks_kind, text_mode):
+def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):
     """The '## Skills' part of a brief, plus copying skills into the worktree for Antigravity.
-    Returns '' when the task type names no skills that exist."""
+    inline: a Claude Code session started without skills (lean_sessions) gets each SKILL.md whole, with
+    its folder, so it reads the files the skill points to from there. Returns '' when the task type
+    names no skills that exist."""
     found = discover(repo)
     use = [found[n] for n in names if n in found]
     missing = [n for n in names if n not in found]
@@ -85,7 +87,13 @@ def brief_section(names, repo, worktree, hooks_kind, text_mode):
              "These skills hold the practice this kind of work should follow. Use them before you start."]
     for s in use:
         desc = s["description"][:300]
-        if text_mode:
+        if inline and hooks_kind == "claude" and not text_mode:
+            body = open(os.path.join(s["dir"], "SKILL.md"), encoding="utf-8", errors="replace").read()
+            body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
+            folder = s["dir"].replace("\\", "/")
+            lines.append(f"\n### Skill: {s['name']}\nIts folder is {folder}: paths in it such as scripts/ or "
+                         f"references/ are under that folder (the skill dir).\n\n{body}")
+        elif text_mode:
             body = open(os.path.join(s["dir"], "SKILL.md"), encoding="utf-8", errors="replace").read()
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
             lines.append(f"\n### Skill: {s['name']}\n{body[:6000]}" + ("\n...(shortened)" if len(body) > 6000 else ""))
