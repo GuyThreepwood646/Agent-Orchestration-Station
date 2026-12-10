@@ -57,10 +57,20 @@
   .s-proposed, .s-no_changes, .s-review, .s-sent_back { color: var(--warn); }
   .s-needs_input { color: var(--warn); font-weight: 600; }
   .s-retried { color: var(--muted); }
-  #chat { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 50; align-items: center; justify-content: center; }
-  #chat .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: min(720px, 94vw); height: min(640px, 88vh); display: flex; flex-direction: column; }
-  #chat .top { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 10px; }
+  /* The chat docks in the bottom-left corner, like a messenger window, in a small or a large size. */
+  #chat { display: none; position: fixed; left: 16px; bottom: 0; z-index: 50; }
+  #chat .box { background: var(--panel); border: 1px solid var(--line); border-bottom: none; border-radius: 10px 10px 0 0; box-shadow: 0 -2px 18px rgba(0,0,0,.35); width: min(380px, calc(100vw - 32px)); height: min(500px, calc(100vh - 24px)); display: flex; flex-direction: column; }
+  #chat.large .box { width: min(720px, calc(100vw - 32px)); height: min(760px, calc(100vh - 24px)); }
+  #chat .top { display: flex; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); gap: 8px; }
+  #chat .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #chat .top .ctl { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  #chat .iconb { font: inherit; font-size: 16px; line-height: 1; width: 26px; height: 26px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: none; color: var(--ink); cursor: pointer; flex-shrink: 0; }
+  #chat .iconb:hover { border-color: var(--line); background: var(--bg); }
+  #chatMid { flex: 1; min-height: 0; position: relative; display: flex; }
   #chatThread { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  #chatLatest { display: none; position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 18px; line-height: 1; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+  #chatLatest:hover { border-color: var(--accent); }
+  #chatLatest.new::after { content: ""; position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
   .msg { max-width: 82%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; line-height: 1.4; }
   .msg.agent { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
   .msg.you { align-self: flex-end; background: var(--accent); color: var(--panel); }
@@ -425,8 +435,8 @@
 
 <div id="modal"><div class="box"><div class="top"><b id="modalTitle"></b><span><button class="b" id="modalView" title="Switch between the readable steps and the raw log">Raw log</button> <button class="b" id="modalRefresh">Refresh</button> <button class="b" id="modalClose">Close</button></span></div><pre id="modalBody"></pre><div id="modalSteps"></div><textarea id="modalEdit" style="display:none;flex:1;margin:12px 14px;font-family:var(--mono);font-size:12px"></textarea><div id="modalSaveRow" style="display:none;padding:0 14px 12px;text-align:right"><button class="b primary" id="modalSave">Save changes</button></div></div></div>
 <div id="chat"><div class="box">
-  <div class="top"><b id="chatTitle"></b><span><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label> <button class="b" id="chatLog">Open log</button> <button class="b" id="chatClose">Close</button></span></div>
-  <div id="chatThread"></div>
+  <div class="top"><button class="iconb" id="chatClose" title="Close the chat" aria-label="Close the chat">&#x2715;</button><b id="chatTitle"></b><span class="ctl"><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label> <button class="b" id="chatLog">Log</button> <button class="iconb" id="chatSize"></button></span></div>
+  <div id="chatMid"><div id="chatThread"></div><button id="chatLatest" title="Go to the latest message" aria-label="Go to the latest message">&#x2193;</button></div>
   <div id="chatStatus" class="muted"></div>
   <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Enter sends, Ctrl+Enter starts a new line."></textarea>
     <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
@@ -541,7 +551,27 @@ $("#chatMic").onclick = () => {
   rec.start();
   $("#chatMic").classList.add("on"); $("#chatMic").textContent = "Stop"; $("#chatMicState").textContent = "Listening...";
 };
-function openChat(kind, id) { chatFor = {kind, id}; $("#chat").style.display = "flex"; $("#chatText").value = ""; renderChat(true); $("#chatText").focus(); }
+function openChat(kind, id) { chatFor = {kind, id}; chatSeen = 0; $("#chatLatest").classList.remove("new"); $("#chat").style.display = "block"; $("#chatText").value = ""; renderChat(true); $("#chatText").focus(); }
+let chatSeen = 0;            // messages in the thread at the last render, to tell when a new one arrives
+function chatAtBottom() { const th = $("#chatThread"); return th.scrollHeight - th.scrollTop - th.clientHeight < 40; }
+function chatArrow() {
+  const at = chatAtBottom();
+  if (at) $("#chatLatest").classList.remove("new");
+  $("#chatLatest").style.display = at ? "none" : "block";
+}
+$("#chatThread").addEventListener("scroll", chatArrow);
+$("#chatLatest").onclick = () => { const th = $("#chatThread"); th.scrollTo({top: th.scrollHeight, behavior: "smooth"}); };
+// Two sizes, like a messenger window: small in the corner, or large. The choice is remembered.
+function chatSize(large) {
+  $("#chat").classList.toggle("large", large);
+  localStorage.setItem("aos.chatLarge", large ? "1" : "0");
+  const b = $("#chatSize");
+  b.innerHTML = large ? "&#x2198;" : "&#x2196;";
+  b.title = b.ariaLabel = large ? "Make the chat smaller" : "Make the chat larger";
+  if (chatFor) chatArrow();
+}
+chatSize(localStorage.getItem("aos.chatLarge") === "1");
+$("#chatSize").onclick = () => chatSize(!$("#chat").classList.contains("large"));
 function renderChat(scroll) {
   if (!chatFor || !S) return;
   let thread = [], title = "", waiting = false, status = "", logSid = null;
@@ -576,16 +606,25 @@ function renderChat(scroll) {
       : `<div class="muted">${a.status === "done" ? "Done" : "Declined"}: ${esc(a.label)}${a.result ? ` (${esc(a.result)})` : ""}</div>`).join("")}</div>`;
   const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
     : `<div class="empty">No messages yet.</div>`;
+  // Follow new messages only while the reader is at the bottom (or just sent one); someone who
+  // scrolled up keeps their place, and the arrow takes them to the latest.
   const th = $("#chatThread");
-  if (th.innerHTML !== html) { th.innerHTML = html; scroll = true; }
+  const atBottom = chatAtBottom(), saved = th.scrollTop;
   const last = thread[thread.length - 1];
+  const grew = thread.length > chatSeen;
+  if (th.innerHTML !== html) th.innerHTML = html;
+  if (grew && last && last.who === "you") scroll = true;
+  if (grew && !scroll && !atBottom) $("#chatLatest").classList.add("new");
+  chatSeen = thread.length;
   const lastKey = last ? `${chatFor.kind}${chatFor.id}:${last.ts}` : "";
   if (last && last.who !== "you" && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; speak(last.text); }
-  if (scroll) th.scrollTop = th.scrollHeight;
   $("#chatStatus").textContent = status;
   $("#chatSend").disabled = $("#chatText").disabled = $("#chatMic").disabled = !waiting;
   $("#chatText").placeholder = chatFor.kind === "orch" ? "Message the orchestrator. Enter sends, Ctrl+Enter starts a new line." : "Your answer. Enter sends, Ctrl+Enter starts a new line.";
   if (!waiting) stopMic();
+  // Last, once the status line below the thread has its final height.
+  th.scrollTop = scroll || atBottom ? th.scrollHeight : saved;
+  chatArrow();
 }
 async function settle(action) {
   if (!confirm(action === "commit" ? "Commit the changed tracked files on the main branch?" : "Stash the changed tracked files (git stash pop brings them back)?")) return;
