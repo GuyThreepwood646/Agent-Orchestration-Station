@@ -65,7 +65,7 @@ PLAN_RULES = """\
   is about test infrastructure."""
 
 REVIEW_RULES = """\
-Tests in this change: {counts}. Budget per item: {budget} new test cases.
+Budget per item: {budget} new test cases. The count of tests in this change is given with the diff.
 Send back tests that: restate the implementation or a constant; test engine, framework or library
 behaviour; repeat a path an existing test already covers; differ from a neighbour only in inputs
 (they belong in one parameterized test); sleep, use real time or the network without need; compare

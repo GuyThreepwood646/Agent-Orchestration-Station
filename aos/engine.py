@@ -37,6 +37,9 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
 SCHED_LOCK = threading.RLock()
 ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input", "waiting_vgac")     # these hold their files
+# What a plan must not duplicate: work waiting to start or going, and failed work still waiting on the
+# user (retry or drop). Reports, no_changes and settled items stay out of the plan brief.
+IN_FLIGHT = ("queued", "proposed") + ACTIVE_ITEM + ("failed", "conflict", "test_failed")
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
@@ -364,20 +367,104 @@ NOISE = re.compile(r"\.meta$|(^|/)(Library|Temp|Logs|obj|node_modules)/|\.(png|j
                    r"blend\d?|asset|unity|prefab|mat|anim|controller|ttf|otf|dll|so|lib)$", re.I)
 
 
-def repo_overview(files, limit=500):
-    """What the orchestrator needs to see: source and text files (no .meta files, binary assets or
-    build output), then a count of all tracked files per folder so nothing is silently missing."""
+def repo_overview(files, limit=4000, list_under=1500):
+    """A compact map of the repository for the orchestrator, at most about `limit` characters: the
+    source and text files (no .meta files, binary assets or build output) by folder with their main
+    extensions, then a count of all tracked files per folder so nothing is silently missing. A small
+    repository (its source paths fit in `list_under` characters) gets its source files listed instead.
+    The orchestrator lists and searches the files itself (Glob, Grep) for the parts a goal concerns."""
     keep = [f for f in files if not NOISE.search(f)]
-    out = "\n".join(keep[:limit])
-    if len(keep) > limit:
-        out += f"\n... and {len(keep) - limit} more source files"
+    out = [f"{len(files)} tracked files, {len(keep)} of them source or text."]
+    used = len(out[0])
+
+    def add(line, cap=limit):
+        nonlocal used
+        if used + len(line) + 1 > cap:
+            return False
+        out.append(line)
+        used += len(line) + 1
+        return True
+
+    if sum(len(f) + 1 for f in keep) <= list_under:
+        add("\nSource and text files:")
+        for f in keep:
+            add(f)
+    else:
+        root = [f for f in keep if "/" not in f]
+        if root:
+            add("\nTop-level files: " + ", ".join(root[:40]) + (f" and {len(root) - 40} more" if len(root) > 40 else ""))
+        dirs = {}
+        for f in keep:
+            if "/" in f:
+                d, name = f.rsplit("/", 1)
+                ext = os.path.splitext(name)[1].lower() or name
+                dirs.setdefault(d, {})
+                dirs[d][ext] = dirs[d].get(ext, 0) + 1
+        add("\nSource folders (source files in the folder itself, main extensions), largest first:")
+        ranked = sorted(dirs.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))
+        for i, (d, exts) in enumerate(ranked):
+            top = ", ".join(f"{e} {n}" for e, n in sorted(exts.items(), key=lambda kv: -kv[1])[:3])
+            # The folder counts below keep a quarter of the room.
+            if not add(f"{d}: {sum(exts.values())} ({top})", cap=limit * 3 // 4):
+                add(f"... and {len(ranked) - i} smaller source folders")
+                break
     folders = {}
     for f in files:
         top = "/".join(f.split("/")[:2]) if f.count("/") >= 2 else (f.split("/")[0] if "/" in f else "(root)")
         folders[top] = folders.get(top, 0) + 1
-    out += "\n\nAll tracked files by folder (assets included):\n" + "\n".join(
-        f"{k}: {v}" for k, v in sorted(folders.items(), key=lambda kv: -kv[1])[:60])
-    return out
+    add("\nAll tracked files by folder (assets included):")
+    for k, v in sorted(folders.items(), key=lambda kv: -kv[1])[:60]:
+        if not add(f"{k}: {v}"):
+            break
+    return "\n".join(out)
+
+
+REVIEW_DIFF_CAP = 20_000
+
+
+def review_diff(diff, claimed, cap=REVIEW_DIFF_CAP, base="<base>"):
+    """The diff to paste into a review brief. A diff up to `cap` characters goes in whole. A larger one
+    is cut file by file. The item's claimed files come first, smallest change first, each whole or cut
+    to the room left, so a large claimed file is cut, never skipped, while there is room. Other files
+    then fill what remains, smallest change first and only whole, so as many files as possible are
+    shown entire; the same rule applies when the item claims no files. Files left out or cut are named, and the reviewer reads them in the worktree
+    (the stat lists them all)."""
+    if len(diff) <= cap:
+        return diff
+    files = []
+    for c in re.split(r"(?m)^(?=diff --git )", diff):
+        if c.strip():
+            m = re.match(r"diff --git a/(.+?) b/(.+)", c)
+            files.append(((m.group(2) if m else "?").strip(), c))
+    mine = sorted((f for f in files if claimed and file_claimed(f[0], claimed)), key=lambda f: len(f[1]))
+    rest = sorted((f for f in files if f not in mine), key=lambda f: len(f[1]))
+    kept, left, room = [], [], cap
+    cut_note = "\n... (this file's diff is cut here; read the rest in the worktree)\n"
+    for path, c in mine:
+        if len(c) <= room:
+            kept.append(c)
+            room -= len(c)
+        elif room > 500:
+            kept.append(c[:room - len(cut_note)] + cut_note)
+            left.append(path + " (cut; the rest of it)")
+            room = 0
+        else:
+            left.append(path)
+    for path, c in rest:
+        if len(c) <= room:
+            kept.append(c)
+            room -= len(c)
+        elif not kept and room > 500:            # nothing fits whole: the smallest change, cut
+            kept.append(c[:room - len(cut_note)] + cut_note)
+            left.append(path + " (cut; the rest of it)")
+            room = 0
+        else:
+            left.append(path)
+    note = (f"The whole diff is {len(diff):,} characters, so only part of it is here (up to {cap:,}): the "
+            "claimed files' changes first, then the smallest other changes whole. Read the rest in the worktree "
+            f"(git diff {base}..HEAD -- <path>, or open the files). Not shown in full:\n"
+            + "\n".join(f"- {p}" for p in left[:80]) + (f"\n- ... and {len(left) - 80} more" if len(left) > 80 else ""))
+    return "".join(kept).rstrip("\n") + "\n\n" + note
 
 
 def _prog(a):
@@ -1174,8 +1261,8 @@ class Engine:
         self._run_deferred()
 
     def _run_deferred(self):
-        """Consults held back while the orchestrator was signed out run once it is signed in."""
-        if not self._deferred_consults or self.auth_blocked(self.cfg["orchestrator"]["provider"]):
+        """Consults held back while their provider was signed out run once it is signed in."""
+        if not self._deferred_consults or self.auth_blocked(self.consult_cfg()["provider"]):
             return
         todo, self._deferred_consults = self._deferred_consults, []
         for iid, situation, detail, root in todo:
@@ -1459,36 +1546,49 @@ class Engine:
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
         report = self.is_report(item)
-        text = self._implementer_brief(item, branch, model, tier, reason, gpu, need, prov)
-        if report:
-            bg = self.policy.brief_background()
-            text = providers.REPORT_BRIEF.format(
-                id=item["id"], title=item["title"], task_type=item["task_type"], branch=branch, model=model,
-                tier=tier, reason=reason, description=item["description"] or "(no further description)",
-                pass_mark=item["pass_mark"] or "(none set) Answer what the item asks, with evidence.",
-                files="\n".join(f"- {f}" for f in item["files"]) or "- (anywhere relevant in the project)",
-                background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
-        elif prov["kind"] == "text":
-            text += providers.TEXT_MODE_SUFFIX.format(contents=providers.text_mode_contents(wt, item["files"]))
-        if prov.get("kind") != "text":
-            text += "\n\n" + self._scratch_brief(item, scratch, report)
+        tt = self.cfg["task_types"][item["task_type"]]
         role = "report" if report else "implementer"
-        card = self._role_card(role, id=item["id"], title=item["title"], worktree=wt, branch=branch)
-        scripts = guard.helper_scripts(self.cfg["task_types"][item["task_type"]].get("report_commands")) if report else []
+        # The brief runs from what every session of this task type shares (role, skills, rules, the
+        # training document's Briefs section, the task type's own brief) to what only this item has,
+        # so parallel sessions of one task type share a long identical prefix in the prompt cache.
+        static_card, session = self._role_parts(role, id=item["id"], title=item["title"], worktree=wt, branch=branch)
+        scripts = guard.helper_scripts(tt.get("report_commands")) if report else []
         if scripts:
-            card += "\n" + providers.REPORT_COMMANDS_NOTE.format(scripts=" and ".join(scripts))
+            static_card += "\n" + providers.REPORT_COMMANDS_NOTE.format(scripts=" and ".join(scripts))
+        card = static_card + "\n\n" + session          # the guard restates both parts
         lean = self._lean_on(prov)
-        use = skills.brief_section(self.cfg["task_types"][item["task_type"]].get("skills") or [], self.repo, wt,
+        use = skills.brief_section(tt.get("skills") or [], self.repo, wt,
                                    hook_kind(prov), prov.get("kind") == "text", inline=lean)
         if lean and conv:
             use = ""                     # the resumed conversation already holds the skills in its first brief
-        text = card + "\n\n" + (use + "\n\n" if use else "") + text
-        if self.cfg["task_types"][item["task_type"]].get("brief"):
-            text += "\n\n" + self.cfg["task_types"][item["task_type"]]["brief"].replace("{repo}", self.repo).replace(
-                "{unity_cmd}", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unity_cmd.py"))
+        tail = ""
+        if report:
+            bg = self.policy.brief_background()
+            rules = providers.REPORT_BRIEF.format(
+                task_type=item["task_type"],
+                background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+            item_text = providers.REPORT_ITEM.format(
+                id=item["id"], title=item["title"], model=model, tier=tier, reason=reason,
+                description=item["description"] or "(no further description)",
+                pass_mark=item["pass_mark"] or "(none set) Answer what the item asks, with evidence.",
+                files="\n".join(f"- {f}" for f in item["files"]) or "- (anywhere relevant in the project)")
+        else:
+            rules, item_text = self._implementer_parts(item, branch, model, tier, reason, gpu, need, prov)
+            if prov["kind"] == "text":
+                rules += "\n\n" + providers.TEXT_MODE_HOW
+                tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
+        shared = [static_card, use, rules]
+        if tt.get("brief"):
+            shared.append(tt["brief"].replace("{repo}", self.repo).replace(
+                "{unity_cmd}", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unity_cmd.py")))
+        if prov.get("kind") != "text":
+            shared.append(providers.SCRATCH_BRIEF.format(look=LOOK_SCRIPT))
+            session += "\n" + self._scratch_where(item, scratch, report)
+        text = "\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n" + item_text
+        if tail:
+            text += "\n\n" + tail
         with open(brief, "w", encoding="utf-8") as f:
             f.write(text)
-        tt = self.cfg["task_types"][item["task_type"]]
         self._guard_session(sid, role, wt, card,
                             allow_run=tt.get("report_commands") if report else tt.get("allow_commands"),
                             allow_urls=self._grants(item)["services"])
@@ -1526,6 +1626,11 @@ class Engine:
         return sid
 
     def _implementer_brief(self, item, branch, model, tier, reason, gpu, need, prov):
+        """The implementer's rules and its item, as one text (start_session puts more between them)."""
+        return "\n\n".join(self._implementer_parts(item, branch, model, tier, reason, gpu, need, prov))
+
+    def _implementer_parts(self, item, branch, model, tier, reason, gpu, need, prov):
+        """(rules, item): the rules are the same for every item of a task type; the item part is its own."""
         keep_off = sorted({f for claims in self.active_claims(item["id"]).values() for f in claims})
         grants = self._grants(item)
         if gpu is not None and grants["gpu_gb"] and not prov.get("local"):
@@ -1540,7 +1645,7 @@ class Engine:
         if grants["services"]:
             resources += (" You may call these local services on this PC, with curl, Invoke-WebRequest or a script: "
                           + ", ".join(grants["services"]) + ". They are already running; do not start or stop them.")
-        resources += " Keep temporary files in your scratch folder (below)."
+        resources += " Keep temporary files in your scratch folder (named under \"This session\")."
         if self.tools.unity_project() is not None:
             resources += (" This is a Unity project: every file or folder you add, move or rename under Assets/ "
                           "needs its .meta file added, moved or renamed with it (keep a moved asset's guid).")
@@ -1549,21 +1654,25 @@ class Engine:
                      "Run it yourself first if your tools allow it.")
         else:
             tests = "No targeted check was named. Check your change by reading it carefully."
+        writing = ""
         if self._writes_tests(item):
             inv = testing.inventory(self.repo, item["files"])
-            tests += ("\n\n### Writing tests\n" + testing.rules(self.cfg, self.repo)
-                      + "\n\n### Existing tests that already touch these files\n"
+            writing = "\n## Writing tests\n" + testing.rules(self.cfg, self.repo) + "\n"
+            tests += ("\n\n### Existing tests that already touch these files\n"
                       + (inv or "(none found by name; search the test folders before adding one)"))
         bg = self.policy.brief_background()
-        return providers.IMPLEMENTER_BRIEF.format(
-            id=item["id"], title=item["title"], task_type=item["task_type"], branch=branch, model=model, tier=tier,
+        rules = providers.IMPLEMENTER_RULES.format(
+            brief=providers.BRIEF_NAME, writing_tests=writing,
+            background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+        item_text = providers.IMPLEMENTER_ITEM.format(
+            id=item["id"], title=item["title"], task_type=item["task_type"], model=model, tier=tier,
             reason=reason, round=item["round"],
             description=item["description"] or "(no further description)",
             pass_mark=item["pass_mark"] or "(none set) Make exactly the change described, small and focused.",
             files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared: keep the change small and focused)",
             keep_off="\n".join(f"- {f}" for f in keep_off[:60]) or "- (nothing else is in flight)",
-            resources=resources, tests=tests, brief=providers.BRIEF_NAME,
-            background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+            resources=resources, tests=tests)
+        return rules, item_text
 
     # ------------------------------------------------------------------ routing log
     def route_log(self, provider, model, description, reason):
@@ -1592,14 +1701,23 @@ class Engine:
             return bool(tt["writes_tests"])
         return item["task_type"] not in NO_TEST_TYPES and not self.is_report(item)
 
-    def _role_card(self, role, **kw):
-        """The role in a few lines: first in every brief, and restated by the guard after the CLI
-        summarizes the conversation. A project can add to it in .aos/roles/<role>.md."""
-        text = providers.ROLE_CARDS[role].format(repo=self.repo, **kw)
+    def _role_parts(self, role, **kw):
+        """The role card in two parts: the role itself, the same for every session of the role (first in
+        every brief, so the CLI's prompt cache can share it), and the "This session" block naming the
+        item, worktree and branch (near the end of the brief). A project can add to the role in
+        .aos/roles/<role>.md."""
+        text = providers.ROLE_CARDS[role].format(repo=self.repo)
         extra = os.path.join(self.cfg.dir, "roles", f"{role}.md")
         if os.path.isfile(extra):
             text += "\n" + open(extra, encoding="utf-8").read().strip()
-        return text
+        session = providers.ROLE_SESSION[role].format(**kw) if role in providers.ROLE_SESSION else ""
+        return text, session
+
+    def _role_card(self, role, **kw):
+        """The whole role card, both parts: what the guard restates after the CLI summarizes the
+        conversation, so a long session cannot drift from its job."""
+        text, session = self._role_parts(role, **kw)
+        return text + ("\n\n" + session if session else "")
 
     def _lean_on(self, prov):
         return hook_kind(prov) == "claude" and prov.get("kind") == "agent" and bool(self.cfg.data.get("lean_sessions", True))
@@ -1836,11 +1954,13 @@ class Engine:
             env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
         return env
 
-    def _scratch_brief(self, item, scratch, report):
+    def _scratch_where(self, item, scratch, report):
+        """This session's scratch and evidence folders, for the "This session" block. The rest of the
+        scratch rules (providers.SCRATCH_BRIEF) are the same for every session."""
         kept = os.path.join(self.evidence_dir, f"item{item['id']}")
         ev = (providers.SCRATCH_EVIDENCE_REPORT.format(kept_root=self.evidence_dir) if report else
               providers.SCRATCH_EVIDENCE.format(evidence=os.path.join(scratch, "evidence"), kept=kept))
-        return providers.SCRATCH_BRIEF.format(scratch=scratch, look=LOOK_SCRIPT, evidence=ev)
+        return providers.SCRATCH_WHERE.format(scratch=scratch, evidence=ev)
 
     def _close_scratch(self, sid, text=None):
         """Keep the session's evidence images with its item and delete the rest of its scratch folder.
@@ -2425,20 +2545,23 @@ class Engine:
         try:
             base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
             stat = git_ops.git(wt, "diff", "--stat", f"{base}..HEAD")
-            diff = full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
-            if len(diff) > 60000:
-                diff = diff[:60000] + "\n... (diff truncated; read the files in the worktree for the rest)"
-            text = providers.REVIEW_BRIEF.format(
+            full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
+            diff = review_diff(full_diff, item["files"], base=base.strip() or "<base>")
+            # The rules and the reply format first, the same for every review; the item and its diff last.
+            static_card, session = self._role_parts("reviewer", id=item["id"], title=item["title"], worktree=wt,
+                                                    branch=impl["branch"])
+            card = static_card + "\n\n" + session          # the guard restates both parts
+            rules = providers.REVIEW_BRIEF.format(
+                rules=self.policy.review_rules() + "\n\n## Tests\n" + testing.REVIEW_RULES.format(
+                    budget=self.cfg["testing"]["max_new_tests_per_item"]))
+            item_text = providers.REVIEW_ITEM.format(
                 id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                 tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
                 pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                 files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
-                tests=impl["tests_output"] or "(none named)", report=(impl["summary"] or "(no report)")[-3000:],
-                stat=stat or "(empty)", diff=diff or "(empty)", rules=self.policy.review_rules()
-                + "\n\n## Tests\n" + testing.REVIEW_RULES.format(
-                    counts=self._test_counts(full_diff), budget=self.cfg["testing"]["max_new_tests_per_item"]))
-            card = self._role_card("reviewer", id=item["id"], title=item["title"], worktree=wt, branch=impl["branch"])
-            text = card + "\n\n" + text
+                tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
+                report=(impl["summary"] or "(no report)")[-3000:], stat=stat or "(empty)", diff=diff or "(empty)")
+            text = static_card + "\n\n" + rules + "\n" + session + "\n\n" + item_text
             brief = os.path.join(wt, providers.BRIEF_NAME)
             with open(brief, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -2448,7 +2571,8 @@ class Engine:
             self.route_log(pname, model, f"review #{item['id']} {item['title']}", "review before merge")
             if rv.get("effort") and providers.effort_args(prov):
                 self.store.update("sessions", sid, effort=rv["effort"])
-            proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid, READ_TOOLS + ",Skill"), wt, log_path,
+            proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid, READ_TOOLS,
+                                                 skills_off=True), wt, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()
             self.procs.pop(sid, None)
@@ -2706,7 +2830,7 @@ class Engine:
         with self.consult_lock:
             try:
                 item = self.store.get("work_items", iid)
-                orch = self.cfg["orchestrator"]
+                orch = self.consult_cfg()
                 pname, model = orch["provider"], orch["model"]
                 prov = self.cfg["providers"][pname]
                 if self.auth_blocked(pname):
@@ -2719,11 +2843,14 @@ class Engine:
                 sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
                        "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
                        "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}"}[situation]
-                text = providers.CONSULT_BRIEF.format(
+                # What a consult is, the background, the options and the reply format first (the same for
+                # every consult in this situation); the item and its history last.
+                rules = providers.CONSULT_BRIEF.format(
+                    background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
+                item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
                     pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
-                    background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation],
                     answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
                                        for q, w, a in self._answered(item)) or "(none)",
                     grants=", ".join(_grant_labels(self._grants(item))) or "(none)")
@@ -2732,8 +2859,8 @@ class Engine:
                                         effort=orch.get("effort") if providers.effort_args(prov) else None,
                                         status="starting", worktree=self.repo, started=time.time(),
                                         reason=f"consult on #{iid}: {situation}")
-                card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
-                text = card + "\n\n" + text
+                card = self._role_card("orchestrator")
+                text = card + "\n\n" + rules + "\n" + item_text
                 brief = os.path.join(self.cfg.dir, f"consult-brief-{sid}.md")
                 with open(brief, "w", encoding="utf-8") as f:
                     f.write(text)
@@ -2742,7 +2869,9 @@ class Engine:
                 log_path = os.path.join(self.logs, f"consult-{sid}.log")
                 self.store.update("sessions", sid, log_path=log_path, status="running")
                 self.log("orchestrator", f"consulted on #{iid} ({situation})")
-                proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=orch.get("effort")), prov, sid, READ_TOOLS + ",Skill"), self.repo, log_path,
+                cmd = providers.build_command(prov, model, brief, plan=True, effort=orch["effort"],
+                                              max_turns=orch["max_turns"])
+                proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
                                    text if prov.get("prompt_via") == "stdin" else None, None, prov)
                 code = proc.wait()
                 self.procs.pop(sid, None)
@@ -2915,6 +3044,18 @@ class Engine:
                 "consults": consults, "optimize": self.optimize_last(), "optimizing": self.optimizing}
 
     # ------------------------------------------------------------------ inferences and optimizations
+    def consult_cfg(self):
+        """Provider, model, effort and turn cap for consults and the chat: Settings' own entry (Sonnet by
+        default), or the orchestrator's when it says same_as_orchestrator or names no usable provider."""
+        c = self.cfg.data.get("consult") or {}
+        if (c.get("same_as_orchestrator") or not (c.get("provider") and c.get("model"))
+                or c["provider"] not in self.cfg["providers"]):
+            src = self.cfg["orchestrator"]
+        else:
+            src = c
+        return {"provider": src["provider"], "model": src["model"], "effort": src.get("effort") or None,
+                "max_turns": int(c.get("max_turns") or 0)}
+
     def optimizer_cfg(self):
         """Provider, model and effort for the optimization analyst: the orchestrator's unless Settings
         names its own."""
@@ -3407,8 +3548,8 @@ class Engine:
         return json.loads(self.store.kv_get("orch_questions") or "null")
 
     def answer_orchestrator(self, answers):
-        """Plan again with the orchestrator's questions answered (the same conversation, so it keeps
-        what it read)."""
+        """Plan again with the orchestrator's questions answered, in the conversation that asked them where
+        the CLI can resume it, so it keeps what it read and gets only the answers and what changed."""
         self._need_trust()
         q = self.orchestrator_questions()
         if not q:
@@ -3420,8 +3561,13 @@ class Engine:
         thread = json.loads(self.store.kv_get("orch_chat") or "[]")
         thread += [{"who": "agent", "text": qa, "ts": q["ts"]}, {"who": "you", "text": answers.strip(), "ts": time.time()}]
         self.store.kv_set("orch_chat", json.dumps(thread[-40:]))
+        # A conversation that can be resumed gets only the answers and what changed (PLAN_FOLLOWUP); the
+        # goal below, with the questions and answers, is the whole brief's goal when it cannot.
         self.plan(f"{q['goal']}\n\nYou asked:\n{qa}\n\nMy answers:\n{answers.strip()}\n\n"
-                  "Plan the rest of the goal now (items you already planned exist; do not repeat them).")
+                  "Plan the rest of the goal now (items you already planned exist; do not repeat them).",
+                  followup={"questions": qa, "answers": answers.strip(), "seen": q.get("seen"),
+                            "goal": q.get("base_goal") or q["goal"], "conv": q.get("conv"),
+                            "provider": q.get("provider"), "model": q.get("model")})
 
     def dismiss_orchestrator_questions(self):
         self.store.kv_set("orch_questions", "")
@@ -3448,27 +3594,41 @@ class Engine:
             return "answered"
         if self.talking:
             raise ValueError("the orchestrator is still answering your last message")
-        o = self.cfg["orchestrator"]
+        o = self.consult_cfg()
         miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
         if miss:
-            raise ValueError(f"the orchestrator is set to {o['provider']}, which is not installed ('{miss}' is "
-                             "not on PATH). Install it, or pick another orchestrator in Settings")
+            raise ValueError(f"the chat runs on {o['provider']}, which is not installed ('{miss}' is "
+                             "not on PATH). Install it, or pick another model for consults and chat in Settings")
         if self.auth_blocked(o["provider"]):
-            raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, "
+            raise ValueError(f"the chat's provider ({o['provider']}) is signed out. Sign in from Needs you, "
                              "then send your message again")
         self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
         self.talking = True
         threading.Thread(target=self._talk, args=(text,), daemon=True).start()
         return "asked"
 
-    def _talk_context(self):
+    def _talk_context(self, seen=None):
+        """The state of the work for a chat message: (items, needs, events, spend, snapshot). With seen
+        (the snapshot taken at the last message of a resumed conversation), items and events are only
+        what is new or changed since then. The snapshot is what the next message compares against."""
         items = self.store.query("SELECT id, title, task_type, status, tier, model, notes FROM work_items "
                                  "WHERE archived=0 ORDER BY id DESC LIMIT 40")
-        it = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({i['task_type']}, {i['tier'] or '?'} tier, "
-                       f"{i['model'] or '?'})" + (f": {(i['notes'] or '')[:160]}" if i["notes"] else "")
-                       for i in items) or "(none)"
+        lines = {i["id"]: f"- #{i['id']} [{i['status']}] {i['title']} ({i['task_type']}, {i['tier'] or '?'} tier, "
+                          f"{i['model'] or '?'})" + (f": {(i['notes'] or '')[:160]}" if i["notes"] else "")
+                 for i in items}
+        last_event = (self.store.query("SELECT MAX(id) n FROM events")[0]["n"] or 0)
+        if seen is None:
+            it = "\n".join(lines.values()) or "(none)"
+            ev = self.store.query("SELECT ts, kind, message FROM events ORDER BY id DESC LIMIT 25")
+        else:
+            before = seen.get("items") or {}
+            changed = [line for iid, line in lines.items() if before.get(str(iid)) != line]
+            gone = [f"- #{iid} is no longer listed (archived, or older than the 40 newest)"
+                    for iid in before if int(iid) not in lines]
+            it = "\n".join(changed + gone) or "(no changes)"
+            ev = self.store.query("SELECT ts, kind, message FROM events WHERE id > ? ORDER BY id DESC LIMIT 25",
+                                  (int(seen.get("event") or 0),))
         needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}" for n in self.needs_you()) or "(nothing)"
-        ev = self.store.query("SELECT ts, kind, message FROM events ORDER BY id DESC LIMIT 25")
         events = "\n".join(f"- {time.strftime('%H:%M', time.localtime(e['ts']))} {e['kind']}: {e['message'][:160]}"
                            for e in reversed(ev)) or "(none)"
         try:
@@ -3477,54 +3637,119 @@ class Engine:
                      + (f" ({t['unpriced']} without a price)" if t["unpriced"] else ""))
         except Exception:                     # the chat must not fail over a report
             spend = "(not available)"
-        return it, needs, events, spend
+        snapshot = {"items": {str(k): v for k, v in lines.items()}, "event": last_event}
+        return it, needs, events, spend, snapshot
+
+    @staticmethod
+    def _chat_line(m):
+        acts = "; ".join(f"{x['label']} ({x['status']})" for x in m.get("actions", []))
+        who = "User" if m["who"] == "you" else "You (orchestrator)"
+        return f"{who}: {m['text'][:800]}" + (f" [buttons offered: {acts}]" if acts else "")
+
+    def _talk_brief(self, message, saved):
+        """(card, text, snapshot) for a chat message. Without saved, the whole brief: rules and reply
+        format first, then the state, the conversation so far and the message. With saved (resuming the
+        chat's CLI conversation, which already holds all that), only what changed and the new message."""
+        card = self._role_card("orchestrator")
+        thread = self._orch_chat()
+        now = time.strftime("%Y-%m-%d %H:%M")
+        if not saved:
+            items, needs, events, spend, snap = self._talk_context()
+            history = "\n".join(self._chat_line(m) for m in thread[:-1][-16:]) or "(this is the first message)"
+            text = card + "\n\n" + providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
+                now=now, planning=self.planning, paused=self.paused, items=items, needs=needs, events=events,
+                spend=spend, history=history, message=message)
+        else:
+            items, needs, events, spend, snap = self._talk_context(saved.get("seen") or {})
+            since = float((saved.get("seen") or {}).get("ts") or 0)
+            # Messages the conversation has not seen: everything after its last message that it did not
+            # write itself (planning questions and answers, and a chat on another model in between),
+            # and what became of the buttons it offered.
+            mine = saved.get("tag")
+            between = [self._chat_line(m) for m in thread[:-1]
+                       if m.get("ts", 0) > since and not (mine and m.get("chat") == mine)]
+            offered = [f"- {x['label']}: {x['status']}" for m in thread[:-1][-16:] if m["who"] == "orchestrator"
+                       and m.get("ts", 0) >= since and (not mine or m.get("chat") == mine) for x in m.get("actions", [])]
+            extra = ""
+            if between:
+                extra += "\n### Messages since then, outside this chat\n" + "\n".join(between) + "\n"
+            if offered:
+                extra += "\n### The buttons you offered last time, and what the user did\n" + "\n".join(offered) + "\n"
+            text = providers.TALK_FOLLOWUP.format(now=now, planning=self.planning, paused=self.paused, items=items,
+                                                  needs=needs, events=events, spend=spend, between=extra,
+                                                  message=message)
+        snap["ts"] = thread[-1]["ts"] if thread else time.time()
+        return card, text, snap
 
     def _talk(self, message):
-        o = self.cfg["orchestrator"]
+        """Answer one chat message. The chat resumes its CLI conversation (provider resume_args) and sends
+        only the new message and what changed since the last one; it starts fresh when there is no saved
+        conversation, the chat's provider or model changed (the key names both), after "New conversation",
+        or when the saved conversation cannot be resumed."""
+        o = self.consult_cfg()
         pname, model = o["provider"], o["model"]
+        key = f"orch_conv:talk:{pname}:{model}"          # reset_orchestrator clears every orch_conv:* key
         sid, msg = None, None
         try:
             prov = self.cfg["providers"][pname]
-            items, needs, events, spend = self._talk_context()
-            hist = self._orch_chat()[:-1][-16:]
-            def line(m):
-                acts = "; ".join(f"{x['label']} ({x['status']})" for x in m.get("actions", []))
-                return (f"{'User' if m['who'] == 'you' else 'You (orchestrator)'}: {m['text'][:800]}"
-                        + (f" [buttons offered: {acts}]" if acts else ""))
-            history = "\n".join(line(m) for m in hist) or "(this is the first message)"
-            card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
-            text = card + "\n\n" + providers.TALK_BRIEF.format(
-                now=time.strftime("%Y-%m-%d %H:%M"), planning=self.planning, paused=self.paused, items=items,
-                needs=needs, events=events, spend=spend, history=history, message=message)
-            sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="running",
-                                    worktree=self.repo, started=time.time(), reason="chat with you",
-                                    effort=o.get("effort") if providers.effort_args(prov) else None)
-            brief = os.path.join(self.cfg.dir, f"talk-brief-{sid}.md")
-            with open(brief, "w", encoding="utf-8") as f:
-                f.write(text)
-            self._guard_session(sid, "orchestrator", self.repo, card)
-            before = self._checkout_snapshot()
-            log_path = os.path.join(self.logs, f"talk-{sid}.log")
-            self.store.update("sessions", sid, log_path=log_path)
-            proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")), prov, sid, READ_TOOLS + ",Skill"),
-                               self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov)
-            code = proc.wait()
-            self.procs.pop(sid, None)
-            self._guard_cleanup(sid, self.repo)
-            self._check_checkout(before, sid)
-            out = open(log_path, encoding="utf-8", errors="replace").read()
-            if self._auth_after(sid, pname, out):
-                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
-                       "text": f"(I could not answer: {pname} is signed out. Sign in from Needs you, then send "
-                               "your message again.)"}
-                return
-            self._record_usage(sid, out)
-            result, _ = providers.parse_output(out)
-            data = providers.extract_json(result or "")
-            if not (isinstance(data, dict) and "reply" in data):
-                data = providers.extract_json(out)           # a CLI that prints the JSON as plain output
+            saved = json.loads(self.store.kv_get(key) or "null") or None
+            if not (saved and saved.get("conv") and prov.get("resume_args")):
+                saved = None
+            while True:
+                card, text, snap = self._talk_brief(message, saved)
+                conv = saved["conv"] if saved else None
+                sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="running",
+                                        worktree=self.repo, started=time.time(), reason="chat with you",
+                                        conversation_id=conv,
+                                        effort=o["effort"] if providers.effort_args(prov) else None)
+                brief = os.path.join(self.cfg.dir, f"talk-brief-{sid}.md")
+                with open(brief, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self._guard_session(sid, "orchestrator", self.repo, card)
+                before = self._checkout_snapshot()
+                log_path = os.path.join(self.logs, f"talk-{sid}.log")
+                self.store.update("sessions", sid, log_path=log_path)
+                cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o["effort"],
+                                              max_turns=o["max_turns"])
+                proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True),
+                                   self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov)
+                code = proc.wait()
+                self.procs.pop(sid, None)
+                self._guard_cleanup(sid, self.repo)
+                self._check_checkout(before, sid)
+                out = open(log_path, encoding="utf-8", errors="replace").read()
+                if self._auth_after(sid, pname, out):
+                    msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
+                           "text": f"(I could not answer: {pname} is signed out. Sign in from Needs you, then send "
+                                   "your message again.)"}
+                    return
+                self._record_usage(sid, out)
+                result, new_conv = providers.parse_output(out)
+                data = providers.extract_json(result or "")
+                if not (isinstance(data, dict) and "reply" in data):
+                    data = providers.extract_json(out)           # a CLI that prints the JSON as plain output
+                capped = providers.hit_turn_cap(out)
+                replied = isinstance(data, dict) and "reply" in data
+                if saved and not replied and not capped and providers.conversation_lost(out):
+                    # The CLI could not find the saved conversation (it expired or was deleted): ask once
+                    # more in a fresh conversation with the whole brief. A run that stopped at the turn cap
+                    # or failed otherwise is not asked again: that would pay for the whole brief twice.
+                    self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
+                                      summary="The saved chat conversation was not found; asked again in a fresh one.")
+                    self.log("orchestrator", "chat: the saved conversation was not found; starting a fresh one")
+                    saved = None
+                    continue
+                break
             data = data if isinstance(data, dict) else {}
             reply = str(data.get("reply") or "").strip() or (result or "").strip() or f"(no reply; exit {code})"
+            if capped:
+                reply += (f"\n\n(I stopped at the cap of {o['max_turns']} turns for one answer, so this may be "
+                          "incomplete. Ask again to continue, or raise the cap in Settings.)")
+            keep = new_conv or conv
+            # Keep the conversation for the next message when it answered, or only ran out of turns.
+            tag = (saved or {}).get("tag") or f"{sid}"
+            self.store.kv_set(key, json.dumps({"conv": keep, "seen": snap, "tag": tag})
+                              if keep and prov.get("resume_args") and (replied or capped) else "")
             actions = []
             for a in data.get("actions") or []:
                 if isinstance(a, dict) and a.get("type") in self.TALK_ACTIONS:
@@ -3532,7 +3757,7 @@ class Engine:
                     a.update(id=len(actions), status="pending", label=self._action_label(a))
                     actions.append(a)
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
-            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid}
+            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid, "chat": tag}
             if actions:
                 msg["actions"] = actions[:5]
         except Exception as e:
@@ -3700,10 +3925,13 @@ class Engine:
                 if p in self.cfg["providers"] and providers.cli_missing(self.cfg["providers"][p])}
 
     def _provider_uses(self):
-        """provider -> what uses it: the orchestrator, the reviewer, queued items."""
+        """provider -> what uses it: the orchestrator, consults and chat, the reviewer, queued items."""
         uses = {}
         o, rv = self.cfg["orchestrator"], self.cfg["review"]
         uses.setdefault(o["provider"], []).append("the orchestrator")
+        c = self.consult_cfg()["provider"]
+        if c != o["provider"]:
+            uses.setdefault(c, []).append("consults and chat")
         if rv.get("enabled"):
             uses.setdefault(rv["provider"], []).append("the reviewer")
         waiting = {}
@@ -3722,6 +3950,11 @@ class Engine:
             raise ValueError("the orchestrator is answering a message; try again when it has replied")
         for row in self.store.query("SELECT k FROM kv WHERE k LIKE 'orch_conv:%'"):
             self.store.kv_set(row["k"], "")
+        q = self.orchestrator_questions()
+        if q and q.get("conv"):
+            # Open questions keep their place, but answering them now starts a fresh plan conversation.
+            q["conv"] = ""
+            self.store.kv_set("orch_questions", json.dumps(q))
         self.store.kv_set("orch_chat", "[]")
         self.log("orchestrator", "conversation reset; the next plan and chat start fresh")
 
@@ -3770,7 +4003,7 @@ class Engine:
             self.store.update("sessions", s["id"], touched=touched, violations=viol)
 
     # ------------------------------------------------------------------ orchestrator
-    def plan(self, goal):
+    def plan(self, goal, followup=None):
         self._need_trust()
         if self.planning:
             raise ValueError("the orchestrator is already planning")
@@ -3782,36 +4015,91 @@ class Engine:
         if self.auth_blocked(o["provider"]):
             raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, then plan again")
         self.planning = True
-        threading.Thread(target=self._plan, args=(goal,), daemon=True).start()
+        threading.Thread(target=self._plan, args=(goal, followup), daemon=True).start()
 
-    def _plan(self, goal):
+    def _plan_snapshot(self):
+        """What a plan saw, so a follow-up can say what changed: the items in flight with their status,
+        the newest item id, and the reports."""
+        rows = self.store.query(f"SELECT id, status FROM work_items WHERE archived=0 AND status IN {IN_FLIGHT}")
+        top = self.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
+        reports = [r["id"] for r in self.store.query("SELECT id FROM work_items WHERE status='reported'")]
+        return {"items": {str(r["id"]): r["status"] for r in rows}, "max_id": top, "reports": reports}
+
+    def _plan_changes(self, seen):
+        """What changed since a plan's snapshot: new items (the ones it planned among them), items whose
+        status moved, and new reports."""
+        seen = seen or {}
+        before, top = seen.get("items") or {}, int(seen.get("max_id") or 0)
+        lines = []
+        for it in self.store.query("SELECT id, title, status, files, archived FROM work_items WHERE id > ? OR id IN "
+                                   f"({','.join(str(int(i)) for i in before) or '0'}) ORDER BY id", (top,)):
+            was = before.get(str(it["id"]))
+            now_in = it["status"] in IN_FLIGHT and not it["archived"]
+            if it["id"] > top and now_in:
+                lines.append(f"- new: #{it['id']} [{it['status']}] {it['title']} ({', '.join(it['files'][:6])})")
+            elif was and not now_in:
+                lines.append(f"- #{it['id']} {it['title']} is no longer in flight: {it['status']}")
+            elif was and was != it["status"]:
+                lines.append(f"- #{it['id']} {it['title']}: {was} -> {it['status']}")
+        old = set(seen.get("reports") or [])
+        new = [l for l in (self.reports_index() or "").split("\n- ") if l.strip()]
+        for l in new:
+            m = re.match(r"-?\s*#(\d+)", l)
+            if m and int(m.group(1)) not in old:
+                lines.append("- new report: " + l.lstrip("- "))
+        return "\n".join(lines) or "(nothing)"
+
+    def _plan_brief(self, goal):
+        """(card, text) for a fresh plan: the rules, task types, guidance, training document and reply
+        format first (the same for every plan of this project, so the prompt cache can share them), then
+        the repository overview, what was dropped, the reports, the work in flight and the goal."""
+        tts = "\n".join(
+            f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
+            + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
+            for k, v in self.cfg["task_types"].items())
+        # Only work that is still going (or waiting to go) can be duplicated or collide on files.
+        existing = self.store.query(f"SELECT id,title,status,files FROM work_items WHERE archived=0 AND status IN "
+                                    f"{IN_FLIGHT} ORDER BY id")
+        ex = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
+                       for i in existing) or "(none)"
+        flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
+        card = self._role_card("orchestrator")
+        text = card + "\n\n" + providers.PLAN_BRIEF.format(
+            task_types=tts, rules=self.policy.plan_rules(),
+            training=self.policy.training() or "(none: no training document for this project)",
+            testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
+            goal=goal, existing=ex, files=flist or "(empty)",
+            dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
+            reports=self.reports_index() or "(none)")
+        return card, text
+
+    def _plan(self, goal, followup=None):
         orch = self.cfg["orchestrator"]
         pname, model = orch["provider"], orch["model"]
         sid = None
         try:
             prov = self.cfg["providers"][pname]
-            tts = "\n".join(
-                f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
-                + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
-                for k, v in self.cfg["task_types"].items())
-            existing = self.store.query("SELECT id,title,status,files FROM work_items WHERE status NOT IN "
-                                        "('merged','cancelled') ORDER BY id")
-            ex = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
-                           for i in existing) or "(none)"
-            flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
-            text = providers.PLAN_BRIEF.format(
-                goal=goal, task_types=tts, existing=ex, files=flist or "(empty)", rules=self.policy.plan_rules(),
-                dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
-                reports=self.reports_index() or "(none)",
-                training=self.policy.training() or "(none: no training document for this project)",
-                testing=testing.PLAN_RULES)
-            conv = self.store.kv_get(f"orch_conv:{pname}:{model}")
+            snap = self._plan_snapshot()
+            card, text = self._plan_brief(goal)
+            # A new goal starts a fresh conversation: its brief's long static start is then the same as
+            # every other plan's, and nothing from earlier plans rides along. Only an answer to the
+            # questions a plan asked resumes the conversation that asked them, with a short follow-up.
+            # The conversation is the one that asked these questions (saved with them), never whatever plan
+            # ran last: a new goal may have been planned while the questions were open.
+            conv = None
+            if followup and prov.get("resume_args") and (followup.get("provider"), followup.get("model")) == (pname, model):
+                conv = followup.get("conv") or None
+            brief = os.path.join(self.cfg.dir, "orchestrator-brief.md")
+            if conv:
+                with open(brief, "w", encoding="utf-8") as f:
+                    f.write(text)                     # the whole request, for the guard's "read the brief"
+                text = providers.PLAN_FOLLOWUP.format(
+                    goal=followup.get("goal") or goal, questions=followup["questions"], answers=followup["answers"],
+                    changes=self._plan_changes(followup.get("seen")))
+                brief = os.path.join(self.cfg.dir, "orchestrator-followup.md")
             sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="starting",
                                     worktree=self.repo, started=time.time(), conversation_id=conv,
                                     effort=orch.get("effort") if providers.effort_args(prov) else None)
-            card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
-            text = card + "\n\n" + text
-            brief = os.path.join(self.cfg.dir, "orchestrator-brief.md")
             with open(brief, "w", encoding="utf-8") as f:
                 f.write(text)
             self._guard_session(sid, "orchestrator", self.repo, card)
@@ -3820,7 +4108,8 @@ class Engine:
             self.store.update("sessions", sid, log_path=log_path)
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
-            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort")), prov, sid, READ_TOOLS + ",Skill")
+            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort")),
+                             prov, sid, READ_TOOLS, skills_off=True)
             proc = self._spawn(sid, cmd, self.repo, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov)
             code = proc.wait()
@@ -3850,13 +4139,20 @@ class Engine:
                                  + (": " + "; ".join(why) if why else f" (exit {code})") + f". Log: {log_path}")
             qs = [str(q).strip() for q in (data.get("questions") or []) if str(q).strip()][:3]
             if qs:
-                self.store.kv_set("orch_questions", json.dumps({"goal": goal, "questions": qs, "sid": sid,
-                                                                "ts": time.time()}))
+                # The asking conversation and its goal go with the questions, so the answers resume exactly
+                # that conversation and the follow-up can name the goal it continues.
+                self.store.kv_set("orch_questions", json.dumps({
+                    "goal": goal, "questions": qs, "sid": sid, "ts": time.time(), "seen": snap,
+                    "base_goal": (followup or {}).get("goal") or goal, "conv": new_conv or conv or "",
+                    "provider": pname, "model": model}))
                 self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             # Titles may name items later in the list or work already in flight, so create every item
             # first (held as proposed), then wire the dependencies, then release them.
-            by_title = {i["title"].strip().lower(): i["id"] for i in existing}
+            # depends_on may name, by title, any item not merged or cancelled (as before the brief's
+            # in-flight list was narrowed), not only the ones the brief listed.
+            by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
+                "SELECT id, title FROM work_items WHERE status NOT IN ('merged','cancelled') ORDER BY id")}
             made, wanted = [], []
             for w in data["work_items"]:
                 tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))

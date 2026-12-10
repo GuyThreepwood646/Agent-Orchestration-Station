@@ -75,6 +75,7 @@ c["providers"]["fake"] = {"kind": "agent", "cmd": [PY, "-c", "pass"], "prompt_vi
 c["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
                          "tiers": {"cheap": f, "mid": f, "top": f}}}
 c["orchestrator"] = {"provider": "fake", "model": "m"}
+c["consult"] = {"same_as_orchestrator": True}         # consults and chat on the fake too
 c["review"]["enabled"] = False
 c["routing_log"] = ""
 e.cfg.update(c)
