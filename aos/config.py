@@ -307,6 +307,10 @@ DEFAULTS = {
     "guard": {"enabled": True,
               "protect": [".git", ".aos", ".agents/plugins/aos-guard", ".agents/hooks.json",
                           ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"],
+              # Files that tools rewrite on their own (Unity regenerates .vscode/settings.json for the
+              # lane's solution). Before it commits a session's work, the coordinator puts these back as
+              # they are on the base branch, unless the item claims them. Globs as in an item's files.
+              "revert_generated": [".vscode/settings.json"],
               # Sessions may run shell commands, and the guard decides each one: implementers run
               # what their work needs in their worktree; the orchestrator, reviewers and reports run
               # read-only commands. Off: CLIs keep their own headless rules (most refuse every command).

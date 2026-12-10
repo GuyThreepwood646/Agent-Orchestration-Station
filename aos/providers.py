@@ -81,7 +81,9 @@ These files belong to other agents' work in flight. Do not edit them:
 3. Do not commit, push, switch branches or create worktrees. The coordinator commits after review.
 4. Do not edit {brief}.
 5. If a tool or permission check refuses something, say so in your report and stop that line of
-   work. Do not find a way around it.
+   work. Do not find a way around it. If what you need is a file put back as it is on the base
+   branch (a tool changed it, or you cannot edit it back), add one line to your report:
+   RESTORE: <path>. The coordinator restores it before it commits; do not ask the user.
 6. Find out what you can yourself: read the code, run the project's scripts, look in git history.
    Never ask the user to run a command, paste output or look something up for you. If you cannot
    finish without a decision only the user can make (the code, the pass mark and the training
@@ -276,7 +278,7 @@ Type: {task_type}. Files: {files}
 
 Reply with ONLY a JSON object, no prose and no code fence:
 {{"action": "...", "reason": "one or two sentences", "answer": "", "description": "", "tier": "",
- "items": [], "question": ""}}
+ "items": [], "files": [], "question": ""}}
 Fill only the fields your action uses.
 """
 
@@ -371,6 +373,10 @@ thin for any change, say so in the summary and return no suggestions rather than
 CONSULT_OPTIONS = {
     "question": """- answer: you can settle the agent's question from the code, the training document or the goal.
   Put the answer in "answer", as an instruction the agent can act on.
+- restore: the agent is held up only because files must go back to how they are on the base branch
+  and neither it nor its tools may do that (for example a protected or tool-generated file, or a git
+  command the guard refuses). List the paths in "files". The coordinator restores and commits them
+  in the item's worktree, and the item goes on to review. Use this rather than asking the user.
 - ask_user: only the user can decide (a product, money, legal or taste choice, or the facts are
   missing). Put the question for the user in "question", with the options and your recommendation.""",
     "exhausted": """- retry: one more attempt can succeed if it is told something the earlier ones missed. Put a
@@ -380,7 +386,9 @@ CONSULT_OPTIONS = {
   {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
 - drop: the item is not worth doing or is already done; say why in "reason".
 - ask_user: only the user can unblock it; put the question in "question".""",
-    "stuck_review": """- accept: the reviewer's objection does not hold (for example it only says something is unproven, and
+    "stuck_review": """- restore: the only objection is files that must go back to how they are on the base branch; list
+  them in "files". The coordinator restores and commits them, and the item is reviewed again.
+- accept: the reviewer's objection does not hold (for example it only says something is unproven, and
   the batch's test run will prove it). The change goes on to be merged and tested.
 - retry: the objection holds; give a complete new description in "description" that settles it.
 - ask_user: only the user can settle it; put the question in "question".""",

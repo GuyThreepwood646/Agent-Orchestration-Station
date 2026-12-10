@@ -154,7 +154,8 @@ def check_command(sess, command):
                     a in ("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e") for a in toks[j + 1:]):
                 continue
             return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
-                    "Leave git state as it is and say in your report what you needed")
+                    "Leave git state as it is and say in your report what you needed; to put a file back as it is on "
+                    "the base branch, add a line RESTORE: <path> to your report and the coordinator does it")
         if any(re.match(p, seg, re.I) for p in sess.get("allow_run") or []):
             continue                    # a command this task type needs (the VGAC helper, AOS's Unity wrapper)
         if role in READ_ONLY_ROLES and toks:

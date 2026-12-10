@@ -106,6 +106,35 @@ def commit_all(wt, message):
     return True
 
 
+def dirty_since(wt, ref):
+    """Files that differ from `ref` in the worktree: committed or not, plus untracked ones."""
+    out = git(wt, "diff", "--name-only", ref, check=False).stdout.splitlines()
+    out += git(wt, "ls-files", "--others", "--exclude-standard", check=False).stdout.splitlines()
+    return sorted({l.strip() for l in out if l.strip()})
+
+
+def restore_paths(wt, ref, paths):
+    """Put each path back as it is at `ref` (deleting it if `ref` has no such file). Only plain relative
+    paths inside the worktree. Returns the paths restored. The caller commits."""
+    done = []
+    root = os.path.normcase(os.path.abspath(wt))
+    for p in paths:
+        p = p.strip().strip("`\"'").replace("\\", "/")
+        full = os.path.normcase(os.path.abspath(os.path.join(wt, p)))
+        if not p or os.path.isabs(p) or not full.startswith(root + os.sep) or p.split("/")[0] == ".git":
+            continue
+        if git(wt, "cat-file", "-e", f"{ref}:{p}", check=False).returncode == 0:
+            ok = git(wt, "checkout", ref, "--", p, check=False).returncode == 0
+        else:
+            git(wt, "rm", "-q", "--cached", "--ignore-unmatch", "--", p, check=False)
+            ok = True
+            if os.path.isfile(full):
+                os.remove(full)
+        if ok:
+            done.append(p)
+    return done
+
+
 def changed_since(wt, base):
     out = git(wt, "diff", "--name-only", f"{base}..HEAD", check=False).stdout
     return [l.strip() for l in out.splitlines() if l.strip()]

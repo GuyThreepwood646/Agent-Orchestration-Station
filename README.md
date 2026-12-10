@@ -292,6 +292,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
 `tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
+`tests\test_restore.py` checks the coordinator's restores: generated files, `RESTORE:` lines and the orchestrator's `restore`.
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
 `tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
 `tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).
@@ -452,6 +453,13 @@ rebase, merge, branch -D ...), writes outside the session's worktree, writes to 
 and any change at all by the orchestrator, reviewer or report sessions. Refusals are logged in
 `.aos/logs/guard.log` and in the event list. After a session AOS also checks, for every
 provider, that the worktree is still on its branch and still contains its starting commit.
+
+Git work a session may not do, the coordinator does for it. Before it commits a session's work it puts
+back, as they are on the base branch, the files tools rewrite on their own (`guard.revert_generated`,
+by default `.vscode/settings.json`, which Unity points at the lane's solution) unless the item claims
+them, and any file the agent names on a `RESTORE: <path>` line of its report. When a session stops to
+ask for a restore anyway, the orchestrator's consult can answer `restore` with the files: AOS restores
+and commits them in the item's worktree and sends the item on to review, without asking you.
 
 Each brief opens with a short role card (`providers.ROLE_CARDS`); add project rules for a role in
 `.aos/roles/<role>.md`. The project's own committed Claude hooks (`.claude/settings.json`) still

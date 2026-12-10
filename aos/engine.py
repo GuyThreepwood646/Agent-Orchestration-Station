@@ -113,6 +113,17 @@ def _question(report):
     return (report[m[-1].start(1):]).strip()[:2000]
 
 
+def _restore_requests(report):
+    """Paths on 'RESTORE: <path>' lines of an agent's report (several may share a line, comma-separated)."""
+    out = []
+    for m in re.finditer(r"(?im)^\W*RESTORE:[\s*_]*(.+)$", report or ""):
+        for p in re.split(r"[,\s]+", m.group(1)):
+            p = re.sub(r"^[`\"'*_(]+|[`\"'*_.,;:)]+$", "", p.strip()).replace("\\", "/")
+            if p and p not in out:
+                out.append(p)
+    return out[:20]
+
+
 def _protected(path, protect):
     p = path.replace("\\", "/").casefold()
     return any(p == x.casefold().rstrip("/") or p.startswith(x.casefold().rstrip("/") + "/") for x in protect)   # items that hold their file claims
@@ -1216,7 +1227,11 @@ class Engine:
             self.log("guard", f"s{sid}: " + "; ".join(broke))
             self._failed(item, "guard: " + "; ".join(broke), "attempt")
             return
-        git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}).")
+        restored = self._restore_for(item, wt, s, result)
+        if restored:
+            self.log("guard", f"s{sid}: put back as on {self.cfg['base_branch']}: " + ", ".join(restored[:8]))
+        git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']})."
+                           + (f"\nRestored by the coordinator: {', '.join(restored)}." if restored else ""))
         changed = git_ops.changed_since(wt, s["base_commit"])
         if not changed and item["start_from"]:
             # A follow-up that starts from an earlier attempt carries that attempt's work: if it found
@@ -1302,6 +1317,44 @@ class Engine:
                               review=f"Review skipped: {skip}.", notes=note + f" Review skipped: {skip}.")
         else:
             self.store.update("work_items", item["id"], status="ready", ready_at=time.time(), notes=note)
+
+    def _restore_ref(self, wt, s):
+        """Where the item's branch left the base branch: the state restored files go back to."""
+        mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
+        return mb or (s["base_commit"] if s else "") or "HEAD"
+
+    def _restore_for(self, item, wt, s, report):
+        """Git work the session may not do itself, done by the coordinator before it commits: put back
+        the files tools regenerate (guard.revert_generated, unless the item claims them) and the files
+        the agent listed on RESTORE: lines (ones it could not edit back itself)."""
+        ref = self._restore_ref(wt, s)
+        gen = self.cfg["guard"].get("revert_generated") or []
+        want = [f for f in git_ops.dirty_since(wt, ref)
+                if any(glob_match(f, g) for g in gen) and not (item["files"] and file_claimed(f, item["files"]))]
+        want += [p for p in _restore_requests(report) if p not in want]
+        return git_ops.restore_paths(wt, ref, want) if want else []
+
+    def restore_item_files(self, item, files, why):
+        """Put files of an item waiting in its worktree back as on the base branch, commit, and send it on
+        to review. For the orchestrator's "restore" answer: a file the agent could not restore itself."""
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if not s or not s["worktree"] or not os.path.isdir(s["worktree"]):
+            raise ValueError("the item's worktree is gone")
+        wt = s["worktree"]
+        done = git_ops.restore_paths(wt, self._restore_ref(wt, s), files)
+        if not done:
+            raise ValueError("none of the files could be restored: " + ", ".join(files)[:200])
+        git_ops.commit_all(wt, f"#{item['id']} Restore {', '.join(done)}\n\n{why}"[:2000])
+        msg = f"Restored {', '.join(done)} as on {self.cfg['base_branch']} ({why})"[:500]
+        chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": msg, "ts": time.time()}]
+        if self.cfg["review"]["enabled"]:
+            self.store.update("work_items", item["id"], status="review", review="", chat=json.dumps(chat),
+                              notes=msg + " Waiting for review.")
+        else:
+            self.store.update("work_items", item["id"], status="ready", ready_at=time.time(), review="",
+                              chat=json.dumps(chat), notes=msg)
+        self.log("item", f"#{item['id']}: {msg}")
+        return done
 
     def _finish_report(self, item, s, code, result, conv):
         self._record_usage(s["id"])
@@ -1777,6 +1830,12 @@ class Engine:
             if item["status"] == "needs_input":
                 self.answer_item(item, str(data["answer"]), who="orchestrator")
             return
+        if action == "restore" and situation in ("question", "stuck_review") and isinstance(data.get("files"), list) \
+                and item["status"] in ("needs_input", "review"):
+            files = [str(f) for f in data["files"] if str(f).strip()][:20]
+            if files:
+                self.restore_item_files(item, files, f"orchestrator: {reason}"[:300])
+                return
         if situation == "stuck_review" and action == "accept":
             self.store.update("work_items", iid, status="ready", ready_at=time.time(),
                               review=f"Accepted by the orchestrator: {reason}",
