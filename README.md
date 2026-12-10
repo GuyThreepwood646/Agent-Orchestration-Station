@@ -4,6 +4,34 @@ A local coordinator for several coding agents working on one git repository at o
 orchestrator model plans; implementer models (Claude Code, Antigravity `agy`, or Ollama) each do
 one work item in their own worktree; finished work is merged and tested in batches.
 
+![The Work tab: hardware, the orchestrator, and work items across models and tiers](docs/screenshots/work.jpg)
+
+**What it does for you**
+
+- **Plans and splits the work.** Describe a goal; the orchestrator turns it into work items with
+  files, a pass mark and dependencies, and you approve them.
+- **Runs many agents at once, safely.** Each item gets its own session, worktree and branch, and a
+  guard checks every file edit and command.
+- **Picks the cheapest model that can do the job.** Each task type has cheap, mid and top tiers;
+  work that keeps failing moves up a tier on its own.
+- **Reviews, merges and tests.** A reviewer model checks each item; ready work is merged and tested
+  in batches.
+- **Only asks you what it must.** The orchestrator answers most agent questions itself. The rest
+  reach you as buttons or short replies, in the dashboard or on your phone through Telegram.
+- **Shows what it costs.** Spend and tokens per hour, by session type, and by task type and model,
+  so you can tune routing for accuracy per dollar.
+
+## A look around
+
+| | |
+|---|---|
+| ![Work items with their tier, model, branch and status](docs/screenshots/work-items.jpg) | ![An agent asks a question and the orchestrator answers it](docs/screenshots/chat.png) |
+| **Work items:** each with its task type, tier, model, branch and status. | **Questions:** an agent asks, the orchestrator answers, and you only step in when needed. |
+| ![Spend and tokens per hour, and a breakdown by session type](docs/screenshots/reports-spend.jpg) | ![Success, first-pass rate and cost per merge by task type and model](docs/screenshots/reports-tuning.jpg) |
+| **Spend:** list price and tokens per hour, split by planning, implementers, reviewers and reports. | **Tuning:** success rate, first-pass rate and cost per merge for every task type and model. |
+| ![Task types with cheap, mid and top models](docs/screenshots/settings-models.jpg) | |
+| **Routing:** pick the cheap, mid and top model for each task type, plus the orchestrator and reviewer. | |
+
 ## Run it
 
 ```powershell
