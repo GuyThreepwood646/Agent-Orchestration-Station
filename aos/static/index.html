@@ -75,6 +75,7 @@
   .msg.agent { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
   .msg.you { align-self: flex-end; background: var(--accent); color: var(--panel); }
   .msg .who { font-size: 11px; opacity: .7; margin-bottom: 3px; }
+  .msgPlay { margin-left: 8px; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
   .msg .acts { margin-top: 8px; display: grid; gap: 4px; white-space: normal; }
   .msg .acts button { text-align: left; }
   #chatStatus { padding: 0 14px 8px; }
@@ -579,15 +580,33 @@ const useMyVoice = () => voiceOk && $("#chatVoice").value !== "browser";
 function warmVoice() { if (useMyVoice() && $("#chatSpeak").checked) fetch("/api/voice/start", {method: "POST", body: "{}"}).catch(() => {}); }
 function stopSpeech() {
   speechGen++;
-  if (speechAudio) { speechAudio.pause(); URL.revokeObjectURL(speechAudio.src); speechAudio = null; }
+  if (speechAudio) { const done = speechAudio.onended; speechAudio.pause(); URL.revokeObjectURL(speechAudio.src); speechAudio = null; if (done) done(); }
   if ("speechSynthesis" in window) speechSynthesis.cancel();
+  if (playingTs !== null) { playingTs = null; setTimeout(() => renderChat(false)); }
 }
+// Resolves when the text has been spoken (or speech was stopped).
 function browserSpeak(text) {
   if (!("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.rate = speechRate();
-  speechSynthesis.speak(u);
+  return new Promise(res => { u.onend = u.onerror = res; speechSynthesis.speak(u); });
 }
+// Each message from an agent or the orchestrator has a Play button, so a message that was missed, or
+// read aloud while Read aloud was off, can be heard. While one plays, its button says Stop.
+let playingTs = null, chatThreadNow = [];
+async function playMessage(m) {
+  stopSpeech();
+  playingTs = m.ts; renderChat(false);
+  await speak(m.text, true);
+  if (playingTs === m.ts) { playingTs = null; renderChat(false); }
+}
+$("#chatThread").addEventListener("click", e => {
+  const b = e.target.closest(".msgPlay");
+  if (!b) return;
+  if (String(playingTs) === b.dataset.ts) return stopSpeech();
+  const m = chatThreadNow.find(x => String(x.ts) === b.dataset.ts);
+  if (m) playMessage(m);
+});
 // Sentence groups: each plays while the next is being made. The voice takes about 0.7 of the
 // speaking time to make a piece, so the pieces start short (speech begins in about 2 seconds) and
 // grow, each one ready before the one before it has finished playing.
@@ -601,9 +620,9 @@ function speechChunks(text) {
   if (cur) out.push(cur);
   return out;
 }
-async function speak(text) {
-  if (!$("#chatSpeak").checked) return;
-  stopSpeech();
+async function speak(text, always) {
+  if (!always && !$("#chatSpeak").checked) return;
+  if (!always) stopSpeech();
   text = String(text).replace(/[`*_#>]/g, "").slice(0, 2000);
   if (!useMyVoice()) return browserSpeak(text);
   const gen = speechGen, parts = speechChunks(text), vid = $("#chatVoice").value;
@@ -701,7 +720,9 @@ function renderChat(scroll) {
   const acts = m => !(m.actions || []).length || chatFor.kind !== "orch" ? "" : `<div class="acts">${m.actions.some(a => a.status === "pending") ? `<div class="muted" style="font-size:12px">Not done yet. Press to do it:</div>` : ""}${m.actions.map(a => a.status === "pending"
       ? `<div style="display:flex;gap:6px"><button class="b primary" style="flex:1" onclick="talkAction(${m.ts}, ${a.id}, true)">${esc(a.label)}</button><button class="b" title="Dismiss this suggestion" onclick="talkAction(${m.ts}, ${a.id}, false)">No</button></div>`
       : `<div class="muted">${a.status === "done" ? "Done" : "Declined"}: ${esc(a.label)}${a.result ? ` (${esc(a.result)})` : ""}</div>`).join("")}</div>`;
-  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
+  chatThreadNow = thread;
+  const play = m => m.who === "you" || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
+  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}${play(m)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
     : `<div class="empty">No messages yet.</div>`;
   // Follow new messages only while the reader is at the bottom (or just sent one); someone who
   // scrolled up keeps their place, and the arrow takes them to the latest.
@@ -714,7 +735,7 @@ function renderChat(scroll) {
   if (grew && !scroll && !atBottom) $("#chatLatest").classList.add("new");
   chatSeen = thread.length;
   const lastKey = last ? `${chatFor.kind}${chatFor.id}:${last.ts}` : "";
-  if (last && last.who !== "you" && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; speak(last.text); }
+  if (last && last.who !== "you" && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; if ($("#chatSpeak").checked) playMessage(last); }
   $("#chatStatus").textContent = status;
   $("#chatSend").disabled = $("#chatText").disabled = $("#chatMic").disabled = !waiting;
   $("#chatText").placeholder = chatFor.kind === "orch" ? "Message the orchestrator. Enter sends, Ctrl+Enter starts a new line." : "Your answer. Enter sends, Ctrl+Enter starts a new line.";
