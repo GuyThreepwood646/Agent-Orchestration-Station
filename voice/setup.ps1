@@ -43,10 +43,11 @@ function Install([string[]]$pkgs) {
 # PyTorch with CUDA first, so the speech package does not pull in a CPU-only build. Without an
 # NVIDIA GPU it still works, on the CPU, but slowly.
 if (-not (Install @("torch==2.6.0", "torchaudio==2.6.0", "--index-url", "https://download.pytorch.org/whl/cu124"))) { Fail "PyTorch install failed." }
-# Its watermark library (resemble-perth) still imports pkg_resources, which setuptools 81 removed.
-if (-not (Install @("chatterbox-tts", "setuptools<81"))) { Fail "chatterbox-tts install failed." }
-# Download the model now rather than on the first question.
-& $py -c "from chatterbox.tts import ChatterboxTTS; import torch; ChatterboxTTS.from_pretrained(device='cuda' if torch.cuda.is_available() else 'cpu'); print('voice model ready, GPU =', torch.cuda.is_available())"
+# Every other package at the exact version that works today (chatterbox-tts 0.1.7, and setuptools 80.10.2:
+# resemble-perth still imports pkg_resources, which setuptools 81 removed). No hashes; see the lock file.
+if (-not (Install @("-r", (Join-Path $here "requirements-lock.txt")))) { Fail "chatterbox-tts install failed." }
+# Download the model now rather than on the first question, at the pinned revision (server.py MODEL_REVISION).
+& $py -c "import sys; sys.path.insert(0, r'$here'); from server import load_model; import torch; load_model('cuda' if torch.cuda.is_available() else 'cpu'); print('voice model ready, GPU =', torch.cuda.is_available())"
 if ($LASTEXITCODE -ne 0) { Fail "the model did not download or load." }
 Set-Content $mark (Get-Date -Format o)
 Write-Output "voice setup finished"
