@@ -21,7 +21,8 @@
   header .repo { color: var(--muted); font-family: var(--mono); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   nav button { background: none; border: none; color: var(--muted); padding: 6px 10px; cursor: pointer; font: inherit; border-radius: 6px; }
   nav button.on { color: var(--ink); background: var(--chip); }
-  main { padding: 16px 20px 40px; display: grid; gap: 16px; }
+  /* minmax(0, ...) tracks: a wide table scrolls inside its .tablewrap instead of widening the page. */
+  main { padding: 16px 20px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   h2.fold { cursor: pointer; user-select: none; }
   .tablewrap { overflow-x: auto; }
@@ -36,8 +37,8 @@
   table.ft tr.frow input, table.ft tr.frow select { width: 100%; min-width: 64px; font-size: 12px; padding: 2px 4px; }
   h2.fold.closed { margin-bottom: 0; }
   section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  @media (max-width: 1000px) { .grid2 { grid-template-columns: 1fr; } }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 1000px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
   .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
   .meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .meter .lbl b { color: var(--ink); font-weight: 600; }
@@ -137,8 +138,8 @@
   .tile .k { font-size: 12px; color: var(--muted); }
   .tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .tile .s { font-size: 12px; color: var(--muted); }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  @media (max-width: 1000px) { .charts { grid-template-columns: 1fr; } }
+  .charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 1000px) { .charts { grid-template-columns: minmax(0, 1fr); } }
   .chart-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
@@ -309,7 +310,7 @@
       <div id="metReviewers" class="tablewrap"></div></section>
     <section><h2>How work went, by task type (all time)</h2>
       <div class="muted" style="margin-bottom:6px">One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
-      <div id="repSummary"></div></section>
+      <div id="repSummary" class="tablewrap"></div></section>
     <section><h2>Escalations</h2>
       <div class="muted" style="margin-bottom:6px">Each time an item moved up a tier: the model that could not do it, the one it went to, and what the lower tier spent first.</div>
       <div id="repEsc"></div></section>
@@ -387,7 +388,7 @@
           <input id="maxSess" type="number" min="0" max="64" class="shrink" style="width:70px">
           <span class="shrink muted">(0 = the hardware decides)</span>
           <label class="shrink muted" title="Sessions of one provider at once, across all repos: your plan's rate limits and spend are the real ceiling">Per provider</label>
-          <span id="provCaps" class="shrink"></span>
+          <span id="provCaps" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 0"></span>
         </div>
         <div class="muted" id="modelsNote" style="font-size:12px"></div>
         <div class="muted" style="font-size:12px">Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier.</div>
@@ -515,7 +516,31 @@ function renderNeeds() {
   needsPrimed = true;
   const a = document.activeElement;
   if (a && a.closest && a.closest("#needsList")) return;          // do not redraw under someone typing an answer
-  setHTML("#needsList", n.length ? n.map(e => {
+  // One node per entry, keyed by its key: a card is rewritten only when its own content changes, and
+  // its age ticks in a span of its own, so buttons stay the same nodes between polls.
+  const list = $("#needsList");
+  list._html = null;
+  if (!n.length) { list.replaceChildren(); list.insertAdjacentHTML("beforeend", `<div class="empty">Nothing needs you right now.</div>`); return; }
+  const old = new Map([...list.children].filter(c => c._key !== undefined).map(c => [c._key, c]));
+  let prev = null;
+  for (const e of n) {
+    const html = needCard(e);
+    let card = old.get(e.key);
+    if (card) old.delete(e.key);
+    else { card = document.createElement("div"); card.className = "need"; card._key = e.key; }
+    if (card._html !== html) {
+      card._html = html;
+      card.innerHTML = `<span class="muted mono need-age"></span> ${html}`;
+    }
+    const age = ago(e.ts), ageEl = card.firstElementChild;
+    if (ageEl.textContent !== age) ageEl.textContent = age;
+    const want = prev ? prev.nextSibling : list.firstChild;
+    if (want !== card) list.insertBefore(card, want);
+    prev = card;
+  }
+  [...list.children].forEach(c => { if (c._key === undefined || old.has(c._key)) c.remove(); });
+}
+function needCard(e) {
     let body = "", btns = "";
     if (e.kind === "command_blocked") {
       btns = `<button class="b primary" onclick="act(${e.item},'allow_commands')">Allow ${esc(e.commands.join(", "))} and continue</button> <button class="b" onclick="act(${e.item},'deny_commands')">Don't allow</button>`;
@@ -558,8 +583,7 @@ function renderNeeds() {
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
     }
-    return `<div class="need"><span class="muted mono">${ago(e.ts)}</span> ${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div></div>`;
-  }).join("") : `<div class="empty">Nothing needs you right now.</div>`);
+    return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
 }
 function showItems(id) {
   const h = document.querySelector('h2[data-fold="items"]');
@@ -1554,7 +1578,7 @@ function loadCfgForms() {
   $("#revSlots").value = c.review.max_concurrent || 2;
   $("#maxSess").value = c.limits.max_sessions;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
-    `<label class="muted" style="margin-right:8px">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
+    `<label class="muted" style="margin-right:8px;white-space:nowrap">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
   $("#revProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#revModel").innerHTML = modelOptions(c.review.provider, c.review.model);
   setEffort($("#revEff"), c.review.provider, c.review.effort, c.review.model);
