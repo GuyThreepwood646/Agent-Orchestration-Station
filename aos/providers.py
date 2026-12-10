@@ -39,6 +39,13 @@ least spend. You read only: you change no files, no settings and no git state, a
 sessions. End with the JSON the brief asks for.""",
 }
 
+# Added to the reporter card when the item's task type lets reports run helper scripts (vgac, look):
+# without it the card's "run nothing that changes anything" wins over the brief, and a VGAC item
+# reports that it needs a build session instead of building.
+REPORT_COMMANDS_NOTE = """Except: this item's task type lets you run {scripts}, always as `python -X utf8 <full path>/<script> ...`.
+Running them for the work the brief asks (a VGAC build, a look) is your job here, not a change to avoid;
+you still edit no files yourself."""
+
 KEEP_IN_SUMMARY = """AOS: when you summarize this conversation, keep these exactly:
 1. This role card, word for word:
 {card}

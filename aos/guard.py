@@ -117,6 +117,28 @@ def _prog(tok):
     return t[:-4] if t.endswith(".exe") else t
 
 
+def helper_scripts(patterns):
+    """The script names in helper patterns (config.helper_pattern), e.g. ['vgac.py']."""
+    out = []
+    for p in patterns or []:
+        m = re.search(r"\]\(?([\w\\.-]+?\\\.py)\[", p) or re.search(r"([\w-]+\\\.py)", p)
+        if m:
+            name = m.group(1).replace("\\", "")
+            if name not in out:
+                out.append(name)
+    return out
+
+
+def _run_hint(sess):
+    """What a refusal adds when the session may run helper scripts, so the model retries in the allowed form."""
+    names = helper_scripts(sess.get("allow_run"))
+    if not names:
+        return ""
+    return (". You may still run " + " and ".join(names) + ", started exactly as "
+            + " or ".join(f"'python -X utf8 <full path>/{n} ...'" for n in names)
+            + " (python first, not the script on its own)")
+
+
 def _first_cmd(toks):
     """Index of the program in a segment: skips 'cd x', environment assignments and '&'."""
     i = 0
@@ -161,7 +183,7 @@ def check_command(sess, command):
         if role in READ_ONLY_ROLES and toks:
             first = _prog(toks[0])
             if first not in READ_COMMANDS:
-                return f"you are the {role}: run only read-only commands, not '{first}'"
+                return f"you are the {role}: run only read-only commands, not '{first}'" + _run_hint(sess)
             if first == "sed" and _sed_writes(toks):
                 return f"you are the {role}: sed may only print (no -i, no w or e commands)"
             if "{" in seg or re.search(r"(^|\s)(>|>>|-outfile|out-file|set-content|add-content)(\s|$)", seg, re.I):

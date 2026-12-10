@@ -1167,6 +1167,9 @@ class Engine:
             text += "\n\n" + self._scratch_brief(item, scratch, report)
         role = "report" if report else "implementer"
         card = self._role_card(role, id=item["id"], title=item["title"], worktree=wt, branch=branch)
+        scripts = guard.helper_scripts(self.cfg["task_types"][item["task_type"]].get("report_commands")) if report else []
+        if scripts:
+            card += "\n" + providers.REPORT_COMMANDS_NOTE.format(scripts=" and ".join(scripts))
         use = skills.brief_section(self.cfg["task_types"][item["task_type"]].get("skills") or [], self.repo, wt,
                                    hook_kind(prov), prov.get("kind") == "text")
         text = card + "\n\n" + (use + "\n\n" if use else "") + text

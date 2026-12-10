@@ -273,7 +273,7 @@ import shutil as _sh  # noqa: E402
 import subprocess as _sp  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 from aos import guard as _guard  # noqa: E402
-from aos.config import VGAC_HELPER  # noqa: E402
+from aos.config import LOOK_HELPER, VGAC_HELPER  # noqa: E402
 from aos.engine import Engine  # noqa: E402
 _vr = tempfile.mkdtemp(dir=TMP)
 _sp.run(["git", "init", "-q", "-b", "main", _vr], check=True)
@@ -298,6 +298,14 @@ assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3") == ""
 assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3 && python evil.py") != ""
 assert _guard.check_command(dict(_sess, allow_run=[]), "python F:/s/vgac.py health") != ""
 assert _guard.check_write(_sess, "Assets/x.prefab") != ""          # still writes nothing itself
+# The script on its own is refused, and the refusal says how to run it (a #152 reporter read it as "no VGAC").
+_r = _guard.check_command(_sess, "vgac.py health")
+assert "python -X utf8 <full path>/vgac.py" in _r, _r
+assert "You may still run" not in _guard.check_command(dict(_sess, allow_run=[]), "vgac.py health")
+assert _guard.helper_scripts([VGAC_HELPER, LOOK_HELPER, VGAC_HELPER]) == ["vgac.py", "look.py"]
+# The reporter card names the scripts, so it no longer contradicts the VGAC brief.
+from aos import providers as _prov
+assert "vgac.py" in _prov.REPORT_COMMANDS_NOTE.format(scripts="vgac.py")
 
 class _Ok(BaseHTTPRequestHandler):
     def log_message(self, *a):
