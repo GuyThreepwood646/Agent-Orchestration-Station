@@ -62,6 +62,9 @@ def make_handler(app, port):
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                # No other page may frame the dashboard (one-click buttons such as Approve all or Allow).
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
                 self.end_headers()
                 self.wfile.write(data)
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
@@ -109,7 +112,9 @@ def make_handler(app, port):
                     data = app.voice.recording(q.get("id", ""))
                     return self._send(200, data, "audio/wav") if data else self._send(404, {"error": "no recording"})
                 if path == "/api/models":
-                    provs = app.get(q["repo"]).cfg["providers"] if q.get("repo") else None
+                    # An untrusted repo's providers are never asked: their models_cmd is the repo's to choose.
+                    cfg = app.get(q["repo"]).cfg if q.get("repo") else None
+                    provs = cfg["providers"] if cfg is not None and cfg.trusted else None
                     from .config import DEFAULTS
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
                 if path == "/api/state":
@@ -207,6 +212,8 @@ def make_handler(app, port):
                 if p == "/api/browse":
                     return self._send(200, {"path": browse_folder(b.get("initial"))})
                 eng = app.get(q.get("repo"))
+                if p == "/api/trust":
+                    return self._send(200, eng.trust(str(b.get("sha", "")), bool(b.get("use_defaults"))))
                 if p == "/api/config":
                     base_rev = b.pop("_base_rev", None)     # pages send the revision their form was loaded at
                     eng.cfg.update(b, base_rev=base_rev)

@@ -179,7 +179,8 @@ from aos.engine import READ_TOOLS, WORK_TOOLS, mcp_definitions  # noqa: E402
 _mr = tempfile.mkdtemp(dir=TMP)
 json.dump({"mcpServers": {"unity-mcp": {"command": "u"}, "other": {"command": "o"}}},
           open(os.path.join(_mr, ".mcp.json"), "w"))
-assert mcp_definitions(["unity-mcp", "nowhere"], _mr) == {"unity-mcp": {"command": "u"}}
+# A repo's .mcp.json counts only for servers the user approved in ~/.claude.json (tests/test_trust.py).
+assert mcp_definitions(["unity-mcp", "nowhere"], _mr).get("unity-mcp") != {"command": "u"}
 assert mcp_definitions([], _mr) == {}
 assert "Edit" in WORK_TOOLS and "Edit" not in READ_TOOLS and "Write" not in READ_TOOLS
 print("OK lean sessions")

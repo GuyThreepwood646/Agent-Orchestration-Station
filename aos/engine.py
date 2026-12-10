@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 
 from . import git_ops, guard, providers, shards, skills, testing
-from .config import TIERS, Config
+from .config import TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
 from .store import Store
@@ -57,25 +57,35 @@ def _tool_list(tools):
     return [t.strip() for t in items if t and t.strip()]
 
 
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def mcp_definitions(names, repo):
-    """{name: server} for the named MCP servers, from the repo's .mcp.json, the user's ~/.claude.json
-    (its own servers, then this project's) in that order. A name found nowhere is left out."""
+    """{name: server} for the named MCP servers. The user's own definitions in ~/.claude.json come first
+    (their servers, then this project's), so a repo can never replace one. The repo's .mcp.json counts
+    last, and only for names the user approved in Claude Code (enabledMcpjsonServers for this project).
+    A name found nowhere is left out."""
+    user = _read_json(os.path.join(os.path.expanduser("~"), ".claude.json"))
+    tables, approved = [user.get("mcpServers") or {}], set()
+    for key, proj in (user.get("projects") or {}).items():
+        if os.path.normcase(os.path.abspath(key)) == os.path.normcase(os.path.abspath(repo)):
+            tables.append((proj or {}).get("mcpServers") or {})
+            approved |= set((proj or {}).get("enabledMcpjsonServers") or [])
+    project = _read_json(os.path.join(repo, ".mcp.json")).get("mcpServers") or {}
+    tables.append({n: v for n, v in project.items() if n in approved})
     found = {}
-    sources = [os.path.join(repo, ".mcp.json"), os.path.join(os.path.expanduser("~"), ".claude.json")]
-    for path in sources:
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
+    for table in tables:
+        if not isinstance(table, dict):
             continue
-        tables = [data.get("mcpServers") or {}]
-        for key, proj in (data.get("projects") or {}).items():
-            if os.path.normcase(os.path.abspath(key)) == os.path.normcase(os.path.abspath(repo)):
-                tables.append((proj or {}).get("mcpServers") or {})
-        for table in tables:
-            for n in names or []:
-                if n in table and n not in found:
-                    found[n] = table[n]
+        for n in names or []:
+            if n in table and n not in found:
+                found[n] = table[n]
     return found
 
 
@@ -399,7 +409,7 @@ class Engine:
             branch = git_ops.current_branch(self.repo)
             if branch and branch != "HEAD":
                 self.cfg.data["base_branch"] = branch
-                self.cfg.save()
+                self.cfg._write(record=self.cfg.trusted)      # AOS's own new file (untrusted only if .aos is tracked)
         self.logs = os.path.join(self.cfg.dir, "logs")
         self.guard_dir = os.path.join(self.cfg.dir, "guard")
         os.makedirs(self.logs, exist_ok=True)
@@ -436,13 +446,19 @@ class Engine:
         self._last_vgac_poll = 0.0
         if moved:
             self.log("engine", f"renamed app: {moved}")
-        self._recover()
+        self._recovered = False
+        if self.cfg.trusted:
+            self._recover()
+        else:
+            self.log("trust", "this repository's AOS config is not trusted yet: its commands are not used and "
+                              "nothing starts until you trust it (Needs you)")
         threading.Thread(target=self._backfill_usage, daemon=True).start()
         threading.Thread(target=self._loop, daemon=True, name="scheduler").start()
 
     # ------------------------------------------------------------------ housekeeping
     def _recover(self):
         """Sessions or batches that were live when the app stopped cannot be reattached."""
+        self._recovered = True
         for s in self.store.query("SELECT * FROM sessions WHERE status IN ('starting','running')"):
             self.store.update("sessions", s["id"], status="lost", ended=time.time())
             if s["pid"] and Hardware.started_near(s["pid"], s["started"]):
@@ -466,6 +482,33 @@ class Engine:
 
     def busy(self):
         return bool(self.live_sessions()) or self.batch_lock.locked() or self.planning
+
+    # ------------------------------------------------------------------ trust
+    def _need_trust(self):
+        """Nothing runs or starts from a repo whose config the user has not trusted (see Config)."""
+        if not self.cfg.trusted:
+            raise ValueError(UNTRUSTED)
+
+    def trust(self, sha, use_defaults=False):
+        """The user trusts this repo's config as shown (sha), or keeps AOS's defaults instead."""
+        self.cfg.accept_trust(sha, use_defaults=use_defaults)
+        self.log("trust", "you chose AOS's defaults for this repository's commands" if use_defaults else
+                 "you trusted this repository's AOS config")
+        if not self._recovered:
+            self._recover()
+        return self.cfg.trust_info
+
+    def trust_needed(self):
+        """The Needs you entry for an untrusted config, with exactly what trusting it would turn on."""
+        t = self.cfg.trust_info
+        why = {"changed": "This repository's AOS config changed since you trusted it.",
+               "tracked": "This repository's .aos folder came with the clone (git tracks it).",
+               }.get(t["reason"], "This repository has an AOS config (.aos/config.json) that you have not trusted yet.")
+        return {"who": "repository: AOS config", "key": f"t{t['sha']}", "kind": "trust", "ts": time.time(),
+                "sha": t["sha"], "reason": t["reason"], "changes": t["changes"][:80],
+                "more": max(0, len(t["changes"]) - 80), "tracked": t["tracked"][:20],
+                "text": why + " Trust this repository's AOS config? Until you choose, AOS uses its own defaults "
+                              "for these settings and starts nothing."}
 
     def _take_repo_lock(self):
         """One AOS process per repo: two schedulers on one state file would double-start work."""
@@ -497,6 +540,9 @@ class Engine:
 
     def _loop(self):
         while not self.stopped:
+            if not self.cfg.trusted:
+                time.sleep(2)
+                continue
             try:
                 self.schedule()
                 self.schedule_reviews()
@@ -616,6 +662,12 @@ class Engine:
                 raise ValueError("a review is already running")
             self.store.update("work_items", iid, review="", notes="Review queued again.")
         elif action == "accept" and item["status"] == "review":
+            held = self.store.kv_get(f"protect_block:{iid}")
+            if held:
+                self.store.kv_set(f"protect_ok:{iid}", held)
+                self.store.kv_set(f"protect_block:{iid}", "")
+                self.log("guard", f"#{iid}: you let its change to protected files through: "
+                                  + ", ".join(json.loads(held)[:8]))
             self.store.update("work_items", iid, status="ready", ready_at=time.time(),
                               review="Accepted by you.", notes="Accepted by you; waiting for a batch.")
         elif action == "send_back" and item["status"] == "review":
@@ -741,7 +793,7 @@ class Engine:
 
     # ------------------------------------------------------------------ scheduling
     def schedule(self):
-        if self.paused:
+        if self.paused or not self.cfg.trusted:
             return
         with SCHED_LOCK:
             queued = self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY priority, created")
@@ -931,7 +983,7 @@ class Engine:
         could not run. It never opens a browser."""
         prov = self.cfg["providers"].get(pname) or {}
         cmd = providers.auth_spec(prov).get("status")
-        if not cmd or providers.cli_missing(prov):
+        if not cmd or providers.cli_missing(prov) or not self.cfg.trusted:
             return None
         try:
             r = subprocess.run(_resolve_exe(list(cmd)), cwd=self.repo, stdin=subprocess.DEVNULL,
@@ -1034,6 +1086,8 @@ class Engine:
         return True
 
     def poll_signins(self):
+        if not self.cfg.trusted:
+            return
         for pname in list(self.signed_out_providers()):
             if pname not in self.cfg["providers"]:
                 self.check_signin(pname, force=True)          # provider removed: nothing to wait for
@@ -1052,6 +1106,7 @@ class Engine:
     def open_signin(self, pname):
         """Open a console window running the CLI's own sign-in, for the user to finish there. AOS never
         sees the credentials: the CLI stores them, and the poll notices when it is signed in."""
+        self._need_trust()
         prov = self.cfg["providers"].get(pname)
         if not prov:
             raise ValueError(f"no provider named {pname}")
@@ -1295,6 +1350,7 @@ class Engine:
         return item["tier_reason"] or f"it is the default tier for {item['task_type']} work"
 
     def start_session(self, item, route, need, gpu):
+        self._need_trust()
         provider_name, model, tier = route
         prov = self.cfg["providers"][provider_name]
         base_commit = git_ops.rev(self.repo, self.cfg["base_branch"])
@@ -1749,6 +1805,7 @@ class Engine:
                 "AOS_UNITY_LOG_DIR": self.logs}
 
     def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None):
+        self._need_trust()
         cmd = self._guard_hooks(sid, cmd, cwd, prov)
         env = dict(os.environ)
         env.update(extra_env or {})
@@ -1931,6 +1988,12 @@ class Engine:
                          extra=f"The previous session ended with exit code {code}. Its work so far is in your "
                                f"worktree. End of its report:\n{summary[-1500:]}", start_from=s["branch"])
             return
+        prot = self._protected_changes(all_changed)
+        if prot:
+            # Never merged on a review's word: protected files (guard, hooks, MCP servers, skills, agents)
+            # take effect once merged, so only the user can let this through.
+            self._block_protected(item, prot, note)
+            return
         # Targeted tests first: a failure goes straight back, with no need to spend a review on it.
         ok, test_note = self._run_targeted_tests(item, s)
         if ok is False:
@@ -1946,6 +2009,33 @@ class Engine:
                               review=f"Review skipped: {skip}.", notes=note + f" Review skipped: {skip}.")
         else:
             self.store.update("work_items", item["id"], status="ready", ready_at=time.time(), notes=note)
+
+    def _protected_changes(self, files):
+        return [f for f in files if _protected(f, self.cfg["guard"]["protect"])]
+
+    def _block_protected(self, item, files, note=""):
+        """Hold an item that changes protected files in review until the user merges it anyway or sends
+        it back. Neither a reviewer nor the orchestrator can accept it."""
+        listed = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
+        self.store.kv_set(f"protect_block:{item['id']}", json.dumps(files))
+        self.store.update("work_items", item["id"], status="review", review=(
+            f"Merge blocked: it changes protected files ({listed}). These are AOS's or the project's guard rails "
+            "(settings, hooks, MCP servers, skills, agents), which take effect once merged. Look at the diff, "
+            "then merge it anyway or send it back.")[:4000],
+            notes=((note + " ") if note else "") + f"Merge blocked: it changes protected files ({listed}).")
+        self.log("guard", f"#{item['id']}: merge blocked, it changes protected files: {listed}")
+
+    def _protect_unapproved(self, item):
+        """Protected files the item's branch changes that the user has not let through."""
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if not s or not s["branch"]:
+            return []
+        mb = git_ops.git(self.repo, "merge-base", self.cfg["base_branch"], s["branch"], check=False).stdout.strip()
+        if not mb:
+            return []
+        out = git_ops.git(self.repo, "diff", "--name-only", f"{mb}..{s['branch']}", check=False).stdout
+        ok = set(json.loads(self.store.kv_get(f"protect_ok:{item['id']}") or "[]"))
+        return [f for f in self._protected_changes([l.strip() for l in out.splitlines() if l.strip()]) if f not in ok]
 
     def _restore_ref(self, wt, s):
         """Where the item's branch left the base branch: the state restored files go back to."""
@@ -2056,6 +2146,8 @@ class Engine:
     def poll_vgac_waits(self):
         """Resume each waiting item once a build stops on a problem, all of them finish, or it has waited
         VGAC_WAIT_HOURS. While VGAC does not answer, the items keep waiting and say why."""
+        if not self.cfg.trusted:
+            return
         rows = self.store.query("SELECT * FROM work_items WHERE status='waiting_vgac'")
         if not rows:
             return
@@ -2176,7 +2268,7 @@ class Engine:
     def _run_targeted_tests(self, item, session):
         """Returns (True, note) on pass, (False, output tail) on fail, (None, note) when not run."""
         cmd = (item["tests"] or "").strip()
-        if not cmd:
+        if not cmd or not self.cfg.trusted:
             return None, ""
         allowed, why = self._test_allowed(cmd)
         if not allowed:
@@ -2211,7 +2303,7 @@ class Engine:
 
     # ------------------------------------------------------------------ review
     def schedule_reviews(self):
-        if not self.cfg["review"]["enabled"] or self.paused:
+        if not self.cfg["review"]["enabled"] or self.paused or not self.cfg.trusted:
             return
         rv = self.cfg["review"]
         prov = self.cfg["providers"].get(rv["provider"])
@@ -2638,6 +2730,9 @@ class Engine:
             if files:
                 self.restore_item_files(item, files, f"orchestrator: {reason}"[:300])
                 return
+        if situation == "stuck_review" and action == "accept" and self.store.kv_get(f"protect_block:{iid}"):
+            self._to_user(item, situation, detail, "it changes protected files, which only you can let through")
+            return
         if situation == "stuck_review" and action == "accept":
             self.store.update("work_items", iid, status="ready", ready_at=time.time(),
                               review=f"Accepted by the orchestrator: {reason}",
@@ -2754,6 +2849,7 @@ class Engine:
     def optimize(self, hours=None):
         """Start the optimization analyst in the background. It reads the usage data and returns
         inferences and suggested model and effort changes; nothing changes until the user applies one."""
+        self._need_trust()
         if self.optimizing:
             raise ValueError("the analysis is already running")
         o = self.optimizer_cfg()
@@ -3231,6 +3327,7 @@ class Engine:
     def answer_orchestrator(self, answers):
         """Plan again with the orchestrator's questions answered (the same conversation, so it keeps
         what it read)."""
+        self._need_trust()
         q = self.orchestrator_questions()
         if not q:
             raise ValueError("the orchestrator has no open questions")
@@ -3260,6 +3357,7 @@ class Engine:
         """A message to the orchestrator. While it has open questions, the message answers them (and it
         plans the rest); otherwise it answers in a short read-only session that knows the project's state,
         and may suggest actions the user confirms."""
+        self._need_trust()
         text = (text or "").strip()
         if not text:
             raise ValueError("write a message first")
@@ -3441,6 +3539,8 @@ class Engine:
     def needs_you(self):
         """Everything waiting on the user, newest first, for the alert list."""
         out = []
+        if not self.cfg.trusted:
+            out.append(self.trust_needed())
         q = self.orchestrator_questions()
         if q:
             out.append({"key": f"oq{q['sid']}", "kind": "orchestrator_questions", "ts": q["ts"],
@@ -3469,6 +3569,11 @@ class Engine:
             elif st == "needs_input":
                 out.append({"who": who, "key": f"q{it['id']}", "kind": "item_question", "item": it["id"], "ts": it["updated"],
                             "text": f"#{it['id']} {it['title']} asks:", "question": it["review"]})
+            elif st == "review" and self.store.kv_get(f"protect_block:{it['id']}"):
+                out.append({"who": who, "key": f"x{it['id']}-{it['updated']}", "kind": "protect_blocked", "item": it["id"],
+                            "ts": it["updated"], "files": json.loads(self.store.kv_get(f"protect_block:{it['id']}")),
+                            "text": f"#{it['id']} {it['title']}: merge blocked because it changes protected files. "
+                                    "These take effect once merged. Merge it anyway only if you meant this change."})
             elif st == "review" and it["review"] and it["id"] not in self.reviewing and not (it["notes"] or "").startswith("Waiting for review"):
                 out.append({"who": who, "key": f"r{it['id']}", "kind": "review_stuck", "item": it["id"], "ts": it["updated"],
                             "text": f"#{it['id']} {it['title']}: {it['review'][:200]} Accept or send it back."})
@@ -3584,6 +3689,7 @@ class Engine:
 
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal):
+        self._need_trust()
         if self.planning:
             raise ValueError("the orchestrator is already planning")
         o = self.cfg["orchestrator"]
@@ -3717,7 +3823,7 @@ class Engine:
     # ------------------------------------------------------------------ batch merge and test
     def maybe_auto_batch(self):
         b = self.cfg["batch"]
-        if not b["auto"] or self.batch_lock.locked() or self.paused:
+        if not b["auto"] or self.batch_lock.locked() or self.paused or not self.cfg.trusted:
             return
         if self.batch_hold and time.time() < self.batch_hold[0]:
             return                       # a batch just failed for a reason retrying will not fix
@@ -3814,6 +3920,7 @@ class Engine:
         return ""
 
     def run_batch(self):
+        self._need_trust()
         blocker = self._main_checkout_blocker()
         if blocker:
             raise ValueError(blocker)
@@ -3822,9 +3929,18 @@ class Engine:
             raise ValueError("a batch is already running")
         ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at LIMIT ?",
                                  (self.cfg["batch"]["max_items"],))
+        held = []
+        for it in ready:
+            bad = self._protect_unapproved(it)
+            if bad:                  # it reached ready some other way: still only the user lets it through
+                self._block_protected(it, bad)
+                held.append(it["id"])
+        ready = [it for it in ready if it["id"] not in held]
         if not ready:
             self.batch_lock.release()
-            raise ValueError("nothing is ready to merge")
+            raise ValueError("nothing is ready to merge" + (
+                f"; {', '.join(f'#{i}' for i in held)} changes protected files and waits for you in Needs you"
+                if held else ""))
         for it in ready:
             self.store.update("work_items", it["id"], status="merging")
         bid = self.store.insert("batches", status="running", items=[i["id"] for i in ready], started=time.time())
@@ -4150,6 +4266,7 @@ class Engine:
             "repo": self.repo,
             "config": self.cfg.data,
             "config_rev": self.cfg.rev,
+            "trust": self.cfg.trust_info,
             "hardware": self.hw.snapshot(),
             # Machine-wide: this repo's sessions plus those of the other open repos.
             "reserved": {k: sum(s["res_" + k] for s in self.live_sessions() + self.peers() + active_reservations())

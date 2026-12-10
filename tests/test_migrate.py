@@ -40,6 +40,7 @@ wt = os.path.join(WORK, "repo.worktrees", "_integration")
 git("worktree", "add", "-q", "-b", "agentdeck/integration", wt, "HEAD")
 
 e = Engine(repo)
+e.trust(e.cfg.trust_info["sha"])          # its own policy_doc: a repo setting the user trusts once
 new = os.path.join(repo, ".aos")
 assert not os.path.exists(old) and os.path.isdir(new)
 s = e.store.get("sessions", 1)

@@ -331,9 +331,12 @@ DEFAULTS = {
     # get the same checks): it keeps the session to its role and worktree, refuses git commands that are
     # the coordinator's job, and restates the role after the CLI summarizes the conversation. Files
     # under "protect" are the coordinator's or the project's own guard rails, never a work item's.
+    # A change to a protected file never merges on its own: the item waits for you to merge it anyway
+    # or send it back (MCP servers, skills and agents included, since they take effect after a merge).
     "guard": {"enabled": True,
               "protect": [".git", ".aos", ".agents/plugins/aos-guard", ".agents/hooks.json",
-                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"],
+                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks",
+                          ".mcp.json", ".claude/skills", ".agents/skills", ".claude/agents"],
               # Files that tools rewrite on their own (Unity regenerates .vscode/settings.json for the
               # lane's solution). Before it commits a session's work, the coordinator puts these back as
               # they are on the base branch, unless the item claims them. Globs as in an item's files.
@@ -445,6 +448,103 @@ class StaleConfig(ValueError):
     saving them loaded them; saving would quietly undo that change, such as a task type added since."""
 
 
+# Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
+# the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
+# the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
+GATED = ("providers", "test_command", "setup_command", "batch_checks", "allowed_test_prefixes", "guard", "tools",
+         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans")
+GATED_PARTS = {"batch": ("auto",), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
+GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
+UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "
+             "commands and starts nothing. Trust it, or use AOS's defaults, from Needs you first.")
+
+
+def gate(data):
+    """data with every gated key taken from DEFAULTS. A task type AOS does not know loses its gated keys."""
+    out = copy.deepcopy(data)
+    for k in GATED:
+        out[k] = copy.deepcopy(DEFAULTS[k])
+    for k, parts in GATED_PARTS.items():
+        if not isinstance(out.get(k), dict):
+            out[k] = copy.deepcopy(DEFAULTS[k])
+        for p in parts:
+            out[k][p] = copy.deepcopy(DEFAULTS[k][p])
+    for name, tt in (out.get("task_types") or {}).items():
+        base = DEFAULTS["task_types"].get(name, {})
+        for p in GATED_TYPE_KEYS:
+            if p in base:
+                tt[p] = copy.deepcopy(base[p])
+            else:
+                tt.pop(p, None)
+    return out
+
+
+def differences(full, safe, prefix=""):
+    """[{key, value}] for each value in full that safe does not have (value None: full leaves it out)."""
+    if not (isinstance(full, dict) and isinstance(safe, dict)):
+        return [] if full == safe else [{"key": prefix.rstrip("."), "value": full}]
+    out = []
+    for k, v in full.items():
+        if k not in safe:
+            out.append({"key": prefix + k, "value": v})
+        elif v != safe[k]:
+            out += differences(v, safe[k], prefix + k + ".")
+    out += [{"key": prefix + k, "value": None} for k in safe if k not in full]
+    return out
+
+
+def _number(v, default, lo, hi, cast=float):
+    """v as a number within [lo, hi], else default. Settings and repo files may hold anything."""
+    if isinstance(v, bool):
+        return default
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return default
+    if n != n or n < lo or n > hi:
+        return default
+    return int(n) if cast is int else n
+
+
+def tidy(data):
+    """Coerce the values the dashboard puts into its HTML to their types, keep effort levels to the known
+    ones, and give an older protect list the protections added since. Changes data in place."""
+    provs = data.get("providers")
+    for name, p in (provs.items() if isinstance(provs, dict) else []):
+        if not isinstance(p, dict):
+            continue
+        base = DEFAULTS["providers"].get(name, {})
+        if "max_concurrent" in p:
+            p["max_concurrent"] = _number(p["max_concurrent"], base.get("max_concurrent", 1), 1, 64, int)
+        if "efforts" in p:
+            p["efforts"] = [e for e in p["efforts"] if e in EFFORTS] if isinstance(p["efforts"], list) else list(EFFORTS)
+    for sect in ("orchestrator", "review", "optimizer"):
+        s = data.get(sect)
+        if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
+            s.pop("effort")
+    rv = data.get("review")
+    if isinstance(rv, dict) and "max_concurrent" in rv:
+        rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)
+    tts = data.get("task_types")
+    for name, tt in (tts.items() if isinstance(tts, dict) else []):
+        if not isinstance(tt, dict):
+            continue
+        base = DEFAULTS["task_types"].get(name, {})
+        for k, d in (("cpu", 1), ("ram_gb", 1.0), ("vram_gb", 0)):
+            if k in tt:
+                tt[k] = _number(tt[k], base.get(k, d), 0, 1024)
+                if isinstance(tt[k], float) and tt[k].is_integer() and isinstance(base.get(k, d), int):
+                    tt[k] = int(tt[k])
+        for tier in (tt.get("tiers") or {}).values():
+            if isinstance(tier, dict) and "effort" in tier and tier["effort"] not in EFFORTS:
+                tier.pop("effort")
+    g = data.get("guard")
+    if isinstance(g, dict) and isinstance(g.get("protect"), list):
+        g["protect"] += [p for p in DEFAULTS["guard"]["protect"] if p not in g["protect"]]
+    return data
+
+
 class Config:
     def __init__(self, repo):
         self._saves = 0
@@ -452,44 +552,102 @@ class Config:
         self.dir = os.path.join(self.repo, ".aos")
         self.path = os.path.join(self.dir, "config.json")
         os.makedirs(self.dir, exist_ok=True)
-        self.data = copy.deepcopy(DEFAULTS)
-        if os.path.exists(self.path):
-            with open(self.path, encoding="utf-8") as f:
-                self.data = _merge(DEFAULTS, json.load(f))
-            loaded_version = json.load(open(self.path, encoding="utf-8")).get("task_types_version", 1)
-            if loaded_version < DEFAULTS["task_types_version"]:
-                from . import skills
-                installed = skills.discover(self.repo)
-                for name, tt in DEFAULTS["task_types"].items():
-                    if name not in self.data["task_types"]:
-                        self.data["task_types"][name] = copy.deepcopy(tt)
-                        if self.data.get("skills_seeded"):          # a type added later gets its skills now
-                            self.data["task_types"][name]["skills"] = skills.suggested_for(name, installed)
-                a3 = self.data["task_types"].get("asset-3d") or {}
-                if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
-                    a3["skills"] = []           # an earlier default: VGAC work is now its own type
-                if loaded_version < 5:          # image-judging reports may run the look command
-                    for name in ("visual-check", "feature-review"):
-                        tt = self.data["task_types"].get(name)
-                        if tt is not None and LOOK_HELPER not in (tt.get("report_commands") or []):
-                            tt["report_commands"] = (tt.get("report_commands") or []) + [LOOK_HELPER]
-                vg = self.data["task_types"].get("vgac")
-                if loaded_version < 7 and vg is not None:   # VGAC queues on both cards, and AOS does the waiting
-                    for old in VGAC_QUEUE_PREVIOUS:
-                        if old in (vg.get("brief") or ""):
-                            vg["brief"] = vg["brief"].replace(old, VGAC_QUEUE)
-                    vg.setdefault("max_pending_builds", 6)
-                    if vg.get("about") == VGAC_ABOUT_OLD:
-                        vg["about"] = VGAC_ABOUT
-                    if vg.get("max_running") == 1:
-                        vg["max_running"] = 2
-                self.data["task_types_version"] = DEFAULTS["task_types_version"]
-            self.data["task_types"] = normalize_task_types(self.data["task_types"])
-            if self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]:
-                self.save()
-        else:
+        self.trusted = False
+        # trusted, sha (of the file as it is), reason (new: never trusted, changed: changed since it was
+        # trusted, tracked: git tracks files under .aos), changes (what the gate holds back) and tracked.
+        self.trust_info = {}
+        with _SAVE_LOCK:
+            self._load()
+
+    def _load(self):
+        from . import trust
+        self._saves += 1               # a new revision: a page holding the old settings must reload them
+        tracked = trust.aos_tracked(self.repo)
+        if not os.path.exists(self.path):
+            # AOS writes this config itself: trusted, unless .aos came with a clone (then it asks first).
+            self.data = tidy(copy.deepcopy(DEFAULTS))
             self._seed_skills()
-            self.save()
+            self._decide(None, tracked)
+            self._write(record=self.trusted)
+            return
+        with open(self.path, "rb") as f:
+            raw = f.read()
+        loaded = json.loads(raw.decode("utf-8-sig"))
+        self.data = _merge(DEFAULTS, loaded)
+        loaded_version = loaded.get("task_types_version", 1)
+        if loaded_version < DEFAULTS["task_types_version"]:
+            from . import skills
+            installed = skills.discover(self.repo)
+            for name, tt in DEFAULTS["task_types"].items():
+                if name not in self.data["task_types"]:
+                    self.data["task_types"][name] = copy.deepcopy(tt)
+                    if self.data.get("skills_seeded"):          # a type added later gets its skills now
+                        self.data["task_types"][name]["skills"] = skills.suggested_for(name, installed)
+            a3 = self.data["task_types"].get("asset-3d") or {}
+            if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
+                a3["skills"] = []           # an earlier default: VGAC work is now its own type
+            if loaded_version < 5:          # image-judging reports may run the look command
+                for name in ("visual-check", "feature-review"):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and LOOK_HELPER not in (tt.get("report_commands") or []):
+                        tt["report_commands"] = (tt.get("report_commands") or []) + [LOOK_HELPER]
+            vg = self.data["task_types"].get("vgac")
+            if loaded_version < 7 and vg is not None:   # VGAC queues on both cards, and AOS does the waiting
+                for old in VGAC_QUEUE_PREVIOUS:
+                    if old in (vg.get("brief") or ""):
+                        vg["brief"] = vg["brief"].replace(old, VGAC_QUEUE)
+                vg.setdefault("max_pending_builds", 6)
+                if vg.get("about") == VGAC_ABOUT_OLD:
+                    vg["about"] = VGAC_ABOUT
+                if vg.get("max_running") == 1:
+                    vg["max_running"] = 2
+            self.data["task_types_version"] = DEFAULTS["task_types_version"]
+        self.data["task_types"] = normalize_task_types(self.data["task_types"])
+        tidy(self.data)
+        changed = self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]
+        self._decide(trust.digest(raw), tracked)
+        if changed and self.trusted:
+            self._write(record=True)
+
+    def _decide(self, sha, tracked):
+        """Trusted when the user trusted these exact bytes, when AOS is writing a new config, or when the
+        file asks for nothing beyond AOS's defaults. Not trusted: the gated keys come from DEFAULTS."""
+        from . import trust
+        safe = gate(self.data)
+        changes = differences(self.data, safe)
+        rec = trust.recorded(self.repo) if sha else None
+        if sha is None:
+            trusted = not tracked
+        else:
+            trusted = rec == sha or (not changes and not tracked)
+        reason = "" if trusted else ("tracked" if tracked and (rec == sha or not changes) else
+                                     "changed" if rec else "new")
+        self.trusted = trusted
+        self.trust_info = {"trusted": trusted, "sha": sha, "reason": reason, "changes": changes if not trusted else [],
+                           "tracked": tracked}
+        if not trusted:
+            self.data = safe
+
+    def accept_trust(self, sha, use_defaults=False):
+        """The user trusts the config they were shown (sha), or (use_defaults) replaces its gated keys
+        with AOS's defaults. Refused if the file changed since it was shown."""
+        from . import trust
+        with _SAVE_LOCK:
+            try:
+                with open(self.path, "rb") as f:
+                    current = trust.digest(f.read())
+            except OSError:
+                current = None
+            if not sha or current != sha:
+                raise ValueError("this repository's AOS config changed since it was shown; look at it again")
+            if use_defaults:
+                self.data = gate(self.data)
+                self.trusted = True
+                self.trust_info = dict(self.trust_info, trusted=True, reason="", changes=[])
+                self._write(record=True)
+                return
+            trust.record(self.repo, sha)
+            self._load()
 
     def _seed_skills(self):
         """Once per repo: give each task type the suggested skills that are installed. After that the
@@ -513,10 +671,13 @@ class Config:
         return f"{_RUN}-{self._saves}"
 
     def update(self, new, base_rev=None):
+        if not self.trusted:
+            raise ValueError(UNTRUSTED)
         # Build the whole new config first, then swap it in: other threads see the old or the new one,
         # never half of each. With base_rev, refuse if the settings changed since that revision.
         data = _merge(DEFAULTS, new)
         data["task_types"] = normalize_task_types(data["task_types"])
+        tidy(data)
         with _SAVE_LOCK:
             if base_rev is not None and base_rev != self.rev:
                 raise StaleConfig("The settings changed after this page loaded them (another tab, the optimizer "
@@ -533,15 +694,24 @@ class Config:
         return r["provider"], r["model"], tier
 
     def save(self):
+        """AOS's own save: the user's change from the dashboard, or one they asked for. The new file is
+        recorded as trusted, so the user's edits never ask for trust again."""
         with _SAVE_LOCK:
-            self._save()
+            if not self.trusted:
+                raise ValueError(UNTRUSTED)
+            self._write(record=True)
 
-    def _save(self):
+    def _write(self, record):
+        from . import trust
+        raw = json.dumps(self.data, indent=2).encode("utf-8")
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2)
+        with open(tmp, "wb") as f:
+            f.write(raw)
         os.replace(tmp, self.path)
         self._saves += 1
+        self.trust_info["sha"] = trust.digest(raw)
+        if record:
+            trust.record(self.repo, self.trust_info["sha"])
 
     @property
     def worktree_root(self):
