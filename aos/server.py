@@ -28,12 +28,17 @@ def make_handler(app, port):
 
         def _send(self, code, body, ctype="application/json"):
             data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                # The page gave up on this request (it cancels read-aloud when speech is stopped or
+                # replaced, and a closed tab drops its polls). Nobody is left to answer.
+                self.close_connection = True
 
         def _body(self):
             n = int(self.headers.get("Content-Length") or 0)
