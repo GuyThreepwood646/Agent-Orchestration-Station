@@ -303,6 +303,21 @@ _r = _guard.check_command(_sess, "vgac.py health")
 assert "python -X utf8 <full path>/vgac.py" in _r, _r
 assert "You may still run" not in _guard.check_command(dict(_sess, allow_run=[]), "vgac.py health")
 assert _guard.helper_scripts([VGAC_HELPER, LOOK_HELPER, VGAC_HELPER]) == ["vgac.py", "look.py"]
+# The forms sessions s207, s212 and s292 wrote and were refused: the path in a literal variable, or a cd first.
+_V = "F:/Projects/AOS/aos-skills/skills/vgac-unity-assets/scripts"
+for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects > "$AOS_SCRATCH/p.txt" 2>&1; head -c 3000 "$AOS_SCRATCH/p.txt"',
+           f'$s="{_V}\\vgac.py"; python -X utf8 $s health; python -X utf8 $S projects',
+           f'$s = \'{_V}/vgac.py\'; python -X utf8 ${{s}} health',
+           f'cd "{_V}" && python -X utf8 vgac.py make -h | head -80',
+           f'cd {_V} && python -X utf8 ./vgac.py looks']:
+    assert _guard.check_command(_sess, _c) == "", (_c, _guard.check_command(_sess, _c))
+for _c in ['S="F:/s/vgac.py"; python -X utf8 "$S" health && python evil.py',     # other commands still checked
+           'S=$(echo F:/s/vgac.py); python -X utf8 "$S" health',                  # not a literal
+           'S="F:/s/vgac.py"; python -X utf8 "$T" health',                        # unknown variable
+           'cd somewhere && python -X utf8 vgac.py health',                        # relative cd, no known folder
+           'python -X utf8 vgac.py health']:                                       # no cd at all
+    assert _guard.check_command(_sess, _c) != "", _c
+assert _guard.check_command(dict(_sess, allow_run=[]), 'S="F:/s/vgac.py"; python -X utf8 "$S" health') != ""
 # The reporter card names the scripts, so it no longer contradicts the VGAC brief.
 from aos import providers as _prov
 assert "vgac.py" in _prov.REPORT_COMMANDS_NOTE.format(scripts="vgac.py")

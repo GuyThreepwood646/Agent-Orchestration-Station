@@ -139,6 +139,29 @@ def _run_hint(sess):
             + " (python first, not the script on its own)")
 
 
+# A segment that only sets a shell variable to a literal: bash NAME=value, PowerShell $name = "value".
+# No $, backtick or shell operator in the value, so it runs nothing.
+_LITERAL = r"""("[^"$`;|&<>]*"|'[^'$`;|&<>]*'|[^\s"'$`;|&<>]+)"""
+_ASSIGN = re.compile(r"^\s*(?:\$(\w+)\s*=\s*|([A-Za-z_]\w*)=)" + _LITERAL + r"\s*$")
+_HELPER_CALL = re.compile(r"""^(\s*(?:&\s*)?["']?(?:[^"'\s]*[\\/])?(?:py|python3?)(?:\.exe)?["']?\s+(?:-X\s+utf8\s+)?["']?)"""
+                          r"""([^"'\s]+\.py)(?=["']?(\s|$))""", re.I)
+
+
+def _absolute(p):
+    return bool(re.match(r"^([A-Za-z]:[\\/]|[\\/]|~)", p))
+
+
+def _resolve(seg, names, cwd):
+    """The segment as the shell would run it, for matching allowed helpers: literal variables set earlier
+    in the same command filled in, and a helper script given relative to an earlier cd made absolute."""
+    for name, (value, ps) in names.items():
+        seg = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _: value, seg, flags=re.I if ps else 0)
+    m = _HELPER_CALL.match(seg)
+    if m and cwd and not _absolute(m.group(2)):
+        seg = m.group(1) + cwd.rstrip("\\/") + "/" + m.group(2) + seg[m.end(2):]
+    return seg
+
+
 def _first_cmd(toks):
     """Index of the program in a segment: skips 'cd x', environment assignments and '&'."""
     i = 0
@@ -156,8 +179,16 @@ def _first_cmd(toks):
 def check_command(sess, command):
     """Reason to refuse a shell command, or ''."""
     role = sess.get("role", "implementer")
+    names, cwd = {}, ""             # literal shell variables and the folder a cd moved to, for allow_run
     for seg in _segments(command):
+        a = _ASSIGN.match(seg)
+        if a:
+            names[a.group(1) or a.group(2)] = (a.group(3).strip("\"'"), bool(a.group(1)))
+            continue                # sets a literal; runs nothing
         toks = [t for t in _tokens(seg) if t]
+        if len(toks) >= 2 and toks[0].lower() in ("cd", "set-location", "pushd"):
+            d = _resolve(toks[1], names, "").strip("\"'")
+            cwd = d if _absolute(d) else (cwd.rstrip("\\/") + "/" + d if cwd and "$" not in d else "")
         # Skip "cd x" and environment prefixes; look at every git call in the segment.
         for i, t in enumerate(toks):
             if _prog(t) != "git":
@@ -178,7 +209,8 @@ def check_command(sess, command):
             return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
                     "Leave git state as it is and say in your report what you needed; to put a file back as it is on "
                     "the base branch, add a line RESTORE: <path> to your report and the coordinator does it")
-        if any(re.match(p, seg, re.I) for p in sess.get("allow_run") or []):
+        run = _resolve(seg, names, cwd) if sess.get("allow_run") else seg
+        if any(re.match(p, run, re.I) for p in sess.get("allow_run") or []):
             continue                    # a command this task type needs (the VGAC helper, AOS's Unity wrapper)
         if role in READ_ONLY_ROLES and toks:
             first = _prog(toks[0])
