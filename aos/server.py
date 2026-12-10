@@ -173,7 +173,8 @@ def make_handler(app, port):
                     return self._send(200, {"path": browse_folder(b.get("initial"))})
                 eng = app.get(q.get("repo"))
                 if p == "/api/config":
-                    eng.cfg.update(b)
+                    base_rev = b.pop("_base_rev", None)     # pages send the revision their form was loaded at
+                    eng.cfg.update(b, base_rev=base_rev)
                     return self._send(200, {"ok": True})
                 if p == "/api/plan":
                     eng.plan(b["goal"])

@@ -3968,6 +3968,7 @@ class Engine:
         return {
             "repo": self.repo,
             "config": self.cfg.data,
+            "config_rev": self.cfg.rev,
             "hardware": self.hw.snapshot(),
             # Machine-wide: this repo's sessions plus those of the other open repos.
             "reserved": {k: sum(s["res_" + k] for s in self.live_sessions() + self.peers() + active_reservations())

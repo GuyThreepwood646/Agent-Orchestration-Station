@@ -10,6 +10,8 @@ import re
 import threading
 
 _SAVE_LOCK = threading.RLock()
+# Settings revisions are "<this run>-<count>", so a page loaded before AOS restarted never matches.
+_RUN = os.urandom(4).hex()
 
 def _tt(default, cheap, mid, top, report=False, cpu=1, ram=1.0, about="", **extra):
     """A task type entry. A tier is a Claude model name, or a (provider, model) pair. extra: keys such
@@ -436,8 +438,14 @@ def _merge(base, over):
     return out
 
 
+class StaleConfig(ValueError):
+    """The settings were changed (by another tab, the optimizer or AOS itself) after the page that is
+    saving them loaded them; saving would quietly undo that change, such as a task type added since."""
+
+
 class Config:
     def __init__(self, repo):
+        self._saves = 0
         self.repo = os.path.abspath(repo)
         self.dir = os.path.join(self.repo, ".aos")
         self.path = os.path.join(self.dir, "config.json")
@@ -497,12 +505,21 @@ class Config:
     def __getitem__(self, k):
         return self.data[k]
 
-    def update(self, new):
+    @property
+    def rev(self):
+        """Changes on every save; the dashboard sends back the one its Settings form was loaded at."""
+        return f"{_RUN}-{self._saves}"
+
+    def update(self, new, base_rev=None):
         # Build the whole new config first, then swap it in: other threads see the old or the new one,
-        # never half of each.
+        # never half of each. With base_rev, refuse if the settings changed since that revision.
         data = _merge(DEFAULTS, new)
         data["task_types"] = normalize_task_types(data["task_types"])
         with _SAVE_LOCK:
+            if base_rev is not None and base_rev != self.rev:
+                raise StaleConfig("The settings changed after this page loaded them (another tab, the optimizer "
+                                  "or AOS saved since), so saving would undo that change. Press Reload, "
+                                  "redo your edit and save again.")
             self.data = data
             self.save()
 
@@ -522,6 +539,7 @@ class Config:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=2)
         os.replace(tmp, self.path)
+        self._saves += 1
 
     @property
     def worktree_root(self):

@@ -481,7 +481,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const TOKEN = "__AOS_TOKEN__";
 const _fetch = window.fetch.bind(window);
 window.fetch = (url, opts = {}) => _fetch(url, {...opts, headers: {...(opts.headers || {}), "X-AOS-Token": TOKEN}});
-let S = null, A = null, cfgLoaded = false, modalSrc = null, panelForced = false;
+let S = null, A = null, cfgLoaded = false, cfgRev = null, modalSrc = null, panelForced = false;
 let repo = localStorage.getItem("aos.repo") || "";
 const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repo);
 
@@ -1487,7 +1487,7 @@ function render() {
 }
 
 function loadCfgForms() {
-  const c = S.config; cfgLoaded = true;
+  const c = S.config; cfgLoaded = true; cfgRev = S.config_rev;  // sent back on Save, so a stale form is refused
   const provs = Object.keys(c.providers);
   $("#orchProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.orchestrator.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#orchModel").innerHTML = modelOptions(c.orchestrator.provider, c.orchestrator.model);
@@ -1915,11 +1915,11 @@ $("#saveSimple").onclick = async () => {
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
-  await post("/api/config", c); cfgLoaded = false; toast("Saved.");
+  await post("/api/config", {...c, _base_rev: cfgRev}); cfgLoaded = false; toast("Saved.");
 };
 $("#saveRaw").onclick = async () => {
   let c; try { c = JSON.parse($("#rawCfg").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
-  await post("/api/config", c); cfgLoaded = false; toast("Saved.");
+  await post("/api/config", {...c, _base_rev: cfgRev}); cfgLoaded = false; toast("Saved.");
 };
 $("#reloadRaw").onclick = () => { cfgLoaded = false; refresh(); };
 
