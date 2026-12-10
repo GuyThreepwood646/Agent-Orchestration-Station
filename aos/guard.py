@@ -315,12 +315,30 @@ _URL = re.compile(r"https?://[^\s\"'`<>|;]+", re.I)
 
 
 def _local_base(url):
-    """scheme://host:port of an http(s) address on this PC (localhost counts as 127.0.0.1), else ''."""
-    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/|$|\?)", url, re.I)
+    """scheme://host:port of an http(s) address on this PC (localhost counts as 127.0.0.1), else ''.
+    Exact forms only: user info, other spellings of the address (127.1, 0x7f.1) and odd ports give ''."""
+    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?(/|$|\?)", url, re.I)
     if not m:
         return ""
+    port = int(m.group(3)) if m.group(3) else None
+    if port is not None and not 0 < port < 65536:
+        return ""
     host = "127.0.0.1" if m.group(2).lower() == "localhost" else m.group(2)
-    return f"{m.group(1).lower()}://{host}{m.group(3) or ''}"
+    return f"{m.group(1).lower()}://{host}" + (f":{port}" if port is not None else "")
+
+
+def aos_port(sess=None):
+    """The port AOS's own dashboard and API listen on: never a service an item may be granted, since the
+    page it serves carries the API token."""
+    try:
+        return int((sess or {}).get("aos_port") or os.environ.get("AOS_PORT") or 8877)
+    except ValueError:
+        return 8877
+
+
+def is_aos_url(base, sess=None):
+    return bool(base) and base.split("//", 1)[1].split(":")[0] in ("127.0.0.1", "[::1]") \
+        and base.rsplit(":", 1)[-1] == str(aos_port(sess))
 
 
 def _local_urls(seg):
@@ -328,11 +346,105 @@ def _local_urls(seg):
     return bool(urls) and all(_local_base(u) for u in urls)
 
 
-def _granted_urls(sess, seg):
-    """Every address in the segment is on a local service granted to this item (and there is one)."""
+# Options of the fetchers. A call that may use a granted service gives every address as a plain argument or
+# the address option, so each one is checked; options that send the request elsewhere or read more options
+# or addresses from somewhere else are refused. Options not listed take no value, so a following word is
+# read as an address (and must be a granted one).
+_CURL_VALUE_SHORT = set("dHoXFTuAebcwmUErzCYyPQDtM")
+_CURL_VALUE_LONG = {"data", "data-raw", "data-binary", "data-ascii", "data-urlencode", "json", "header", "output",
+                    "output-dir", "request", "form", "form-string", "upload-file", "user", "user-agent", "referer",
+                    "cookie", "cookie-jar", "write-out", "max-time", "connect-timeout", "retry", "retry-delay",
+                    "retry-max-time", "range", "cacert", "capath", "cert", "key", "cert-type", "key-type", "pass",
+                    "oauth2-bearer", "url-query", "max-filesize", "limit-rate", "speed-limit", "speed-time",
+                    "time-cond", "continue-at", "expect100-timeout", "keepalive-time", "max-redirs", "trace",
+                    "trace-ascii", "stderr", "dump-header", "etag-save", "etag-compare", "variable", "expand-url"}
+_CURL_BAD_SHORT = set("xK:")
+_CURL_BAD_LONG = {"proxy", "preproxy", "proxy-user", "socks4", "socks4a", "socks5", "socks5-hostname", "connect-to",
+                  "resolve", "config", "next", "doh-url", "unix-socket", "abstract-unix-socket", "dns-servers",
+                  "interface", "proxytunnel", "url-file"}
+_WGET_VALUE_SHORT = set("OoaPtTwQUDARIXl")
+_WGET_VALUE_LONG = {"output-document", "output-file", "append-output", "directory-prefix", "tries", "timeout",
+                    "wait", "quota", "user-agent", "domains", "accept", "reject", "include-directories",
+                    "exclude-directories", "level", "header", "post-data", "post-file", "body-data", "body-file",
+                    "method", "user", "password", "http-user", "http-password", "load-cookies", "save-cookies",
+                    "referer", "ca-certificate", "certificate", "private-key"}
+_WGET_BAD_SHORT = set("eiBF")
+_WGET_BAD_LONG = {"execute", "input-file", "base", "force-html", "use-proxy", "proxy-user", "proxy-password",
+                  "config", "bind-address"}
+_PS_VALUE = {"uri", "method", "body", "headers", "contenttype", "outfile", "infile", "timeoutsec", "useragent",
+             "form", "credential", "maximumredirection", "maximumretrycount", "retryintervalsec", "sessionvariable",
+             "transferencoding", "custommethod", "authentication", "token", "httpversion",
+             "connectiontimeoutseconds", "operationtimeoutseconds", "certificatethumbprint", "certificate"}
+_PS_BAD = {"proxy", "proxycredential", "proxyusedefaultcredentials", "websession"}
+
+
+def _fetch_args(prog, toks):
+    """(addresses, bad option) for a fetcher's arguments toks: every word it will treat as an address."""
+    urls, i, n = [], 0, len(toks)
+    ps = prog not in ("curl", "wget")
+    while i < n:
+        t = _flat(toks[i])
+        i += 1
+        if ps:
+            if t.startswith("-") and len(t) > 1:
+                name = t[1:].split(":", 1)[0].lower()
+                hit = [p for p in _PS_VALUE | _PS_BAD if p.startswith(name)] if name else []
+                if any(p in _PS_BAD for p in hit) and not any(p == name for p in _PS_VALUE):
+                    return urls, t
+                if any(p in _PS_VALUE for p in hit):
+                    if ":" in t[1:]:                # -Uri:http://... carries its value
+                        if "uri".startswith(name):
+                            urls.append(t[1:].split(":", 1)[1])
+                    else:
+                        if "uri".startswith(name) and i < n:
+                            urls.append(_flat(toks[i]))
+                        i += 1
+            else:
+                urls.append(t)
+            continue
+        value_short, value_long, bad_short, bad_long = (
+            (_CURL_VALUE_SHORT, _CURL_VALUE_LONG, _CURL_BAD_SHORT, _CURL_BAD_LONG) if prog == "curl" else
+            (_WGET_VALUE_SHORT, _WGET_VALUE_LONG, _WGET_BAD_SHORT, _WGET_BAD_LONG))
+        if t == "--":
+            urls += [_flat(x) for x in toks[i:]]
+            break
+        if t.startswith("--"):
+            name, eq, value = t[2:].partition("=")
+            if name in bad_long or (len(name) >= 3 and any(b.startswith(name) for b in bad_long)):
+                return urls, t                  # (wget takes any unambiguous abbreviation)
+            if name == "url":
+                if eq:
+                    urls.append(value)
+                elif i < n:
+                    urls.append(_flat(toks[i]))
+                    i += 1
+            elif name in value_long and not eq:
+                i += 1
+        elif t.startswith("-") and len(t) > 1:
+            for j, ch in enumerate(t[1:]):
+                if ch in bad_short:
+                    return urls, t
+                if ch in value_short:
+                    if j == len(t) - 2:
+                        i += 1                  # the value is the next word
+                    break                       # else the rest of this word is the value
+        else:
+            urls.append(t)
+    return urls, ""
+
+
+def _granted_fetch(sess, prog, toks):
+    """('', True) when this fetcher call reaches only local services granted to the item; (reason, False)
+    when an option would send it elsewhere; ('', False) otherwise (the deny list decides)."""
     allowed = {_local_base(u) for u in sess.get("allow_urls") or []} - {""}
-    urls = _URL.findall(seg)
-    return bool(allowed) and bool(urls) and all(_local_base(u) in allowed for u in urls)
+    allowed = {b for b in allowed if not is_aos_url(b, sess)}
+    if not allowed:
+        return "", False
+    urls, bad = _fetch_args(prog, toks)
+    if bad:
+        return (f"'{prog} {bad}' may send the request somewhere else or read more of it from elsewhere; call the "
+                f"granted service ({', '.join(sorted(allowed))}) directly"), False
+    return "", bool(urls) and all(_local_base(u) in allowed for u in urls)
 
 
 # ---- read-only roles: what a command line may contain at all, and what each program may be given
@@ -606,11 +718,18 @@ def check_command(sess, command):
             m = re.match(r"^(.*?\.exe)\b(.*)$", raw, re.I)
             alt = (re.sub(r"^.*[\\/]", "", m.group(1))[:-4] + m.group(2)).strip() if m else start
             fetch = _prog(toks[k]) in FETCHERS
-            if fetch and _granted_urls(sess, seg):
-                continue                # calls only local services granted to this item (ComfyUI and the like)
+            if fetch:
+                bad, ok = _granted_fetch(sess, _prog(toks[k]), toks[k + 1:])
+                if bad:
+                    return bad
+                if ok:
+                    continue            # calls only local services granted to this item (ComfyUI and the like)
             for pat in sess.get("deny", []):
                 if re.match(pat, start, re.I) or re.match(pat, alt, re.I):
                     shown = start if re.match(pat, start, re.I) else alt
+                    if fetch and any(is_aos_url(_local_base(u), sess) for u in _URL.findall(seg)):
+                        return (f"'{shown[:60]}' calls AOS's own dashboard, which no session may use; it cannot "
+                                "be granted")
                     if fetch and _local_urls(seg):
                         return (f"'{shown[:60]}' calls a local service this item has not been granted. Stop that line "
                                 "of work and end your report with a line NEEDS_SERVICE: <its address> (and NEEDS_GPU: "

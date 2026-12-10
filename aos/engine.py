@@ -239,12 +239,10 @@ def _answers_block(pairs):
 
 
 def _loopback(url):
-    """url's scheme://host:port when it is an http(s) address on this PC, else ''."""
-    m = re.match(r"^(https?)://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/|$|\?)", (url or "").strip(), re.I)
-    if not m:
-        return ""
-    host = "127.0.0.1" if m.group(2).lower() == "localhost" else m.group(2)
-    return f"{m.group(1).lower()}://{host}{m.group(3) or ''}"
+    """url's scheme://host:port when it is an http(s) address on this PC, else ''. Never AOS's own
+    dashboard: its page carries the API token, so granting it would hand a session the whole of AOS."""
+    base = guard._local_base((url or "").strip())
+    return "" if guard.is_aos_url(base) else base
 
 
 def _needs(report, denials=()):
@@ -1563,6 +1561,7 @@ class Engine:
                 "deny": list(self.cfg["guard"].get("deny_commands") or []),
                 "allow_run": list(allow_run or []),
                 "allow_urls": list(allow_urls or []),
+                "aos_port": guard.aos_port(),
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),

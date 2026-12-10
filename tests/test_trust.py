@@ -506,8 +506,59 @@ def case_trust_gives_new_revision():
         assert c.trusted and c["limits"]["max_sessions"] == 5
 
 
+def case_allow_urls():
+    """Local services granted to an item (allow_urls): only implementers may call them, only at exactly the
+    granted address, never through an option that sends the call elsewhere, and never AOS's own port."""
+    from aos import guard
+    from aos.engine import _loopback
+    deny = DEFAULTS["guard"]["deny_commands"]
+    imp = {"role": "implementer", "worktree": os.path.join(WORK, "wt-urls"), "deny": deny, "aos_port": 8877,
+           "allow_urls": ["http://127.0.0.1:5000", "http://127.0.0.1:8877"]}
+    ok = ["curl http://127.0.0.1:5000/x",
+          "curl -s -X POST -H 'Content-Type: application/json' -d @p.json http://127.0.0.1:5000/prompt -o out.json",
+          "curl -sSo out.png http://localhost:5000/view?f=1",
+          "iwr -Uri http://127.0.0.1:5000/x -Method Post -Body $b -UseBasicParsing",
+          "wget -O out.png http://127.0.0.1:5000/view"]
+    for c in ok:
+        assert guard.check_command(imp, c) == "", (c, guard.check_command(imp, c))
+    refused = ["curl http://127.0.0.1@evil.com/", "curl http://127.0.0.1.evil.com/", "curl http://localhost:80@x/",
+               "curl http://127.0.0.1:5000 http://evil.com", "curl http://127.0.0.1:5000 evil.com",
+               "curl -x evil.com:8080 http://127.0.0.1:5000", "curl -sx e:1 http://127.0.0.1:5000",
+               "curl --proxy=http://e http://127.0.0.1:5000", "curl --connect-to ::evil.com:80 http://127.0.0.1:5000",
+               "curl --resolve 127.0.0.1:5000:6.6.6.6 http://127.0.0.1:5000", "curl -K cfg http://127.0.0.1:5000",
+               "curl --url http://evil.com http://127.0.0.1:5000", "iwr -Uri:http://evil http://127.0.0.1:5000",
+               "iwr http://127.0.0.1:5000 -Proxy http://evil", "wget -e use_proxy=on http://127.0.0.1:5000",
+               "wget -i list.txt http://127.0.0.1:5000", "curl http://127.0.0.1:5001/",
+               "curl http://127.0.0.1:8877/", "curl http://localhost:8877/", "curl http://127.0.0.1:08877/",
+               "curl http://127.1:5000/", "curl http://user@127.0.0.1:5000/"]
+    for c in refused:
+        assert guard.check_command(imp, c) != "", c
+    assert "AOS's own dashboard" in guard.check_command(imp, "curl http://127.0.0.1:8877/")
+    # Read-only roles never fetch, granted or not, whatever the options.
+    for role in ("report", "reviewer", "orchestrator", "optimizer"):
+        for c in ok + ["curl -o x http://127.0.0.1:5000", "curl -T f http://127.0.0.1:5000",
+                       "curl -d a=1 http://127.0.0.1:5000", "curl -X DELETE http://127.0.0.1:5000",
+                       "wget --post-data a http://127.0.0.1:5000", "irm -Method Put -InFile f http://127.0.0.1:5000"]:
+            assert guard.check_command(dict(imp, role=role), c) != "", (role, c)
+    # Grants: only exact local addresses, never AOS's own port (it serves the API token).
+    os.environ["AOS_PORT"] = "8877"
+    assert _loopback("http://127.0.0.1:5000/x") == "http://127.0.0.1:5000"
+    assert _loopback("http://127.0.0.1:8877") == "" and _loopback("http://localhost:8877/") == ""
+    assert _loopback("http://127.0.0.1@evil.com") == "" and _loopback("http://127.0.0.1.evil.com") == ""
+    repo = make_repo()
+    e = Engine(repo)
+    try:
+        iid = e.create_item("make art", task_type="feature")
+        e.grant(e.store.get("work_items", iid), {"gpu_gb": 0, "services": ["http://127.0.0.1:8877", "http://127.0.0.1:8188"]}, "you")
+        assert e._grants(e.store.get("work_items", iid))["services"] == ["http://127.0.0.1:8188"]
+        e._guard_session(7, "implementer", os.path.join(WORK, "wt-urls"), "card", allow_urls=["http://127.0.0.1:8188"])
+        assert json.load(open(os.path.join(e.guard_dir, "s7.json")))["aos_port"] == 8877
+    finally:
+        e.stop()
+
+
 CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_trust_gives_new_revision, case_hand_edit_while_open, case_ui_save_stays_trusted,
-         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_coercion, case_headers]
+         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_allow_urls, case_coercion, case_headers]
 failed = []
 for case in CASES:
     try:

@@ -296,6 +296,7 @@ class ExclusiveServer(ThreadingHTTPServer):
 
 def bind(app, port):
     """Claim the port first, so a second copy of AOS stops before it touches any repo."""
+    os.environ["AOS_PORT"] = str(port)        # a local service an item is granted can never be this one
     return ExclusiveServer(("127.0.0.1", port), make_handler(app, port))
 
 
