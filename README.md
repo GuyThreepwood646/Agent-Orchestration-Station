@@ -38,7 +38,7 @@ one work item in their own worktree; finished work is merged and tested in batch
 .\run.ps1
 ```
 
-The first run makes a `.venv` and installs `psutil`. The dashboard opens at http://127.0.0.1:8877
+The first run makes a `.venv` and installs `psutil` and `Pillow`. The dashboard opens at http://127.0.0.1:8877
 (use `-Port` to change it). Open repositories from the dashboard: type a path or use Browse (a
 folder picker opens on your desktop). Several can be open at once; switch between them with the
 selector at the top. Open repositories are remembered and reopened next time
@@ -121,7 +121,8 @@ if it is missing, built-in rules are used. The training document is `training_do
 ## Report task types
 
 `visual-check`, `feature-review`, `code-review` and `research` produce a report, not a change. Their
-sessions run read-only (the provider's `plan_cmd`) in their own worktree, must cite evidence
+sessions run read-only (the provider's `plan_cmd`, or under the guard when the type has
+`report_commands`, as `visual-check` and `feature-review` do for the look command) in their own worktree, must cite evidence
 (`path:line` and a quote, or a file name for images), hold no file locks and never merge. The report
 shows on the item, which ends as *reported*; items that depend on it may then start.
 
@@ -130,6 +131,41 @@ files, so a goal such as "review the audits and fix what you agree with" works: 
 the reports it needs and copies each item's findings into that item's description (implementers cannot
 see `.aos`). A plan that ends without an answer says why (for example a refused command) and
 the next plan starts a fresh orchestrator conversation.
+
+## Screenshots and the look command
+
+An image a session opens stays in its conversation and is read again on every later step, so a long
+visual pass full of screenshots is the most expensive kind of session. AOS keeps images out of sessions:
+
+- **A scratch folder per session**, `<worktree>\.aos-scratch\` (git-ignored, never committed). Sessions
+  save screenshots, renders, long logs and dumps there, and their `TEMP` and `TMP` point inside it
+  (`vision.redirect_temp`). It is emptied when a session starts and deleted when it ends; an item that
+  waits on your answer keeps it for the resumed session.
+- **Evidence is kept.** Images a session puts in `.aos-scratch\evidence\` move to
+  `.aos\evidence\item<id>\` when it ends, and report text pointing at them is rewritten to the new path.
+  They are deleted with the item (housekeeping).
+- **The look command**, `aos\look.py`, which every brief explains. The session never opens the image:
+  - `look.py check <image> --check "..." [--check "..."]` sends a shrunk copy to a cheap vision model in a
+    separate one-off call and prints one PASS, FAIL or UNSURE line per check (exit 1 if any is not PASS).
+  - `look.py ask <image> "<question>"` gives a short answer.
+  - `look.py diff <image> <baseline>` compares pixels with no model: the share of changed pixels, the
+    changed areas and a marked copy (default tolerance 0.1%; raise `--tolerance` for animated scenes).
+  - `look.py shrink <image>` makes a small copy, for the rare case the session must open it itself.
+
+The vision call is Claude Code started lean (only the Read tool, no MCP servers, skills or settings) on
+`vision.model` (default `claude-haiku-5-5`), with images shrunk to `vision.max_edge` pixels (default
+1280). Measured: about 2.5-3.5k tokens and $0.0006-0.0009 list price per call, against about 2,700
+tokens for one 1920x1080 screenshot opened in a session and then carried on every later step.
+
+Look calls use tokens, so the dashboard counts them. Each call is written to `.aos\logs\look.log` and
+read into the state every 30 seconds and when a session ends, tied to the session that made it and that
+session's item. A call's tokens and list price count toward its item and task type (item tokens, cost
+per merge, escalations, Reports), because they are part of what the work cost. Where spend is broken down
+by who spent it, they are their own **Vision** group ("Look (vision)" in the by-type table, a "look
+(vision)" row in Token use), so the vision model's tokens are never mixed into the session's model. A
+session's Tokens and List price cells show its look calls as "+N look". `vision.cmd` replaces the command
+(a JSON list with `{model}`; the prompt goes on stdin; it must print Claude's `--output-format json`).
+Sessions on every provider can use it, since it runs as a command.
 
 ## 3D assets: VGAC, Blender or Unity
 
@@ -252,6 +288,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_app.py` checks that two open repos share one session and hardware budget.
 `tests\test_review.py` checks review, send-backs, the tier ladder, targeted checks and the routing log.
 `tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
+`tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
 `tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.

@@ -119,8 +119,8 @@
   .hidden { display: none; }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
   /* Metrics charts: series colours in a fixed order (validated categorical palette), stepped for dark mode. */
-  :root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; }
-  @media (prefers-color-scheme: dark) { :root { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; } }
+  :root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; --c6: #7c5cd6; }
+  @media (prefers-color-scheme: dark) { :root { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; --c6: #9478e8; } }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
   .tile .k { font-size: 12px; color: var(--muted); }
@@ -617,7 +617,7 @@ async function loadReports() {
     : `<div class="empty">No consults yet.</div>`;
 }
 // ---- Metrics: spend and tokens per hour, by session type, tuning, reviewers
-const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
+const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"];
 const rate = x => x == null ? "" : Math.round(100 * x) + "%";
 function niceMax(v) {
   if (!(v > 0)) return 1;
@@ -683,7 +683,7 @@ async function loadMetrics() {
     tile("List price per hour", money(t.per_hour_cost), `${money(t.per_active_hour_cost)} per busy hour (${t.active_hours} of ${m.hours})`) +
     tile("Tokens per hour", ktok(t.per_hour_tokens), `${ktok(t.per_active_hour_tokens)} per busy hour`) +
     tile("This hour", money(t.this_hour_cost), `${ktok(t.this_hour_tokens)} tokens`) +
-    tile("In this range", money(t.cost), `${ktok(t.tokens)} tokens, ${t.sessions} sessions`) +
+    tile("In this range", money(t.cost), `${ktok(t.tokens)} tokens, ${t.sessions} sessions` + (t.look_calls ? `, ${t.look_calls} look calls` : "")) +
     (t.unpriced ? tile("Without a price", t.unpriced, "sessions whose CLI reports tokens but no cost; their tokens still count") : "");
   const legend = m.groups.map((g, i) => `<span><i style="background:${MET_COLORS[i]}"></i>${g}</span>`).join("");
   document.querySelectorAll("[data-legend]").forEach(l => l.innerHTML = legend);
@@ -691,7 +691,7 @@ async function loadMetrics() {
   stackChart($("#metTok"), m, "tokens", v => ktok(v) || "0");
   $("#metKinds").innerHTML = m.kinds.length ? `<table><thead><tr><th>Session type</th><th>Group</th><th>Models</th><th class="num">Sessions</th><th class="num">Input tokens</th><th class="num">Cache share</th><th class="num">Output tokens</th><th class="num">Tokens per session</th><th class="num">List price</th><th class="num">Share of spend</th><th class="num">Per session</th><th class="num">Per running hour</th></tr></thead><tbody>` +
     m.kinds.map(k => `<tr><td>${esc(k.kind)}</td><td class="muted">${esc(k.group)}</td><td class="mono muted">${k.models.map(([mm, c]) => esc(mm) + (k.models.length > 1 ? ` (${c})` : "")).join(", ")}</td>
-      <td class="num">${k.sessions}</td><td class="num mono">${ktok(k.tok_in)}</td><td class="num">${rate(k.cache_ratio)}</td><td class="num mono">${ktok(k.tok_out)}</td><td class="num mono">${ktok(k.tokens / k.sessions)}</td>
+      <td class="num" title="${k.calls ? "Look command calls: one vision-model request each" : ""}">${k.sessions}${k.calls ? " calls" : ""}</td><td class="num mono">${ktok(k.tok_in)}</td><td class="num">${rate(k.cache_ratio)}</td><td class="num mono">${ktok(k.tok_out)}</td><td class="num mono">${ktok(k.tokens / k.sessions)}</td>
       <td class="num mono">${price(k)}</td><td class="num">${np(k) ? "" : rate(k.cost_share)}</td>
       <td class="num mono">${np(k) ? "" : money(k.cost / k.sessions)}</td><td class="num mono">${!np(k) && k.run_s > 0 ? money(k.cost / (k.run_s / 3600)) : ""}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No finished sessions in this time range.</div>`;
@@ -913,7 +913,7 @@ function render() {
       {h: "Files", f: "text", v: i => i.files.join(" "), td: i => `<span class="mono">${esc(i.files[0] || "")}</span>${i.files.length > 1 ? ` <span class="muted">+${i.files.length - 1}</span>` : ""}`, cls: "mid"},
       {h: "Branch", f: "text", v: i => i.branch || "", td: i => `<span class="mono muted">${esc(i.branch || "")}</span>`, cls: "mid"},
       {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "wide"},
-      {h: "Tokens", v: i => "", td: i => i.tokens ? `<span class="mono" title="${i.n_sessions} session(s) for this item, review included${i.cost != null ? "; list price " + usd(i.cost) : ""}">${ktok(i.tokens)}</span>` : ""},
+      {h: "Tokens", v: i => "", td: i => i.tokens ? `<span class="mono" title="${i.n_sessions} session(s) for this item, review included${i.look_n ? `, and ${i.look_n} look call(s) (${ktok(i.look_tokens)} tokens)` : ""}${i.cost != null ? "; list price " + usd(i.cost) : ""}">${ktok(i.tokens)}</span>` : ""},
       {h: "Created", v: i => "", td: i => `<span class="muted mono">${when(i.created)}</span>`},
       {h: "Ended", v: i => "", td: i => `<span class="muted mono">${when(i.ended)}</span>`},
       {h: "", v: i => "", td: itemActs, cls: "acts"},
@@ -931,8 +931,10 @@ function render() {
       {h: "Started", v: s => "", td: s => `<span class="muted mono">${when(s.started)}</span>`},
       {h: "Ended", v: s => "", td: s => `<span class="muted mono">${when(s.ended)}</span>`},
       {h: "Time", v: s => "", td: s => `<span class="muted">${dur(s.started, s.ended)}</span>`},
-      {h: "Tokens", v: s => "", td: s => s.tok_out != null ? `<span class="mono" title="read ${ktok(s.tok_in + s.tok_cache_read)} (${ktok(s.tok_cache_read)} from cache), cache write ${ktok(s.tok_cache_write)}, written ${ktok(s.tok_out)}">${ktok(stok(s))}</span>` : ""},
-      {h: "List price", v: s => "", td: s => `<span class="mono muted" title="What this would cost at API list prices. On a subscription it counts toward your plan's usage instead.">${usd(s.cost_usd)}</span>`},
+      {h: "Tokens", v: s => "", td: s => (s.tok_out != null ? `<span class="mono" title="read ${ktok(s.tok_in + s.tok_cache_read)} (${ktok(s.tok_cache_read)} from cache), cache write ${ktok(s.tok_cache_write)}, written ${ktok(s.tok_out)}">${ktok(stok(s))}</span>` : "")
+        + (s.look_n ? ` <span class="mono muted" title="${s.look_n} look call(s): images sent to the vision model instead of this session's context. ${ktok(s.look_tokens)} tokens${s.look_cost != null ? ", list price " + usd(s.look_cost) : ""}.">+${ktok(s.look_tokens)} look</span>` : "")},
+      {h: "List price", v: s => "", td: s => `<span class="mono muted" title="What this would cost at API list prices. On a subscription it counts toward your plan's usage instead.">${usd(s.cost_usd)}</span>`
+        + (s.look_cost ? ` <span class="mono muted" title="Its look calls">+${usd(s.look_cost)}</span>` : "")},
       {h: "Live use", v: s => "", td: s => s.usage ? `<span class="mono">${s.usage.cpu_pct}% CPU, ${s.usage.ram_gb} GB</span>` : ""},
       {h: "Reserved", v: s => "", td: s => s.role === "implementer" ? `<span class="mono muted">${s.res_cpu} cores, ${s.res_ram} GB${s.res_vram ? `, ${s.res_vram} GB VRAM` : ""}</span>` : ""},
       {h: "Editing", f: "text", v: s => (s.touched || []).join(" "), td: s => (s.touched || []).length ? `<span class="mono${(s.violations || []).length ? " warn" : ""}" title="${esc((s.touched || []).join("\n"))}">${esc(s.touched[0])}${s.touched.length > 1 ? ` +${s.touched.length - 1}` : ""}</span>` : "", cls: "mid"},
@@ -969,9 +971,10 @@ function render() {
   renderNeeds();
   renderChat(false);
   const tu = S.token_use || [];
-  const tot = tu.reduce((a, r) => ({n: a.n + r.sessions, i: a.i + r.tok_input, o: a.o + r.tok_out, c: a.c + (r.cost || 0)}), {n: 0, i: 0, o: 0, c: 0});
-  $("#tokenUse").innerHTML = tu.length ? `<div class="muted" style="margin-bottom:6px">All recorded sessions: ${tot.n}, ${ktok(tot.i)} tokens read, ${ktok(tot.o)} written, ${usd(tot.c)} at list prices. Claude and Antigravity sessions count toward your plans' usage; the list price shows relative cost.</div>` +
-    `<table><thead><tr><th>Work</th><th>Provider / model</th><th>Sessions</th><th>Read per session</th><th>Written per session</th><th>List price per session</th><th>List price total</th></tr></thead><tbody>` +
+  const isLook = r => r.kind === "look (vision)";
+  const tot = tu.reduce((a, r) => ({n: a.n + (isLook(r) ? 0 : r.sessions), l: a.l + (isLook(r) ? r.sessions : 0), i: a.i + r.tok_input, o: a.o + r.tok_out, c: a.c + (r.cost || 0)}), {n: 0, l: 0, i: 0, o: 0, c: 0});
+  $("#tokenUse").innerHTML = tu.length ? `<div class="muted" style="margin-bottom:6px">All recorded sessions: ${tot.n}${tot.l ? ` and ${tot.l} look calls` : ""}, ${ktok(tot.i)} tokens read, ${ktok(tot.o)} written, ${usd(tot.c)} at list prices. Claude and Antigravity sessions count toward your plans' usage; the list price shows relative cost.</div>` +
+    `<table><thead><tr><th>Work</th><th>Provider / model</th><th title="For look (vision): calls">Sessions</th><th>Read per session</th><th>Written per session</th><th>List price per session</th><th>List price total</th></tr></thead><tbody>` +
     tu.map(r => `<tr><td>${esc(r.kind)}</td><td class="mono">${esc(r.provider)}/${esc(r.model)}</td><td>${r.sessions}</td><td class="mono">${ktok(Math.round(r.tok_input / r.sessions))}</td><td class="mono">${ktok(Math.round(r.tok_out / r.sessions))}</td>
       <td class="mono">${r.cost != null && r.sessions > r.no_cost ? usd(r.cost / (r.sessions - r.no_cost)) : '<span class="muted">not reported</span>'}</td><td class="mono">${usd(r.cost)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No token use recorded yet.</div>`;

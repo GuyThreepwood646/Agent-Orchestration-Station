@@ -576,3 +576,33 @@ Model: {model} ({tier} tier), because {reason}.
 - Numbered findings, most important first, each with its evidence.
 - What you did not check.
 {background}"""
+
+# Added to every brief of a session that can run commands. Images cost a lot of context: each one a
+# session opens stays in its conversation and is read again on every later step, so sessions hand
+# images to look.py (a separate one-off call to a cheap vision model) and keep only its text answer.
+SCRATCH_BRIEF = """## Screenshots, images and bulky output
+- Your scratch folder is {scratch} (also in AOS_SCRATCH; TEMP and TMP point inside it). Save
+  screenshots, renders, logs, dumps and other bulky output there, never among the project files. It is
+  not committed, and it is deleted when this session ends.
+- Do not open screenshots or renders yourself: every image you open stays in your context and is paid
+  for again on every later step. Ask about them with AOS's look command instead, which sends the image
+  to a separate cheap vision model and gives you only its text answer:
+    python -X utf8 {look} check <image> --check "<what must be true>" [--check "..."]
+        (one PASS, FAIL or UNSURE line per check; exit 1 if any is not PASS)
+    python -X utf8 {look} ask <image> "<question>"
+    python -X utf8 {look} diff <image> <baseline>
+        (pixel comparison, no model: the share of changed pixels and the changed areas)
+  Write checks that a stranger could judge from the picture alone ("the Start button is fully
+  visible and not covered", not "the menu looks right").
+- Read state as text first where you can (a UI hierarchy dump, the console or log, test output, page
+  text) and use look for what only the picture shows.
+- Open an image yourself only when look answers UNSURE or contradicts other evidence, and then open
+  the smaller copy `python -X utf8 {look} shrink <image>` prints, never the full-size file.
+- Long logs and dumps: write them to a file in the scratch folder and search it (grep, Select-String)
+  instead of printing them whole.
+{evidence}"""
+
+SCRATCH_EVIDENCE = """- An image your report or a finding cites as evidence goes in {evidence}: it is kept with this
+  item (in {kept}) after the scratch folder is deleted. Cite it there by file name."""
+
+SCRATCH_EVIDENCE_REPORT = """- Images earlier items kept as evidence are in {kept_root}\\item<id>\\. Cite an image by its path."""

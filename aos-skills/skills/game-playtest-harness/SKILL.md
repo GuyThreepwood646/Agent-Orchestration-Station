@@ -89,6 +89,7 @@ Work cell by cell. Each step: one action, wait for the frame to settle, capture,
 Keeping a long pass affordable: every capture stays in context and is paid for again on every later step, so a 300-step pass full of full-size shots is the most expensive kind of agent run.
 - Read text, layout values and state as text first: page text or the accessibility tree, an engine or MCP query, the console. Capture when the claim is about what the player sees.
 - Take navigation captures at reduced scale (about 0.5) and overwrite one scratch file. Use full resolution only for evidence a finding cites.
+- Under AOS (the environment has `AOS_SCRATCH`), write captures to disk in that folder and judge them with AOS's look command (its path is in your brief) instead of opening them: `look check <image> --check "..."` returns PASS, FAIL or UNSURE per check from a separate cheap vision model, and `look diff <image> <baseline>` compares pixels with no model. Open an image yourself only when look says UNSURE or disagrees with other evidence, and then the copy `look shrink` makes.
 - On a large matrix, the caller should split the rows into groups with one agent each, run one after another (they share one Editor or device), rather than one agent for the whole pass.
 
 Safety while executing:

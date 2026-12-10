@@ -66,6 +66,13 @@ CREATE TABLE IF NOT EXISTS escalations (
   to_tier TEXT, to_provider TEXT, to_model TEXT, reason TEXT,
   attempts INTEGER, tokens INTEGER, cost REAL
 );
+-- One row per call of the look command (aos/look.py): a separate vision-model request a session made
+-- about an image. Its cost belongs to that session's item; its tokens are of the vision model.
+CREATE TABLE IF NOT EXISTS look_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, session_id INTEGER, work_item_id INTEGER,
+  kind TEXT, model TEXT, tok_in INTEGER, tok_cache_read INTEGER, tok_cache_write INTEGER, tok_out INTEGER,
+  cost_usd REAL, seconds REAL, ok INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS consults (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, root_id INTEGER, item_id INTEGER, session_id INTEGER,
   title TEXT, task_type TEXT, situation TEXT, action TEXT, reason TEXT, detail TEXT

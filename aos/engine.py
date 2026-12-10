@@ -36,6 +36,7 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 SCHED_LOCK = threading.RLock()
 ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input")     # these hold their files
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
+LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
@@ -266,6 +267,8 @@ class Engine:
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
         self._usage = {}           # sid -> {"key", "n", "cpu", "ram"} while a session runs
         self._last_sample = 0.0
+        self._last_look_ingest = 0.0
+        self._look_lock = threading.Lock()
         self._last_housekeeping = time.time() - 3300      # first run a few minutes after opening
         self.paused = False        # when on, no new sessions, reviews or auto batches start
         self.stopped = False
@@ -289,6 +292,7 @@ class Engine:
             if s["pid"] and Hardware.started_near(s["pid"], s["started"]):
                 Hardware.kill_tree(s["pid"])
             if s["work_item_id"] and s["role"] == "implementer":
+                self._close_scratch(s["id"])
                 it = self.store.get("work_items", s["work_item_id"])
                 if it and it["status"] == "running":
                     self._failed(it, "the app restarted while its session was running", "infra")
@@ -351,6 +355,9 @@ class Engine:
                 if time.time() - self._last_sample > 5:
                     self._last_sample = time.time()
                     self._sample_usage()
+                if time.time() - self._last_look_ingest > 30:
+                    self._last_look_ingest = time.time()
+                    self.ingest_look_calls()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -737,6 +744,7 @@ class Engine:
             wt = os.path.join(self.cfg.worktree_root, f"_lane-{item['task_type']}"
                               if self.cfg["task_types"][item["task_type"]].get("lane") else f"s{sid}-item{item['id']}")
             git_ops.add_worktree(self.repo, wt, branch, base_commit)
+        scratch = self._open_scratch(wt, fresh=not res)
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
         report = self.is_report(item)
@@ -751,6 +759,8 @@ class Engine:
                 background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
         elif prov["kind"] == "text":
             text += providers.TEXT_MODE_SUFFIX.format(contents=providers.text_mode_contents(wt, item["files"]))
+        if prov.get("kind") != "text":
+            text += "\n\n" + self._scratch_brief(item, scratch, report)
         role = "report" if report else "implementer"
         card = self._role_card(role, id=item["id"], title=item["title"], worktree=wt, branch=branch)
         use = skills.brief_section(self.cfg["task_types"][item["task_type"]].get("skills") or [], self.repo, wt,
@@ -771,14 +781,16 @@ class Engine:
         self.route_log(provider_name, model, f"#{item['id']} {item['title']}", reason)
         tier_cfg = self.cfg["task_types"].get(item["task_type"], {}).get("tiers", {}).get(tier, {})
         effort = tier_cfg.get("effort") if tier_cfg.get("provider") == provider_name else None
-        # Reports run read-only; a report type that needs a command (vgac) runs normally under the guard.
-        cmd = providers.build_command(prov, model, brief, plan=report and not tt.get("report_commands"), conv=conv,
-                                      effort=effort)
+        # Reports run read-only; a report type that needs a command (vgac, look) runs normally, and only
+        # while the guard is on to keep it read-only.
+        plan = report and not (tt.get("report_commands") and self.cfg["guard"]["enabled"])
+        cmd = providers.build_command(prov, model, brief, plan=plan, conv=conv, effort=effort)
         if effort and providers.effort_args(prov):
             self.store.update("sessions", sid, effort=effort)
         if hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
-        extra_env = self._unity_lane_env(wt) if tt.get("needs_tool") == "unity" else None
+        extra_env = self._unity_lane_env(wt) if tt.get("needs_tool") == "unity" else {}
+        extra_env.update(self._scratch_env(sid, scratch))
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
                            extra_env)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
@@ -794,7 +806,7 @@ class Engine:
             resources = "The model runs partly in system RAM. Start no other GPU or heavy CPU job."
         else:
             resources = "No GPU is reserved for you. Start no GPU job, server or long-running process."
-        resources += " Keep temporary files inside this worktree."
+        resources += " Keep temporary files in your scratch folder (below)."
         if self.tools.unity_project() is not None:
             resources += (" This is a Unity project: every file or folder you add, move or rename under Assets/ "
                           "needs its .meta file added, moved or renamed with it (keep a moved asset's guid).")
@@ -969,6 +981,48 @@ class Engine:
             except Exception:
                 pass
 
+    def ingest_look_calls(self):
+        """Move new lines of .aos/logs/look.log (one per look command call, written by aos/look.py) into
+        the look_calls table, each tied to the session that ran it and that session's item."""
+        path = os.path.join(self.logs, "look.log")
+        if not os.path.isfile(path):
+            return 0
+        with self._look_lock:
+            offset = int(self.store.kv_get("look_log_offset") or 0)
+            if os.path.getsize(path) < offset:
+                offset = 0                                  # the log was replaced
+            with open(path, "rb") as f:
+                f.seek(offset)
+                data = f.read()
+            end = data.rfind(b"\n") + 1                    # leave a line still being written for next time
+            if not end:
+                return 0
+            n, items = 0, {}
+            for line in data[:end].decode("utf-8", errors="replace").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                sid = int(r["sid"]) if str(r.get("sid") or "").isdigit() else None
+                if sid is not None and sid not in items:
+                    sess = self.store.get("sessions", sid)
+                    items[sid] = sess["work_item_id"] if sess else None
+                self.store.insert("look_calls", ts=r.get("ts") or time.time(), session_id=sid,
+                                  work_item_id=items.get(sid), kind=r.get("kind"), model=r.get("model"),
+                                  tok_in=r.get("input_tokens"), tok_cache_read=r.get("cache_read"),
+                                  tok_cache_write=r.get("cache_write"), tok_out=r.get("output_tokens"),
+                                  cost_usd=r.get("cost_usd"), seconds=r.get("seconds"),
+                                  ok=int(r.get("exit", 0) == 0))
+                n += 1
+            self.store.kv_set("look_log_offset", str(offset + end))
+        return n
+
+    def _look_per(self, key):
+        """Look calls summed per session_id or work_item_id: {id: {"n", "tokens", "cost"}}."""
+        return {r["k"]: r for r in self.store.query(
+            f"SELECT {key} AS k, COUNT(*) AS n, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) AS tokens, SUM(cost_usd) AS cost "
+            f"FROM look_calls WHERE {key} IS NOT NULL GROUP BY {key}")}
+
     def usage_summary(self):
         """Token use by task type and model (implementers and reports), by reviewer, and in total."""
         rows = self.store.query(
@@ -978,6 +1032,11 @@ class Engine:
             "SUM(s.cost_usd) AS cost, SUM(CASE WHEN s.cost_usd IS NULL THEN 1 ELSE 0 END) AS no_cost "
             "FROM sessions s LEFT JOIN work_items w ON w.id = s.work_item_id "
             "WHERE s.tok_out IS NOT NULL GROUP BY kind, s.provider, s.model ORDER BY cost DESC")
+        rows += self.store.query(
+            "SELECT 'look (vision)' AS kind, 'claude' AS provider, COALESCE(model, '?') AS model, COUNT(*) AS sessions, "
+            "SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)) AS tok_input, "
+            "SUM(COALESCE(tok_out,0)) AS tok_out, SUM(cost_usd) AS cost, "
+            "SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) AS no_cost FROM look_calls GROUP BY model")
         return rows
 
     def _checkout_snapshot(self):
@@ -993,6 +1052,71 @@ class Engine:
         elif after[2] != before[2]:
             self.log("guard", f"s{sid}: files in the main checkout changed during planning (by you or the "
                               "orchestrator); check git status")
+
+    # ------------------------------------------------------------------ scratch folder and evidence
+    @property
+    def evidence_dir(self):
+        return os.path.join(self.cfg.dir, "evidence")
+
+    def _open_scratch(self, wt, fresh=True):
+        """The session's scratch folder, <worktree>/.aos-scratch (git-ignored). A fresh session starts it
+        empty (a lane worktree keeps ignored files between items); a resumed one keeps what it had."""
+        scratch = os.path.join(wt, git_ops.SCRATCH_DIR)
+        if fresh:
+            shutil.rmtree(scratch, ignore_errors=True)
+        for sub in ("tmp", "evidence"):
+            os.makedirs(os.path.join(scratch, sub), exist_ok=True)
+        return scratch
+
+    def _scratch_env(self, sid, scratch):
+        v = self.cfg["vision"]
+        env = {"AOS_SESSION_ID": str(sid), "AOS_SCRATCH": scratch,
+               "AOS_EVIDENCE": os.path.join(scratch, "evidence"),
+               "AOS_LOOK_MODEL": v.get("model") or "", "AOS_LOOK_MAX_EDGE": str(v.get("max_edge") or ""),
+               "AOS_LOOK_LOG": os.path.join(self.logs, "look.log")}
+        if v.get("cmd"):
+            env["AOS_LOOK_CMD"] = json.dumps(v["cmd"])
+        if v.get("redirect_temp", True):
+            tmp = os.path.join(scratch, "tmp")
+            env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
+        return env
+
+    def _scratch_brief(self, item, scratch, report):
+        kept = os.path.join(self.evidence_dir, f"item{item['id']}")
+        ev = (providers.SCRATCH_EVIDENCE_REPORT.format(kept_root=self.evidence_dir) if report else
+              providers.SCRATCH_EVIDENCE.format(evidence=os.path.join(scratch, "evidence"), kept=kept))
+        return providers.SCRATCH_BRIEF.format(scratch=scratch, look=LOOK_SCRIPT, evidence=ev)
+
+    def _close_scratch(self, sid, text=None):
+        """Keep the session's evidence images with its item and delete the rest of its scratch folder.
+        Skipped while the item waits on an answer, because the answer resumes in the same folder.
+        Returns text (a report) with paths into the evidence folder pointed at where they were kept."""
+        s = self.store.get("sessions", sid)
+        if not s or not s["worktree"]:
+            return text
+        scratch = os.path.join(s["worktree"], git_ops.SCRATCH_DIR)
+        if not os.path.isdir(scratch):
+            return text
+        item = self.store.get("work_items", s["work_item_id"]) if s["work_item_id"] else None
+        if item and item["status"] == "needs_input":
+            return text
+        src = os.path.join(scratch, "evidence")
+        kept = []
+        if item and os.path.isdir(src):
+            dest = os.path.join(self.evidence_dir, f"item{item['id']}")
+            for name in os.listdir(src):
+                if os.path.isfile(os.path.join(src, name)):
+                    os.makedirs(dest, exist_ok=True)
+                    shutil.move(os.path.join(src, name), os.path.join(dest, name))
+                    kept.append(name)
+            if text and kept:
+                for old in {src, src.replace("\\", "/"), f"{git_ops.SCRATCH_DIR}/evidence",
+                            f"{git_ops.SCRATCH_DIR}\\evidence"}:
+                    text = text.replace(old, dest)
+        shutil.rmtree(scratch, ignore_errors=True)
+        if kept:
+            self.log("session", f"s{sid}: kept {len(kept)} evidence file(s) in .aos/evidence/item{item['id']}")
+        return text
 
     def _unity_lane_env(self, wt):
         """What AOS's Unity wrapper needs: the editor, this lane's project, where to seed its Library from."""
@@ -1035,6 +1159,10 @@ class Engine:
         for attempt in range(3):
             try:
                 self._finish_session(sid, code)
+                try:
+                    self._close_scratch(sid)
+                except OSError as e:
+                    self.log("error", f"s{sid} scratch folder: {e}")
                 return
             except Exception as e:
                 # Usually passing (a git index lock held by an editor, antivirus or another git): try again
@@ -1049,6 +1177,10 @@ class Engine:
                          "infra")
 
     def _finish_session(self, sid, code):
+        try:
+            self.ingest_look_calls()
+        except Exception as e:
+            self.log("error", f"look calls: {e}")
         s = self.store.get("sessions", sid)
         item = self.store.get("work_items", s["work_item_id"])
         prov = self.cfg["providers"].get(s["provider"], {})
@@ -1172,6 +1304,10 @@ class Engine:
     def _finish_report(self, item, s, code, result, conv):
         self._record_usage(s["id"])
         report = (result or "").strip()
+        try:
+            report = self._close_scratch(s["id"], report)
+        except OSError as e:
+            self.log("error", f"s{s['id']} scratch folder: {e}")
         ok = code == 0 and bool(report)
         git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])      # nothing to merge
         self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
@@ -1519,7 +1655,11 @@ class Engine:
             f"SELECT SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) t, "
             f"SUM(cost_usd) c, COUNT(*) n FROM sessions WHERE work_item_id IN ({','.join('?' * len(item_ids))})",
             list(item_ids))[0]
-        return r["t"] or 0, r["c"], r["n"] or 0
+        lk = self.store.query(
+            f"SELECT SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) t, SUM(cost_usd) c FROM look_calls "
+            f"WHERE work_item_id IN ({','.join('?' * len(item_ids))})", list(item_ids))[0]
+        cost = r["c"] if lk["c"] is None else (r["c"] or 0) + lk["c"]
+        return (r["t"] or 0) + (lk["t"] or 0), cost, r["n"] or 0
 
     def _record_escalation(self, item, root, from_tier, to_tier, why, new_id):
         tt = self.cfg["task_types"].get(item["task_type"], {}).get("tiers", {})
@@ -1679,6 +1819,10 @@ class Engine:
             "SELECT work_item_id, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)"
             "+COALESCE(tok_out,0)) t, SUM(cost_usd) c, COUNT(*) n FROM sessions WHERE work_item_id IS NOT NULL "
             "GROUP BY work_item_id")}
+        for iid, lk in self._look_per("work_item_id").items():      # vision calls count toward their item
+            r = per.setdefault(iid, {"t": 0, "c": None, "n": 0})
+            r["t"] = (r["t"] or 0) + (lk["tokens"] or 0)
+            r["c"] = r["c"] if lk["cost"] is None else (r["c"] or 0) + lk["cost"]
         kids = {}
         for i in items:
             kids.setdefault(i["parent_id"], []).append(i)
@@ -1730,7 +1874,7 @@ class Engine:
                 "consults": consults}
 
     # Groups for the hourly charts, in a fixed order so each keeps its colour.
-    METRIC_GROUPS = ("Planning", "Consults", "Implementers", "Reviewers", "Reports")
+    METRIC_GROUPS = ("Planning", "Consults", "Implementers", "Reviewers", "Reports", "Vision")
 
     def metrics(self, hours=24, now=None):
         """Spend and tokens per hour and by session type, plus a tuning table (task type x model) and how
@@ -1789,6 +1933,29 @@ class Engine:
                     if share:
                         b["cost"][group] = b["cost"].get(group, 0) + (cost or 0) * share
                         b["tokens"][group] = b["tokens"].get(group, 0) + tok * share
+        # Look command calls: short vision-model requests, each at the moment it was made.
+        looks = self.store.query("SELECT * FROM look_calls WHERE ts >= ? AND ts < ?", (start, end))
+        for c in looks:
+            tin = (c["tok_in"] or 0) + (c["tok_cache_read"] or 0) + (c["tok_cache_write"] or 0)
+            tok, cost = tin + (c["tok_out"] or 0), c["cost_usd"]
+            unpriced += cost is None
+            k = kinds.setdefault("Look (vision)", {"kind": "Look (vision)", "group": "Vision", "sessions": 0,
+                                                   "tok_in": 0, "tok_cache": 0, "tok_out": 0, "tokens": 0,
+                                                   "cost": 0.0, "unpriced": 0, "run_s": 0.0, "models": {},
+                                                   "calls": True})
+            k["sessions"] += 1
+            k["tok_in"] += tin
+            k["tok_cache"] += c["tok_cache_read"] or 0
+            k["tok_out"] += c["tok_out"] or 0
+            k["tokens"] += tok
+            k["cost"] += cost or 0
+            k["unpriced"] += cost is None
+            k["run_s"] += c["seconds"] or 0
+            m = f"claude/{c['model'] or '?'}"
+            k["models"][m] = k["models"].get(m, 0) + 1
+            b = buckets[min(len(buckets) - 1, int((c["ts"] - start) // 3600))]
+            b["cost"]["Vision"] = b["cost"].get("Vision", 0) + (cost or 0)
+            b["tokens"]["Vision"] = b["tokens"].get("Vision", 0) + tok
         total_cost = sum(k["cost"] for k in kinds.values())
         total_tok = sum(k["tokens"] for k in kinds.values())
         for k in kinds.values():
@@ -1797,7 +1964,8 @@ class Engine:
             k["models"] = sorted(k["models"].items(), key=lambda x: -x[1])
         busy = [b for b in buckets if b["cost"] or b["tokens"]]
         last = buckets[-1] if buckets else {"cost": {}, "tokens": {}}
-        totals = {"cost": total_cost, "tokens": total_tok, "sessions": sum(k["sessions"] for k in kinds.values()),
+        totals = {"cost": total_cost, "tokens": total_tok, "look_calls": len(looks),
+                  "sessions": sum(k["sessions"] for k in kinds.values() if not k.get("calls")),
                   "unpriced": unpriced, "per_hour_cost": total_cost / hours, "per_hour_tokens": total_tok / hours,
                   "active_hours": len(busy),
                   "per_active_hour_cost": total_cost / len(busy) if busy else 0,
@@ -1825,6 +1993,10 @@ class Engine:
                 c[2] += s["cost_usd"] is None
             elif s["role"] == "reviewer":
                 rev.setdefault(s["work_item_id"], []).append(s)
+        for iid, lk in self._look_per("work_item_id").items():      # vision calls are part of the item's cost
+            c = impl_cost.setdefault(iid, [0.0, 0, 0, None])
+            c[0] += lk["cost"] or 0
+            c[1] += lk["tokens"] or 0
         rows = {}
         bad = ("failed", "no_changes", "conflict", "test_failed", "sent_back", "retried")
         for iid, it in items.items():
@@ -2713,6 +2885,15 @@ class Engine:
                         os.remove(p)
                     except OSError:
                         pass
+        for iid in gone:
+            shutil.rmtree(os.path.join(self.evidence_dir, f"item{iid}"), ignore_errors=True)
+        with self.store.lock:
+            for col, ids in (("session_id", [x["id"] for x in sessions]), ("work_item_id", list(gone))):
+                for k in range(0, len(ids), 500):
+                    chunk = ids[k:k + 500]
+                    self.store.db.execute(f"DELETE FROM look_calls WHERE {col} IN ({','.join('?' * len(chunk))})",
+                                          chunk)
+            self.store.db.commit()
         for b in batches:
             if b["log_path"]:
                 try:
@@ -2781,9 +2962,18 @@ class Engine:
             "SELECT work_item_id, COUNT(*) AS n, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)"
             "+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) AS tokens, SUM(cost_usd) AS cost "
             "FROM sessions WHERE work_item_id IS NOT NULL GROUP BY work_item_id")}
+        look_item, look_sess = self._look_per("work_item_id"), self._look_per("session_id")
         for i in items:
             r = per_item.get(i["id"]) or {}
+            lk = look_item.get(i["id"]) or {}
             i["tokens"], i["cost"], i["n_sessions"] = r.get("tokens") or 0, r.get("cost"), r.get("n") or 0
+            i["look_n"], i["look_tokens"], i["look_cost"] = lk.get("n") or 0, lk.get("tokens") or 0, lk.get("cost")
+            i["tokens"] += i["look_tokens"]
+            if lk.get("cost") is not None:
+                i["cost"] = (i["cost"] or 0) + lk["cost"]
+        for s in sessions:
+            lk = look_sess.get(s["id"]) or {}
+            s["look_n"], s["look_tokens"], s["look_cost"] = lk.get("n") or 0, lk.get("tokens") or 0, lk.get("cost")
         sids = [i["session_id"] for i in items if i["session_id"]]
         if sids:                 # each item's branch and worktree, from its latest session
             where = {r["id"]: r for r in self.store.query(
