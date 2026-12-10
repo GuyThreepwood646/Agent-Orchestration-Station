@@ -2,6 +2,7 @@
 
 Repo-specific calls take the repository path in the `repo` query parameter.
 """
+import hashlib
 import hmac
 import json
 import os
@@ -17,6 +18,32 @@ STATIC = os.path.join(os.path.dirname(__file__), "static")
 # it, so a web page from another site or local server cannot drive AOS (it cannot read the page).
 TOKEN = secrets.token_urlsafe(32)
 
+# Parts of /api/state that change from one poll to the next (live readings, flags and timers). They
+# go out on every poll. Everything else changes only when work, settings or history change, so it
+# goes out only when its hash differs from the one the page already holds. Per-session live usage
+# is volatile too; it is lifted out of the session rows into "usage". "needs_you" is short and some
+# of its entries are stamped with the current time on every call, so it always goes as well.
+VOLATILE = ("hardware", "reserved", "other_repo_sessions", "tool_runs", "planning", "batch_running",
+            "paused", "live_sessions", "orch_talking", "optimizing", "batch_hold", "needs_you")
+
+
+def state_reply(st, since=""):
+    """The full state with its hash, or, when nothing but the volatile part changed since the hash
+    the page sent, only the volatile part with `same: true`."""
+    usage = {s["id"]: s.get("usage") for s in st.get("sessions", []) if s.get("usage") is not None}
+    stable = {k: v for k, v in st.items() if k not in VOLATILE}
+    stable["sessions"] = [{k: v for k, v in s.items() if k != "usage"} for s in st.get("sessions", [])]
+    h = hashlib.blake2b(json.dumps(stable, sort_keys=True, default=str).encode(), digest_size=16).hexdigest()
+    if since and since == h:
+        return dict({k: st[k] for k in VOLATILE if k in st}, usage=usage, hash=h, same=True)
+    return dict(st, hash=h)
+
+
+def log_stamp(p):
+    """Size and modification time: when both match what the page last saw, the log has not changed."""
+    s = os.stat(p)
+    return f"{s.st_size}-{s.st_mtime_ns}"
+
 
 def make_handler(app, port):
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -26,11 +53,13 @@ def make_handler(app, port):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body, ctype="application/json"):
+        def _send(self, code, body, ctype="application/json", headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
             try:
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -84,7 +113,8 @@ def make_handler(app, port):
                     from .config import DEFAULTS
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
                 if path == "/api/state":
-                    return self._send(200, app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1"))
+                    st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
+                    return self._send(200, state_reply(st, q.get("since", "")))
                 if path == "/api/reports":
                     return self._send(200, app.get(q.get("repo")).reports())
                 if path == "/api/metrics":
@@ -102,6 +132,11 @@ def make_handler(app, port):
                     p = row and row.get("log_path")
                     if not p or not os.path.exists(p):
                         return self._send(404, {"error": "no log"})
+                    # The page sends back the stamp of the log it shows; an unchanged log is not read again.
+                    stamp = log_stamp(p)
+                    if q.get("since") == stamp:
+                        return self._send(200, {"same": True})
+                    hdr = {"X-AOS-Log-Stamp": stamp}
                     if q.get("view") == "steps":
                         # Readable steps: parse up to the last 2 MB (the raw view keeps its 200 KB tail).
                         from . import logview
@@ -110,11 +145,11 @@ def make_handler(app, port):
                             size = f.tell()
                             f.seek(max(0, size - 2_000_000))
                             text = f.read().decode("utf-8", "replace")
-                        return self._send(200, logview.parse(text, partial=size > 2_000_000))
+                        return self._send(200, logview.parse(text, partial=size > 2_000_000), headers=hdr)
                     with open(p, "rb") as f:
                         f.seek(0, 2)
                         f.seek(max(0, f.tell() - 200_000))
-                        return self._send(200, f.read(), "text/plain; charset=utf-8")
+                        return self._send(200, f.read(), "text/plain; charset=utf-8", headers=hdr)
                 self._send(404, {"error": "not found"})
             except ValueError as e:
                 self._send(400, {"error": str(e)})

@@ -515,7 +515,7 @@ function renderNeeds() {
   needsPrimed = true;
   const a = document.activeElement;
   if (a && a.closest && a.closest("#needsList")) return;          // do not redraw under someone typing an answer
-  $("#needsList").innerHTML = n.length ? n.map(e => {
+  setHTML("#needsList", n.length ? n.map(e => {
     let body = "", btns = "";
     if (e.kind === "command_blocked") {
       btns = `<button class="b primary" onclick="act(${e.item},'allow_commands')">Allow ${esc(e.commands.join(", "))} and continue</button> <button class="b" onclick="act(${e.item},'deny_commands')">Don't allow</button>`;
@@ -546,7 +546,7 @@ function renderNeeds() {
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
     }
     return `<div class="need"><span class="muted mono">${ago(e.ts)}</span> ${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div></div>`;
-  }).join("") : `<div class="empty">Nothing needs you right now.</div>`;
+  }).join("") : `<div class="empty">Nothing needs you right now.</div>`);
 }
 function showItems(id) {
   const h = document.querySelector('h2[data-fold="items"]');
@@ -1250,6 +1250,14 @@ function ftable(key, cols, rows, opts) {
   const note = shown.length < rows.length ? `<div class="muted" style="font-size:12px;margin-top:4px">Showing ${shown.length} of ${rows.length}.</div>` : "";
   return `<div class="tablewrap"><table class="ft"><thead>${head}${filt}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="muted">Nothing matches the filters.</td></tr>`}</tbody></table></div>${note}`;
 }
+// Write an element's HTML only when it differs from what was last written there, so an unchanged
+// list is not rebuilt (which would also close dropdowns and drop text selections).
+function setHTML(el, html) {
+  if (typeof el === "string") el = $(el);
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+}
 const chip = st => `<span class="chip s-${esc(st)}">${esc(String(st).replace("_"," "))}</span>`;
 
 function meter(label, used, total, reserved, unit) {
@@ -1258,7 +1266,7 @@ function meter(label, used, total, reserved, unit) {
     <div class="bar"><i style="width:${pu}%"></i>${reserved ? `<i class="res" style="width:${pr}%"></i>` : ""}</div></div>`;
 }
 
-function renderMeters(h, r, sessions) {
+function renderMeters(h, r, sessions, tail) {
   let m = meter("CPU", h.cpu_pct, 100, r.cpu / h.cpu_count * 100, "%")
         + meter("RAM", h.ram_total_gb - h.ram_avail_gb, h.ram_total_gb, r.ram, "GB");
   for (const g of h.gpus) {
@@ -1266,12 +1274,13 @@ function renderMeters(h, r, sessions) {
     m += meter(`GPU ${g.index} ${g.name} (${g.util_pct}% busy)`, g.vram_used_gb, g.vram_total_gb, rv, "GB VRAM");
   }
   if (!h.gpus.length) m += `<div class="muted">No NVIDIA GPU found. Local models will run on CPU.</div>`;
-  $("#meters").innerHTML = m;
+  if (tail) m += tail;
+  setHTML("#meters", m);
 }
 
 function renderServices() {
   const sv = (A && A.services) || {};
-  $("#services").innerHTML = Object.entries(sv).map(([name, st]) => {
+  setHTML("#services", Object.entries(sv).map(([name, st]) => {
     const label = name === "ollama" ? "Local models (Ollama)" : name;
     if (!st.installed) return `<span class="muted">${esc(label)}: not installed</span>`;
     const state = st.running ? `<span class="s-running">running</span>${st.started_here ? "" : ' <span class="muted">(started outside AOS)</span>'}`
@@ -1279,7 +1288,7 @@ function renderServices() {
     const btn = st.running ? (st.started_here ? `<button class="b" onclick="svc('${name}','stop')">Stop and unload</button>` : "")
                            : `<button class="b" onclick="svc('${name}','start')">Start</button>`;
     return `<div class="row" style="gap:10px"><span class="shrink">${esc(label)}: ${state}</span><span class="shrink">${btn}</span><span class="muted" style="font-size:12px">Items on a tier that uses it wait while it is stopped.</span></div>`;
-  }).join("");
+  }).join(""));
 }
 async function svc(name, action) {
   toast(action === "start" ? `Starting ${name}...` : `Stopping ${name}...`);
@@ -1296,11 +1305,11 @@ function renderRepos() {
   $("#tabs").classList.toggle("hidden", none);
   $("#batchBtn").classList.toggle("hidden", none);
   document.querySelectorAll("[data-pane]").forEach(p => { if (none) p.classList.add("hidden"); });
-  $("#openList").innerHTML = A.repos.length ? `<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
+  setHTML("#openList", A.repos.length ? `<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
     A.repos.map(r => `<tr><td class="mono">${esc(r.path)}</td><td>${r.running}</td><td>${r.queued}</td><td>${r.proposed}</td><td>${r.ready}</td>
-      <td style="white-space:nowrap"><button class="b" onclick="switchRepo(${esc(JSON.stringify(r.path))})">Show</button> <button class="b" onclick="closeRepo(${esc(JSON.stringify(r.path))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "";
-  $("#recentList").innerHTML = A.recent.length ? `<div class="muted" style="margin:6px 0 4px">Recent</div>` +
-    A.recent.map(p => `<div class="row" style="padding:2px 0"><span class="mono">${esc(p)}</span><button class="b shrink" onclick="openRepo(${esc(JSON.stringify(p))})">Open</button></div>`).join("") : "";
+      <td style="white-space:nowrap"><button class="b" onclick="switchRepo(${esc(JSON.stringify(r.path))})">Show</button> <button class="b" onclick="closeRepo(${esc(JSON.stringify(r.path))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "");
+  setHTML("#recentList", A.recent.length ? `<div class="muted" style="margin:6px 0 4px">Recent</div>` +
+    A.recent.map(p => `<div class="row" style="padding:2px 0"><span class="mono">${esc(p)}</span><button class="b shrink" onclick="openRepo(${esc(JSON.stringify(p))})">Open</button></div>`).join("") : "");
 }
 
 // While paused, work already running keeps going, and a restart now would kill it.
@@ -1313,17 +1322,25 @@ function renderPauseBanner() {
     .filter(Boolean).join(" and ");
   const lose = [n === 1 ? "stops that session and marks its item failed" : n ? "stops those sessions and marks their items failed" : "", batch ? "aborts the batch" : ""]
     .filter(Boolean).join(", and ");
-  $("#pauseBanner").innerHTML = `<b>Not safe to restart yet.</b> Paused only stops new work from starting; ${what}. `
+  setHTML("#pauseBanner", `<b>Not safe to restart yet.</b> Paused only stops new work from starting; ${what}. `
     + `If you restart now, AOS ${lose}. Wait until this banner goes away. `
-    + `After a restart AOS starts unpaused, so queued work begins at once unless you pause again.`;
+    + `After a restart AOS starts unpaused, so queued work begins at once unless you pause again.`);
 }
 
-function render() {
+// Which state hash each tab's lists were last drawn from. A poll that brings no new state (the
+// server answered "same") redraws only the parts that use live readings or the clock.
+const drawnFrom = {};
+// force: redraw every list of the visible tab (filters, opened rows and similar local changes).
+// Otherwise a tab's lists are redrawn only when the state changed since they were last drawn,
+// and lists on hidden tabs wait until their tab is opened.
+function render(force) {
   const h = S.hardware, r = S.reserved;
+  const full = force !== false || drawnFrom[curTab] !== S.hash;
+  drawnFrom[curTab] = S.hash;
   $("#repo").textContent = S.repo;
-  renderMeters(h, r, S.sessions.filter(s => s.status === "running").concat(S.other_repo_sessions || [], S.tool_runs || []));
   const tr = S.tool_runs || [];
-  if (tr.length) $("#meters").insertAdjacentHTML("beforeend", `<div class="muted" style="font-size:12px">Running headless: ${tr.map(t => esc(t.model)).join(", ")}</div>`);
+  renderMeters(h, r, S.sessions.filter(s => s.status === "running").concat(S.other_repo_sessions || [], tr),
+               tr.length ? `<div class="muted" style="font-size:12px">Running headless: ${tr.map(t => esc(t.model)).join(", ")}</div>` : "");
   const runningS = S.sessions.filter(s => s.status === "running");
   $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
   $("#pauseBtn").classList.toggle("primary", !!S.paused);
@@ -1332,15 +1349,27 @@ function render() {
   $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
   $("#batchBtn").disabled = S.batch_running;
   $("#batchBtn").textContent = S.batch_running ? "Batch running..." : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
-
-  const o = S.config.orchestrator;
-  const pol = S.policy || {};
-  $("#orchInfo").innerHTML = `Runs on <b>${esc(o.provider)}</b> / <span class="mono">${esc(o.model)}</span>, read-only, in the main checkout.`
-    + `<br>Rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
-    + ` &middot; Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
-    + ` &middot; Review: ${S.config.review.enabled ? esc(S.config.review.model) : "off"}`;
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
+  renderNeeds();
+  renderChat(false);
+  if (!cfgLoaded) loadCfgForms();
+  if (curTab === "work") renderWork(full, runningS);
+  else if (curTab === "files") renderFiles(full, runningS);
+}
+
+function renderWork(full, runningS) {
+  // Sessions show live use and running time, and events show their age, so those two redraw on
+  // every poll (setHTML still skips the write when nothing visible changed).
+  if (full || runningS.length) renderSessions();
+  renderEvents();
+  if (!full) return;
+  const o = S.config.orchestrator;
+  const pol = S.policy || {};
+  setHTML("#orchInfo", `Runs on <b>${esc(o.provider)}</b> / <span class="mono">${esc(o.model)}</span>, read-only, in the main checkout.`
+    + `<br>Rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
+    + ` &middot; Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
+    + ` &middot; Review: ${S.config.review.enabled ? esc(S.config.review.model) : "off"}`);
 
   const types = Object.keys(S.config.task_types);
   const sel = $("#niType");
@@ -1401,7 +1430,7 @@ function render() {
       ${i.review ? `<div style="white-space:pre-wrap;${long ? "max-height:320px;overflow:auto" : ""}">${esc(i.review.slice(0, long ? 8000 : 3000))}</div>` : ""}
     </div>`;
   };
-  $("#itemsTable").innerHTML = items.length ? ftable("items", [
+  setHTML("#itemsTable", items.length ? ftable("items", [
       {h: "#", v: i => String(i.id), td: i => `<span class="mono">${i.id}</span>`},
       {h: "Status", f: "select", v: i => i.status, td: i => chip(i.status)},
       {h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
@@ -1416,10 +1445,23 @@ function render() {
       {h: "Ended", v: i => "", td: i => `<span class="muted mono">${when(i.ended)}</span>`},
       {h: "", v: i => "", td: itemActs, cls: "acts"},
     ], items, {key: i => i.id, open: openItems, detail: itemDetail})
-    : `<div class="empty">No work items${showCleared ? "" : " (finished ones may be cleared)"}. Ask the orchestrator for a plan, or add one.</div>`;
+    : `<div class="empty">No work items${showCleared ? "" : " (finished ones may be cleared)"}. Ask the orchestrator for a plan, or add one.</div>`);
 
-  // Sessions
-  $("#sessions").innerHTML = S.sessions.length ? ftable("sessions", [
+  setHTML("#batches", S.batches.length ? ftable("batches", [
+      {h: "Batch", v: b => String(b.id), td: b => `<span class="mono">${b.id}</span>`},
+      {h: "Status", f: "select", v: b => b.status, td: b => chip(b.status)},
+      {h: "Items", f: "text", v: b => b.items.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.items.map(i => "#" + i).join(" ")}</span>`},
+      {h: "Merged", f: "text", v: b => b.merged.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.merged.map(i => "#" + i).join(" ")}</span>`},
+      {h: "Sent back", f: "text", v: b => b.failed.map(i => "#" + i).join(" "), td: b => `<span class="mono bad">${b.failed.map(i => "#" + i).join(" ")}</span>`},
+      {h: "Runs", v: b => "", td: b => String(b.test_runs)},
+      {h: "Started", v: b => "", td: b => `<span class="muted mono">${when(b.started)}</span>`},
+      {h: "Ended", v: b => "", td: b => `<span class="muted mono">${when(b.ended)}</span>`},
+      {h: "", v: b => "", td: b => `<button class="b" onclick="showLog('batch',${b.id})">Log</button>`, cls: "acts"},
+    ], S.batches, {}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`);
+}
+
+function renderSessions() {
+  setHTML("#sessions", S.sessions.length ? ftable("sessions", [
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
       {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
       {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
@@ -1437,53 +1479,43 @@ function render() {
       {h: "Reserved", v: s => "", td: s => s.role === "implementer" ? `<span class="mono muted">${s.res_cpu} cores, ${s.res_ram} GB${s.res_vram ? `, ${s.res_vram} GB VRAM` : ""}</span>` : ""},
       {h: "Editing", f: "text", v: s => (s.touched || []).join(" "), td: s => (s.touched || []).length ? `<span class="mono${(s.violations || []).length ? " warn" : ""}" title="${esc((s.touched || []).join("\n"))}">${esc(s.touched[0])}${s.touched.length > 1 ? ` +${s.touched.length - 1}` : ""}</span>` : "", cls: "mid"},
       {h: "", v: s => "", td: s => `<button class="b" onclick="showLog('session',${s.id})">Log</button>${s.status === "running" ? ` <button class="b" onclick="kill(${s.id})">Stop</button>` : ""}`, cls: "acts"},
-    ], S.sessions, {}) : `<div class="empty">No sessions${showCleared ? "" : " (finished ones may be cleared)"}.</div>`;
+    ], S.sessions, {}) : `<div class="empty">No sessions${showCleared ? "" : " (finished ones may be cleared)"}.</div>`);
+}
 
-  $("#batches").innerHTML = S.batches.length ? ftable("batches", [
-      {h: "Batch", v: b => String(b.id), td: b => `<span class="mono">${b.id}</span>`},
-      {h: "Status", f: "select", v: b => b.status, td: b => chip(b.status)},
-      {h: "Items", f: "text", v: b => b.items.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.items.map(i => "#" + i).join(" ")}</span>`},
-      {h: "Merged", f: "text", v: b => b.merged.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.merged.map(i => "#" + i).join(" ")}</span>`},
-      {h: "Sent back", f: "text", v: b => b.failed.map(i => "#" + i).join(" "), td: b => `<span class="mono bad">${b.failed.map(i => "#" + i).join(" ")}</span>`},
-      {h: "Runs", v: b => "", td: b => String(b.test_runs)},
-      {h: "Started", v: b => "", td: b => `<span class="muted mono">${when(b.started)}</span>`},
-      {h: "Ended", v: b => "", td: b => `<span class="muted mono">${when(b.ended)}</span>`},
-      {h: "", v: b => "", td: b => `<button class="b" onclick="showLog('batch',${b.id})">Log</button>`, cls: "acts"},
-    ], S.batches, {}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`;
-
+function renderEvents() {
   const ef = FILT.events || (FILT.events = {});
   const kinds = [...new Set(S.events.map(e => e.kind))].sort();
   const evs = S.events.filter(e => (!ef.kind || e.kind === ef.kind) && (!ef.text || e.message.toLowerCase().includes(ef.text.toLowerCase())));
-  $("#eventsFilter").innerHTML = `<select data-ft="events" data-col="kind" class="b" style="width:auto"><option value="">All kinds</option>${kinds.map(k => `<option ${k === ef.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
-    <input data-ft="events" data-col="text" placeholder="Filter text" value="${esc(ef.text || "")}" style="width:220px">`;
-  $("#events").innerHTML = evs.map(e => `<div style="padding:3px 0;border-bottom:1px solid var(--line)"><span class="muted mono" title="${esc(when(e.ts))}">${ago(e.ts)}</span> <span class="chip">${esc(e.kind)}</span> ${esc(e.message)}</div>`).join("") || `<div class="empty">Nothing ${S.events.length ? "matches" : "yet"}.</div>`;
+  setHTML("#eventsFilter", `<select data-ft="events" data-col="kind" class="b" style="width:auto"><option value="">All kinds</option>${kinds.map(k => `<option ${k === ef.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
+    <input data-ft="events" data-col="text" placeholder="Filter text" value="${esc(ef.text || "")}" style="width:220px">`);
+  setHTML("#events", evs.map(e => `<div style="padding:3px 0;border-bottom:1px solid var(--line)"><span class="muted mono" title="${esc(when(e.ts))}">${ago(e.ts)}</span> <span class="chip">${esc(e.kind)}</span> ${esc(e.message)}</div>`).join("") || `<div class="empty">Nothing ${S.events.length ? "matches" : "yet"}.</div>`);
+}
 
-  $("#locks").innerHTML = S.locks.length ? `<table><thead><tr><th>Path</th><th>Held by</th><th>Kind</th></tr></thead><tbody>` +
-    S.locks.map(l => `<tr><td class="mono">${esc(l.path)}</td><td class="mono">#${l.item} / s${l.session}</td><td class="${l.kind === "claim" ? "" : "warn"}">${esc(l.kind)}</td></tr>`).join("") + `</tbody></table>`
-    : `<div class="empty">No files are held right now.</div>`;
-  $("#reserv").innerHTML = runningS.length ? `<table><thead><tr><th>Session</th><th>Model</th><th>Reserved</th><th>Actual</th></tr></thead><tbody>` +
+function renderFiles(full, runningS) {
+  // Reserved against actual use is live, so it redraws on every poll.
+  const lu = S.learned_usage || [];
+  setHTML("#reserv", (runningS.length ? `<table><thead><tr><th>Session</th><th>Model</th><th>Reserved</th><th>Actual</th></tr></thead><tbody>` +
     runningS.map(s => `<tr><td class="mono">s${s.id}</td><td class="mono">${esc(s.provider)}/${esc(s.model)}</td>
       <td class="mono">${s.res_cpu} cores, ${s.res_ram} GB${s.res_vram ? `, ${s.res_vram} GB VRAM` : ""}${s.gpu_index != null ? ` (GPU ${s.gpu_index})` : ""}</td>
       <td class="mono">${s.usage ? `${s.usage.cpu_pct}% CPU, ${s.usage.ram_gb} GB, ${s.usage.procs} proc` : ""}</td></tr>`).join("") + `</tbody></table>`
-    : `<div class="empty">No running sessions.</div>`;
-  renderNeeds();
-  renderChat(false);
-  const tu = S.token_use || [];
-  const isLook = r => r.kind === "look (vision)";
-  const tot = tu.reduce((a, r) => ({n: a.n + (isLook(r) ? 0 : r.sessions), l: a.l + (isLook(r) ? r.sessions : 0), i: a.i + r.tok_input, o: a.o + r.tok_out, c: a.c + (r.cost || 0)}), {n: 0, l: 0, i: 0, o: 0, c: 0});
-  $("#tokenUse").innerHTML = tu.length ? `<div class="muted" style="margin-bottom:6px">All recorded sessions: ${tot.n}${tot.l ? ` and ${tot.l} look calls` : ""}, ${ktok(tot.i)} tokens read, ${ktok(tot.o)} written, ${usd(tot.c)} at list prices. Claude and Antigravity sessions count toward your plans' usage; the list price shows relative cost.</div>` +
-    `<table><thead><tr><th>Work</th><th>Provider / model</th><th title="For look (vision): calls">Sessions</th><th>Read per session</th><th>Written per session</th><th>List price per session</th><th>List price total</th></tr></thead><tbody>` +
-    tu.map(r => `<tr><td>${esc(r.kind)}</td><td class="mono">${esc(r.provider)}/${esc(r.model)}</td><td>${r.sessions}</td><td class="mono">${ktok(Math.round(r.tok_input / r.sessions))}</td><td class="mono">${ktok(Math.round(r.tok_out / r.sessions))}</td>
-      <td class="mono">${r.cost != null && r.sessions > r.no_cost ? usd(r.cost / (r.sessions - r.no_cost)) : '<span class="muted">not reported</span>'}</td><td class="mono">${usd(r.cost)}</td></tr>`).join("") + `</tbody></table>`
-    : `<div class="empty">No token use recorded yet.</div>`;
-  const lu = S.learned_usage || [];
-  $("#reserv").insertAdjacentHTML("beforeend", `<div class="muted" style="margin:10px 0 4px">Measured use per provider and task type. After ${3} sessions, new sessions reserve this (with a margin) instead of the task type's guess.</div>` +
+    : `<div class="empty">No running sessions.</div>`)
+    + `<div class="muted" style="margin:10px 0 4px">Measured use per provider and task type. After ${3} sessions, new sessions reserve this (with a margin) instead of the task type's guess.</div>` +
     (lu.length ? `<table><thead><tr><th>Provider</th><th>Task type</th><th>Sessions</th><th>Average CPU</th><th>Peak RAM</th><th>Reserves</th></tr></thead><tbody>` +
       lu.map(r => `<tr><td class="mono">${esc(r.provider)}</td><td>${esc(r.kind)}</td><td>${r.sessions}</td><td class="mono">${r.cpu} cores</td><td class="mono">${r.ram} GB</td>
         <td class="mono">${r.cpu_res != null ? `${r.cpu_res} cores, ${r.ram_res} GB` : '<span class="muted">guess until 3 sessions</span>'}</td></tr>`).join("") + `</tbody></table>`
       : `<div class="empty">Nothing measured yet.</div>`));
-
-  if (!cfgLoaded) loadCfgForms();
+  if (!full) return;
+  setHTML("#locks", S.locks.length ? `<table><thead><tr><th>Path</th><th>Held by</th><th>Kind</th></tr></thead><tbody>` +
+    S.locks.map(l => `<tr><td class="mono">${esc(l.path)}</td><td class="mono">#${l.item} / s${l.session}</td><td class="${l.kind === "claim" ? "" : "warn"}">${esc(l.kind)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No files are held right now.</div>`);
+  const tu = S.token_use || [];
+  const isLook = r => r.kind === "look (vision)";
+  const tot = tu.reduce((a, r) => ({n: a.n + (isLook(r) ? 0 : r.sessions), l: a.l + (isLook(r) ? r.sessions : 0), i: a.i + r.tok_input, o: a.o + r.tok_out, c: a.c + (r.cost || 0)}), {n: 0, l: 0, i: 0, o: 0, c: 0});
+  setHTML("#tokenUse", tu.length ? `<div class="muted" style="margin-bottom:6px">All recorded sessions: ${tot.n}${tot.l ? ` and ${tot.l} look calls` : ""}, ${ktok(tot.i)} tokens read, ${ktok(tot.o)} written, ${usd(tot.c)} at list prices. Claude and Antigravity sessions count toward your plans' usage; the list price shows relative cost.</div>` +
+    `<table><thead><tr><th>Work</th><th>Provider / model</th><th title="For look (vision): calls">Sessions</th><th>Read per session</th><th>Written per session</th><th>List price per session</th><th>List price total</th></tr></thead><tbody>` +
+    tu.map(r => `<tr><td>${esc(r.kind)}</td><td class="mono">${esc(r.provider)}/${esc(r.model)}</td><td>${r.sessions}</td><td class="mono">${ktok(Math.round(r.tok_input / r.sessions))}</td><td class="mono">${ktok(Math.round(r.tok_out / r.sessions))}</td>
+      <td class="mono">${r.cost != null && r.sessions > r.no_cost ? usd(r.cost / (r.sessions - r.no_cost)) : '<span class="muted">not reported</span>'}</td><td class="mono">${usd(r.cost)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No token use recorded yet.</div>`);
 }
 
 function loadCfgForms() {
@@ -1635,9 +1667,9 @@ function busy() {
   return String(window.getSelection() || "").length > 0;
 }
 const _renderAll = render;
-render = function () {
+render = function (force) {
   const a = document.activeElement, fk = a && a.dataset && a.dataset.ft ? [a.dataset.ft, a.dataset.col, a.selectionStart] : null;
-  _renderAll();
+  _renderAll(force);
   if (fk) {
     const el = document.querySelector(`[data-ft="${fk[0]}"][data-col="${fk[1]}"]`);
     if (el) { el.focus(); if (el.setSelectionRange && fk[2] != null) el.setSelectionRange(fk[2], fk[2]); }
@@ -1668,6 +1700,7 @@ document.querySelectorAll("h2[data-fold]").forEach(h => {
   h.onclick = () => setFold(h, $(`#${h.dataset.fold}Body`).style.display === "none");
 });
 async function refresh() {
+  if (document.hidden) return;              // a background tab does not poll; it catches up when shown
   if (S && busy()) return;
   try {
     A = await (await fetch("/api/app")).json();
@@ -1676,9 +1709,18 @@ async function refresh() {
     renderRepos(); showPanes();
     renderServices();
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
-    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : ""));
+    // Send the hash of the state already held: when only live readings changed, the server sends
+    // just those, and the lists are not drawn again.
+    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : "") + (S && S.hash ? "&since=" + S.hash : ""));
     if (!r.ok) return;
-    S = await r.json(); render();
+    const j = await r.json();
+    if (j.same) {
+      if (!S || S.hash !== j.hash) return;    // another reply replaced S meanwhile; the next poll catches up
+      const {usage, same, ...live} = j;
+      Object.assign(S, live);
+      S.sessions.forEach(s => s.usage = usage[s.id] || null);
+    } else S = j;
+    render(false);
     if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
   } catch (e) { $("#repo").textContent = "Disconnected from aos"; }
 }
@@ -1792,30 +1834,45 @@ async function loadLog(first) {
   $("#modalSteps").style.display = logRaw ? "none" : "block";
   $("#modalBody").style.display = logRaw ? "" : "none";
   if (!logRaw) {
-    const r = await fetch(q(`/api/log?kind=${k}&id=${id}&view=steps`));
+    const r = await fetch(q(`/api/log?kind=${k}&id=${id}&view=steps`) + (first ? "" : logSince("steps")));
     if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id || logRaw) return;
-    if (!r.ok) { $("#modalSteps").innerHTML = `<div class="empty">No log yet.</div>`; return; }
+    if (!r.ok) { logStamp = null; $("#modalSteps").innerHTML = `<div class="empty">No log yet.</div>`; return; }
+    const d = await r.json();
+    if (d.same) return;                                                  // the log has not changed
     const sel = window.getSelection();
     if (!first && sel && String(sel).length && $("#modalSteps").contains(sel.anchorNode)) return;
-    return renderSteps(await r.json());
+    renderSteps(d);
+    logStamp = {view: "steps", src: modalSrc, stamp: r.headers.get("X-AOS-Log-Stamp")};
+    return;
   }
-  const r = await fetch(q(`/api/log?kind=${k}&id=${id}`));
+  const r = await fetch(q(`/api/log?kind=${k}&id=${id}`) + (first ? "" : logSince("raw")));
   if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id) return;      // closed or switched meanwhile
+  if (r.ok && (r.headers.get("Content-Type") || "").startsWith("application/json") && (await r.json()).same) return;
   const pre = $("#modalBody"), text = r.ok ? await r.text() : "No log yet.";
-  if (text === pre.textContent) return;
+  const stamp = r.ok ? {view: "raw", src: modalSrc, stamp: r.headers.get("X-AOS-Log-Stamp")} : null;
+  if (text === pre.textContent) { logStamp = stamp; return; }
   const sel = window.getSelection();
   if (!first && sel && String(sel).length && pre.contains(sel.anchorNode)) return;
   const atBottom = first || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
   pre.textContent = text;
+  logStamp = stamp;
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
-setInterval(() => { if (modalSrc && $("#modal").style.display === "flex") loadLog(false); }, 2000);
+// The stamp (size and time) of the log as last shown. It is kept only once the text is on screen,
+// so a poll skipped while text is selected still fetches the newer log next time.
+let logStamp = null;
+function logSince(view) {
+  const l = logStamp;
+  return l && l.stamp && l.view === view && l.src === modalSrc ? "&since=" + encodeURIComponent(l.stamp) : "";
+}
+setInterval(() => { if (modalSrc && $("#modal").style.display === "flex" && !document.hidden) loadLog(false); }, 2000);
 $("#modalClose").onclick = () => { $("#modal").style.display = "none"; modalSrc = null; };
 $("#modalRefresh").onclick = () => loadLog(false);
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
   curTab = b.dataset.tab; showPanes();
+  if (S) render(false);                     // this tab's lists may be older than the state
 });
 $("#modelsRefresh").onclick = async () => { toast("Asking each CLI for its models..."); await loadModels(true); toast("Model lists updated."); };
 $("#repoSel").onchange = e => switchRepo(e.target.value);
@@ -1923,6 +1980,7 @@ $("#saveRaw").onclick = async () => {
 };
 $("#reloadRaw").onclick = () => { cfgLoaded = false; refresh(); };
 
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh(); setInterval(refresh, 2000);
 </script>
 </body>
