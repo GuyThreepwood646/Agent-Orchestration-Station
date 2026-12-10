@@ -272,6 +272,7 @@ class Engine:
         self.killed = set()
         self.batch_lock = threading.Lock()
         self.planning = False
+        self.talking = False       # the orchestrator is answering a chat message
         self._last_touch_scan = 0
         if moved:
             self.log("engine", f"renamed app: {moved}")
@@ -1687,7 +1688,7 @@ class Engine:
         consult_sids = {r["session_id"] for r in self.store.query("SELECT session_id FROM consults")}
         sess = self.store.query(
             "SELECT s.id, s.role, s.provider, s.model, s.tier, s.started, s.ended, s.tok_in, s.tok_cache_read, "
-            "s.tok_cache_write, s.tok_out, s.cost_usd, s.effort, s.work_item_id, w.task_type, w.status AS item_status "
+            "s.tok_cache_write, s.tok_out, s.cost_usd, s.effort, s.reason, s.work_item_id, w.task_type, w.status AS item_status "
             "FROM sessions s LEFT JOIN work_items w ON w.id = s.work_item_id WHERE s.ended IS NOT NULL")
         report_types = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
         buckets = [{"t": start + i * 3600, "cost": {}, "tokens": {}} for i in range(hours)]
@@ -1700,6 +1701,8 @@ class Engine:
             cost = s["cost_usd"]
             if s["role"] == "orchestrator":
                 group = kind = "Consults" if s["id"] in consult_sids else "Planning"
+                if kind == "Planning" and (s["reason"] or "").startswith("chat"):
+                    kind = "Chat with you"                # counted with planning, listed on its own
             elif s["role"] == "reviewer":
                 group = kind = "Reviewers"
             else:
@@ -1901,6 +1904,158 @@ class Engine:
     def dismiss_orchestrator_questions(self):
         self.store.kv_set("orch_questions", "")
 
+    # ------------------------------------------------------------------ chat with the orchestrator
+    TALK_ACTIONS = ("plan", "cancel", "retry", "answer", "approve_all", "merge", "pause", "resume")
+
+    def _orch_chat(self):
+        return json.loads(self.store.kv_get("orch_chat") or "[]")
+
+    def _save_orch_chat(self, thread):
+        self.store.kv_set("orch_chat", json.dumps(thread[-60:]))
+
+    def talk(self, text, source="dashboard"):
+        """A message to the orchestrator. While it has open questions, the message answers them (and it
+        plans the rest); otherwise it answers in a short read-only session that knows the project's state,
+        and may suggest actions the user confirms."""
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("write a message first")
+        if self.orchestrator_questions():
+            self.answer_orchestrator(text)
+            return "answered"
+        if self.talking:
+            raise ValueError("the orchestrator is still answering your last message")
+        o = self.cfg["orchestrator"]
+        miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
+        if miss:
+            raise ValueError(f"the orchestrator is set to {o['provider']}, which is not installed ('{miss}' is "
+                             "not on PATH). Install it, or pick another orchestrator in Settings")
+        self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
+        self.talking = True
+        threading.Thread(target=self._talk, args=(text,), daemon=True).start()
+        return "asked"
+
+    def _talk_context(self):
+        items = self.store.query("SELECT id, title, task_type, status, tier, model, notes FROM work_items "
+                                 "WHERE archived=0 ORDER BY id DESC LIMIT 40")
+        it = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({i['task_type']}, {i['tier'] or '?'} tier, "
+                       f"{i['model'] or '?'})" + (f": {(i['notes'] or '')[:160]}" if i["notes"] else "")
+                       for i in items) or "(none)"
+        needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}" for n in self.needs_you()) or "(nothing)"
+        ev = self.store.query("SELECT ts, kind, message FROM events ORDER BY id DESC LIMIT 25")
+        events = "\n".join(f"- {time.strftime('%H:%M', time.localtime(e['ts']))} {e['kind']}: {e['message'][:160]}"
+                           for e in reversed(ev)) or "(none)"
+        try:
+            t = self.metrics(24)["totals"]
+            spend = (f"{t['sessions']} sessions, {t['tokens']:,.0f} tokens, ${t['cost']:.2f} at list prices"
+                     + (f" ({t['unpriced']} without a price)" if t["unpriced"] else ""))
+        except Exception:                     # the chat must not fail over a report
+            spend = "(not available)"
+        return it, needs, events, spend
+
+    def _talk(self, message):
+        o = self.cfg["orchestrator"]
+        pname, model = o["provider"], o["model"]
+        sid, msg = None, None
+        try:
+            prov = self.cfg["providers"][pname]
+            items, needs, events, spend = self._talk_context()
+            hist = self._orch_chat()[:-1][-16:]
+            def line(m):
+                acts = "; ".join(f"{x['label']} ({x['status']})" for x in m.get("actions", []))
+                return (f"{'User' if m['who'] == 'you' else 'You (orchestrator)'}: {m['text'][:800]}"
+                        + (f" [buttons offered: {acts}]" if acts else ""))
+            history = "\n".join(line(m) for m in hist) or "(this is the first message)"
+            card = self._role_card("orchestrator", id="", title="", worktree=self.repo, branch="")
+            text = card + "\n\n" + providers.TALK_BRIEF.format(
+                now=time.strftime("%Y-%m-%d %H:%M"), planning=self.planning, paused=self.paused, items=items,
+                needs=needs, events=events, spend=spend, history=history, message=message)
+            sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="running",
+                                    worktree=self.repo, started=time.time(), reason="chat with you",
+                                    effort=o.get("effort") if providers.effort_args(prov) else None)
+            brief = os.path.join(self.cfg.dir, f"talk-brief-{sid}.md")
+            with open(brief, "w", encoding="utf-8") as f:
+                f.write(text)
+            self._guard_session(sid, "orchestrator", self.repo, card)
+            before = self._checkout_snapshot()
+            log_path = os.path.join(self.logs, f"talk-{sid}.log")
+            self.store.update("sessions", sid, log_path=log_path)
+            proc = self._spawn(sid, providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")),
+                               self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov)
+            code = proc.wait()
+            self.procs.pop(sid, None)
+            self._guard_cleanup(sid, self.repo)
+            self._check_checkout(before, sid)
+            out = open(log_path, encoding="utf-8", errors="replace").read()
+            self._record_usage(sid, out)
+            result, _ = providers.parse_output(out)
+            data = providers.extract_json(result or "")
+            if not (isinstance(data, dict) and "reply" in data):
+                data = providers.extract_json(out)           # a CLI that prints the JSON as plain output
+            data = data if isinstance(data, dict) else {}
+            reply = str(data.get("reply") or "").strip() or (result or "").strip() or f"(no reply; exit {code})"
+            actions = []
+            for a in data.get("actions") or []:
+                if isinstance(a, dict) and a.get("type") in self.TALK_ACTIONS:
+                    a = {k: a[k] for k in ("type", "goal", "item", "text") if k in a}
+                    a.update(id=len(actions), status="pending", label=self._action_label(a))
+                    actions.append(a)
+            self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
+            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid}
+            if actions:
+                msg["actions"] = actions[:5]
+        except Exception as e:
+            self.log("error", f"orchestrator chat: {e}")
+            if sid:
+                self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
+            msg = {"who": "orchestrator", "text": f"(I could not answer: {e})", "ts": time.time()}
+        finally:
+            self._save_orch_chat(self._orch_chat() + [msg or {"who": "orchestrator", "text": "(no reply)",
+                                                             "ts": time.time()}])
+            self.talking = False
+
+    @staticmethod
+    def _action_label(a):
+        t, i = a["type"], a.get("item")
+        return {"plan": f"Plan: {str(a.get('goal', ''))[:120]}", "cancel": f"Cancel #{i}", "retry": f"Retry #{i}",
+                "answer": f"Answer #{i}: {str(a.get('text', ''))[:100]}", "approve_all": "Approve all proposed items",
+                "merge": "Merge and test the ready work", "pause": "Pause new sessions",
+                "resume": "Resume starting sessions"}[t]
+
+    def talk_action(self, ts, aid, do=True):
+        """Carry out (or decline) an action the orchestrator suggested in its chat message at ts."""
+        thread = self._orch_chat()
+        msg = next((m for m in thread if m.get("who") == "orchestrator" and abs(m.get("ts", 0) - float(ts)) < 1e-3), None)
+        a = next((x for x in (msg or {}).get("actions", []) if x.get("id") == int(aid)), None)
+        if not a:
+            raise ValueError("that suggestion is no longer there")
+        if a["status"] != "pending":
+            raise ValueError(f"already {a['status']}")
+        result = ""
+        if do:
+            t, iid = a["type"], a.get("item")
+            if t == "plan":
+                self.plan(str(a.get("goal") or ""))
+                result = "planning started"
+            elif t == "cancel":
+                self.item_action(int(iid), "cancel")
+            elif t == "retry":
+                new = self.item_action(int(iid), "requeue")
+                result = f"retrying as #{new}" if new else "retrying"
+            elif t == "answer":
+                self.item_action(int(iid), "answer", str(a.get("text") or ""))
+            elif t == "approve_all":
+                result = f"approved {len(self.approve_all())}"
+            elif t == "merge":
+                bid = self.run_batch()
+                result = f"batch {bid} started" if bid else "nothing ready to merge"
+            elif t in ("pause", "resume"):
+                self.set_paused(t == "pause")
+        a["status"], a["result"] = ("done" if do else "declined"), result
+        self._save_orch_chat(thread)
+        self.log("orchestrator", f"chat suggestion {'carried out' if do else 'declined'}: {a['label']}")
+        return a
+
     def _who(self, item=None, role=None, sid=None, about=None):
         """A short header saying who is talking: session, role and about five words of what it is on."""
         if item:
@@ -1999,10 +2154,14 @@ class Engine:
                 if p in self.cfg["providers"] and providers.cli_missing(self.cfg["providers"][p])}
 
     def reset_orchestrator(self):
-        """Forget the orchestrator's saved conversations, so the next plan starts fresh."""
+        """Forget the orchestrator's saved conversations and the chat, so the next plan and the next chat
+        start fresh."""
+        if self.talking:
+            raise ValueError("the orchestrator is answering a message; try again when it has replied")
         for row in self.store.query("SELECT k FROM kv WHERE k LIKE 'orch_conv:%'"):
             self.store.kv_set(row["k"], "")
-        self.log("orchestrator", "conversation reset; the next plan starts fresh")
+        self.store.kv_set("orch_chat", "[]")
+        self.log("orchestrator", "conversation reset; the next plan and chat start fresh")
 
     def diff(self, iid):
         item = self.store.get("work_items", iid)
@@ -2605,6 +2764,7 @@ class Engine:
             "token_use": self.usage_summary(),
             "needs_you": self.needs_you(),
             "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
+            "orch_talking": self.talking,
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
                                  for s in skills.discover(self.repo).values()],
             "batch_hold": self.batch_hold[1] if self.batch_hold and time.time() < self.batch_hold[0] else "",

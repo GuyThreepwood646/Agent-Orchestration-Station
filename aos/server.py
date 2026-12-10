@@ -92,6 +92,15 @@ def make_handler(app, port):
                     p = row and row.get("log_path")
                     if not p or not os.path.exists(p):
                         return self._send(404, {"error": "no log"})
+                    if q.get("view") == "steps":
+                        # Readable steps: parse up to the last 2 MB (the raw view keeps its 200 KB tail).
+                        from . import logview
+                        with open(p, "rb") as f:
+                            f.seek(0, 2)
+                            size = f.tell()
+                            f.seek(max(0, size - 2_000_000))
+                            text = f.read().decode("utf-8", "replace")
+                        return self._send(200, logview.parse(text, partial=size > 2_000_000))
                     with open(p, "rb") as f:
                         f.seek(0, 2)
                         f.seek(max(0, f.tell() - 200_000))
@@ -174,6 +183,10 @@ def make_handler(app, port):
                 if p == "/api/orchestrator/answer":
                     eng.answer_orchestrator(b.get("text", ""))
                     return self._send(200, {"ok": True})
+                if p == "/api/orchestrator/talk":
+                    return self._send(200, {"result": eng.talk(b.get("text", ""))})
+                if p == "/api/orchestrator/action":
+                    return self._send(200, eng.talk_action(b.get("ts"), b.get("id"), bool(b.get("do", True))))
                 if p == "/api/orchestrator/dismiss":
                     eng.dismiss_orchestrator_questions()
                     return self._send(200, {"ok": True})

@@ -87,8 +87,11 @@ def sent_like(s):
 ORCH = os.path.join(WORK, "orch.py")
 ORCH_SRC = "\n".join([
     "import sys, json",
-    "sys.stdin.read()",
-    "print(json.dumps({'work_items': [{'title': 'add zz', 'task_type': 't', 'files': ['z.py']}]}))", ""])
+    "b = sys.stdin.read()",
+    "if '## Their latest message' in b:",
+    "    print(json.dumps({'reply': 'All quiet. Pausing is ready below.', 'actions': [{'type': 'pause'}]}))",
+    "else:",
+    "    print(json.dumps({'work_items': [{'title': 'add zz', 'task_type': 't', 'files': ['z.py']}]}))", ""])
 open(ORCH, "w").write(ORCH_SRC)
 repo = os.path.join(WORK, "repo")
 os.makedirs(repo, exist_ok=True)
@@ -165,17 +168,27 @@ incoming("yes", reply_to=pmsg)
 wait(lambda: sent_like("Approved 1"))
 assert e.store.query("SELECT status FROM work_items WHERE title='add zz'")[0]["status"] == "queued"
 
-# 4. Help, status, and a reply to nothing in particular.
+# 4. Help, and an unprompted message: it goes to the orchestrator's chat; its suggestion comes back
+# numbered, a number does it, and the chat in the dashboard shows the same conversation.
 incoming("/help")
-wait(lambda: sent_like("/plan <goal>  ask"))
-incoming("what?")
-wait(lambda: sent_like("or send a goal for the orchestrator"))
-assert not e.store.query("SELECT id FROM work_items WHERE title LIKE '%what?%'")
-
-# 4b. An unprompted message, with no question open, is a goal for the orchestrator.
-before = len(sent_like("is planning"))
-incoming("add a yy function please")
-wait(lambda: len(sent_like("is planning")) > before)
+wait(lambda: sent_like("/new  start a fresh conversation"))
+incoming("what is going on?")
+wait(lambda: sent_like("All quiet."))
+r = sent_like("All quiet.")[-1]["text"]
+assert "1. Pause new sessions" in r and "Reply with a number" in r, r
+assert not e.store.query("SELECT id FROM work_items WHERE title LIKE '%going on%'")
+assert [m["who"] for m in e.state()["orch_chat"][-2:]] == ["you", "orchestrator"]
+rmsg = 1000 + SENT.index(sent_like("All quiet.")[-1]) + 1
+incoming("1", reply_to=rmsg)
+wait(lambda: sent_like("Done: Pause new sessions"))
+assert e.paused
+e.set_paused(False)
+incoming("1", reply_to=rmsg)
+wait(lambda: sent_like("already done or declined"))
+# /new clears the conversation.
+incoming("/new")
+wait(lambda: sent_like("Started a fresh conversation"))
+assert e.state()["orch_chat"] == [], e.state()["orch_chat"]
 
 # 5. Unpair: nothing more is heard or sent.
 tg.unpair()

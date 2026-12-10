@@ -65,6 +65,8 @@
   .msg.agent { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
   .msg.you { align-self: flex-end; background: var(--accent); color: var(--panel); }
   .msg .who { font-size: 11px; opacity: .7; margin-bottom: 3px; }
+  .msg .acts { margin-top: 8px; display: grid; gap: 4px; white-space: normal; }
+  .msg .acts button { text-align: left; }
   #chatStatus { padding: 0 14px 8px; }
   #chatReply { padding: 0 14px 12px; }
   #chatText { width: 100%; min-height: 70px; }
@@ -89,6 +91,24 @@
   #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 5; }
   #modal .box { background: var(--panel); width: min(1100px, 94vw); height: 82vh; border-radius: 10px; display: flex; flex-direction: column; }
   #modal .top { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  #modalSteps { display: none; flex: 1; overflow: auto; padding: 12px 14px; }
+  #modalSteps .st { margin: 0 0 8px; }
+  #modalSteps .msg { max-width: 92%; }
+  #modalSteps details { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  #modalSteps details > summary { cursor: pointer; padding: 6px 10px; font-size: 13px; list-style-position: inside; }
+  #modalSteps details > summary .t { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  #modalSteps details[open] > summary { border-bottom: 1px solid var(--line); }
+  #modalSteps details pre, #modalSteps .res pre { margin: 0; padding: 8px 10px; max-height: 420px; overflow: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+  #modalSteps .lbl { font-size: 11px; color: var(--muted); padding: 6px 10px 0; text-transform: uppercase; letter-spacing: .04em; }
+  #modalSteps .bad > summary, #modalSteps .err { color: var(--bad); }
+  #modalSteps .err { border: 1px solid var(--bad); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+  #modalSteps .res { border: 1px solid var(--ok); border-radius: 8px; }
+  #modalSteps .res.bad { border-color: var(--bad); }
+  #modalSteps .res .h { padding: 8px 10px; font-weight: 600; }
+  #modalSteps .res .body { padding: 0 10px 10px; white-space: pre-wrap; }
+  #modalSteps details > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #modalSteps .msg { white-space: pre-wrap; }
+  #modalSteps .note { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
   #modal pre { margin: 0; padding: 12px 14px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
   .tt td input, .tt td select { padding: 4px 6px; }
   .tt select.provSel { min-width: 120px; }
@@ -175,7 +195,7 @@
         <div class="form">
           <div class="muted" id="orchInfo"></div>
           <textarea id="goal" rows="4" placeholder="Describe the goal. The orchestrator breaks it into work items, each with its own session and worktree."></textarea>
-          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchResetBtn" title="The orchestrator resumes its last conversation; this makes the next plan start fresh">New conversation</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
+          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Ask the orchestrator what is happening, or what to do next, at any time">Chat</button> <button class="b shrink" id="orchResetBtn" title="The orchestrator resumes its last conversation; this makes the next plan and the chat start fresh">New conversation</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
         </div>
       </section>
       <section>
@@ -381,7 +401,7 @@
   </div>
 </main>
 
-<div id="modal"><div class="box"><div class="top"><b id="modalTitle"></b><span><button class="b" id="modalRefresh">Refresh</button> <button class="b" id="modalClose">Close</button></span></div><pre id="modalBody"></pre><textarea id="modalEdit" style="display:none;flex:1;margin:12px 14px;font-family:var(--mono);font-size:12px"></textarea><div id="modalSaveRow" style="display:none;padding:0 14px 12px;text-align:right"><button class="b primary" id="modalSave">Save changes</button></div></div></div>
+<div id="modal"><div class="box"><div class="top"><b id="modalTitle"></b><span><button class="b" id="modalView" title="Switch between the readable steps and the raw log">Raw log</button> <button class="b" id="modalRefresh">Refresh</button> <button class="b" id="modalClose">Close</button></span></div><pre id="modalBody"></pre><div id="modalSteps"></div><textarea id="modalEdit" style="display:none;flex:1;margin:12px 14px;font-family:var(--mono);font-size:12px"></textarea><div id="modalSaveRow" style="display:none;padding:0 14px 12px;text-align:right"><button class="b primary" id="modalSave">Save changes</button></div></div></div>
 <div id="chat"><div class="box">
   <div class="top"><b id="chatTitle"></b><span><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label> <button class="b" id="chatLog">Open log</button> <button class="b" id="chatClose">Close</button></span></div>
   <div id="chatThread"></div>
@@ -515,24 +535,30 @@ function renderChat(scroll) {
     title = "Orchestrator";
     thread = (S.orch_chat || []).slice();
     if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
-    waiting = !!oq;
-    status = waiting ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
-      : S.planning ? "Planning..." : "No open questions.";
+    // The orchestrator can be asked anything at any time; only one message is answered at a time.
+    waiting = !S.orch_talking;
+    status = S.orch_talking ? "The orchestrator is thinking about your message..."
+      : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
+      : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
   }
   $("#chatTitle").textContent = title;
   $("#chatLog").style.display = logSid ? "" : "none";
   $("#chatLog").onclick = () => showLog("session", logSid);
   $("#chatCancel").style.display = chatFor.kind === "item" && waiting ? "" : "none";
-  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}</div>${esc(m.text)}</div>`).join("")
+  const acts = m => !(m.actions || []).length || chatFor.kind !== "orch" ? "" : `<div class="acts">${m.actions.some(a => a.status === "pending") ? `<div class="muted" style="font-size:12px">Not done yet. Press to do it:</div>` : ""}${m.actions.map(a => a.status === "pending"
+      ? `<div style="display:flex;gap:6px"><button class="b primary" style="flex:1" onclick="talkAction(${m.ts}, ${a.id}, true)">${esc(a.label)}</button><button class="b" title="Dismiss this suggestion" onclick="talkAction(${m.ts}, ${a.id}, false)">No</button></div>`
+      : `<div class="muted">${a.status === "done" ? "Done" : "Declined"}: ${esc(a.label)}${a.result ? ` (${esc(a.result)})` : ""}</div>`).join("")}</div>`;
+  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
     : `<div class="empty">No messages yet.</div>`;
   const th = $("#chatThread");
   if (th.innerHTML !== html) { th.innerHTML = html; scroll = true; }
   const last = thread[thread.length - 1];
   const lastKey = last ? `${chatFor.kind}${chatFor.id}:${last.ts}` : "";
-  if (last && last.who !== "you" && waiting && lastKey !== spokenKey) { spokenKey = lastKey; speak(last.text); }
+  if (last && last.who !== "you" && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; speak(last.text); }
   if (scroll) th.scrollTop = th.scrollHeight;
   $("#chatStatus").textContent = status;
   $("#chatSend").disabled = $("#chatText").disabled = $("#chatMic").disabled = !waiting;
+  $("#chatText").placeholder = chatFor.kind === "orch" ? "Message the orchestrator. Enter sends, Ctrl+Enter starts a new line." : "Your answer. Enter sends, Ctrl+Enter starts a new line.";
   if (!waiting) stopMic();
 }
 async function settle(action) {
@@ -544,9 +570,14 @@ async function sendChat() {
   if (!t) return toast("Write an answer first.");
   stopMic();
   if (chatFor.kind === "item") await post(`/api/items/${chatFor.id}/answer`, {text: t});
-  else await post("/api/orchestrator/answer", {text: t});
+  else await post("/api/orchestrator/talk", {text: t});
   $("#chatText").value = ""; toast("Sent.");
 }
+async function talkAction(ts, id, doIt) {
+  const r = await post("/api/orchestrator/action", {ts, id, do: doIt});
+  if (r && r.status) toast(r.status === "done" ? "Done" + (r.result ? `: ${r.result}` : ".") : "Dismissed.");
+}
+$("#orchChatBtn").onclick = () => openChat("orch");
 // ---- Phone (Telegram)
 async function tgRender(st) {
   st = st || await (await fetch("/api/telegram")).json();
@@ -1158,6 +1189,7 @@ async function setTier(id, tier) { document.activeElement.blur(); await act(id, 
 async function kill(id) { if (confirm(`Stop session s${id}? Its item will be cancelled.`)) await post(`/api/sessions/${id}/kill`); }
 function openModal(title, text, editable) {
   modalSrc = null;
+  $("#modalSteps").style.display = "none"; $("#modalView").style.display = "none";
   $("#modalTitle").textContent = title;
   $("#modalBody").style.display = editable ? "none" : "";
   $("#modalEdit").style.display = editable ? "" : "none";
@@ -1186,8 +1218,51 @@ $("#modalSave").onclick = async () => {
   let v; try { v = JSON.parse($("#modalEdit").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
   await act(editing, "edit", JSON.stringify(v)); $("#modal").style.display = "none"; toast(`Item #${editing} saved.`); refresh();
 };
+// Logs open as readable steps, like a chat: what the agent said, each tool it used as one line (its input
+// and output folded away), and how it ended. "Raw log" shows the file as it is.
+let logRaw = localStorage.getItem("aos.logRaw") === "1";
+function stepHtml(st, i) {
+  const fold = (sum, body, cls) => `<details class="st ${cls || ""}" data-k="${i}"><summary>${sum}</summary>${body}</details>`;
+  const pre = (lbl, t) => t ? `${lbl ? `<div class="lbl">${lbl}</div>` : ""}<pre>${esc(t)}</pre>` : "";
+  switch (st.kind) {
+    case "say": return `<div class="st msg agent"><div class="who">Agent</div>${md(st.text)}</div>`;
+    case "think": return fold(`Thinking`, pre("", st.text));
+    case "start": return fold(esc(st.title), pre("", st.details));
+    case "context": return fold(esc(st.title), pre("", st.text) || `<div class="note" style="padding:6px 10px">Nothing more to show.</div>`);
+    case "tool": return fold(`${st.error ? "Failed: " : ""}${esc(st.title)}${st.secs != null ? `<span class="t">${st.secs}s</span>` : ""}`,
+      pre("Input", st.input) + pre(st.error ? "Error" : "Output", st.output) || `<div class="note" style="padding:6px 10px">No input or output recorded.</div>`, st.error ? "bad" : "");
+    case "result": {
+      const pretty = prettyMaybe(st.text || "");
+      const body = !st.text ? "" : pretty !== st.text ? pre("", pretty) : `<div class="body">${md(st.text)}</div>`;
+      return `<div class="st res ${st.error ? "bad" : ""}"><div class="h">${esc(st.title)}</div>${body}</div>`;
+    }
+    case "error": return `<div class="st err">${esc(st.text)}</div>`;
+    default: return fold(esc(st.title || "Output"), pre("", st.text) || `<div class="note" style="padding:6px 10px">No output.</div>`, st.error ? "bad" : "");
+  }
+}
+// Just enough markdown for agents' replies: bold and inline code.
+const md = t => esc(t).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/`([^`\n]+)`/g, '<code class="mono">$1</code>');
+function prettyMaybe(t) { try { const j = JSON.parse(t); return typeof j === "object" ? JSON.stringify(j, null, 2) : t; } catch (e) { return t; } }
+function renderSteps(d) {
+  const box = $("#modalSteps");
+  const open = new Set([...box.querySelectorAll("details[open]")].map(x => x.dataset.k));
+  const atBottom = !box.innerHTML || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const head = d.command ? `<details class="st" data-k="cmd"><summary class="muted">How AOS started it</summary><pre>${esc(d.command + (d.cwd ? `\n(in ${d.cwd})` : ""))}</pre></details>` : "";
+  // Claude repeats its last message as the run's result; show it once, in the result.
+  const steps = d.steps.filter((st, i) => !(st.kind === "say" && d.steps.slice(i + 1).some(r => r.kind === "result" && r.text && r.text.trim() === st.text.trim())));
+  d = {...d, steps};
+  const html = (d.partial ? `<div class="note">The log is long; this shows its last part. Raw log has the end of the file as it is.</div>` : "")
+    + head + (d.steps.length ? d.steps.map(stepHtml).join("") : `<div class="empty">Nothing yet.</div>`);
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+  box.querySelectorAll("details").forEach(x => { if (open.has(x.dataset.k)) x.open = true; });
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+$("#modalView").onclick = () => { logRaw = !logRaw; localStorage.setItem("aos.logRaw", logRaw ? "1" : "0"); $("#modalSteps").dataset.html = ""; $("#modalBody").textContent = ""; loadLog(true); };
 async function showLog(kind, id) {
   $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
+  $("#modalSteps").innerHTML = ""; $("#modalSteps").dataset.html = "";
   modalSrc = [kind, id];
   $("#modalTitle").textContent = (kind === "batch" ? "Batch " : "Session s") + id + " log";
   $("#modal").style.display = "flex"; await loadLog(true);
@@ -1197,6 +1272,18 @@ async function showLog(kind, id) {
 async function loadLog(first) {
   if (!modalSrc) return;
   const [k, id] = modalSrc;
+  $("#modalView").style.display = "";
+  $("#modalView").textContent = logRaw ? "Readable" : "Raw log";
+  $("#modalSteps").style.display = logRaw ? "none" : "block";
+  $("#modalBody").style.display = logRaw ? "" : "none";
+  if (!logRaw) {
+    const r = await fetch(q(`/api/log?kind=${k}&id=${id}&view=steps`));
+    if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id || logRaw) return;
+    if (!r.ok) { $("#modalSteps").innerHTML = `<div class="empty">No log yet.</div>`; return; }
+    const sel = window.getSelection();
+    if (!first && sel && String(sel).length && $("#modalSteps").contains(sel.anchorNode)) return;
+    return renderSteps(await r.json());
+  }
   const r = await fetch(q(`/api/log?kind=${k}&id=${id}`));
   if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id) return;      // closed or switched meanwhile
   const pre = $("#modalBody"), text = r.ok ? await r.text() : "No log yet.";

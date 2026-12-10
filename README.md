@@ -51,6 +51,29 @@ cannot be closed. Everything the app stores for a repo is in `<repo>\.aos\`
 (config, SQLite state, logs), which it adds to the repo's local git exclude list. Worktrees go next
 to the repo, in `<repo>.worktrees\`.
 
+## Chat with the orchestrator
+
+The Chat button in the Orchestrator panel opens a conversation with the orchestrator at any time,
+also while sessions, a plan or a batch are running. Ask what is happening, why an item failed, or
+what to do next. Each message runs a short read-only orchestrator session that is given the work
+items, what waits on you, recent activity and the last 24 hours' spend, plus the conversation so far.
+
+It cannot change anything itself. When something should be done it adds buttons under its reply
+(plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or
+resume), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
+once. While the orchestrator has open questions about a plan, your message answers them instead.
+"New conversation" clears the chat. Chat sessions are listed as "Chat with you" in Reports.
+
+## Reading a session's log
+
+The Log button opens a session's or batch's log as readable steps, like a chat: what the agent said,
+each tool it used as one line ("Ran: ...", "Read PlayerMotor.cs", "Edited calc.py", with how long it
+took), and how it ended (time, turns, tokens and list price). A tool's input and output, the agent's
+thinking, skill text handed to it and the command AOS started it with are folded away; click a line
+to open it. Failed tools are marked in red. It works for Claude Code, Antigravity and Codex output,
+and splits plain-text logs (Ollama, batches) at each command. "Raw log" shows the file as it is; the
+choice is remembered. Both follow the log live while a session runs.
+
 ## How work flows
 
 1. **Plan.** Type a goal in the Orchestrator box. The orchestrator model reads the repo (read-only,
@@ -259,11 +282,14 @@ runs. Set up in Settings, Phone:
    can act as the bot. If it leaks, send /revoke to @BotFather and save the new one.
 2. Click "Get a pairing code" and send the code to your bot in a private chat within 10 minutes.
 
-Replies: to a question, your answer; to proposed items, yes; to a failed item, retry or cancel; to a
-stuck review, accept or "send back ...". A message that is not a reply answers the only open question,
-if there is exactly one; otherwise it goes to the orchestrator as a goal to plan (start it with
-"<repo>: " when several repos are open). Its items wait for your approval as usual. Commands: /status, /plan <goal> (/plan <repo>: <goal> with several repos
-open), /help.
+A message that is not a reply goes to the orchestrator, the same conversation as the dashboard's
+Chat: ask what is happening or what to do next. Its answer comes back to your phone, with any
+suggestions numbered; reply with a number to do one, or "no". With several repos open, start the
+message with "<repo>: ".
+
+Replies to AOS's other messages: to a question, your answer; to proposed items, yes; to a failed
+item, retry or cancel; to a stuck review, accept or "send back ...". Commands: /status (what waits on
+you), /plan <goal> (plan straight away), /new (a fresh conversation with the orchestrator), /help.
 
 Who can use it: only your Telegram account, in your private chat with the bot. Telegram stamps every
 message with the sender's account id, which the sender cannot change, and AOS checks both the
@@ -419,3 +445,16 @@ or branch it left, and activity entries that old. "Delete cleared" does the dele
 live item still depends on, descends from or starts from is kept. Both day counts are in Settings
 (0 turns a step off). The orchestrator's "tried and dropped" list only sees items not yet deleted, so
 lessons worth keeping belong in the training document.
+
+## Licence
+
+Copyright (C) 2026 Runtime Forge LLC. Free software under the GNU General Public License, version 3
+or (at your option) any later version; see [LICENSE](LICENSE).
+
+AOS puts none of its own code into the repositories it works on, so it never puts your project under
+the GPL: what the agents write is yours. The coding agents themselves are never bundled; each is
+installed by you under its own terms. Credits and the licences of what AOS uses are in
+[CREDITS.md](CREDITS.md) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+By contributing you agree that your work is released under the project's licence, the GNU General
+Public License version 3 or later.

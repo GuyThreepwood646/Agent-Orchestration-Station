@@ -230,3 +230,39 @@ assert [m["id"] for m in _pl('{"models": [{"slug": "gpt-a", "display_name": "GPT
 _ls = _pl('{"models": [{"slug": "a", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}]}, {"slug": "secret", "visibility": "hide"}]}')
 assert _ls == [{"id": "a", "label": "", "efforts": ["low", "max"]}], _ls
 print("OK chatgpt provider")
+
+# Readable logs: each CLI's output becomes steps (start, what it said, tools with input and output, result).
+from aos import logview  # noqa: E402
+_claude_log = "\n".join(["$ claude -p --model m", "(cwd C:/w)", "", json.dumps({"type": "system", "subtype": "init", "model": "m", "cwd": "C:/w", "tools": ["Bash"]}),
+    json.dumps({"type": "rate_limit_event"}),
+    json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the code."},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "python -m pytest -q"}}]}}),
+    json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "1 failed", "is_error": True}]}}),
+    json.dumps({"type": "result", "subtype": "success", "result": "Done.", "duration_ms": 60000, "total_cost_usd": 0.5,
+                "usage": {"input_tokens": 10, "output_tokens": 5}})])
+_r = logview.parse(_claude_log)
+assert _r["command"] == "claude -p --model m" and _r["cwd"] == "C:/w", _r
+assert [s["kind"] for s in _r["steps"]] == ["start", "say", "tool", "result"], _r["steps"]
+_t = _r["steps"][2]
+assert _t["title"] == "Ran: python -m pytest -q" and _t["output"] == "1 failed" and _t["error"], _t
+assert "$0.500" in _r["steps"][3]["title"]
+_agy_log = "\n".join([json.dumps({"event": "init", "init": {"model": "g"}}),
+    json.dumps({"event": "step_update", "step_update": {"step_index": 3, "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
+                "tool_info": {"parameters": {"Path": "C:/w/a.py"}}}}),
+    json.dumps({"event": "step_update", "step_update": {"step_index": 3, "state": "DONE", "step_type": "tool", "tool_name": "read_file",
+                "duration_seconds": 0.5, "tool_info": {"parameters": {"Path": "C:/w/a.py"}, "output": "9 lines"}}}),
+    json.dumps({"event": "step_update", "step_update": {"step_index": 4, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "All "}}),
+    json.dumps({"event": "step_update", "step_update": {"step_index": 4, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "done."}}),
+    json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "All done."}})])
+_r = logview.parse(_agy_log)
+assert [s["kind"] for s in _r["steps"]] == ["start", "tool", "say", "result"], _r["steps"]
+assert _r["steps"][1]["title"] == "Read a.py" and _r["steps"][1]["secs"] == 0.5 and _r["steps"][2]["text"] == "All done."
+_r = logview.parse("\n".join(json.dumps(o) for o in [
+    {"type": "thread.started", "thread_id": "x"},
+    {"type": "item.started", "item": {"id": "i1", "type": "command_execution", "command": "ls"}},
+    {"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "ls", "aggregated_output": "a.py", "exit_code": 0}},
+    {"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "Fine."}}]))
+assert [s["kind"] for s in _r["steps"]] == ["start", "tool", "say"] and _r["steps"][1]["output"] == "a.py", _r["steps"]
+_r = logview.parse("ERROR: main moved while the batch ran\n")
+assert _r["steps"][0]["kind"] == "output" and _r["steps"][0]["error"]
+print("OK readable logs")

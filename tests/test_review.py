@@ -175,6 +175,26 @@ assert k["group"] == "Implementers" and k["sessions"] >= 1 and k["cache_ratio"] 
 assert any(r["task_type"] == "t" for r in m["tuning"]), m["tuning"]
 assert any(r["merged"] for r in m["tuning"]) and all(0 <= (r["success_rate"] or 0) <= 1 for r in m["tuning"])
 assert m["reviewers"] and m["reviewers"][0]["reviews"] >= 1, m["reviewers"]
+# 8. Chat with the orchestrator at any time: it sees the state, replies, and its suggestions wait for you.
+e.talk("What is going on? Please stop starting new work.")
+try:
+    e.talk("again")
+    raise AssertionError("a second message while it is answering should be refused")
+except ValueError:
+    pass
+wait(e, lambda: not e.talking and e.state()["orch_chat"][-1]["who"] == "orchestrator")
+last = e.state()["orch_chat"][-1]
+assert last["text"] == "Status read. Items listed: True.", last
+assert [a["type"] for a in last["actions"]] == ["pause"] and last["actions"][0]["status"] == "pending", last
+assert not e.paused                                        # nothing happens until you press it
+e.talk_action(last["ts"], 0, True)
+assert e.paused and e.state()["orch_chat"][-1]["actions"][0]["status"] == "done"
+e.set_paused(False)
+try:
+    e.talk_action(last["ts"], 0, True)
+    raise AssertionError("a suggestion runs once")
+except ValueError:
+    pass
 print("metrics:", [(r["task_type"], r["tier"], r["model"], r["attempts"], r["merged"]) for r in m["tuning"]])
 print("OK")
 sys.stdout.flush()

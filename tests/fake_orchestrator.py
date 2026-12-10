@@ -1,10 +1,16 @@
-"""Stand-in orchestrator for consults: answers a 1-or-2 question, asks the user when the ladder is used
+"""Stand-in orchestrator for chat and consults: answers a 1-or-2 question, asks the user when the ladder is used
 up, and accepts a stuck review. A plan request gets an empty plan."""
 import json
 import sys
 
 brief = sys.stdin.read()
-if "## Situation" not in brief:
+if "## Their latest message" in brief:
+    # Chat: answer from the state it was given, and suggest pausing when asked to stop.
+    asked = brief.split("## Their latest message", 1)[1]
+    seen = "#1 [" in brief.split("### Work items", 1)[1]
+    acts = [{"type": "pause"}, {"type": "bogus"}] if "stop" in asked.lower() else []
+    print(json.dumps({"reply": f"Status read. Items listed: {seen}.", "actions": acts}))
+elif "## Situation" not in brief:
     print(json.dumps({"work_items": []}))
 elif "stopped to ask a question" in brief and "1 or 2" in brief:
     print(json.dumps({"action": "answer", "reason": "The code returns 1 elsewhere.", "answer": "Return 1."}))

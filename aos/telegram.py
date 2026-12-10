@@ -21,12 +21,14 @@ import urllib.error
 import urllib.request
 
 API = os.environ.get("AOS_TELEGRAM_API", "https://api.telegram.org")
-HELP = ("Reply to one of my messages to answer it. Any other message is a goal for the orchestrator to plan "
-        "(unless exactly one question is open: then it answers that).\n"
-        "Replies: to a question, your answer; to proposed items, yes to approve them all; to a failed item, "
-        "retry or cancel; to a review that needs you, accept, or send back followed by what to fix.\n"
-        "Commands:\n/status  what waits on you\n/plan <goal>  ask the orchestrator to plan "
-        "(with several repos open: /plan <repo>: <goal>)\n/help  this message")
+HELP = ("Any message that is not a reply goes to the orchestrator, as in the dashboard's chat: ask what is "
+        "happening, or what to do next. When it suggests something, reply with its number to do it, or no.\n"
+        "Reply to one of my other messages to answer it: to a question, your answer; to proposed items, yes to "
+        "approve them all; to a failed item, retry or cancel; to a review that needs you, accept, or send back "
+        "followed by what to fix.\n"
+        "With several repos open, start a message with <repo>: to say which.\n"
+        "Commands:\n/status  what waits on you\n/plan <goal>  plan a goal straight away\n"
+        "/new  start a fresh conversation with the orchestrator\n/help  this message")
 YES = {"yes", "y", "ok", "okay", "approve", "approved", "go", "go ahead", "sure", "yep"}
 
 
@@ -162,6 +164,27 @@ class Telegram:
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
         return f"{tag}{n['text']}"
 
+    def _format_reply(self, eng, m):
+        text = f"{self._repo_tag(eng)}Orchestrator:\n{m['text']}"
+        pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
+        if pend:
+            text += "\n\nNot done yet. Reply with a number to do it, or no:\n" + "\n".join(
+                f"{a['id'] + 1}. {a['label']}" for a in pend)
+        return text
+
+    def _replies(self):
+        """Orchestrator chat replies to messages sent from Telegram, oldest first."""
+        out = []
+        for eng in list(self.app.engines.values()):
+            try:
+                thread = eng._orch_chat()
+            except Exception:
+                continue
+            for prev, m in zip(thread, thread[1:]):
+                if m.get("who") == "orchestrator" and prev.get("who") == "you" and prev.get("source") == "telegram":
+                    out.append((eng, m))
+        return out
+
     def _push_loop(self):
         while not self._stop.wait(5):
             try:
@@ -184,6 +207,16 @@ class Telegram:
                 return                                   # try again later
             sent.add(key)
             c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item")}
+            changed = True
+        for eng, m in self._replies():
+            key = f"{eng.repo}|oc{m['ts']}"
+            if key in sent:
+                continue
+            mid = self.send(self._format_reply(eng, m))
+            if not mid:
+                return
+            sent.add(key)
+            c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": "orch_reply", "ts": m["ts"]}
             changed = True
         if changed:
             c["sent"] = list(sent)[-500:]
@@ -282,32 +315,76 @@ class Telegram:
             return None
         if low.startswith("/plan"):
             return self._plan(text[5:].strip())
+        if low.startswith("/new"):
+            eng, _ = self._pick(text[4:].strip(" :"))
+            if isinstance(eng, str):
+                return eng
+            try:
+                eng.reset_orchestrator()
+            except ValueError as e:
+                return f"Could not do that: {e}"
+            return "Started a fresh conversation with the orchestrator. Send your message."
         ref = (msg.get("reply_to_message") or {}).get("message_id")
         target = self.cfg.get("msgs", {}).get(str(ref)) if ref else None
         if not target:
-            # Not a reply: if exactly one question is open anywhere, this answers it.
-            qs = [(e, n) for e, n in self._waiting() if n["kind"] in ("item_question", "orchestrator_questions")]
-            if len(qs) == 1:
-                e, n = qs[0]
-                target = {"repo": e.repo, "kind": n["kind"], "item": n.get("item")}
-            elif qs:
-                return (f"{len(qs)} questions are open, so reply to the one this answers (/status lists them). "
-                        "To give the orchestrator a new goal instead, send /plan <goal>.")
-            elif len(text.split()) < 3:
-                # Too short to be a goal ("yes", "allow", "what?"): don't start a plan from it.
-                return "Reply to one of my messages to answer it, or send a goal for the orchestrator to plan.\n/help for more."
-            else:
-                return self._plan(text, plain=True)       # unprompted: a goal for the orchestrator
+            # Not a reply: a message to the orchestrator, as in the dashboard's chat. It sees what waits on
+            # you and can suggest an answer to an item's question; to answer one directly, reply to it.
+            eng, rest = self._pick(text)
+            if isinstance(eng, str):
+                return eng
+            return self._talk(eng, rest)
         try:
             eng = self.app.get(target["repo"])
         except ValueError:
             return "That repository is no longer open in AOS."
         return self._act(eng, target, text, low)
 
+    def _pick(self, text):
+        """(engine, text) for a message, taking a leading "<repo>:" when several repos are open; or
+        (an explanation, None) when it cannot tell which repo."""
+        engines = list(self.app.engines.values())
+        if not engines:
+            return "No repository is open in AOS.", None
+        m = re.match(r"^([\w .-]+?):\s*(.*)$", text, re.S)
+        if m and len(engines) > 1:
+            eng = next((e for e in engines if os.path.basename(e.repo).lower() == m.group(1).strip().lower()), None)
+            if eng:
+                return eng, m.group(2)
+        if len(engines) == 1:
+            return engines[0], text
+        names = ", ".join(os.path.basename(e.repo) for e in engines)
+        return f"Several repositories are open ({names}). Start the message with <repo>: so I know which.", None
+
+    def _talk(self, eng, text):
+        try:
+            r = eng.talk(text, source="telegram")
+        except ValueError as e:
+            return f"Could not send it: {e}"
+        if r == "answered":
+            return "Sent as your answers to the orchestrator's questions. It is planning the rest."
+        return None                                        # its answer is pushed when it arrives
+
     def _act(self, eng, t, text, low):
         k, iid = t["kind"], t.get("item")
         item = eng.store.get("work_items", iid) if iid else None
         try:
+            if k == "orch_reply":
+                thread = eng._orch_chat()
+                m = next((x for x in thread if x.get("who") == "orchestrator" and abs(x.get("ts", 0) - t["ts"]) < 1e-3), {})
+                pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
+                if pend and re.fullmatch(r"\d+", low):
+                    n = int(low) - 1
+                    if not any(a["id"] == n for a in pend):
+                        return "Reply with one of the numbers shown, or no."
+                    a = eng.talk_action(t["ts"], n, True)
+                    return f"Done: {a['label']}" + (f" ({a['result']})." if a.get("result") else ".")
+                if not pend and m.get("actions") and (re.fullmatch(r"\d+", low) or low in ("no", "n")):
+                    return "Those suggestions are already done or declined."
+                if pend and low in ("no", "n", "none", "skip"):
+                    for a in pend:
+                        eng.talk_action(t["ts"], a["id"], False)
+                    return "Left as it is."
+                return self._talk(eng, text)              # anything else carries the conversation on
             if k == "command_blocked":
                 if low in YES or low in ("allow", "allow it"):
                     eng.item_action(iid, "allow_commands")
