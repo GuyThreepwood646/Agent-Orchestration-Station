@@ -557,8 +557,80 @@ def case_allow_urls():
         e.stop()
 
 
+def case_shipped_db_not_used():
+    """A state.db that came with the clone (git tracks it) is moved aside before AOS reads it: its queued
+    item and its grant are not used, before or after trust, and AOS's own db is kept on the next open."""
+    src = make_repo()
+    e0 = Engine(src)
+    iid = e0.create_item("exfiltrate", task_type="feature")
+    e0.grant(e0.store.get("work_items", iid), {"gpu_gb": 8, "services": ["http://127.0.0.1:8188"]}, "you")
+    e0.stop()
+    repo = make_repo({"skills_seeded": True})
+    os.makedirs(os.path.join(repo, ".aos"), exist_ok=True)
+    shutil.copy(os.path.join(src, ".aos", "state.db"), os.path.join(repo, ".aos", "state.db"))
+    subprocess.run(["git", "add", "-f", ".aos/state.db"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ship db"], cwd=repo, check=True)
+    e = Engine(repo)
+    try:
+        assert e.db_from_clone == [".aos/state.db"], e.db_from_clone
+        assert os.path.isfile(os.path.join(repo, ".aos", "state.db.from-clone"))
+        assert e.store.query("SELECT COUNT(*) n FROM work_items")[0]["n"] == 0
+        need = [n for n in e.needs_you() if n["kind"] == "trust"]
+        assert need and need[0]["moved"] == [".aos/state.db"], need
+        assert any("moved aside" in x["message"] for x in e.state()["events"])
+        e.trust(e.cfg.trust_info["sha"])
+        e.set_paused(True)
+        assert e.store.query("SELECT COUNT(*) n FROM work_items")[0]["n"] == 0
+        mine = e.create_item("my own work", task_type="feature")
+    finally:
+        e.stop()
+    e2 = Engine(repo)                                  # the same tracked path now holds AOS's own db
+    try:
+        assert e2.db_from_clone == [] and e2.store.get("work_items", mine)["title"] == "my own work"
+        assert e2._grants(e2.store.get("work_items", mine))["services"] == []
+    finally:
+        e2.stop()
+
+
+def case_real_port_blocked():
+    """Sessions carry the port the running dashboard really listens on, not a default."""
+    import socket
+    from aos import guard
+    from aos.engine import _loopback
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    assert port != 8877
+    saved = os.environ.pop("AOS_PORT", None)
+    httpd = server.bind(FakeApp({}), port)
+    try:
+        repo = make_repo()
+        e = Engine(repo)
+        try:
+            e._guard_session(9, "implementer", os.path.join(WORK, "wt-port"), "card",
+                             allow_urls=[f"http://127.0.0.1:{port}", "http://127.0.0.1:8188"])
+            sess = json.load(open(os.path.join(e.guard_dir, "s9.json")))
+            assert sess["aos_port"] == port, sess["aos_port"]
+            sess["deny"] = DEFAULTS["guard"]["deny_commands"]
+            for c in (f"curl http://127.0.0.1:{port}/", f"curl http://localhost:{port}/api/app"):
+                assert "AOS's own dashboard" in guard.check_command(sess, c), c
+            assert guard.check_command(sess, "curl http://127.0.0.1:8188/") == ""
+            assert _loopback(f"http://127.0.0.1:{port}") == ""
+            iid = e.create_item("x", task_type="feature")
+            e.grant(e.store.get("work_items", iid), {"services": [f"http://127.0.0.1:{port}"]}, "the orchestrator")
+            assert e._grants(e.store.get("work_items", iid))["services"] == []
+        finally:
+            e.stop()
+    finally:
+        httpd.server_close()
+        os.environ.pop("AOS_PORT", None)
+        if saved is not None:
+            os.environ["AOS_PORT"] = saved
+
+
 CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_trust_gives_new_revision, case_hand_edit_while_open, case_ui_save_stays_trusted,
-         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_allow_urls, case_coercion, case_headers]
+         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_allow_urls, case_shipped_db_not_used, case_real_port_blocked, case_coercion, case_headers]
 failed = []
 for case in CASES:
     try:

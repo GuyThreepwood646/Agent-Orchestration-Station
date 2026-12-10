@@ -64,17 +64,18 @@ def _store(data):
             time.sleep(0.05 * (i + 1))
 
 
-def recorded(repo):
+def recorded(repo, kind=""):
+    """kind "": the trusted config.json hash. kind "db": the id AOS gave the repo's state.db."""
     with _LOCK:
-        return _load().get(_key(repo))
+        return _load().get(_key(repo) + (f"|{kind}" if kind else ""))
 
 
-def record(repo, sha):
-    """Trust this repo's config.json while its bytes hash to sha. Entries for folders that are gone
-    are dropped, so the file does not grow with every temporary repo."""
+def record(repo, value, kind=""):
+    """Trust this repo's config.json while its bytes hash to value (or, kind "db", remember its db's id).
+    Entries for folders that are gone are dropped, so the file does not grow with every temporary repo."""
     with _LOCK:
-        data = {k: v for k, v in _load().items() if os.path.isdir(k)}
-        data[_key(repo)] = sha
+        data = {k: v for k, v in _load().items() if os.path.isdir(k.split("|", 1)[0])}
+        data[_key(repo) + (f"|{kind}" if kind else "")] = value
         _store(data)
 
 

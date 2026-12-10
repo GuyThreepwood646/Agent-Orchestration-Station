@@ -89,6 +89,21 @@ def mcp_definitions(names, repo):
     return found
 
 
+def _db_id(path):
+    """The id AOS wrote into a state.db (kv aos_db_id), read without changing the file; None if none."""
+    import pathlib
+    import sqlite3
+    try:
+        db = sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=ro", uri=True)
+        try:
+            row = db.execute("SELECT v FROM kv WHERE k='aos_db_id'").fetchone()
+        finally:
+            db.close()
+        return row[0] if row else None
+    except (sqlite3.Error, ValueError):
+        return None
+
+
 class _SignedOut(Exception):
     """A provider's CLI is signed out (its name is the argument)."""
 
@@ -411,7 +426,14 @@ class Engine:
         self.logs = os.path.join(self.cfg.dir, "logs")
         self.guard_dir = os.path.join(self.cfg.dir, "guard")
         os.makedirs(self.logs, exist_ok=True)
+        # A state.db that came with the clone holds someone else's items, grants and process ids: trusting
+        # the config must not hand those over, so it is moved aside before anything reads it.
+        self.db_from_clone = self._quarantine_shipped_db()
         self.store = Store(os.path.join(self.cfg.dir, "state.db"))
+        self._own_db()
+        if self.db_from_clone:
+            self.log("trust", "the clone came with AOS data (" + ", ".join(self.db_from_clone) + "): moved aside "
+                              "unread as .from-clone, and this repository starts with fresh AOS data")
         self.hw = hw or Hardware()
         # Live sessions of the other open repos: they share this machine, so they share its budget.
         self.peers = peers or (lambda: [])
@@ -496,6 +518,49 @@ class Engine:
             self._recover()
         return self.cfg.trust_info
 
+    DB_FILE = re.compile(r"\.(db|sqlite3?)(-wal|-shm|-journal)?$", re.I)
+
+    def _quarantine_shipped_db(self):
+        """When git tracks database files under .aos (AOS never commits them, so they came with a clone),
+        move aside, unread by AOS, every one that is not AOS's own: state.db unless it carries the id AOS
+        recorded for this repo in its own folder, and any other tracked one. Returns the paths moved."""
+        from . import trust
+        tracked = [r for r in self.cfg.trust_info.get("tracked") or [] if self.DB_FILE.search(r)]
+        if not tracked:
+            return []
+        moved = []
+        main = os.path.join(self.cfg.dir, "state.db")
+        ours = trust.recorded(self.repo, "db")
+        if os.path.isfile(main) and not (ours and _db_id(main) == ours):
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                if os.path.isfile(main + suffix):
+                    moved.append(self._move_aside(main + suffix))
+        for rel in tracked:
+            path = os.path.join(self.repo, *rel.split("/"))
+            if os.path.isfile(path) and not os.path.basename(path).startswith("state.db"):
+                moved.append(self._move_aside(path))
+        return moved
+
+    def _move_aside(self, path):
+        dest, n = path + ".from-clone", 1
+        while os.path.exists(dest):
+            n += 1
+            dest = f"{path}.from-clone-{n}"
+        os.replace(path, dest)
+        return os.path.relpath(path, self.repo).replace("\\", "/")
+
+    def _own_db(self):
+        """Give this repo's state.db an id only AOS knows (kept in AOS's own folder), so a db that came with
+        a clone can always be told from AOS's own."""
+        from . import trust
+        mine = self.store.kv_get("aos_db_id")
+        if not mine:
+            import secrets
+            mine = secrets.token_hex(16)
+            self.store.kv_set("aos_db_id", mine)
+        if trust.recorded(self.repo, "db") != mine:      # the db in place now is AOS's own (checked above)
+            trust.record(self.repo, mine, "db")
+
     def trust_needed(self):
         """The Needs you entry for an untrusted config, with exactly what trusting it would turn on."""
         t = self.cfg.trust_info
@@ -505,6 +570,7 @@ class Engine:
         return {"who": "repository: AOS config", "key": f"t{t['sha']}", "kind": "trust", "ts": time.time(),
                 "sha": t["sha"], "reason": t["reason"], "changes": t["changes"][:80],
                 "more": max(0, len(t["changes"]) - 80), "tracked": t["tracked"][:20],
+                "moved": self.db_from_clone,
                 "text": why + " Trust this repository's AOS config? Until you choose, AOS uses its own defaults "
                               "for these settings and starts nothing."}
 

@@ -535,6 +535,7 @@ function renderNeeds() {
     if (e.kind === "trust") {
       const val = v => v === null ? "(not set)" : JSON.stringify(v);
       body = (e.tracked.length ? `<div class="warn" style="margin-top:4px">Warning: git tracks files under .aos (${e.tracked.map(esc).join(", ")}). AOS never commits them: unless you added them yourself, they came with the repository.</div>` : "")
+        + ((e.moved || []).length ? `<div class="muted" style="margin-top:4px">AOS data that came with the clone (${e.moved.map(esc).join(", ")}) was moved aside unread, with .from-clone added to its name: its work items, grants and history are not used, whatever you choose here.</div>` : "")
         + (e.changes.length ? `<div class="muted" style="margin-top:4px">Trusting it uses these settings from the repository, including the commands AOS would run:</div><div class="mono" style="white-space:pre-wrap;margin-top:4px;max-height:280px;overflow:auto">${e.changes.map(c => esc(c.key + ": " + val(c.value))).join("\n")}${e.more ? esc(`\n... and ${e.more} more`) : ""}</div>`
                             : `<div class="muted" style="margin-top:4px">It asks for nothing beyond AOS's own defaults.</div>`);
       const sha = esc(JSON.stringify(e.sha)).replace(/"/g, "&quot;");
