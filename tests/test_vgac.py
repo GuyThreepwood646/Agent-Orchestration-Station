@@ -98,7 +98,7 @@ uses = e.create_item("add fox", task_type="t", files=["fox.py"], depends_on=[fox
 wait(e, lambda: e.store.get("work_items", fox)["status"] == "reported")
 want = ["Assets/VGAC/Fox.meta", "Assets/VGAC/Fox/Fox.prefab", "Assets/VGAC/Fox/Fox.prefab.meta"]
 got = e.store.get("work_items", fox)["vgac_files"]
-assert got == want, got
+assert got == want, (got, [x["message"] for x in e.state()["events"][:15]])
 
 # 2. The dependent item waits, saying why, and does not start.
 wait(e, lambda: "waiting for VGAC files" in (e.store.get("work_items", uses)["notes"] or ""))

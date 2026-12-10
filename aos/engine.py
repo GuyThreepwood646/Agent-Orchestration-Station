@@ -713,8 +713,14 @@ class Engine:
         """Uncommitted paths under the VGAC folder (and its own .meta) in the main checkout:
         path -> (git status, size, mtime), so a path VGAC wrote again still shows as changed."""
         d = self._vgac_dir()
-        p = git_ops.git(self.repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", d, d + ".meta",
-                        check=False)
+        for attempt in range(5):                         # another git call may hold the index for a moment
+            p = git_ops.git(self.repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", d, d + ".meta",
+                            check=False)
+            if p.returncode == 0:
+                break
+            time.sleep(0.5)
+        else:
+            raise git_ops.GitError(f"git status of {d} failed: {(p.stderr or p.stdout).strip()[:300]}")
         out, parts, i = {}, (p.stdout or "").split("\0"), 0
         while i < len(parts):
             e = parts[i]
@@ -792,8 +798,13 @@ class Engine:
         if not folders:
             return paths
         before = json.loads(self.store.kv_get(f"vgac_before:{item['id']}") or "{}")
+        try:
+            now = self._vgac_state()
+        except git_ops.GitError as e:
+            self.log("error", f"#{item['id']}: {e}")
+            return paths
         new = [p for p in paths if not ("/_incoming/" in p and not os.path.exists(os.path.join(self.repo, p)))]
-        for p, sig in self._vgac_state().items():
+        for p, sig in now.items():
             if p not in new and before.get(p) != sig and any(p.startswith(f + "/") or p == f + ".meta"
                                                              for f in folders):
                 new.append(p)
@@ -1388,14 +1399,18 @@ class Engine:
         report = (result or "").strip()
         ok = code == 0 and bool(report)
         git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])      # nothing to merge
+        # Before the item counts as reported: an item that depends on it must not start in between.
+        if item["task_type"] == VGAC_TYPE:
+            try:
+                self._record_vgac_files(item, report if ok else "")
+            except git_ops.GitError as e:
+                self.log("error", f"#{item['id']} could not list the VGAC files it wrote: {e}")
         self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
                           exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
         self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=report[:8000],
                           notes="Report ready." if ok else f"No report (exit {code}).")
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))
-        if item["task_type"] == VGAC_TYPE:
-            self._record_vgac_files(item, report if ok else "")
         self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
 
     # ------------------------------------------------------------------ reports for the orchestrator
