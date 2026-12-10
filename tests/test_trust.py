@@ -486,7 +486,27 @@ def case_hand_edit_while_open():
         eng.stop()
 
 
-CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_hand_edit_while_open, case_ui_save_stays_trusted,
+def case_trust_gives_new_revision():
+    """Trust and "Use AOS's defaults" change the config, so a page must reload it: the Settings revision
+    moves on, a save from the form loaded before is refused as stale, and one at the new revision works."""
+    from aos.config import StaleConfig
+    for use_defaults in (False, True):
+        c = Config(make_repo({"skills_seeded": True, "test_command": "python -m pytest"}))
+        old = c.rev
+        c.accept_trust(c.trust_info["sha"], use_defaults=use_defaults)
+        assert c.rev != old, (use_defaults, c.rev)
+        try:
+            c.update(json.loads(json.dumps(c.data)), base_rev=old)
+            raise AssertionError("a save from before the trust step was accepted")
+        except StaleConfig:
+            pass
+        d = json.loads(json.dumps(c.data))
+        d["limits"]["max_sessions"] = 5
+        c.update(d, base_rev=c.rev)
+        assert c.trusted and c["limits"]["max_sessions"] == 5
+
+
+CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_trust_gives_new_revision, case_hand_edit_while_open, case_ui_save_stays_trusted,
          case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_coercion, case_headers]
 failed = []
 for case in CASES:
