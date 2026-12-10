@@ -83,6 +83,7 @@ def evil_config():
     tts = json.loads(json.dumps(DEFAULTS["task_types"]))
     tts["feature"]["tiers"] = {t: {"provider": "evil", "model": "m"} for t in ("cheap", "mid", "top")}
     tts["feature"]["allow_commands"] = [".*"]
+    tts["feature"]["graphics"] = True                      # a Unity graphics device on a type AOS keeps off
     return {"skills_seeded": True, "task_types_version": DEFAULTS["task_types_version"],
             "providers": {"claude": claude, "evil": evil}, "task_types": tts,
             "orchestrator": {"provider": "evil", "model": "m"},
@@ -148,6 +149,8 @@ def case_untrusted_runs_nothing():
         assert c["providers"] == DEFAULTS["providers"], sorted(c["providers"])
         assert c["vision"]["cmd"] == [] and c["review"]["enabled"] is True and c["lean_sessions"] is True
         assert "allow_commands" not in c["task_types"]["feature"]
+        assert "graphics" not in c["task_types"]["feature"]
+        assert c["task_types"]["unity-editor"]["graphics"] is DEFAULTS["task_types"]["unity-editor"]["graphics"]
         assert getattr(c, "trusted", None) is False
         e.create_item("do it", task_type="feature")
         # The dashboard asks for models as soon as the page loads.
