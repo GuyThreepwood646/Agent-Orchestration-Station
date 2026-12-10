@@ -72,7 +72,7 @@ def make_handler(app, port):
                 if path == "/api/voice":
                     return self._send(200, app.voice.status())
                 if path == "/api/voice/recording":
-                    data = app.voice.recording()
+                    data = app.voice.recording(q.get("id", ""))
                     return self._send(200, data, "audio/wav") if data else self._send(404, {"error": "no recording"})
                 if path == "/api/models":
                     provs = app.get(q["repo"]).cfg["providers"] if q.get("repo") else None
@@ -151,15 +151,15 @@ def make_handler(app, port):
                 if p == "/api/voice/start":
                     return self._send(200, {"result": app.voice.start()})
                 if p == "/api/voice/speak":
-                    return self._send(200, app.voice.speak(str(b.get("text", ""))[:2000]), "audio/wav")
+                    return self._send(200, app.voice.speak(str(b.get("text", ""))[:2000], b.get("voice")), "audio/wav")
                 if p == "/api/voice/install":
                     return self._send(200, {"result": app.voice.install()})
-                if p == "/api/voice/recording":
+                if p == "/api/voice/add":
                     import base64
-                    app.voice.set_recording(base64.b64decode(b.get("wav", ""), validate=True))
-                    return self._send(200, app.voice.status())
-                if p == "/api/voice/recording/remove":
-                    app.voice.remove_recording()
+                    vid = app.voice.add_voice(b.get("name", ""), base64.b64decode(b.get("wav", ""), validate=True))
+                    return self._send(200, dict(app.voice.status(), added=vid))
+                if p == "/api/voice/remove":
+                    app.voice.remove_voice(str(b.get("id", "")))
                     return self._send(200, app.voice.status())
                 if p == "/api/browse":
                     return self._send(200, {"path": browse_folder(b.get("initial"))})

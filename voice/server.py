@@ -2,9 +2,9 @@
 setup.ps1) because the speech model needs PyTorch, which AOS itself does not.
 
 AOS starts this on demand and talks to it over 127.0.0.1. It loads Chatterbox once, conditions
-it on the reference clip, and turns text into a WAV.
+it on a voice recording (each one worked out once, then kept), and turns text into a WAV.
 
-  POST /speak   {"text": "..."}  -> audio/wav
+  POST /speak   {"text": "...", "voice": "<id>"}  -> audio/wav (a recording in --voices)
   GET  /health                   -> {"ready": true, "device": "cuda"}
 
 Every call must carry the X-Voice-Token that AOS passed in AOS_VOICE_TOKEN.
@@ -51,23 +51,44 @@ def chunks(text):
 
 
 class Voice:
-    def __init__(self, reference, device):
+    def __init__(self, reference, device, voices_dir=None):
         import torch
         from chatterbox.tts import ChatterboxTTS
         self.torch = torch
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = device
+        self.voices_dir = voices_dir
         self.model = ChatterboxTTS.from_pretrained(device=device)
-        self.model.prepare_conditionals(reference, exaggeration=0.5)
+        self.conds = {}               # (path, mtime) -> conditioning, so switching voices is quick
         self.lock = threading.Lock()
+        if reference:
+            self.use(reference)
 
-    def wav(self, text):
+    def use(self, path):
+        """Condition the model on a recording; each recording is worked out once."""
+        key = (path, os.path.getmtime(path))
+        if key not in self.conds:
+            self.model.prepare_conditionals(path, exaggeration=0.5)
+            self.conds[key] = self.model.conds
+        self.model.conds = self.conds[key]
+
+    def voice_path(self, vid):
+        if not (self.voices_dir and re.fullmatch(r"[a-z0-9-]{1,40}", vid or "")):
+            raise ValueError("unknown voice")
+        p = os.path.join(self.voices_dir, vid + ".wav")
+        if not os.path.exists(p):
+            raise ValueError("unknown voice")
+        return p
+
+    def wav(self, text, vid=None):
         import numpy as np
         sr = self.model.sr
         gap = np.zeros(int(sr * 0.18), dtype=np.float32)
         pieces = []
         with self.lock, self.torch.inference_mode():
+            if vid:
+                self.use(self.voice_path(vid))
             for c in chunks(text):
                 a = self.model.generate(c, exaggeration=0.5, cfg_weight=0.5, temperature=0.7)
                 pieces += [a.squeeze(0).detach().cpu().float().numpy(), gap]
@@ -116,10 +137,13 @@ def make_handler(voice, port):
                 return self._send(404, {"error": "not found"})
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                text = str(json.loads(self.rfile.read(n) or b"{}").get("text", "")).strip()[:MAX_CHARS]
+                body = json.loads(self.rfile.read(n) or b"{}")
+                text = str(body.get("text", "")).strip()[:MAX_CHARS]
                 if not text:
                     return self._send(400, {"error": "no text"})
-                self._send(200, voice.wav(text), "audio/wav")
+                self._send(200, voice.wav(text, body.get("voice")), "audio/wav")
+            except ValueError as e:
+                self._send(400, {"error": str(e)})
             except Exception as e:
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
@@ -140,7 +164,8 @@ def exit_with(pid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8879)
-    ap.add_argument("--reference", required=True)
+    ap.add_argument("--voices", help="folder of voice recordings, <id>.wav; /speak picks one by id")
+    ap.add_argument("--reference", help="a recording to load at start")
     ap.add_argument("--device", default=os.environ.get("AOS_VOICE_DEVICE", "auto"))
     ap.add_argument("--parent", type=int, default=0, help="AOS's process id: quit when it ends")
     a = ap.parse_args()
@@ -149,7 +174,7 @@ def main():
     if a.parent and os.name == "nt":
         threading.Thread(target=exit_with, args=(a.parent,), daemon=True).start()
     httpd = ThreadingHTTPServer(("127.0.0.1", a.port), None)   # claim the port before the slow load
-    voice = Voice(a.reference, a.device)
+    voice = Voice(a.reference, a.device, a.voices)
     httpd.RequestHandlerClass = make_handler(voice, a.port)
     print(f"voice: ready on 127.0.0.1:{a.port} ({voice.device})", flush=True)
     httpd.serve_forever()

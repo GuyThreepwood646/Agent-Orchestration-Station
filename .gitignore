@@ -6,6 +6,7 @@ __pycache__/
 voice/.venv/
 voice/models/
 voice/reference/
+voice/voices/
 voice/samples/
 .aos-app.json
 .agentdeck-app.json

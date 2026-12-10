@@ -406,21 +406,23 @@ Optimizer row; by default it uses the orchestrator's. Its sessions show as "Opti
 - **Voice.** In the chat window, "Read aloud" speaks each new question, and "Speak" dictates your
   answer with the browser's speech recognition (Edge and Chrome; they send the audio to Microsoft or
   Google to transcribe). Win+H, Windows dictation, works in any text box too.
-  - **Your own voice (optional).** Read aloud can use a copy of your own voice, made on this PC with
-    Chatterbox (MIT licence) from 10 to 20 seconds of you speaking. Nothing leaves this PC. Set it
-    up in Settings under "Read aloud voice":
+  - **Cloned voices (optional).** Read aloud can use a copy of a real voice, yours or anyone's who
+    agrees, made on this PC with Chatterbox (MIT licence) from a recording. Nothing leaves this PC.
+    Set it up in Settings under "Read aloud voice":
     1. **Install** the engine: a one-time download of about 8 GB into `voice\` (PyTorch with CUDA
        4.3 GB, the model 3 GB). It's quick with an NVIDIA graphics card, and works without one but
        slowly. It needs uv, or Python 3.10 to 3.12. It runs `voice\setup.ps1`, and you can run that
        yourself too.
-    2. **Record** yourself reading the line shown, or **use a clip** you already have (any audio
-       file the browser can play). It's saved as `voice\reference\me.wav`.
-    3. **Hear a sample** to check it.
+    2. **Add a voice:** give it a name, then **record** the line shown or **use a clip** (any audio
+       file the browser can play, of any length). Pauses and silent stretches are closed up, and the
+       first 20 seconds of speech are kept. Each voice is saved in `voice\voices\`.
+    3. **Hear a sample** of each voice, and remove any you don't want.
 
-    The chat then offers "My voice" or "Windows voice", and a speed (1.15x by default). AOS loads the
-    voice when Read aloud is on (up to a minute the first time; about 3 GB of GPU memory) and unloads
-    it after 20 quiet minutes or when AOS closes. If it is not set up or fails, the Windows voice
-    reads instead. To compare several clips, put them in `voice\reference` and run
+    The chat then offers each voice, plus "Windows voice", and a speed (1.15x by default). AOS loads
+    the engine when Read aloud is on (up to a minute the first time; about 3 GB of GPU memory, so it
+    may fail while other GPU work fills the card) and unloads it after 20 quiet minutes or when AOS
+    closes. If it is not set up or fails, the Windows voice reads instead. To compare several
+    recordings of one person, put them in `voice\reference` and run
     `voice\.venv\Scripts\python.exe voice\samples.py`.
 
 ## Phone (Telegram)

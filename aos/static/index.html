@@ -330,22 +330,22 @@
     </section>
     <section>
       <h2>Read aloud voice</h2>
-      <div class="muted" style="margin-bottom:8px">Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of your own voice instead, made on this PC from a short recording of you. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly.</div>
+      <div class="muted" style="margin-bottom:8px">Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone's who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly.</div>
       <div class="form">
         <div class="row"><label class="shrink muted" style="width:110px">1. Engine</label>
           <button class="b shrink" id="vcInstall">Install (about 8 GB)</button>
           <span id="vcEngine" class="muted"></span></div>
-        <div class="row"><label class="shrink muted" style="width:110px">2. Recording</label>
+        <div class="row"><label class="shrink muted" style="width:110px">2. Add a voice</label>
+          <input id="vcName" maxlength="40" placeholder="Name, e.g. My voice" style="width:170px" class="shrink">
           <button class="b shrink" id="vcRecord">Record</button>
           <button class="b shrink" id="vcUpload">Use a clip...</button><input type="file" id="vcFile" accept="audio/*" style="display:none">
-          <audio id="vcPlayer" controls style="height:28px;display:none"></audio>
-          <button class="b shrink" id="vcRemove">Remove</button>
           <span id="vcRecState" class="muted"></span></div>
         <div class="row" id="vcScript" style="display:none"><label class="shrink muted" style="width:110px"></label>
           <div style="flex:1;padding:6px 8px;border:1px solid var(--line, #444);border-radius:6px">Read this in your normal speaking voice, somewhere quiet: <i>"Hi, this is my voice for reading questions aloud. Item twelve is ready for review, and the tests pass. Should the new save format keep the old field names, or should we rename them? Take your time and let me know."</i> Recording stops by itself after 20 seconds.</div></div>
-        <div class="row"><label class="shrink muted" style="width:110px">3. Try it</label>
-          <button class="b shrink" id="vcTry">Hear a sample</button>
-          <span id="vcStatus" class="muted"></span></div>
+        <div class="row" style="align-items:flex-start"><label class="shrink muted" style="width:110px">3. Voices</label>
+          <div id="vcList" style="flex:1"></div></div>
+        <div class="row"><label class="shrink muted" style="width:110px"></label>
+          <span id="vcStatus" class="muted">A clip can be long and have pauses: the quiet parts are taken out and the first 20 seconds of speech are kept.</span></div>
       </div>
     </section>
     <section>
@@ -461,7 +461,7 @@
 
 <div id="modal"><div class="box"><div class="top"><b id="modalTitle"></b><span><button class="b" id="modalView" title="Switch between the readable steps and the raw log">Raw log</button> <button class="b" id="modalRefresh">Refresh</button> <button class="b" id="modalClose">Close</button></span></div><pre id="modalBody"></pre><div id="modalSteps"></div><textarea id="modalEdit" style="display:none;flex:1;margin:12px 14px;font-family:var(--mono);font-size:12px"></textarea><div id="modalSaveRow" style="display:none;padding:0 14px 12px;text-align:right"><button class="b primary" id="modalSave">Save changes</button></div></div></div>
 <div id="chat"><div class="box">
-  <div class="top"><button class="iconb" id="chatClose" title="Close the chat" aria-label="Close the chat">&#x2715;</button><b id="chatTitle"></b><span class="ctl"><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label><select id="chatVoice" title="Whose voice reads aloud" style="display:none;width:auto;font-size:12px;padding:1px 4px"><option value="mine">My voice</option><option value="browser">Windows voice</option></select><select id="chatRate" title="Reading speed" style="width:auto;font-size:12px;padding:1px 4px"><option value="1">1x</option><option value="1.15">1.15x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option></select> <button class="b" id="chatLog">Log</button> <button class="iconb" id="chatSize"></button></span></div>
+  <div class="top"><button class="iconb" id="chatClose" title="Close the chat" aria-label="Close the chat">&#x2715;</button><b id="chatTitle"></b><span class="ctl"><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label><select id="chatVoice" title="Whose voice reads aloud" style="display:none;width:auto;font-size:12px;padding:1px 4px"><option value="browser">Windows voice</option></select><select id="chatRate" title="Reading speed" style="width:auto;font-size:12px;padding:1px 4px"><option value="1">1x</option><option value="1.15">1.15x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option></select> <button class="b" id="chatLog">Log</button> <button class="iconb" id="chatSize"></button></span></div>
   <div id="chatMid"><div id="chatThread"></div><button id="chatLatest" title="Go to the latest message" aria-label="Go to the latest message">&#x2193;</button></div>
   <div id="chatStatus" class="muted"></div>
   <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Enter sends, Ctrl+Enter starts a new line."></textarea>
@@ -551,20 +551,30 @@ function showItems(id) {
 }
 // ---- Chat: the thread of questions and answers for one item, or for the orchestrator.
 let chatFor = null;          // {kind: "item", id} or {kind: "orch"}
-// Voice: questions are read aloud in the user's cloned voice (voice/server.py, started by AOS on
-// demand) or, when that is not set up or fails, by the browser's own speech synthesis. The
-// browser's speech recognition (Edge and Chrome) fills the answer box. All optional and remembered.
+// Voice: questions are read aloud in one of the cloned voices from Settings (voice/server.py,
+// started by AOS on demand) or, when none is set up or it fails, by the browser's own speech
+// synthesis. The browser's speech recognition (Edge and Chrome) fills the answer box. All optional
+// and remembered.
 let spokenKey = "", voiceOk = false, speechGen = 0, speechAudio = null;
 $("#chatSpeak").checked = localStorage.getItem("aos.readAloud") === "1";
-$("#chatVoice").value = localStorage.getItem("aos.voice") || "mine";
+// The menu: every cloned voice, then the Windows voice. A remembered voice that was removed falls
+// back to the first one.
+function voiceSetup(st) {
+  const vs = st.available ? st.voices : [], sel = $("#chatVoice");
+  voiceOk = vs.length > 0;
+  const want = localStorage.getItem("aos.voice") || "";
+  sel.innerHTML = vs.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("") + `<option value="browser">Windows voice</option>`;
+  sel.value = want === "browser" || vs.some(v => v.id === want) ? want : vs.length ? vs[0].id : "browser";
+  sel.style.display = voiceOk ? "" : "none";
+}
 $("#chatSpeak").onchange = e => { localStorage.setItem("aos.readAloud", e.target.checked ? "1" : "0"); if (!e.target.checked) stopSpeech(); else { spokenKey = ""; warmVoice(); } renderChat(false); };
 $("#chatVoice").onchange = e => { localStorage.setItem("aos.voice", e.target.value); stopSpeech(); warmVoice(); };
 $("#chatRate").value = localStorage.getItem("aos.voiceRate") || "1.15";
 if (!$("#chatRate").value) $("#chatRate").value = "1.15";
 const speechRate = () => Number($("#chatRate").value) || 1;
 $("#chatRate").onchange = e => { localStorage.setItem("aos.voiceRate", e.target.value); if (speechAudio) speechAudio.playbackRate = speechRate(); };
-fetch("/api/voice").then(r => r.json()).then(v => { voiceOk = !!v.available; $("#chatVoice").style.display = voiceOk ? "" : "none"; warmVoice(); }).catch(() => {});
-const useMyVoice = () => voiceOk && $("#chatVoice").value === "mine";
+fetch("/api/voice").then(r => r.json()).then(v => { voiceSetup(v); warmVoice(); }).catch(() => {});
+const useMyVoice = () => voiceOk && $("#chatVoice").value !== "browser";
 // Load the model as soon as Read aloud is on, so the first question is not kept waiting.
 function warmVoice() { if (useMyVoice() && $("#chatSpeak").checked) fetch("/api/voice/start", {method: "POST", body: "{}"}).catch(() => {}); }
 function stopSpeech() {
@@ -596,8 +606,8 @@ async function speak(text) {
   stopSpeech();
   text = String(text).replace(/[`*_#>]/g, "").slice(0, 2000);
   if (!useMyVoice()) return browserSpeak(text);
-  const gen = speechGen, parts = speechChunks(text);
-  const make = t => fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: t})})
+  const gen = speechGen, parts = speechChunks(text), vid = $("#chatVoice").value;
+  const make = t => fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: t, voice: vid})})
     .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.blob(); });
   let next = parts.length ? make(parts[0]) : null;
   for (let i = 0; i < parts.length; i++) {
@@ -758,38 +768,83 @@ $("#tgTest").onclick = async () => { tgRender(await post("/api/telegram/test"));
 $("#tgUnpair").onclick = async () => { if (confirm("Stop messaging this phone?")) tgRender(await post("/api/telegram/unpair")); };
 $("#tgClear").onclick = async () => { if (confirm("Remove the bot token and unpair?")) tgRender(await post("/api/telegram/token", {token: ""})); };
 document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => { tgRender(); vcRender(); });
-// ---- Read aloud voice: install the engine, record or pick a clip, hear a sample.
-let vcRec = null;
+// ---- Read aloud voices: install the engine, add voices from a recording or a clip, hear samples.
+let vcRec = null, vcShown = "";
+const vcUrls = {};
 async function vcRender(st) {
   st = st || await (await fetch("/api/voice")).json();
-  voiceOk = !!st.available; $("#chatVoice").style.display = voiceOk ? "" : "none";
+  voiceSetup(st);
   $("#vcInstall").style.display = st.installed ? "none" : "";
   $("#vcInstall").disabled = st.installing;
   $("#vcEngine").textContent = st.installing ? "Installing. This takes a while; you can keep working." :
     st.installed ? "Installed." : st.setup_error ? "Install failed: " + st.setup_error : "Not installed.";
-  $("#vcRecState").textContent = vcRec ? "" : st.has_recording ? "" : "No recording yet.";
-  $("#vcRemove").style.display = $("#vcPlayer").style.display = st.has_recording && !vcRec ? "" : "none";
-  if (st.has_recording && !vcRec && !$("#vcPlayer").src)
-    fetch("/api/voice/recording").then(r => r.ok ? r.blob() : null).then(b => { if (b) $("#vcPlayer").src = URL.createObjectURL(b); });
-  $("#vcTry").disabled = !st.available;
-  $("#vcStatus").textContent = !st.available ? "Install the engine and add a recording first." :
-    st.error ? "Problem: " + st.error : st.ready ? "Voice loaded." : st.running ? "Loading the voice..." : "";
+  const key = JSON.stringify(st.voices) + st.installed;
+  if (key !== vcShown) {               // rebuild only when the list changes, so a playing clip is not cut off
+    vcShown = key;
+    Object.values(vcUrls).forEach(u => URL.revokeObjectURL(u));
+    $("#vcList").innerHTML = !st.voices.length ? `<span class="muted">No voices yet.</span>` : st.voices.map(v => `
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:4px" data-vid="${esc(v.id)}">
+        <b style="min-width:120px">${esc(v.name)}</b>
+        <audio controls style="height:28px" title="The recording this voice is copied from"></audio>
+        <button class="b shrink vcSample" ${st.installed ? "" : "disabled"}>Hear a sample</button>
+        <button class="b shrink vcDel">Remove</button></div>`).join("");
+    for (const row of $("#vcList").querySelectorAll("[data-vid]")) {
+      const vid = row.dataset.vid, name = row.querySelector("b").textContent;
+      fetch("/api/voice/recording?id=" + encodeURIComponent(vid)).then(r => r.ok ? r.blob() : null)
+        .then(b => { if (b) row.querySelector("audio").src = vcUrls[vid] = URL.createObjectURL(b); });
+      row.querySelector(".vcSample").onclick = e => vcSample(vid, e.target);
+      row.querySelector(".vcDel").onclick = async () => {
+        if (!confirm(`Remove the voice "${name}"?`)) return;
+        vcRender(await post("/api/voice/remove", {id: vid}));
+      };
+    }
+  }
+  if (st.error) $("#vcStatus").textContent = "Problem: " + st.error;
   clearTimeout(vcRender._h);
-  if (st.installing || (st.running && !st.ready)) vcRender._h = setTimeout(vcRender, 3000);
+  if (st.installing) vcRender._h = setTimeout(vcRender, 3000);
 }
-// Any recording becomes a mono 24 kHz 16-bit WAV here, quiet ends trimmed and at most 20 seconds,
-// so the server never needs a converter.
+// Any recording becomes a mono 24 kHz 16-bit WAV here, so the server never needs a converter. The
+// quiet stretches are closed up (pauses kept short) and the first 20 seconds of speech are kept:
+// the engine copies a voice from its first seconds, so silence there would be wasted.
 async function toWav(arrayBuf) {
   const decoded = await new AudioContext().decodeAudioData(arrayBuf);
   const rate = 24000, off = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
   const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
-  let pcm = (await off.startRendering()).getChannelData(0);
-  const loud = i => Math.abs(pcm[i]) > 0.01;
-  let a = 0, b = pcm.length - 1;
-  while (a < b && !loud(a)) a++;
-  while (b > a && !loud(b)) b--;
-  pcm = pcm.subarray(Math.max(0, a - rate * 0.1), Math.min(pcm.length, b + rate * 0.2, a + rate * 20));
-  if (pcm.length < rate * 5) throw new Error("that recording has less than 5 seconds of speech; 10 to 20 seconds works best");
+  const full = (await off.startRendering()).getChannelData(0);
+  const fr = rate / 50, n = Math.floor(full.length / fr), db = new Float32Array(n);   // 20 ms frames
+  for (let f = 0; f < n; f++) {
+    let s = 0;
+    for (let i = f * fr; i < (f + 1) * fr; i++) s += full[i] * full[i];
+    db[f] = 10 * Math.log10(s / fr + 1e-12);
+  }
+  // Speech is anything well above the room's own noise (its quietest tenth), and at least -55 dB.
+  const floor = [...db].sort((x, y) => x - y)[Math.floor(n * 0.1)] || -90;
+  const thr = Math.max(floor + 12, -55);
+  const keep = [];                     // [start, end] sample ranges
+  let f = 0;
+  while (f < n && db[f] < thr) f++;    // leading quiet
+  while (f < n) {
+    let g = f;
+    while (g < n && db[g] >= thr) g++;
+    let h = g;
+    while (h < n && db[h] < thr) h++;
+    // speech f..g, then quiet g..h: keep a short pause (up to 0.3 s) unless it is the end
+    const pause = h < n ? Math.min(h - g, 15) : Math.min(h - g, 10);
+    keep.push([f * fr, (g + pause) * fr]);
+    f = h;
+  }
+  const max = rate * 20;
+  let total = 0;
+  const parts = [];
+  for (const [a, b] of keep) {
+    if (total >= max) break;
+    const piece = full.subarray(a, Math.min(b, a + max - total));
+    parts.push(piece); total += piece.length;
+  }
+  if (total < rate * 5) throw new Error("that recording has less than 5 seconds of speech; 10 to 20 seconds works best");
+  const pcm = new Float32Array(total);
+  let o = 0;
+  for (const p of parts) { pcm.set(p, o); o += p.length; }
   const out = new DataView(new ArrayBuffer(44 + pcm.length * 2));
   const str = (o, s) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
   str(0, "RIFF"); out.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
@@ -799,23 +854,29 @@ async function toWav(arrayBuf) {
   for (let i = 0; i < pcm.length; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 32767, true);
   return out.buffer;
 }
-async function vcSave(arrayBuf) {
+async function vcSave(arrayBuf, name) {
+  $("#vcRecState").textContent = "Preparing the recording...";
   try {
     const wav = new Uint8Array(await toWav(arrayBuf));
     let bin = ""; for (let i = 0; i < wav.length; i += 0x8000) bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
-    if ($("#vcPlayer").src) { URL.revokeObjectURL($("#vcPlayer").src); $("#vcPlayer").removeAttribute("src"); }
-    vcRender(await post("/api/voice/recording", {wav: btoa(bin)}));
-    toast("Recording saved. Hear a sample to check it.");
-  } catch (e) { if (e.message) toast("Could not use that recording: " + e.message); vcRender(); }
+    const st = await post("/api/voice/add", {name, wav: btoa(bin)});
+    $("#vcName").value = ""; $("#vcRecState").textContent = "";
+    vcRender(st);
+    toast(`Voice "${name}" added. Hear a sample to check it.`);
+    return st.added;
+  } catch (e) { $("#vcRecState").textContent = ""; if (e.message) toast("Could not use that recording: " + e.message); vcRender(); }
 }
+const vcNameOk = () => { const n = $("#vcName").value.trim(); if (!n) { toast("Give the voice a name first."); $("#vcName").focus(); } return n; };
 $("#vcInstall").onclick = async () => {
   if (!confirm("Download and install the voice engine? About 8 GB, into this AOS folder. It can take 10 to 30 minutes.")) return;
   await post("/api/voice/install"); vcRender();
 };
-$("#vcUpload").onclick = () => $("#vcFile").click();
-$("#vcFile").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (f) vcSave(await f.arrayBuffer()); };
+$("#vcUpload").onclick = () => { if (vcNameOk()) $("#vcFile").click(); };
+$("#vcFile").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (f) vcSave(await f.arrayBuffer(), $("#vcName").value.trim()); };
 $("#vcRecord").onclick = async () => {
   if (vcRec) return vcRec.stop();
+  const name = vcNameOk();
+  if (!name) return;
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: true, autoGainControl: true}}); }
   catch { return toast("The browser was not allowed to use the microphone."); }
@@ -825,32 +886,28 @@ $("#vcRecord").onclick = async () => {
   rec.onstop = async () => {
     stream.getTracks().forEach(t => t.stop()); clearInterval(rec._tick); clearTimeout(rec._end);
     vcRec = null; $("#vcRecord").textContent = "Record"; $("#vcScript").style.display = "none";
-    await vcSave(await new Blob(chunks).arrayBuffer());
+    await vcSave(await new Blob(chunks).arrayBuffer(), name);
   };
   rec.start();
   const t0 = Date.now();
-  $("#vcRecord").textContent = "Stop"; $("#vcScript").style.display = ""; $("#vcPlayer").style.display = $("#vcRemove").style.display = "none";
+  $("#vcRecord").textContent = "Stop"; $("#vcScript").style.display = "";
   rec._tick = setInterval(() => $("#vcRecState").textContent = `Recording... ${Math.round((Date.now() - t0) / 1000)}s`, 250);
   rec._end = setTimeout(() => rec.state === "recording" && rec.stop(), 20000);
 };
-$("#vcRemove").onclick = async () => {
-  if (!confirm("Remove your recording? Read aloud goes back to the Windows voice.")) return;
-  if ($("#vcPlayer").src) { URL.revokeObjectURL($("#vcPlayer").src); $("#vcPlayer").removeAttribute("src"); }
-  vcRender(await post("/api/voice/recording/remove"));
-};
-$("#vcTry").onclick = async () => {
+async function vcSample(vid, btn) {
   stopSpeech();
   const gen = speechGen;
-  $("#vcTry").disabled = true; $("#vcStatus").textContent = "Making a sample (the first one also loads the voice: up to a minute)...";
+  btn.disabled = true; $("#vcStatus").textContent = "Making a sample (the first one also loads the engine: up to a minute)...";
   try {
-    const r = await fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: "Hi, this is how questions will sound when they are read aloud. Item twelve is ready for review. Should I merge it now?"})});
+    const r = await fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({voice: vid, text: "Hi, this is how questions will sound when they are read aloud. Item twelve is ready for review. Should I merge it now?"})});
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const blob = await r.blob();
+    $("#vcStatus").textContent = "";
     if (gen !== speechGen) return;
     speechAudio = new Audio(URL.createObjectURL(blob)); speechAudio.playbackRate = speechRate(); speechAudio.play();
-  } catch (e) { toast("The sample failed: " + e.message); }
-  vcRender();
-};
+  } catch (e) { $("#vcStatus").textContent = ""; toast("The sample failed: " + e.message); }
+  btn.disabled = false;
+}
 // ---- Report tables: click a heading to sort, type under it to filter. State survives a refresh.
 const RT = {};
 const per1m = (cost, tok) => tok && cost != null && cost > 0 ? usd(cost / tok * 1e6) : "";

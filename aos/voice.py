@@ -1,14 +1,16 @@
-"""Read aloud in a cloned voice: optional. Settings installs the engine (voice/setup.ps1, about
-8 GB, in its own environment) and takes the user's recording (voice/reference/me.wav). AOS starts
-voice/server.py the first time the dashboard asks for it, and stops it after a quiet spell so the
-speech model does not hold GPU memory while nobody is listening.
+"""Read aloud in cloned voices: optional. Settings installs the engine (voice/setup.ps1, about
+8 GB, in its own environment) and takes recordings, one per voice (voice/voices/<id>.wav, named in
+voice/voices/voices.json). AOS starts voice/server.py the first time the dashboard asks for it, and
+stops it after a quiet spell so the speech model does not hold GPU memory while nobody is listening.
 
-If the engine or the recording is missing, `available()` is False and the dashboard falls back to
-the browser's own voice.
+If the engine is missing or there is no voice, `available()` is False and the dashboard falls back
+to the browser's own voice.
 """
 import json
 import os
+import re
 import secrets
+import shutil
 import socket
 import subprocess
 import threading
@@ -21,7 +23,9 @@ from .hardware import Hardware
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "voice")
 PYTHON = os.path.join(ROOT, ".venv", "Scripts", "python.exe")
 SERVER = os.path.join(ROOT, "server.py")
-REFERENCE = os.path.join(ROOT, "reference", "me.wav")
+VOICES = os.path.join(ROOT, "voices")
+INDEX = os.path.join(VOICES, "voices.json")
+OLD_REFERENCE = os.path.join(ROOT, "reference", "me.wav")         # the single voice of the first version
 READY_MARK = os.path.join(ROOT, ".venv", "aos-voice-ready")      # written by setup.ps1 when it finishes
 SETUP = os.path.join(ROOT, "setup.ps1")
 TMP = os.path.join(os.path.dirname(ROOT), ".tmp")
@@ -29,6 +33,7 @@ SETUP_LOG = os.path.join(TMP, "voice-setup.log")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IDLE_STOP = 20 * 60          # seconds without a request before the model is unloaded
 MAX_RECORDING = 8 * 1024 * 1024
+MAX_VOICES = 20
 
 
 def _free_port():
@@ -43,19 +48,91 @@ class Voice:
         self.port = None
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
+        self.vlock = threading.Lock()
         self.last_used = 0.0
         self.error = ""
         self.setup_proc = None
         self.setup_error = ""
+        self._migrate()
         threading.Thread(target=self._idle_watch, daemon=True).start()
 
+    # ---- voices
+    @staticmethod
+    def _load():
+        try:
+            with open(INDEX, encoding="utf-8") as f:
+                return [v for v in json.load(f) if os.path.exists(os.path.join(VOICES, v["id"] + ".wav"))]
+        except (OSError, ValueError):
+            return []
+
+    @staticmethod
+    def _save(voices):
+        os.makedirs(VOICES, exist_ok=True)
+        with open(INDEX + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(voices, f, indent=2)
+        os.replace(INDEX + ".tmp", INDEX)
+
+    def _migrate(self):
+        """The first version kept one recording at voice/reference/me.wav: make it a named voice."""
+        if not os.path.exists(INDEX) and os.path.exists(OLD_REFERENCE):
+            os.makedirs(VOICES, exist_ok=True)
+            shutil.copyfile(OLD_REFERENCE, os.path.join(VOICES, "me.wav"))
+            self._save([{"id": "me", "name": "My voice"}])
+
+    def voices(self):
+        return self._load()
+
+    def path(self, vid):
+        if not any(v["id"] == vid for v in self._load()):
+            raise ValueError("there is no voice with that id")
+        return os.path.join(VOICES, vid + ".wav")
+
+    def recording(self, vid):
+        """A voice's recording (WAV bytes), or None."""
+        try:
+            with open(self.path(vid), "rb") as f:
+                return f.read()
+        except (OSError, ValueError):
+            return None
+
+    def add_voice(self, name, data):
+        """Save a WAV as a new voice. The dashboard converts any recording to WAV first."""
+        name = re.sub(r"\s+", " ", str(name or "")).strip()[:40]
+        if not name:
+            raise ValueError("give the voice a name")
+        if not data or len(data) > MAX_RECORDING or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+            raise ValueError("the recording must be a WAV file under 8 MB")
+        with self.vlock:
+            voices = self._load()
+            if len(voices) >= MAX_VOICES:
+                raise ValueError(f"there are already {MAX_VOICES} voices; remove one first")
+            if any(v["name"].lower() == name.lower() for v in voices):
+                raise ValueError(f"there is already a voice called {name}")
+            base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] or "voice"
+            vid, n = base, 2
+            while any(v["id"] == vid for v in voices):
+                vid, n = f"{base}-{n}", n + 1
+            os.makedirs(VOICES, exist_ok=True)
+            dest = os.path.join(VOICES, vid + ".wav")
+            with open(dest + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(dest + ".tmp", dest)
+            self._save(voices + [{"id": vid, "name": name}])
+        return vid
+
+    def remove_voice(self, vid):
+        with self.vlock:
+            p = self.path(vid)
+            self._save([v for v in self._load() if v["id"] != vid])
+            os.remove(p)
+
+    # ---- engine install
     @staticmethod
     def installed():
         return os.path.exists(READY_MARK) and os.path.exists(PYTHON)
 
-    @classmethod
-    def available(cls):
-        return cls.installed() and os.path.exists(REFERENCE)
+    def available(self):
+        return self.installed() and bool(self._load())
 
     def installing(self):
         if self.setup_proc is not None and self.setup_proc.poll() is not None:
@@ -86,30 +163,7 @@ class Voice:
                                            creationflags=NO_WINDOW)
         return "installing"
 
-    def recording(self):
-        """The current reference recording (WAV bytes), or None."""
-        try:
-            with open(REFERENCE, "rb") as f:
-                return f.read()
-        except OSError:
-            return None
-
-    def set_recording(self, data):
-        """Save a WAV as the voice to clone. The dashboard converts any recording to WAV first."""
-        if not data or len(data) > MAX_RECORDING or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-            raise ValueError("the recording must be a WAV file under 8 MB")
-        os.makedirs(os.path.dirname(REFERENCE), exist_ok=True)
-        tmp = REFERENCE + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, REFERENCE)
-        self.stop()                   # the next request loads the engine with the new recording
-
-    def remove_recording(self):
-        self.stop()
-        if os.path.exists(REFERENCE):
-            os.remove(REFERENCE)
-
+    # ---- engine process
     def _alive(self):
         return self.proc is not None and self.proc.poll() is None
 
@@ -130,26 +184,24 @@ class Voice:
 
     def status(self):
         return {"available": self.available(), "installed": self.installed(), "installing": self.installing(),
-                "setup_error": self.setup_error, "has_recording": os.path.exists(REFERENCE),
+                "setup_error": self.setup_error, "voices": self.voices(),
                 "running": self._alive(), "ready": self.ready(), "error": self.error}
 
     def start(self):
         """Start the engine if it is not running. Returns at once; loading takes a while."""
         if not self.installed():
             raise ValueError("the voice engine is not installed: install it in Settings, Read aloud voice")
-        if not os.path.exists(REFERENCE):
-            raise ValueError("there is no recording to clone: add one in Settings, Read aloud voice")
+        if not self._load():
+            raise ValueError("there is no voice yet: add one in Settings, Read aloud voice")
         with self.lock:
             if self._alive():
                 return "running"
             self.port = _free_port()
             env = dict(os.environ, AOS_VOICE_TOKEN=self.token, HF_HOME=os.path.join(ROOT, "models"),
-                       HF_HUB_OFFLINE="1", PYTHONIOENCODING="utf-8")
-            tmp = os.path.join(os.path.dirname(ROOT), ".tmp")
-            os.makedirs(tmp, exist_ok=True)
-            env["TEMP"] = env["TMP"] = tmp
-            log = open(os.path.join(tmp, "voice-server.log"), "w", encoding="utf-8")
-            self.proc = subprocess.Popen([PYTHON, SERVER, "--port", str(self.port), "--reference", REFERENCE,
+                       HF_HUB_OFFLINE="1", PYTHONIOENCODING="utf-8", TEMP=TMP, TMP=TMP)
+            os.makedirs(TMP, exist_ok=True)
+            log = open(os.path.join(TMP, "voice-server.log"), "w", encoding="utf-8")
+            self.proc = subprocess.Popen([PYTHON, SERVER, "--port", str(self.port), "--voices", VOICES,
                                           "--parent", str(os.getpid())],
                                          cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                                          creationflags=NO_WINDOW)
@@ -157,8 +209,11 @@ class Voice:
             self.last_used = time.time()
             return "starting"
 
-    def speak(self, text):
-        """WAV bytes for text, starting the engine and waiting for it to load if need be."""
+    def speak(self, text, vid=None):
+        """WAV bytes for text in a voice (the first one if not given), starting the engine and
+        waiting for it to load if need be."""
+        voices = self._load()
+        vid = vid if any(v["id"] == vid for v in voices) else (voices[0]["id"] if voices else None)
         self.start()
         deadline = time.time() + 180
         while not self.ready():
@@ -170,7 +225,7 @@ class Voice:
             time.sleep(0.5)
         self.last_used = time.time()
         try:
-            return self._call("POST", "/speak", {"text": text}, timeout=300)
+            return self._call("POST", "/speak", {"text": text, "voice": vid}, timeout=300)
         except urllib.error.HTTPError as e:
             raise ValueError(f"the voice engine failed: {e.read().decode('utf-8', 'replace')[:300]}")
         finally:
