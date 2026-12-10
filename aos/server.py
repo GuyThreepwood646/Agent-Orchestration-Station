@@ -160,9 +160,10 @@ def make_handler(app, port):
                                           tier_reason="user override" if b.get("tier") else "",
                                           pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""))
                     return self._send(200, {"id": iid})
-                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands)$", p)
+                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
                 if m:
-                    return self._send(200, {"id": eng.item_action(int(m.group(1)), m.group(2), b.get("text"))})
+                    r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"))
+                    return self._send(200, {"result": r} if m.group(2) == "commit_vgac" else {"id": r})
                 m = re.match(r"^/api/sessions/(\d+)/kill$", p)
                 if m:
                     eng.kill_session(int(m.group(1)))

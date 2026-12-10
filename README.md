@@ -158,6 +158,19 @@ How a `vgac` item runs:
 - The item ends as a report: each asset, its prefab path, its Animator parameters and sockets, failed
   checks, and the new files under `Assets` for you to commit. VGAC writes them into the main checkout
   directly, so they stay there as new, uncommitted files until you commit them; batches go on meanwhile.
+- AOS notes what was uncommitted under `Assets/VGAC/` (and `Assets/VGAC.meta`) in the main checkout when
+  the session starts, and compares when it reports: the paths that are new or changed are the item's VGAC
+  files. Your own uncommitted files there are left out. If the app restarted mid-session, the paths the
+  report names are used instead. Files an earlier, failed attempt at the same item left there count too.
+- An item that depends on a `vgac` item does not start until those files are on the base branch, because
+  its worktree is cut from it. It shows "waiting for VGAC files from #N to be committed to main: ...".
+  A file VGAC left in `_incoming/` that the Unity Editor has since imported is followed to that asset's
+  folder.
+- Needs you then lists the files with a **Commit them** button (and Telegram sends the same notice with a
+  Commit button, or reply `commit`). It commits exactly those files to the base branch in the main
+  checkout and nothing else. It refuses when the main checkout is on another branch or has other staged
+  changes; unstaged edits elsewhere are left alone. Committing them yourself works just as well: the
+  dependent item starts once the files on the base branch match the ones on disk.
 
 
 ## Work that needs Unity to run (`unity-editor`)
@@ -254,6 +267,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
 `tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
+`tests\test_vgac.py` checks that an item waits for a vgac item's files to be committed, and the one-click commit.
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
 `tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
 `tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).

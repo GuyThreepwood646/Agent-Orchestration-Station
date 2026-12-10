@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS consults (
 );
 """
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files"}
 
 
 # Statuses an item does not leave by itself.
@@ -95,7 +95,9 @@ class Store:
                        ("tests", "TEXT NOT NULL DEFAULT ''"), ("start_from", "TEXT"),
                        ("chat", "TEXT NOT NULL DEFAULT '[]'"), ("resume", "TEXT"), ("blocked", "TEXT NOT NULL DEFAULT '[]'"),
                        ("review", "TEXT NOT NULL DEFAULT ''"), ("ended", "REAL"),
-                       ("archived", "INTEGER NOT NULL DEFAULT 0")],
+                       ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                       # A vgac item: the paths VGAC wrote into the main checkout, to be committed.
+                       ("vgac_files", "TEXT NOT NULL DEFAULT '[]'")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
@@ -174,4 +176,9 @@ class Store:
     def kv_set(self, k, v):
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?,?)", (k, v))
+            self.db.commit()
+
+    def kv_del(self, k):
+        with self.lock:
+            self.db.execute("DELETE FROM kv WHERE k=?", (k,))
             self.db.commit()

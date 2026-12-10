@@ -37,6 +37,9 @@ SCHED_LOCK = threading.RLock()
 ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input")     # these hold their files
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
+# The task type whose app (VGAC) imports straight into the main checkout: its files must be committed
+# to the base branch before an item that depends on it can see them in a fresh worktree.
+VGAC_TYPE = "vgac"
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
@@ -417,6 +420,10 @@ class Engine:
                 msg = f"Do not run {', '.join(names)}. Carry on without it, or explain in your report what is missing."
             self.store.update("work_items", iid, blocked="[]")
             return self.answer_item(self.store.get("work_items", iid), msg, who="you")
+        elif action == "commit_vgac":
+            result = self.commit_vgac(iid)
+            self.log("item", f"#{iid} {action}")
+            return result
         elif action == "answer" and item["status"] == "needs_input":
             return self.answer_item(item, text)
         elif action == "rereview" and item["status"] == "review":
@@ -664,6 +671,10 @@ class Engine:
         pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
         if pending:
             return "depends on " + ", ".join(f"#{d}" for d in pending)
+        for d in item["depends_on"]:
+            wait = self._vgac_wait(d)
+            if wait:
+                return wait
         if prov.get("service") and self.services and not self.services.running(pname):
             return f"{pname} is not running: start it from the Machine panel, or move this item to another tier"
         tt = self.cfg["task_types"][item["task_type"]]
@@ -691,6 +702,178 @@ class Engine:
                 f, other = hits[0]
                 return f"{f} is held by #{other}"
         return ""
+
+    # ------------------------------------------------------------------ VGAC files in the main checkout
+    def _vgac_dir(self):
+        """Where VGAC imports, relative to the repo: <Unity project>/Assets/VGAC."""
+        rel = (self.tools.unity_project() or "").strip("/\\")
+        return "/".join(x for x in (rel.replace("\\", "/"), "Assets", "VGAC") if x)
+
+    def _vgac_state(self):
+        """Uncommitted paths under the VGAC folder (and its own .meta) in the main checkout:
+        path -> (git status, size, mtime), so a path VGAC wrote again still shows as changed."""
+        d = self._vgac_dir()
+        p = git_ops.git(self.repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", d, d + ".meta",
+                        check=False)
+        out, parts, i = {}, (p.stdout or "").split("\0"), 0
+        while i < len(parts):
+            e = parts[i]
+            i += 1
+            if len(e) < 4:
+                continue
+            code, path = e[:2], e[3:]
+            if code[0] in "RC":
+                i += 1                                   # -z puts the old name of a rename next
+            try:
+                st = os.stat(os.path.join(self.repo, path))
+                sig = [code, st.st_size, st.st_mtime_ns]
+            except OSError:
+                sig = [code, None, None]
+            out[path] = sig
+        return out
+
+    def _record_vgac_files(self, item, report):
+        """After a vgac session: the paths under the VGAC folder it added or changed in the main checkout."""
+        key = f"vgac_before:{item['id']}"
+        raw = self.store.kv_get(key)
+        after = self._vgac_state()
+        if raw is not None:
+            before = json.loads(raw)
+            paths = [p for p, sig in after.items() if before.get(p) != sig]
+        else:
+            # No snapshot (the app restarted in between): the uncommitted paths the report names, or that sit
+            # in a folder it names.
+            def tail(x):
+                i = x.find("Assets/VGAC/")
+                return x[i:] if i >= 0 else x
+            named = {tail(m.replace("\\", "/").rstrip(".,;:)`'\"").rstrip("/"))
+                     for m in re.findall(r"Assets[/\\]VGAC[/\\][^\s`'\"<>|*]+", report or "")}
+            named = {n for n in named if len(n) > len("Assets/VGAC/")}
+            paths = [p for p in after if any(tail(p) == n or tail(p).startswith(n + "/") or tail(p) == n + ".meta"
+                                             for n in named)]
+        self.store.kv_del(key)
+        # Files an earlier attempt at this item left there (a failed run, say) are still this asset's.
+        seen, pid = {item["id"]}, item["parent_id"]
+        while pid and pid not in seen:
+            seen.add(pid)
+            prev = self.store.get("work_items", pid)
+            if not prev:
+                break
+            if prev["task_type"] == VGAC_TYPE:
+                paths += [p for p in prev.get("vgac_files") or [] if p in after]
+            pid = prev["parent_id"]
+        paths = sorted(set(paths))
+        self.store.update("work_items", item["id"], vgac_files=paths)
+        if paths:
+            self.log("item", f"#{item['id']} VGAC wrote {len(paths)} file(s) under {self._vgac_dir()} in the main "
+                             f"checkout; they must be committed to {self.cfg['base_branch']} before items that depend on it start")
+
+    def vgac_pending(self, item):
+        """The item's recorded VGAC paths that are not yet on the base branch as they are on disk.
+        A path waiting in an _incoming folder that the Editor has since imported is replaced by the
+        uncommitted files in that asset's folder."""
+        paths = list(item.get("vgac_files") or [])
+        if not paths:
+            return []
+        base = self.cfg["base_branch"]
+        moved = {p.split("/_incoming/")[0] for p in paths
+                 if "/_incoming/" in p and not os.path.exists(os.path.join(self.repo, p))}
+        if moved:
+            paths = [p for p in paths if p.split("/_incoming/")[0] not in moved or "/_incoming/" not in p]
+            for p in self._vgac_state():
+                if "/_incoming/" not in p and any(p.startswith(m + "/") or p == m + ".meta" for m in moved):
+                    paths.append(p)
+            paths = sorted(set(paths))
+            self.store.update("work_items", item["id"], vgac_files=paths)
+        tree = {}
+        ls = git_ops.git(self.repo, "ls-tree", "-r", "-z", base, "--", *paths, check=False)
+        for e in (ls.stdout or "").split("\0"):
+            if "\t" in e:
+                meta, path = e.split("\t", 1)
+                tree[path] = meta.split()[2]
+        present = [p for p in paths if os.path.isfile(os.path.join(self.repo, p))]
+        disk = {}
+        if present:
+            h = git_ops.git(self.repo, "hash-object", "--", *present, check=False)
+            disk = dict(zip(present, (h.stdout or "").split()))
+        out = []
+        for p in paths:
+            if p in disk:
+                if tree.get(p) != disk[p]:
+                    out.append(p)
+            elif p in tree:
+                out.append(p)                            # deleted on disk, still on the base branch
+        return out
+
+    def _vgac_wait(self, dep_id):
+        """Why an item that depends on dep_id waits for VGAC files, or ""."""
+        seen, iid = set(), dep_id
+        while iid and iid not in seen:                   # the reported attempt in the dependency's chain
+            seen.add(iid)
+            it = self.store.get("work_items", iid)
+            if it and it["status"] == "reported" and it["task_type"] == VGAC_TYPE:
+                pend = self.vgac_pending(it)
+                if pend:
+                    shown = ", ".join(pend[:5]) + (f" and {len(pend) - 5} more" if len(pend) > 5 else "")
+                    return (f"waiting for VGAC files from #{iid} to be committed to {self.cfg['base_branch']}: "
+                            f"{shown}")
+                return ""
+            kids = self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id DESC LIMIT 1", (iid,))
+            iid = kids[0]["id"] if kids else None
+        return ""
+
+    def _vgac_waiting_items(self):
+        """Reported vgac items with files still to commit that some unfinished item depends on:
+        (vgac item, pending paths, dependent ids)."""
+        out = []
+        waiting = self.store.query("SELECT id, depends_on FROM work_items WHERE status IN ('queued','proposed')")
+        for it in self.store.query("SELECT * FROM work_items WHERE status='reported' AND task_type=? "
+                                   "AND vgac_files<>'[]'", (VGAC_TYPE,)):
+            deps = [w["id"] for w in waiting if any(self._root_of(d, it["id"]) for d in w["depends_on"])]
+            if deps:
+                pend = self.vgac_pending(it)
+                if pend:
+                    out.append((it, pend, deps))
+        return out
+
+    def _root_of(self, dep_id, target):
+        """Whether target is dep_id or a later attempt at it."""
+        seen, iid = set(), dep_id
+        while iid and iid not in seen:
+            if iid == target:
+                return True
+            seen.add(iid)
+            kids = self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id DESC LIMIT 1", (iid,))
+            iid = kids[0]["id"] if kids else None
+        return False
+
+    def commit_vgac(self, iid):
+        """Commit exactly a vgac item's pending files to the base branch in the main checkout."""
+        item = self.store.get("work_items", iid)
+        if not item or item["task_type"] != VGAC_TYPE:
+            raise ValueError(f"#{iid} is not a vgac item")
+        pend = self.vgac_pending(item)
+        if not pend:
+            return f"nothing to commit: the VGAC files from #{iid} are already on {self.cfg['base_branch']}"
+        base = self.cfg["base_branch"]
+        cur = git_ops.current_branch(self.repo)
+        if cur != base:
+            raise ValueError(f"the main checkout is on {cur}, not {base}: switch it to {base} first, "
+                             "or commit the files yourself")
+        staged = git_ops.git(self.repo, "diff", "--cached", "--name-only", check=False).stdout.split()
+        if staged:
+            raise ValueError(f"the main checkout has other staged changes ({', '.join(staged[:3])}"
+                             f"{'...' if len(staged) > 3 else ''}): commit or unstage them first")
+        git_ops.git(self.repo, "add", "-A", "--", *pend)
+        msg = (f"VGAC assets from #{iid}: {item['title']}\n\nCommitted from AOS so the items that depend on it "
+               f"see them.\nFiles:\n" + "\n".join(f"- {p}" for p in pend))
+        p = git_ops.git(self.repo, "commit", "-m", msg, "--", *pend, check=False,
+                        ident=not git_ops.has_identity(self.repo))
+        if p.returncode != 0:
+            git_ops.git(self.repo, "reset", "-q", "--", *pend, check=False)
+            raise ValueError("git commit failed: " + (p.stderr or p.stdout).strip()[:400])
+        self.log("item", f"#{iid} committed {len(pend)} VGAC file(s) to {base}")
+        return f"committed {len(pend)} VGAC file(s) from #{iid} to {base}"
 
     def _service_up(self, url):
         """Whether a local service answers (cached for 20 s, so a waiting list does not poll it per item)."""
@@ -765,6 +948,10 @@ class Engine:
         self._guard_session(sid, role, wt, card,
                             allow_run=tt.get("report_commands") if report else tt.get("allow_commands"))
         log_path = os.path.join(self.logs, f"session-{sid}.log")
+        if item["task_type"] == VGAC_TYPE and self.store.kv_get(f"vgac_before:{item['id']}") is None:
+            # What was already uncommitted there, so the report can tell VGAC's new files from it. A resumed
+            # session keeps the first snapshot.
+            self.store.kv_set(f"vgac_before:{item['id']}", json.dumps(self._vgac_state()))
         self.store.update("sessions", sid, worktree=wt, branch=branch, log_path=log_path)
         self.store.update("work_items", item["id"], status="running", session_id=sid, provider=provider_name,
                           model=model, notes="")
@@ -1180,6 +1367,8 @@ class Engine:
                           notes="Report ready." if ok else f"No report (exit {code}).")
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))
+        if item["task_type"] == VGAC_TYPE:
+            self._record_vgac_files(item, report if ok else "")
         self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
 
     # ------------------------------------------------------------------ reports for the orchestrator
@@ -2184,6 +2373,13 @@ class Engine:
                         "provider": pname, "text": f"{pname} is set for {', '.join(uses)}, but its command-line tool "
                         f"'{providers.cli_missing(self.cfg['providers'][pname])}' is not installed. Install it, or "
                         "pick another provider in Settings."})
+        for it, pend, deps in self._vgac_waiting_items():
+            out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
+                        "ts": it["updated"], "paths": pend, "dependents": deps,
+                        "text": f"#{it['id']} {it['title']}: VGAC wrote {len(pend)} file(s) into the main checkout "
+                                f"that are not on {self.cfg['base_branch']} yet. "
+                                + ", ".join(f"#{d}" for d in deps) + " wait for them. Commit them to "
+                                f"{self.cfg['base_branch']}?"})
         if self.batch_hold and time.time() < self.batch_hold[0]:
             out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),

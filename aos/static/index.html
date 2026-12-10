@@ -469,6 +469,10 @@ function renderNeeds() {
     } else if (e.kind === "item_failed") {
       btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
     }
+    if (e.kind === "vgac_commit") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.paths.map(esc).join("\n")}</div>`;
+      btns = `<button class="b primary" onclick="commitVgac(${e.item}, ${e.paths.length})">Commit them</button> <button class="b" onclick="showItems(${e.item})">Report</button>`;
+    }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_held" && e.dirty) btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
     return `<div class="need"><span class="muted mono">${ago(e.ts)}</span> ${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div></div>`;
@@ -1181,6 +1185,10 @@ async function closeRepo(p) {
   await post("/api/repos/close", {path: p});
 }
 async function act(id, a, text) { await post(`/api/items/${id}/${a}`, text ? {text} : {}); }
+async function commitVgac(id, n) {
+  if (!confirm(`Commit the ${n} VGAC file(s) from #${id} to the base branch in the main checkout? Nothing else is committed.`)) return;
+  const j = await post(`/api/items/${id}/commit_vgac`, {}); if (j && j.result) toast(j.result.charAt(0).toUpperCase() + j.result.slice(1) + ".");
+}
 async function sendBack(id) {
   const t = prompt("What must change? One finding per line; a new session gets these on the same tier (or the next tier after the set number of rounds).");
   if (t && t.trim()) await act(id, "send_back", t.trim());
