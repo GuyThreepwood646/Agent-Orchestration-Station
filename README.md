@@ -403,9 +403,25 @@ Optimizer row; by default it uses the orchestrator's. Its sessions show as "Opti
 - **Needs you.** The header button and the tab title count what waits on you: questions, proposed
   items, stuck reviews, failed items and plans, held batches. "Turn on desktop alerts" shows a
   notification for each new one; clicking it opens the chat.
-- **Voice.** In the chat window, "Read aloud" speaks each new question with the browser's voices, and
-  "Speak" dictates your answer with the browser's speech recognition (Edge and Chrome; they send the
-  audio to Microsoft or Google to transcribe). Win+H, Windows dictation, works in any text box too.
+- **Voice.** In the chat window, "Read aloud" speaks each new question, and "Speak" dictates your
+  answer with the browser's speech recognition (Edge and Chrome; they send the audio to Microsoft or
+  Google to transcribe). Win+H, Windows dictation, works in any text box too.
+  - **Your own voice (optional).** Read aloud can use a copy of your own voice, made on this PC with
+    Chatterbox (MIT licence) from 10 to 20 seconds of you speaking. Nothing leaves this PC. Set it
+    up in Settings under "Read aloud voice":
+    1. **Install** the engine: a one-time download of about 8 GB into `voice\` (PyTorch with CUDA
+       4.3 GB, the model 3 GB). It's quick with an NVIDIA graphics card, and works without one but
+       slowly. It needs uv, or Python 3.10 to 3.12. It runs `voice\setup.ps1`, and you can run that
+       yourself too.
+    2. **Record** yourself reading the line shown, or **use a clip** you already have (any audio
+       file the browser can play). It's saved as `voice\reference\me.wav`.
+    3. **Hear a sample** to check it.
+
+    The chat then offers "My voice" or "Windows voice", and a speed (1.15x by default). AOS loads the
+    voice when Read aloud is on (up to a minute the first time; about 3 GB of GPU memory) and unloads
+    it after 20 quiet minutes or when AOS closes. If it is not set up or fails, the Windows voice
+    reads instead. To compare several clips, put them in `voice\reference` and run
+    `voice\.venv\Scripts\python.exe voice\samples.py`.
 
 ## Phone (Telegram)
 

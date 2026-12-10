@@ -2,6 +2,11 @@
 .tmp/
 .pipcache/
 __pycache__/
+# Read aloud's cloned voice: its environment, downloaded model and your own recordings
+voice/.venv/
+voice/models/
+voice/reference/
+voice/samples/
 .aos-app.json
 .agentdeck-app.json
 # AOS data, if AOS is ever pointed at this repo itself

@@ -69,6 +69,11 @@ def make_handler(app, port):
                     return self._send(200, tg.status() if tg else {"off": True})
                 if path == "/api/app":
                     return self._send(200, app.summary())
+                if path == "/api/voice":
+                    return self._send(200, app.voice.status())
+                if path == "/api/voice/recording":
+                    data = app.voice.recording()
+                    return self._send(200, data, "audio/wav") if data else self._send(404, {"error": "no recording"})
                 if path == "/api/models":
                     provs = app.get(q["repo"]).cfg["providers"] if q.get("repo") else None
                     from .config import DEFAULTS
@@ -143,6 +148,19 @@ def make_handler(app, port):
                     else:
                         raise ValueError("unknown phone action")
                     return self._send(200, tg.status())
+                if p == "/api/voice/start":
+                    return self._send(200, {"result": app.voice.start()})
+                if p == "/api/voice/speak":
+                    return self._send(200, app.voice.speak(str(b.get("text", ""))[:2000]), "audio/wav")
+                if p == "/api/voice/install":
+                    return self._send(200, {"result": app.voice.install()})
+                if p == "/api/voice/recording":
+                    import base64
+                    app.voice.set_recording(base64.b64decode(b.get("wav", ""), validate=True))
+                    return self._send(200, app.voice.status())
+                if p == "/api/voice/recording/remove":
+                    app.voice.remove_recording()
+                    return self._send(200, app.voice.status())
                 if p == "/api/browse":
                     return self._send(200, {"path": browse_folder(b.get("initial"))})
                 eng = app.get(q.get("repo"))

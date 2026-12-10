@@ -27,6 +27,8 @@ class App:
     def __init__(self):
         self.hw = Hardware()
         self.services = Services()
+        from .voice import Voice
+        self.voice = Voice()
         self.models = ModelCatalog(service_running=self.services.running)
         # Warm the model lists so the Settings dropdowns are ready when first opened.
         threading.Thread(target=self.models.get, args=(DEFAULTS["providers"],), daemon=True).start()
@@ -116,6 +118,7 @@ class App:
             except Exception:
                 pass
         self.services.stop_all_ours()
+        self.voice.stop()
         if getattr(self, "telegram", None):
             self.telegram.stop()
 
