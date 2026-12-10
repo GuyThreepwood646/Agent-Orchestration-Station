@@ -537,9 +537,11 @@ class Engine:
             for suffix in ("", "-wal", "-shm", "-journal"):
                 if os.path.isfile(main + suffix):
                     moved.append(self._move_aside(main + suffix))
+        # Any other tracked one, the journal files of AOS's own state.db included: SQLite would replay a
+        # state.db-wal into the db it sits beside, whoever wrote it.
         for rel in tracked:
             path = os.path.join(self.repo, *rel.split("/"))
-            if os.path.isfile(path) and not os.path.basename(path).startswith("state.db"):
+            if os.path.isfile(path) and os.path.normcase(path) != os.path.normcase(main):
                 moved.append(self._move_aside(path))
         return moved
 

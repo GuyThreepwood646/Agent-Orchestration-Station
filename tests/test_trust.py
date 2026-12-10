@@ -660,8 +660,54 @@ def case_defaults_keeps_original():
         e.stop()
 
 
+def case_unchanged_poll_and_wal():
+    """The state poll that answers "same" still re-checks config.json: a hand edit makes the next poll a
+    full one with the trust prompt, and Trust makes the next one full again. A tracked state.db-wal is moved
+    aside even beside AOS's own db, since SQLite would replay it into that db."""
+    repo = make_repo()
+    e = Engine(repo)
+    app = FakeApp({e.repo: e})
+    httpd, port = serve(app)
+    url = "/api/state?repo=" + urllib.request.quote(e.repo)
+    try:
+        first = json.loads(call(port, url)[2])
+        again = json.loads(call(port, url + "&since=" + first["hash"])[2])
+        assert again.get("same") is True and "trust" not in again
+        p = os.path.join(repo, ".aos", "config.json")
+        d = json.load(open(p))
+        d["test_command"] = shell(MARKERS["test"][1])
+        json.dump(d, open(p, "w"), indent=2)
+        after = json.loads(call(port, url + "&since=" + first["hash"])[2])
+        assert not after.get("same") and after["trust"]["trusted"] is False and after["trust"]["reason"] == "changed"
+        assert after["config_rev"] != first["config_rev"]
+        assert [n for n in after["needs_you"] if n["kind"] == "trust"]
+        code, _, body = call(port, "/api/trust?repo=" + urllib.request.quote(e.repo), "POST",
+                             {"sha": after["trust"]["sha"]})
+        assert code == 200, body
+        e.set_paused(True)
+        trusted = json.loads(call(port, url + "&since=" + after["hash"])[2])
+        assert not trusted.get("same") and trusted["trust"]["trusted"] is True
+        assert not [n for n in trusted["needs_you"] if n["kind"] == "trust"]
+        mine = e.create_item("mine", task_type="feature")
+    finally:
+        httpd.shutdown()
+        e.stop()
+    time.sleep(3)                                      # the scheduler's last round ends before the db closes
+    e.store.db.close()
+    open(os.path.join(repo, ".aos", "state.db-wal"), "wb").write(b"not AOS's" * 100)
+    subprocess.run(["git", "add", "-f", ".aos/state.db-wal"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wal"], cwd=repo, check=True)
+    e2 = Engine(repo)
+    try:
+        assert e2.db_from_clone == [".aos/state.db-wal"], e2.db_from_clone
+        assert open(os.path.join(repo, ".aos", "state.db-wal.from-clone"), "rb").read().startswith(b"not AOS's")
+        assert e2.store.get("work_items", mine)["title"] == "mine"          # AOS's own db is kept
+    finally:
+        e2.stop()
+
+
 CASES = [case_untrusted_runs_nothing, case_trust_applies, case_defaults_keeps_original, case_change_after_trust, case_trust_gives_new_revision, case_hand_edit_while_open, case_ui_save_stays_trusted,
-         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_allow_urls, case_shipped_db_not_used, case_real_port_blocked, case_coercion, case_headers]
+         case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_allow_urls, case_shipped_db_not_used, case_unchanged_poll_and_wal, case_real_port_blocked, case_coercion, case_headers]
 failed = []
 for case in CASES:
     try:
