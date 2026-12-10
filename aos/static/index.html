@@ -160,6 +160,12 @@
   #optOut ol, #optOut ul { margin: 4px 0 10px; padding-left: 22px; } #optOut li { margin: 3px 0; }
   #optOut .sum { margin: 6px 0 10px; line-height: 1.5; }
   #optOut h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 12px 0 4px; }
+  #optOut ul.recs { list-style: disc; } #optOut ul.recs li { margin: 6px 0; line-height: 1.5; }
+  #optOut ul.recs .b { margin-left: 8px; padding: 1px 8px; font-size: 12px; }
+  #optOut details.why { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; }
+  #optOut details.why > summary { cursor: pointer; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+  #optOut details.why[open] > summary { border-bottom: 1px solid var(--line); }
+  #optOut details.why > .body { padding: 4px 10px 8px; }
   #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
 </style>
 </head>
@@ -726,7 +732,7 @@ function rtable(sel) {
   apply();
 }
 // ---- Inferences and optimizations
-let optWas = null;
+let optWas = null, optOpen = false;   // optOpen: the user unfolded "Reasoning and data"; kept across redraws
 function optChange(sg) {
   const c = sg.change || {}, cfg = S && S.config;
   const pm = x => x ? `${x.provider}/${x.model}${x.effort ? ` (${x.effort})` : ""}` : "?";
@@ -746,16 +752,29 @@ function renderOpt(o, running) {
   if (!o) return $("#optOut").innerHTML = h || `<div class="empty">No analysis yet. Press the button to run one.</div>`;
   h += `<div class="muted" style="font-size:12px">${running ? "Last result: " : ""}${when(o.ended || o.ts)}, ${esc(o.provider)}/${esc(o.model)}${o.effort ? ` (${esc(o.effort)})` : ""}, the last ${Math.round(o.hours / 24)} days of data.</div>`;
   if (o.error) h += `<div class="warn" style="margin:6px 0">The analysis did not finish: ${esc(o.error.slice(0, 600))}</div>`;
-  if (o.summary) h += `<div class="sum">${esc(o.summary)}</div>`;
-  if (o.inferences && o.inferences.length) h += `<h3>Inferences</h3><ol>${o.inferences.map(x => `<li>${esc(x)}</li>`).join("")}</ol>`;
-  if (o.suggestions && o.suggestions.length) {
-    h += `<h3>Suggestions</h3><div id="optSug" class="tablewrap"><table><thead><tr><th class="num">#</th><th>Suggestion</th><th>Change</th><th>Expected</th><th>Confidence</th><th class="num">Sample</th><th></th></tr></thead><tbody>` +
-      o.suggestions.map((sg, i) => `<tr><td class="num">${i + 1}</td><td><b>${esc(sg.title)}</b><div class="muted" style="font-size:12px;margin-top:2px">${esc(sg.why || "")}</div></td>
+  // The recommendations first, as a short list; the reasoning and data behind them fold away below.
+  const sgs = o.suggestions || [], state = sg => sg.applied ? `<span class="s-merged">Applied</span>`
+    : sg.applicable ? "" : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`;
+  if (sgs.length) {
+    h += `<h3>Recommendations</h3><ul class="recs">` + sgs.map((sg, i) => `<li><b>${esc(sg.title)}</b>` +
+      (sg.expected ? `<span class="muted"> - ${esc(sg.expected)}</span>` : "") +
+      (sg.confidence ? ` <span class="muted">(${esc(sg.confidence)} confidence)</span>` : "") +
+      (sg.applicable && !sg.applied ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : ` ${state(sg)}`) + `</li>`).join("") + `</ul>`;
+  } else if (!o.error) h += `<div class="muted" style="margin:6px 0">No changes recommended.</div>` + (o.summary ? `<div class="sum">${esc(o.summary)}</div>` : "");
+  let more = "";
+  if (o.summary && sgs.length) more += `<h3>Overview</h3><div class="sum">${esc(o.summary)}</div>`;
+  if (sgs.length) {
+    more += `<h3>Each recommendation</h3><div id="optSug" class="tablewrap"><table><thead><tr><th class="num">#</th><th>Recommendation</th><th>Change</th><th>Expected</th><th>Confidence</th><th class="num">Sample</th><th></th></tr></thead><tbody>` +
+      sgs.map((sg, i) => `<tr><td class="num">${i + 1}</td><td><b>${esc(sg.title)}</b><div class="muted" style="font-size:12px;margin-top:2px">${esc(sg.why || "")}</div></td>
         <td>${optChange(sg)}</td><td>${esc(sg.expected || "")}</td><td data-v="${{low: 1, medium: 2, high: 3}[sg.confidence] || ""}">${esc(sg.confidence || "")}</td><td class="num">${sg.sample ?? ""}</td>
-        <td>${sg.applied ? `<span class="s-merged">Applied</span>` : sg.applicable ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`}</td></tr>`).join("") + `</tbody></table></div>`;
-  } else if (!o.error) h += `<div class="muted" style="margin:6px 0">No changes suggested.</div>`;
-  if (o.data_gaps && o.data_gaps.length) h += `<h3>What more data would settle</h3><ul>${o.data_gaps.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+        <td>${state(sg)}</td></tr>`).join("") + `</tbody></table></div>`;
+  }
+  if (o.inferences && o.inferences.length) more += `<h3>Findings from the data</h3><ol>${o.inferences.map(x => `<li>${esc(x)}</li>`).join("")}</ol>`;
+  if (o.data_gaps && o.data_gaps.length) more += `<h3>What more data would settle</h3><ul>${o.data_gaps.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  if (more) h += `<details class="why"${optOpen ? " open" : ""}><summary>Reasoning and data</summary><div class="body">${more}</div></details>`;
   $("#optOut").innerHTML = h;
+  const d = $("#optOut details.why");
+  if (d) d.ontoggle = () => { optOpen = d.open; };
   rtable("#optSug");
 }
 async function loadOpt() {

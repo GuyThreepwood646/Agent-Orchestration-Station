@@ -355,13 +355,13 @@ Reply with ONLY a JSON object, no code fence, in this shape:
  "inferences": ["One finding per line, each with its numbers, e.g. 'bugfix on haiku merges 12 of 13 (92%)
   at $0.04 per merge; mid tier ran 0 times.'"],
  "suggestions": [
-  {{"title": "Short imperative, e.g. 'Start ui items on mid instead of cheap'",
+  {{"title": "Short plain imperative, shown as a bullet at the top of the page, e.g. 'Start ui items on mid instead of cheap'",
    "target": "task_type" | "review" | "orchestrator",
    "task_type": "ui", "tier": "cheap" | "mid" | "top",
    "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
             or {{"default_tier": "mid"}},
    "why": "The reasoning, with the numbers it rests on.",
-   "expected": "What should happen, e.g. 'about 30% less per merge' or 'fewer escalations'.",
+   "expected": "A few words on what should happen, shown beside the title, e.g. 'about 30% less per merge' or 'fewer escalations'.",
    "confidence": "low" | "medium" | "high",
    "sample": 14}}],
  "data_gaps": ["What more data or a trial would settle, e.g. 'balance has only 2 items: run 5 more on cheap'."]}}
