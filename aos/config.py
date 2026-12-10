@@ -6,18 +6,65 @@ so an older file keeps working when new settings are added.
 import copy
 import json
 import os
+import re
 import threading
 
 _SAVE_LOCK = threading.RLock()
 
-def _tt(default, cheap, mid, top, report=False, cpu=1, ram=1.0, about=""):
-    """A task type entry. A tier is a Claude model name, or a (provider, model) pair."""
+def _tt(default, cheap, mid, top, report=False, cpu=1, ram=1.0, about="", **extra):
+    """A task type entry. A tier is a Claude model name, or a (provider, model) pair. extra: keys such
+    as needs_service, max_running, report_commands and timeout_minutes (see the vgac type)."""
     pick = lambda m: {"provider": m[0], "model": m[1]} if isinstance(m, tuple) else {"provider": "claude", "model": m}
     tt = {"default_tier": default, "cpu": cpu, "ram_gb": ram, "vram_gb": 0, "about": about,
           "tiers": {"cheap": pick(cheap), "mid": pick(mid), "top": pick(top)}}
     if report:
         tt["produces"] = "report"
+    tt.update(extra)
     return tt
+
+
+VGAC_BRIEF = """## How VGAC work runs here
+- Use VGAC only through the vgac-unity-assets skill's helper (`python -X utf8 <skill dir>/scripts/vgac.py ...`).
+  It is the one command you may run besides reading. You change no files in your worktree yourself.
+- This item's description is the approved asset list: make exactly those assets, at the sizes, looks and
+  moves it gives. Anything it leaves open, decide from the game's existing art and say what you chose.
+- The game's VGAC project must be linked to the main project folder, {repo}, never to your worktree
+  (`vgac.py projects`, then `project-unity`). Hand off then imports each asset there by itself; when the
+  Unity Editor has it open, the import waits in Assets/VGAC/<Name>/_incoming/ until the Editor takes it.
+- Do not wire assets into scenes, prefabs or code: a separate unity-scene item does that after you.
+- VGAC builds one asset at a time, about 15 to 30 minutes each. Wait for each build with the helper and
+  fix failed checks as the skill says; do not start several at once.
+- Report, per asset: what was made, its VGAC asset id, the prefab path under Assets, the Animator
+  parameters and sockets it has, every check that failed and what you did, and what you did not verify.
+  End with the list of new files under Assets that the user must commit (VGAC writes them into the main
+  project directly).
+"""
+
+def helper_pattern(script):
+    """A guard pattern for `python [-X utf8] <path>/<script> ...` and nothing else."""
+    s = re.escape(script)
+    return (r"""^\s*(&\s*)?["']?([^"'\s]*[\\/])?(py|python3?)(\.exe)?["']?\s+(-X\s+utf8\s+)?["']?[^"'|;&<>]*[\\/]"""
+            + s + r"""["']?(\s|$)""")
+
+
+# Commands a vgac session may run although it changes no files itself: the VGAC skill's helper script.
+VGAC_HELPER = helper_pattern("vgac.py")
+# The only way a unity-editor session may start Unity: AOS's wrapper, which fixes the project folder.
+UNITY_HELPER = helper_pattern("unity_cmd.py")
+UNITY_EDITOR_BRIEF = """## How Unity work runs here
+- Your worktree is the Unity lane: one copy of the project that keeps its imported Library between items,
+  so Unity starts in minutes, not hours. One unity-editor item runs at a time.
+- Run Unity only like this (Unity.exe itself and the Unity MCP tools are refused):
+    python -X utf8 "{unity_cmd}" -executeMethod Namespace.Class.Method
+  It runs Unity headless on this lane's project, prints the error lines and the end of the log, and
+  exits with Unity's code. A menu item runs through its static method ([MenuItem] methods are static).
+  Add -runTests -testPlatform EditMode -testResults results.xml for tests.
+- Do the work the description gives: run the generators and audits, fix what they report, and run them
+  again until the pass mark holds. The files Unity writes (prefabs, .asset, .meta, scenes, Addressables)
+  are your change: keep every one under Assets/ or ProjectSettings/ that the work needs; the coordinator
+  commits them. Never hand-write files Unity serializes (prefabs, NetworkObject hashes, guids).
+- Before you finish, run the item's audit or check one last time and quote its result line in your report.
+"""
 
 
 # Placeholders available in provider command templates:
@@ -175,13 +222,31 @@ DEFAULTS = {
         "storyboard":       _tt("cheap", "claude-sonnet-5-5", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-5",
                                 about="Shot lists and boards; the mid tier can generate frame images"),
         "asset-3d":         _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=2, ram=4,
-                                about="3D assets as Blender scripts, checked by a headless Blender render"),
+                                about="Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, "
+                                      "collision meshes, mesh fixes, renders), checked by a headless Blender render"),
+        # VGAC (Video Game Asset Creator) runs on this PC and imports what it makes into the Unity project
+        # its game project is linked to, not into a worktree: so a vgac item changes no files itself and
+        # reports what was made, and wiring it into the game is a separate unity-scene item.
+        "vgac":             _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                about="New textured, rigged or animated 3D assets (creatures, characters, props, "
+                                      "items, vehicles, buildings, plants, textures) made with VGAC; one at a time",
+                                needs_service={"name": "VGAC", "url": "http://127.0.0.1:8765/api/health"},
+                                max_running=1, report_commands=[VGAC_HELPER], timeout_minutes=240,
+                                brief=VGAC_BRIEF),
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Find and fix the cause of a failure that is not yet understood"),
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Screens and flows; follow with a visual-check item"),
         "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
-                                about="Unity scenes, prefabs and assets; checked with headless Unity"),
+                                about="Unity C# and text edits to scenes and assets that need no Unity run; "
+                                      "compiled and checked later by the batch's headless Unity"),
+        # Work that only Unity itself can do runs in one persistent copy of the project (the lane), so it
+        # does not import the whole project from scratch for every item.
+        "unity-editor":     _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=4, ram=8,
+                                about="Work that needs Unity to run: editor generators and menus, prefabs and "
+                                      "assets Unity must serialize, Addressables, imports, editor audits and tests",
+                                lane=True, max_running=1, needs_tool="unity", allow_commands=[UNITY_HELPER],
+                                timeout_minutes=180, brief=UNITY_EDITOR_BRIEF),
         "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Build scripts, CI, packages and project settings"),
         "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
@@ -190,7 +255,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 2,
+    "task_types_version": 4,
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -336,8 +401,16 @@ class Config:
                 self.data = _merge(DEFAULTS, json.load(f))
             loaded_version = json.load(open(self.path, encoding="utf-8")).get("task_types_version", 1)
             if loaded_version < DEFAULTS["task_types_version"]:
+                from . import skills
+                installed = skills.discover(self.repo)
                 for name, tt in DEFAULTS["task_types"].items():
-                    self.data["task_types"].setdefault(name, copy.deepcopy(tt))
+                    if name not in self.data["task_types"]:
+                        self.data["task_types"][name] = copy.deepcopy(tt)
+                        if self.data.get("skills_seeded"):          # a type added later gets its skills now
+                            self.data["task_types"][name]["skills"] = skills.suggested_for(name, installed)
+                a3 = self.data["task_types"].get("asset-3d") or {}
+                if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
+                    a3["skills"] = []           # an earlier default: VGAC work is now its own type
                 self.data["task_types_version"] = DEFAULTS["task_types_version"]
             self.data["task_types"] = normalize_task_types(self.data["task_types"])
             if self._seed_skills() or loaded_version < DEFAULTS["task_types_version"]:

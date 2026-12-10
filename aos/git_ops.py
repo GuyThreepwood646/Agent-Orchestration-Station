@@ -48,11 +48,30 @@ def current_branch(repo):
     return git(repo, "rev-parse", "--abbrev-ref", "HEAD")
 
 
+# Unity folders a lane keeps even when a project forgot to ignore them.
+LANE_KEEP = ["-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings", "-e", "obj"]
+
+
+def is_lane(path):
+    """A lane is a worktree that stays between items (it keeps ignored files such as a Unity Library)."""
+    return bool(path) and os.path.basename(os.path.normpath(path)).startswith("_lane-")
+
+
 def add_worktree(repo, path, branch, base):
+    if is_lane(path) and os.path.exists(os.path.join(path, ".git")):
+        git(path, "checkout", "-q", "-f", "-B", branch, base)
+        git(path, "clean", "-q", "-fd", *LANE_KEEP)   # untracked files go; ignored ones and the Library stay
+        return
     git(repo, "worktree", "add", "-b", branch, path, base)
 
 
 def remove_worktree(repo, path, branch=None):
+    if is_lane(path) and os.path.exists(path):
+        git(path, "checkout", "-q", "-f", "--detach", check=False)
+        git(path, "clean", "-q", "-fd", *LANE_KEEP, check=False)
+        if branch:
+            git(repo, "branch", "-D", branch, check=False)
+        return
     if path and os.path.exists(path):
         git(repo, "worktree", "remove", "--force", path, check=False)
     git(repo, "worktree", "prune", check=False)

@@ -266,3 +266,114 @@ assert [s["kind"] for s in _r["steps"]] == ["start", "tool", "say"] and _r["step
 _r = logview.parse("ERROR: main moved while the batch ran\n")
 assert _r["steps"][0]["kind"] == "output" and _r["steps"][0]["error"]
 print("OK readable logs")
+
+# VGAC task type: config upgrade, the guard's one allowed command, and when its items may start.
+import re as _re  # noqa: E402
+import shutil as _sh  # noqa: E402
+import subprocess as _sp  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+from aos import guard as _guard  # noqa: E402
+from aos.config import VGAC_HELPER  # noqa: E402
+from aos.engine import Engine  # noqa: E402
+_vr = tempfile.mkdtemp(dir=TMP)
+_sp.run(["git", "init", "-q", "-b", "main", _vr], check=True)
+open(os.path.join(_vr, "a.txt"), "w").write("a\n")
+_sp.run(["git", "-C", _vr, "add", "-A"], check=True)
+_sp.run(["git", "-C", _vr, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"], check=True)
+os.makedirs(os.path.join(_vr, ".aos"))
+_old = {"task_types_version": 2, "skills_seeded": True, "task_types": {
+    k: v for k, v in DEFAULTS["task_types"].items() if k != "vgac"}}
+_old["task_types"]["asset-3d"] = dict(_old["task_types"]["asset-3d"], skills=["vgac-unity-assets"])
+json.dump(_old, open(os.path.join(_vr, ".aos", "config.json"), "w"))
+_e = Engine(_vr)
+_tt = _e.cfg["task_types"]
+assert _tt["vgac"]["skills"] == ["vgac-unity-assets"] and _tt["asset-3d"]["skills"] == [], (_tt["vgac"].get("skills"), _tt["asset-3d"].get("skills"))
+assert _tt["vgac"]["produces"] == "report" and _tt["vgac"]["max_running"] == 1
+for _c, _ok in [('python -X utf8 "C:/x y/vgac-unity-assets/scripts/vgac.py" health', True),
+                ("py F:/s/vgac.py status 3", True), ("python evil.py", False), ('python -c "x"', False),
+                ("python F:/s/vgac.py.bak", False)]:
+    assert bool(_re.match(VGAC_HELPER, _c, _re.I)) == _ok, _c
+_sess = {"role": "report", "worktree": _vr, "allow_run": [VGAC_HELPER]}
+assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3") == ""
+assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3 && python evil.py") != ""
+assert _guard.check_command(dict(_sess, allow_run=[]), "python F:/s/vgac.py health") != ""
+assert _guard.check_write(_sess, "Assets/x.prefab") != ""          # still writes nothing itself
+
+class _Ok(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+_dead = "http://127.0.0.1:9/api/health"
+_c = _e.cfg.data
+_c["task_types"]["vgac"]["needs_service"] = {"name": "VGAC", "url": _dead}
+_e.cfg.update(_c)
+_i = _e.store.get("work_items", _e.create_item("make a goblin", task_type="vgac"))
+_w = _e._why_waiting(_i, set(), {})
+assert "VGAC is not running" in _w, _w
+_c["task_types"]["vgac"]["needs_service"]["url"] = f"http://127.0.0.1:{_srv.server_port}/api/health"
+_e.cfg.update(_c)
+assert _e._why_waiting(_i, set(), {}) == "", _e._why_waiting(_i, set(), {})
+_j = _e.create_item("make a chest", task_type="vgac")
+_e.store.update("work_items", _j, status="running")
+assert "1 at a time" in _e._why_waiting(_i, set(), {})
+assert "vgac" in providers.PLAN_BRIEF and "asset-3d (Blender)" in providers.PLAN_BRIEF
+_srv.shutdown()
+_e.store.close() if hasattr(_e.store, "close") else None
+print("OK vgac task type")
+
+# Read-only roles: quoted patterns stay one argument; sed prints only; git listing commands pass.
+C = _guard.check_command
+s={'role':'reviewer','worktree':'F:/w'}
+cases = [(r'cd F:/w && wc -l a.cs && grep -c "\[Test\]\|\[TestCase" a.cs', True), (r'grep -n "public\|class" a.cs', True),
+ ('sed -n 10,40p a.cs', True), ('git branch --show-current', True), ('git branch -a', True), ('git branch newb', False),
+ ('git branch -D x', False), ('git check-ignore -v x', True), ('Select-String -Path a.md -Pattern "^-|x"', True),
+ ('sed -i s/a/b/ a.cs', False), ("sed -n '1w out.txt' a.cs", False), ("sed 's/a/b/w out' a.cs", False), ("sed -n '5e rm x' a", False),
+ ('git diff HEAD~1 -- a.cs | head -50', True), ('git config --get user.name', True), ('git config user.name x', False),
+ ('grep "a;b" x && rm -rf /', False), ('echo "x" > f.txt', False), ('python x.py', False), ("grep 'it''s' a", True)]
+bad = [(c, C(s, c)) for c, ok in cases if (C(s, c) == "") != ok]
+assert not bad, bad
+print("OK guard read-only commands")
+
+# unity-editor: the lane keeps ignored files between items; only AOS's wrapper may start Unity.
+from aos import git_ops as _go  # noqa: E402
+from aos.config import UNITY_HELPER  # noqa: E402
+_tt = _e.cfg["task_types"]
+assert _tt["unity-editor"]["lane"] and _tt["unity-editor"]["allow_commands"] == [UNITY_HELPER]
+_lane = os.path.join(_vr + ".wt", "_lane-unity-editor")
+_go.add_worktree(_vr, _lane, "agent/1-a", "main")
+os.makedirs(os.path.join(_lane, "Library")); open(os.path.join(_lane, "Library", "x"), "w").write("lib")
+open(os.path.join(_vr, ".gitignore"), "w").write("Library/\n")
+_sp.run(["git", "-C", _vr, "add", "-A"], check=True)
+_sp.run(["git", "-C", _vr, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ig"], check=True)
+open(os.path.join(_lane, "junk.txt"), "w").write("left over")
+_go.remove_worktree(_vr, _lane, "agent/1-a")
+assert os.path.isfile(os.path.join(_lane, "Library", "x")) and not os.path.exists(os.path.join(_lane, "junk.txt"))
+_go.add_worktree(_vr, _lane, "agent/2-b", "main")
+assert _go.current_branch(_lane) == "agent/2-b" and os.path.isfile(os.path.join(_lane, ".gitignore"))
+assert os.path.isfile(os.path.join(_lane, "Library", "x"))
+_go.remove_worktree(_vr, _lane, "agent/2-b")
+_imp = {"role": "implementer", "worktree": _lane, "deny": DEFAULTS["guard"]["deny_commands"], "allow_run": [UNITY_HELPER]}
+assert C(_imp, 'python -X utf8 "F:/AOS x/aos/unity_cmd.py" -executeMethod A.B.Run') == ""
+assert C(_imp, '"C:/Program Files/Unity/Editor/Unity.exe" -batchmode -executeMethod A.B') != ""
+assert C(dict(_imp, allow_run=[]), "python F:/a/aos/unity_cmd.py -executeMethod A.B") == ""   # python itself is fine
+_ue = _e.store.get("work_items", _e.create_item("run generator", task_type="unity-editor"))
+_e.tools.exe = lambda n: "C:/fake/Unity.exe"
+_other = _e.create_item("another unity run", task_type="unity-editor")
+_e.store.update("work_items", _other, status="review")
+assert "lane is in use by #%d" % _other in _e._why_waiting(_ue, set(), {}), _e._why_waiting(_ue, set(), {})
+_e.store.update("work_items", _other, status="merged")
+assert _e._why_waiting(_ue, set(), {}) == ""
+# The wrapper fixes the project and drops the session's own -projectPath.
+_proj = tempfile.mkdtemp(dir=TMP); os.makedirs(os.path.join(_proj, "ProjectSettings"))
+_bat = os.path.join(_proj, "fake_unity.bat"); open(_bat, "w").write("@echo ARGS %*\n@exit /b 3\n")
+_r = _sp.run([sys.executable, os.path.join(os.path.dirname(HERE), "aos", "unity_cmd.py"), "-projectPath", "F:/main",
+              "-executeMethod", "A.B"], capture_output=True, text=True,
+             env=dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj))
+assert _r.returncode == 3 and "F:/main" not in _r.stdout and _proj in _r.stdout and "-quit" in _r.stdout, _r.stdout
+assert "unity-editor" in providers.PLAN_BRIEF
+print("OK unity-editor lane")

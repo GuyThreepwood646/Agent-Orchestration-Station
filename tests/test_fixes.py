@@ -116,6 +116,7 @@ e.batch_hold = None
 try:
     bid = e.run_batch()
 except ValueError:      # the scheduler loop may have started the same batch a moment earlier
+    wait(lambda: e.store.query("SELECT id FROM batches"))          # its row may not be written yet
     bid = e.store.query("SELECT id FROM batches ORDER BY id DESC LIMIT 1")[0]["id"]
 wait(lambda: e.store.get("batches", bid)["status"] != "running")
 assert e.store.get("batches", bid)["merged"] == [a["id"]]

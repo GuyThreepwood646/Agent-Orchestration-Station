@@ -16,7 +16,7 @@ if os.path.exists(WORK):
 os.makedirs(WORK, exist_ok=True)
 
 # ---- fake Bot API
-SENT, UPDATES, LOCK = [], [], threading.Lock()
+SENT, UPDATES, CALLS, LOCK = [], [], [], threading.Lock()
 TOKEN = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789"
 
 
@@ -43,6 +43,10 @@ class Fake(BaseHTTPRequestHandler):
                     break
                 time.sleep(0.05)
             res = ups
+        else:                                   # answerCallbackQuery, editMessageReplyMarkup, ...
+            with LOCK:
+                CALLS.append((method, body))
+            res = True
         out = json.dumps({"ok": True, "result": res}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(out)))
@@ -68,6 +72,20 @@ def incoming(text, chat=42, reply_to=None, user=None, kind="private"):
         m["reply_to_message"] = {"message_id": reply_to}
     with LOCK:
         UPDATES.append({"update_id": n_up[0], "message": m})
+
+
+def tap(message_id, data, user=42):
+    n_up[0] += 1
+    cq = {"id": f"cq{n_up[0]}", "from": {"id": user}, "data": data,
+          "message": {"message_id": message_id, "chat": {"id": 42, "type": "private"}}}
+    with LOCK:
+        UPDATES.append({"update_id": n_up[0], "callback_query": cq})
+
+
+def mid_of(m):
+    """The message id of m; the latest copy when the same text was sent more than once."""
+    with LOCK:
+        return 1000 + max(i for i, x in enumerate(SENT) if x is m) + 1
 
 
 def wait(cond, timeout=30):
@@ -164,7 +182,9 @@ except AssertionError:
     print([m["text"][:150] for m in SENT]); print(e.store.query("SELECT id,title,status FROM work_items")); raise
 pmsg = 1000 + SENT.index(sent_like("proposed item(s) wait")[0]) + 1
 e.set_paused(True)                                         # approve, but start nothing
-incoming("yes", reply_to=pmsg)
+kb = sent_like("proposed item(s) wait")[0]["reply_markup"]["inline_keyboard"]
+assert kb == [[{"text": "Approve all", "callback_data": "yes"}]], kb
+tap(pmsg, "yes")                                           # the button does what replying yes does
 wait(lambda: sent_like("Approved 1"))
 assert e.store.query("SELECT status FROM work_items WHERE title='add zz'")[0]["status"] == "queued"
 
@@ -176,6 +196,8 @@ incoming("what is going on?")
 wait(lambda: sent_like("All quiet."))
 r = sent_like("All quiet.")[-1]["text"]
 assert "1. Pause new sessions" in r and "Reply with a number" in r, r
+kb = sent_like("All quiet.")[-1]["reply_markup"]["inline_keyboard"]
+assert [row[0]["text"] for row in kb] == ["Pause new sessions", "No"] and kb[0][0]["callback_data"] == "1", kb
 assert not e.store.query("SELECT id FROM work_items WHERE title LIKE '%going on%'")
 assert [m["who"] for m in e.state()["orch_chat"][-2:]] == ["you", "orchestrator"]
 rmsg = 1000 + SENT.index(sent_like("All quiet.")[-1]) + 1
@@ -185,6 +207,35 @@ assert e.paused
 e.set_paused(False)
 incoming("1", reply_to=rmsg)
 wait(lambda: sent_like("already done or declined"))
+# 4b. Natural answers count: "yes" sent without replying, the action's name, and a tap on its button.
+incoming("can you hold everything?")
+wait(lambda: len(sent_like("All quiet.")) == 2)
+incoming("Yes")                                           # not a reply, as people type on a phone
+wait(lambda: len(sent_like("Done: Pause new sessions")) == 2)
+assert e.paused
+e.set_paused(False)
+incoming("hold everything again")
+wait(lambda: len(sent_like("All quiet.")) == 3)
+time.sleep(0.5)
+incoming("Pause new sessions", reply_to=mid_of(sent_like("All quiet.")[-1]))
+try:
+    wait(lambda: len(sent_like("Done: Pause new sessions")) == 3)
+except AssertionError:
+    print([m["text"][:120] for m in SENT[-5:]]); raise
+e.set_paused(False)
+incoming("and once more")
+wait(lambda: len(sent_like("All quiet.")) == 4)
+m4 = mid_of(sent_like("All quiet.")[-1])
+tap(m4, "1", user=7)                                      # someone else's tap does nothing
+time.sleep(1.5)
+assert not e.paused
+tap(m4, "1")
+wait(lambda: len(sent_like("Done: Pause new sessions")) == 4)
+assert e.paused
+e.set_paused(False)
+with LOCK:
+    assert any(mth == "editMessageReplyMarkup" and b["message_id"] == m4 for mth, b in CALLS), CALLS
+    assert any(mth == "answerCallbackQuery" and "Only the paired account" in b.get("text", "") for mth, b in CALLS)
 # /new clears the conversation.
 incoming("/new")
 wait(lambda: sent_like("Started a fresh conversation"))

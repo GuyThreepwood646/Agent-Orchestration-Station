@@ -25,7 +25,7 @@ SUGGESTED = {
     "ui": ["senior-ux-engineer"], "unity-scene": ["unity-engineer"], "build-config": ["unity-engineer"],
     "balance": ["systems-balance-analyst"], "creative-writing": ["narrative-designer"],
     "copy": ["narrative-designer"], "storyboard": ["story-architect"], "design": ["game-mechanics-designer"],
-    "visual-check": ["art-director"], "asset-3d": ["vgac-unity-assets"], "feature-review": ["game-playtester"],
+    "visual-check": ["art-director"], "vgac": ["vgac-unity-assets"], "feature-review": ["game-playtester"],
 }
 COPY_DIR = ".agents/plugins/aos-guard/skills"      # inside a worktree; git-ignored
 BUNDLED_PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aos-skills")

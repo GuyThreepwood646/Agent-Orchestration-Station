@@ -1,0 +1,73 @@
+"""Run Unity headless for a unity-editor session, in the session's Unity lane.
+
+A unity-editor session may run Unity only through this script (the guard refuses Unity.exe itself):
+    python -X utf8 <AOS>/aos/unity_cmd.py -executeMethod Namespace.Class.Method [more Unity arguments]
+
+The coordinator sets the Unity editor, the project folder and the time limit in the environment, so
+the session cannot point Unity at another project (such as the main checkout the user has open).
+Prints the error lines and the end of Unity's log, saves the whole log, and exits with Unity's code.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
+OWN = {"-projectPath": 1, "-batchmode": 0, "-nographics": 0, "-logFile": 1, "-quit": 0}
+
+
+def main(argv):
+    exe = os.environ.get("AOS_UNITY_EXE", "")
+    project = os.environ.get("AOS_UNITY_PROJECT", "")
+    if not exe or not os.path.isfile(exe):
+        print("Unity is not available to this session (AOS_UNITY_EXE is not set or missing).")
+        return 2
+    if not project or not os.path.isdir(os.path.join(project, "ProjectSettings")):
+        print(f"No Unity project at {project!r}.")
+        return 2
+    args, i = [], 0
+    while i < len(argv):                       # the coordinator owns these; drop the session's copies
+        a = argv[i]
+        if a in OWN:
+            i += 1 + OWN[a]
+            continue
+        args.append(a)
+        i += 1
+    if not args:
+        print(__doc__)
+        return 2
+    seed = os.environ.get("AOS_UNITY_SEED_FROM", "")
+    lib = os.path.join(project, "Library")
+    if seed and os.path.isdir(seed) and not os.path.isdir(lib):
+        print(f"First run in this lane: copying the Unity Library from {seed} (once; this can take a while).", flush=True)
+        shutil.copytree(seed, lib, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"), dirs_exist_ok=True)
+    cmd = [exe, "-batchmode", "-nographics", "-projectPath", project, "-logFile", "-", *args]
+    if "-runTests" not in args:
+        cmd.append("-quit")
+    timeout = float(os.environ.get("AOS_UNITY_TIMEOUT_MIN", "60")) * 60
+    print("Running: Unity " + " ".join(cmd[1:]), flush=True)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        out, code = p.stdout + p.stderr, p.returncode
+    except subprocess.TimeoutExpired as e:
+        out, code = (e.stdout or "") if isinstance(e.stdout, str) else "", 124
+        out += f"\nUnity timed out after {timeout / 60:.0f} minutes."
+    logs = os.environ.get("AOS_UNITY_LOG_DIR") or project
+    saved = os.path.join(logs, f"unity-lane-{time.strftime('%Y%m%d-%H%M%S')}.log")
+    try:
+        os.makedirs(logs, exist_ok=True)
+        with open(saved, "w", encoding="utf-8") as f:
+            f.write(out)
+    except OSError:
+        saved = "(not saved)"
+    errors = list(dict.fromkeys(l.strip() for l in out.splitlines() if ERROR_LINE.search(l)))
+    if errors:
+        print("Error lines:\n" + "\n".join(errors[:60]))
+    print(f"\nFull log: {saved}\nEnd of output:\n{out[-4000:]}\nUnity exited with code {code}.")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

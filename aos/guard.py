@@ -26,7 +26,10 @@ READ_ONLY_ROLES = {"orchestrator", "reviewer", "report"}
 # reset, checkout, switch, restore, clean, stash, rebase, merge, branch -D, worktree ...) is the
 # coordinator's job: it commits, merges and cleans up, and an agent doing it can lose other work.
 GIT_READ = {"status", "diff", "log", "show", "blame", "ls-files", "grep", "rev-parse", "describe",
-            "shortlog", "cat-file", "ls-tree", "merge-base", "rev-list", "help", "--version", "version"}
+            "shortlog", "cat-file", "ls-tree", "merge-base", "rev-list", "help", "--version", "version",
+            "check-ignore", "check-attr", "for-each-ref", "show-ref", "name-rev", "diff-tree", "whatchanged"}
+GIT_BRANCH_READ = {"-a", "-r", "-v", "--list", "-vv", "-l", "--show-current", "--contains", "--merged",
+                   "--no-merged", "--all", "--remotes", "--format", "--sort", "--points-at"}
 GIT_STAGE = {"add", "mv", "rm"}
 # Commands a read-only role may run (anything else could change files).
 READ_COMMANDS = {"git", "ls", "dir", "cat", "type", "head", "tail", "rg", "grep", "findstr", "find", "wc",
@@ -35,7 +38,10 @@ READ_COMMANDS = {"git", "ls", "dir", "cat", "type", "head", "tail", "rg", "grep"
                  # PowerShell steps that only shape output (no script blocks run here: see below)
                  "select-object", "select", "sort-object", "measure-object", "measure", "format-table", "ft",
                  "format-list", "fl", "out-string", "get-item", "gi", "get-itemproperty", "test-path",
-                 "resolve-path", "get-location", "write-output", "convertto-json", "convertfrom-json"}
+                 "resolve-path", "get-location", "write-output", "convertto-json", "convertfrom-json",
+                 # more text tools that only read (sed is checked separately: no -i, no w or e commands)
+                 "sed", "uniq", "cut", "tr", "nl", "diff", "stat", "file", "du", "basename", "dirname",
+                 "realpath", "readlink", "jq", "column", "md5sum", "sha256sum", "get-filehash", "fc", "comp"}
 WRITE_TOOL = re.compile(r"write|edit|replace|create|delete|remove|move|rename|notebook|patch|apply", re.I)
 SHELL_TOOL = re.compile(r"^(bash|powershell|run_command|shell|terminal|execute|exec_command)", re.I)
 
@@ -67,7 +73,36 @@ def check_write(sess, path):
 
 
 def _segments(command):
-    return [s for s in re.split(r"&&|\|\||[;|\n]", command) if s.strip()]
+    """The command split at ; | && || and newlines that are outside quotes, so a quoted grep pattern
+    such as "a\\|b" stays one argument."""
+    out, cur, quote, i = [], [], None, 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            cur.append(ch)
+        elif ch in "\"'":
+            quote = ch
+            cur.append(ch)
+        elif command.startswith(("&&", "||"), i):
+            out.append("".join(cur)); cur = []; i += 1
+        elif ch in ";|\n":
+            out.append("".join(cur)); cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    out.append("".join(cur))
+    return [s for s in out if s.strip()]
+
+
+def _sed_writes(toks):
+    """A sed call that edits in place or whose script writes (w) or runs (e) something."""
+    for t in toks[1:]:
+        t = t.strip("\"'")
+        if t.startswith(("-i", "--in-place")) or re.search(r"(^|[;{}/\s\d])[wWe](\s|$)", t):
+            return True
+    return False
 
 
 def _tokens(seg):
@@ -111,15 +146,23 @@ def check_command(sess, command):
             sub = toks[j].lower() if j < len(toks) else ""
             if sub in GIT_READ or (sub in GIT_STAGE and role not in READ_ONLY_ROLES):
                 continue
-            if sub == "branch" and all(not a.startswith("-") or a in ("-a", "-r", "-v", "--list", "-vv")
-                                       for a in toks[j + 1:]):
+            if sub == "branch" and all(a.split("=")[0] in GIT_BRANCH_READ for a in toks[j + 1:] if a.startswith("-")) \
+                    and (any(a.startswith("-") for a in toks[j + 1:]) or len(toks) == j + 1):
+                continue                     # listing branches; "git branch x" would create one
+            if sub == "config" and any(a in ("--get", "--get-all", "--list", "-l", "--get-regexp")
+                                       for a in toks[j + 1:]) and not any(
+                    a in ("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e") for a in toks[j + 1:]):
                 continue
             return (f"'git {sub}' is the coordinator's job (it commits, merges and cleans up after review). "
                     "Leave git state as it is and say in your report what you needed")
+        if any(re.match(p, seg, re.I) for p in sess.get("allow_run") or []):
+            continue                    # a command this task type needs (the VGAC helper, AOS's Unity wrapper)
         if role in READ_ONLY_ROLES and toks:
             first = _prog(toks[0])
             if first not in READ_COMMANDS:
                 return f"you are the {role}: run only read-only commands, not '{first}'"
+            if first == "sed" and _sed_writes(toks):
+                return f"you are the {role}: sed may only print (no -i, no w or e commands)"
             if "{" in seg or re.search(r"(^|\s)(>|>>|-outfile|out-file|set-content|add-content)(\s|$)", seg, re.I):
                 return f"you are the {role}: no script blocks or writing output to files"
         if role not in READ_ONLY_ROLES and toks:

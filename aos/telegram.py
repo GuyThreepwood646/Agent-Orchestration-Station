@@ -118,15 +118,31 @@ class Telegram:
         self.last_error = ""
         return body.get("result")
 
-    def send(self, text, reply_to=None):
+    def send(self, text, reply_to=None, buttons=None):
+        """buttons: [(label, reply)], shown as tap buttons under the message; a tap counts as replying to
+        the message with that reply."""
         chat = self.cfg.get("chat_id")
         if not chat:
             return None
         params = {"chat_id": chat, "text": text[:4000]}
         if reply_to:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        if buttons:
+            params["reply_markup"] = {"inline_keyboard": [[{"text": lbl[:60], "callback_data": data[:60]}]
+                                                          for lbl, data in buttons]}
         m = self._call("sendMessage", **params)
         return m and m.get("message_id")
+
+    @staticmethod
+    def _buttons(n):
+        """Tap buttons for something that needs you: each is a canned reply to the message."""
+        k = n["kind"]
+        return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
+                "proposed": [("Approve all", "yes")],
+                "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
+                "review_stuck": [("Accept", "accept")],
+                "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
+                }.get(k, [])
 
     # ------------------------------------------------------------------ outgoing
     def _repo_tag(self, eng):
@@ -169,7 +185,7 @@ class Telegram:
         pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
         if pend:
             text += "\n\nNot done yet. Reply with a number to do it, or no:\n" + "\n".join(
-                f"{a['id'] + 1}. {a['label']}" for a in pend)
+                f"{a['id'] + 1}. {a['label']}" for a in pend) + "\n(Tap a button, or reply with the number or yes.)"
         return text
 
     def _replies(self):
@@ -202,7 +218,7 @@ class Telegram:
             key = f"{eng.repo}|{n['key']}"
             if key in sent:
                 continue
-            mid = self.send(self._format(eng, n))
+            mid = self.send(self._format(eng, n), buttons=self._buttons(n))
             if not mid:
                 return                                   # try again later
             sent.add(key)
@@ -212,7 +228,9 @@ class Telegram:
             key = f"{eng.repo}|oc{m['ts']}"
             if key in sent:
                 continue
-            mid = self.send(self._format_reply(eng, m))
+            pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
+            btns = [(a["label"], str(a["id"] + 1)) for a in pend] + ([("No", "no")] if pend else [])
+            mid = self.send(self._format_reply(eng, m), buttons=btns)
             if not mid:
                 return
             sent.add(key)
@@ -231,7 +249,7 @@ class Telegram:
             if not self.cfg.get("token"):
                 self._stop.wait(3)
                 continue
-            params = {"timeout": 25, "allowed_updates": ["message"]}
+            params = {"timeout": 25, "allowed_updates": ["message", "callback_query"]}
             if self._offset is not None:
                 params["offset"] = self._offset
             try:
@@ -244,7 +262,10 @@ class Telegram:
             for u in ups:
                 self._offset = u["update_id"] + 1
                 try:
-                    self._handle(u.get("message") or {})
+                    if u.get("callback_query"):
+                        self._tap(u["callback_query"])
+                    else:
+                        self._handle(u.get("message") or {})
                 except Exception as e:
                     self.last_error = f"handling a message failed: {e}"
 
@@ -285,6 +306,23 @@ class Telegram:
         reply = self._dispatch(text, msg)
         if reply:
             self.send(reply, reply_to=msg.get("message_id"))
+
+    def _tap(self, cq):
+        """A tap on one of AOS's buttons: the same as replying to that message with the button's reply."""
+        c, msg = self.cfg, cq.get("message") or {}
+        chat = (msg.get("chat") or {}).get("id")
+        user = (cq.get("from") or {}).get("id")
+        if not c.get("chat_id") or chat != c["chat_id"] or user != c.get("user_id") \
+                or (msg.get("chat") or {}).get("type", "private") != "private":
+            self._call("answerCallbackQuery", callback_query_id=cq.get("id"), text="Only the paired account can use these.")
+            return
+        mid = msg.get("message_id")
+        reply = self._dispatch(str(cq.get("data") or ""), {"message_id": mid, "reply_to_message": {"message_id": mid}})
+        self._call("answerCallbackQuery", callback_query_id=cq.get("id"), text=(reply or "Sent.")[:190])
+        # The buttons have done their job: take them off, so an old message cannot be tapped twice.
+        self._call("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup={"inline_keyboard": []})
+        if reply:
+            self.send(reply, reply_to=mid)
 
     def _stranger(self, msg):
         """Someone else wrote to the bot: ignored, and you hear about it once per sender a day."""
@@ -332,6 +370,15 @@ class Telegram:
             eng, rest = self._pick(text)
             if isinstance(eng, str):
                 return eng
+            # A short "yes", "1" or the action's name right after the orchestrator suggested something
+            # answers that suggestion, even when it is not sent as a reply.
+            thread = eng._orch_chat()
+            last = thread[-1] if thread else {}
+            if last.get("who") == "orchestrator" and any(a.get("status") == "pending" for a in last.get("actions", [])) \
+                    and len(rest.split()) <= 8:
+                done = self._answer_suggestion(eng, last, rest.lower().strip(" .!"))
+                if done:
+                    return done
             return self._talk(eng, rest)
         try:
             eng = self.app.get(target["repo"])
@@ -364,6 +411,34 @@ class Telegram:
             return "Sent as your answers to the orchestrator's questions. It is planning the rest."
         return None                                        # its answer is pushed when it arrives
 
+    def _answer_suggestion(self, eng, m, low):
+        """Do or decline one of the orchestrator's pending suggestions from a short answer: its number,
+        yes (when there is one), its name, or no. None when the answer is about something else."""
+        pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
+        pick = None
+        if re.fullmatch(r"\d+", low):
+            pick = next((a for a in pend if a["id"] == int(low) - 1), None)
+            if not pick:
+                return "Reply with one of the numbers shown, or no."
+        elif low in YES or low in ("do it", "yes please", "please", "confirm", "go for it", "1 please"):
+            if len(pend) > 1:
+                return "There are several suggestions: reply with the number of the one you want, or no."
+            pick = pend[0]
+        elif low in ("no", "n", "none", "skip", "no thanks", "don't", "dont", "cancel that"):
+            for a in pend:
+                eng.talk_action(m["ts"], a["id"], False)
+            return "Left as it is."
+        else:
+            named = [a for a in pend if low and (low == a["label"].lower() or (len(low) > 5 and low in a["label"].lower()))]
+            pick = named[0] if len(named) == 1 else None
+        if not pick:
+            return None
+        try:
+            a = eng.talk_action(m["ts"], pick["id"], True)
+        except ValueError as e:
+            return f"Could not do that: {e}"
+        return f"Done: {a['label']}" + (f" ({a['result']})." if a.get("result") else ".")
+
     def _act(self, eng, t, text, low):
         k, iid = t["kind"], t.get("item")
         item = eng.store.get("work_items", iid) if iid else None
@@ -372,18 +447,12 @@ class Telegram:
                 thread = eng._orch_chat()
                 m = next((x for x in thread if x.get("who") == "orchestrator" and abs(x.get("ts", 0) - t["ts"]) < 1e-3), {})
                 pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
-                if pend and re.fullmatch(r"\d+", low):
-                    n = int(low) - 1
-                    if not any(a["id"] == n for a in pend):
-                        return "Reply with one of the numbers shown, or no."
-                    a = eng.talk_action(t["ts"], n, True)
-                    return f"Done: {a['label']}" + (f" ({a['result']})." if a.get("result") else ".")
-                if not pend and m.get("actions") and (re.fullmatch(r"\d+", low) or low in ("no", "n")):
+                if not pend and m.get("actions") and (re.fullmatch(r"\d+", low) or low in YES or low in ("no", "n")):
                     return "Those suggestions are already done or declined."
-                if pend and low in ("no", "n", "none", "skip"):
-                    for a in pend:
-                        eng.talk_action(t["ts"], a["id"], False)
-                    return "Left as it is."
+                if pend:
+                    done = self._answer_suggestion(eng, m, low)
+                    if done:
+                        return done
                 return self._talk(eng, text)              # anything else carries the conversation on
             if k == "command_blocked":
                 if low in YES or low in ("allow", "allow it"):

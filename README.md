@@ -131,6 +131,54 @@ the reports it needs and copies each item's findings into that item's descriptio
 see `.aos`). A plan that ends without an answer says why (for example a refused command) and
 the next plan starts a fresh orchestrator conversation.
 
+## 3D assets: VGAC, Blender or Unity
+
+Three task types make or use 3D work. The orchestrator picks by what an item delivers:
+
+| Task type | For | Examples |
+|---|---|---|
+| `vgac` | A new look that is organic, textured, rigged or animated, made with the Video Game Asset Creator | creatures, characters, NPCs, weapons, held items, props with character, vehicles, buildings, plants, tileable textures |
+| `asset-3d` | Geometry where the numbers are the spec, or an edit to a mesh that exists, as Blender scripts | modular kit pieces, greybox blockouts, collision meshes, simple geometric props, pivot, scale, decimation and UV fixes, renders and icons |
+| `unity-scene` | Unity work done by editing text; it cannot run Unity | game code, editor scripts and generators, small text edits to scenes and assets |
+| `unity-editor` | Work that needs Unity itself to run | running generators and menus, prefabs and assets Unity must create, Addressables, imports, editor audits and EditMode tests |
+
+A creature is two items: a `vgac` item that makes it, then a `unity-scene` item that depends on it and
+wires the prefab into the game. While a mechanic is still changing, the orchestrator plans primitives or
+a Blender blockout instead, and leaves VGAC (15 to 30 minutes of GPU time per asset) until the design
+settles.
+
+How a `vgac` item runs:
+
+- It waits until VGAC answers on `http://127.0.0.1:8765` ("VGAC is not running: open it") and runs one
+  at a time. Its time limit is 4 hours, not the usual hour.
+- The session uses the bundled `vgac-unity-assets` skill. It may run that skill's helper script and
+  nothing else beyond reading; it changes no file in its worktree.
+- VGAC imports what it makes into the Unity project the game's VGAC project is linked to, which must be
+  the main project folder, not a worktree. With the Unity Editor open there, the Editor imports it.
+- The item ends as a report: each asset, its prefab path, its Animator parameters and sockets, failed
+  checks, and the new files under `Assets` for you to commit. VGAC writes them into the main checkout
+  directly, so they stay there as new, uncommitted files until you commit them; batches go on meanwhile.
+
+
+## Work that needs Unity to run (`unity-editor`)
+
+Ordinary sessions cannot start Unity: each works in its own copy of the project, where Unity would
+import everything from scratch, and Unity locks the folder it opens. Work that only Unity can do goes
+to the `unity-editor` type instead, and the orchestrator splits stories that way: a `unity-scene` item
+writes the code and the editor generator, then a `unity-editor` item that depends on it runs the
+generator and the audit and commits what they make.
+
+- **The lane.** `unity-editor` items run in one persistent copy of the project
+  (`<worktrees>/_lane-unity-editor`). It is switched to each item's branch and cleaned, but keeps its
+  Library, so Unity imports only what changed. On its first run it copies the main checkout's Library
+  once. One item uses the lane at a time, until it is merged, sent back or cancelled.
+- **Starting Unity.** The session may run Unity only through AOS's wrapper:
+  `python -X utf8 <AOS>/aos/unity_cmd.py -executeMethod Namespace.Class.Method`. The wrapper runs Unity
+  headless on the lane's project (it ignores any `-projectPath` the session gives), prints the error
+  lines and the end of the log, saves the full log in `.aos/logs`, and returns Unity's exit code.
+  Unity.exe itself and the Unity MCP tools stay refused, so nothing touches the project you have open.
+- It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.
+
 ## Headless Unity and Blender
 
 A targeted check or a batch check that starts with `unity` or `blender` runs that program headless:
@@ -283,9 +331,15 @@ runs. Set up in Settings, Phone:
 2. Click "Get a pairing code" and send the code to your bot in a private chat within 10 minutes.
 
 A message that is not a reply goes to the orchestrator, the same conversation as the dashboard's
-Chat: ask what is happening or what to do next. Its answer comes back to your phone, with any
-suggestions numbered; reply with a number to do one, or "no". With several repos open, start the
-message with "<repo>: ".
+Chat: ask what is happening or what to do next. Its answer comes back to your phone with any
+suggestions as tap buttons. Tap one to do it, or answer in words: its number, "yes" (when there is
+one suggestion), its name, or "no". A short answer counts even if you do not use Telegram's reply.
+With several repos open, start the message with "<repo>: ".
+
+Other messages carry buttons too: Approve all for proposed items, Retry or Cancel for a failed item,
+Allow or Don't allow for a refused command, Accept for a stuck review, Commit or Stash for a held
+batch. A tap is the same as replying with that word; the buttons go away once used. Only your
+paired account's taps count.
 
 Replies to AOS's other messages: to a question, your answer; to proposed items, yes; to a failed
 item, retry or cancel; to a stuck review, accept or "send back ...". Commands: /status (what waits on
@@ -410,7 +464,7 @@ that changes the behaviour and writes pass marks as behaviours rather than count
 | game-playtester | feature-review |
 | narrative-designer | creative-writing, copy |
 | story-architect | storyboard |
-| vgac-unity-assets | asset-3d (needs the Video Game Asset Creator app running locally) |
+| vgac-unity-assets | vgac (needs the Video Game Asset Creator app running locally) |
 | qa-engineer, release-triage, game-playtest-harness | Hand-offs the skills above point to |
 
 Claude Code sessions get the plugin with `--plugin-dir` and load skills as `aos-skills:<name>`;

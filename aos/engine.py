@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 
 from . import git_ops, guard, providers, shards, skills, testing
 from .config import TIERS, Config
@@ -36,7 +37,7 @@ SCHED_LOCK = threading.RLock()
 ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input")     # these hold their files
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
-NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "design", "balance", "trivial"}
+NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
 def hook_kind(prov):
@@ -665,6 +666,23 @@ class Engine:
             return "depends on " + ", ".join(f"#{d}" for d in pending)
         if prov.get("service") and self.services and not self.services.running(pname):
             return f"{pname} is not running: start it from the Machine panel, or move this item to another tier"
+        tt = self.cfg["task_types"][item["task_type"]]
+        if tt.get("max_running"):
+            n = self.store.query("SELECT COUNT(*) AS n FROM work_items WHERE status='running' AND task_type=?",
+                                 (item["task_type"],))[0]["n"]
+            if n >= tt["max_running"]:
+                return f"{item['task_type']} items run {tt['max_running']} at a time"
+        if tt.get("needs_tool") and not self.tools.exe(tt["needs_tool"]):
+            return f"{tt['needs_tool']} is not installed, or its path is not set in Settings"
+        if tt.get("lane"):
+            busy = self.store.query("SELECT id, status FROM work_items WHERE task_type=? AND id<>? AND status IN "
+                                    "('running','review','needs_input')", (item["task_type"], item["id"]))
+            if busy:
+                return (f"the {item['task_type']} lane is in use by #{busy[0]['id']} ({busy[0]['status']}); "
+                        "one item uses it at a time")
+        svc = tt.get("needs_service")
+        if svc and svc.get("url") and not self._service_up(svc["url"]):
+            return f"{svc.get('name') or svc['url']} is not running: open it, and this item starts"
         if per_provider.get(pname, 0) >= prov.get("max_concurrent", 99):
             return f"{pname} at its concurrency limit"
         if self.cfg["enforce_file_locks"] and not self.is_report(item):
@@ -673,6 +691,20 @@ class Engine:
                 f, other = hits[0]
                 return f"{f} is held by #{other}"
         return ""
+
+    def _service_up(self, url):
+        """Whether a local service answers (cached for 20 s, so a waiting list does not poll it per item)."""
+        cache = self.__dict__.setdefault("_svc_cache", {})
+        hit = cache.get(url)
+        if hit and time.time() - hit[0] < 20:
+            return hit[1]
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:
+                up = 200 <= r.status < 500
+        except (OSError, ValueError):
+            up = False
+        cache[url] = (time.time(), up)
+        return up
 
     # ------------------------------------------------------------------ sessions
     def _tier_reason(self, item):
@@ -702,7 +734,8 @@ class Engine:
             self.store.update("work_items", item["id"], resume=None)
         else:
             branch = f"agent/{item['id']}-s{sid}-{slug(item['title'])}"
-            wt = os.path.join(self.cfg.worktree_root, f"s{sid}-item{item['id']}")
+            wt = os.path.join(self.cfg.worktree_root, f"_lane-{item['task_type']}"
+                              if self.cfg["task_types"][item["task_type"]].get("lane") else f"s{sid}-item{item['id']}")
             git_ops.add_worktree(self.repo, wt, branch, base_commit)
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
@@ -723,9 +756,14 @@ class Engine:
         use = skills.brief_section(self.cfg["task_types"][item["task_type"]].get("skills") or [], self.repo, wt,
                                    hook_kind(prov), prov.get("kind") == "text")
         text = card + "\n\n" + (use + "\n\n" if use else "") + text
+        if self.cfg["task_types"][item["task_type"]].get("brief"):
+            text += "\n\n" + self.cfg["task_types"][item["task_type"]]["brief"].replace("{repo}", self.repo).replace(
+                "{unity_cmd}", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unity_cmd.py"))
         with open(brief, "w", encoding="utf-8") as f:
             f.write(text)
-        self._guard_session(sid, role, wt, card)
+        tt = self.cfg["task_types"][item["task_type"]]
+        self._guard_session(sid, role, wt, card,
+                            allow_run=tt.get("report_commands") if report else tt.get("allow_commands"))
         log_path = os.path.join(self.logs, f"session-{sid}.log")
         self.store.update("sessions", sid, worktree=wt, branch=branch, log_path=log_path)
         self.store.update("work_items", item["id"], status="running", session_id=sid, provider=provider_name,
@@ -733,12 +771,16 @@ class Engine:
         self.route_log(provider_name, model, f"#{item['id']} {item['title']}", reason)
         tier_cfg = self.cfg["task_types"].get(item["task_type"], {}).get("tiers", {}).get(tier, {})
         effort = tier_cfg.get("effort") if tier_cfg.get("provider") == provider_name else None
-        cmd = providers.build_command(prov, model, brief, plan=report, conv=conv, effort=effort)  # reports run read-only
+        # Reports run read-only; a report type that needs a command (vgac) runs normally under the guard.
+        cmd = providers.build_command(prov, model, brief, plan=report and not tt.get("report_commands"), conv=conv,
+                                      effort=effort)
         if effort and providers.effort_args(prov):
             self.store.update("sessions", sid, effort=effort)
         if hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
-        proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov)
+        extra_env = self._unity_lane_env(wt) if tt.get("needs_tool") == "unity" else None
+        proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
+                           extra_env)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
                             f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
         threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
@@ -813,7 +855,7 @@ class Engine:
             text += "\n" + open(extra, encoding="utf-8").read().strip()
         return text
 
-    def _guard_session(self, sid, role, cwd, card):
+    def _guard_session(self, sid, role, cwd, card, allow_run=None):
         """Write the guard's session file. _spawn registers the hooks that read it."""
         if not self.cfg["guard"]["enabled"]:
             return
@@ -822,6 +864,7 @@ class Engine:
         sess = {"sid": sid, "role": role, "worktree": cwd, "repo": self.repo,
                 "protect": list(self.cfg["guard"]["protect"]),
                 "deny": list(self.cfg["guard"].get("deny_commands") or []),
+                "allow_run": list(allow_run or []),
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),
@@ -951,9 +994,20 @@ class Engine:
             self.log("guard", f"s{sid}: files in the main checkout changed during planning (by you or the "
                               "orchestrator); check git status")
 
-    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov):
+    def _unity_lane_env(self, wt):
+        """What AOS's Unity wrapper needs: the editor, this lane's project, where to seed its Library from."""
+        rel = self.tools.unity_project() or ""
+        t = self.tools.spec("unity") or {}
+        return {"AOS_UNITY_EXE": self.tools.exe("unity") or "",
+                "AOS_UNITY_PROJECT": os.path.normpath(os.path.join(wt, rel)),
+                "AOS_UNITY_SEED_FROM": os.path.join(self.repo, rel, "Library"),
+                "AOS_UNITY_TIMEOUT_MIN": str(t.get("timeout_minutes", 45)),
+                "AOS_UNITY_LOG_DIR": self.logs}
+
+    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None):
         cmd = self._guard_hooks(sid, cmd, cwd, prov)
         env = dict(os.environ)
+        env.update(extra_env or {})
         if gpu is not None and prov.get("local"):
             env["CUDA_VISIBLE_DEVICES"] = str(gpu)   # honoured by CLIs that load models in-process
         logf = open(log_path, "ab")
@@ -2183,8 +2237,11 @@ class Engine:
 
     def _enforce_timeouts(self):
         limit = self.cfg["limits"]["session_timeout_minutes"] * 60
-        for s in self.store.query("SELECT * FROM sessions WHERE status='running'"):
-            if s["started"] and time.time() - s["started"] > limit:
+        for s in self.store.query("SELECT s.*, w.task_type FROM sessions s LEFT JOIN work_items w "
+                                  "ON w.id = s.work_item_id WHERE s.status='running'"):
+            own = (self.cfg["task_types"].get(s["task_type"] or "", {}).get("timeout_minutes")
+                   if s["role"] in ("implementer", "report") else None)
+            if s["started"] and time.time() - s["started"] > (own * 60 if own else limit):
                 self.log("session", f"s{s['id']} timed out")
                 self.kill_session(s["id"])
 
