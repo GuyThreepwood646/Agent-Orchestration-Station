@@ -629,7 +629,38 @@ def case_real_port_blocked():
             os.environ["AOS_PORT"] = saved
 
 
-CASES = [case_untrusted_runs_nothing, case_trust_applies, case_change_after_trust, case_trust_gives_new_revision, case_hand_edit_while_open, case_ui_save_stays_trusted,
+def case_defaults_keeps_original():
+    """"Use AOS's defaults" keeps the original config.json byte for byte, never overwriting an earlier copy."""
+    cfg = evil_config()
+    repo = make_repo(cfg)
+    p = os.path.join(repo, ".aos", "config.json")
+    for round_ in (1, 2):
+        before = open(p, "rb").read()
+        c = Config(repo)
+        assert not c.trusted
+        c.accept_trust(c.trust_info["sha"], use_defaults=True)
+        backup = c.trust_info["backup"]
+        assert backup == ".aos/config.json.before-defaults" if round_ == 1 else \
+            backup.startswith(".aos/config.json.before-defaults-"), backup
+        assert open(os.path.join(repo, *backup.split("/")), "rb").read() == before
+        now = json.load(open(p))
+        assert now["test_command"] == "" and now["providers"] == DEFAULTS["providers"] and now["guard"]["enabled"] is True
+        assert Config(repo).trusted
+        json.dump(dict(json.load(open(p)), test_command="npm test"), open(p, "w"))      # a later outside edit
+    first = open(os.path.join(repo, ".aos", "config.json.before-defaults"), "rb").read()
+    assert b"ran-test" in first                                                         # round 1's copy is intact
+    # Through the engine: the log names the copy.
+    repo2 = make_repo(cfg)
+    e = Engine(repo2)
+    try:
+        info = e.trust(e.cfg.trust_info["sha"], use_defaults=True)
+        assert info["backup"] == ".aos/config.json.before-defaults"
+        assert any("config.json.before-defaults" in x["message"] for x in e.state()["events"])
+    finally:
+        e.stop()
+
+
+CASES = [case_untrusted_runs_nothing, case_trust_applies, case_defaults_keeps_original, case_change_after_trust, case_trust_gives_new_revision, case_hand_edit_while_open, case_ui_save_stays_trusted,
          case_mcp_user_wins, case_protected_blocks_merge, case_guard_refuses_new_protected, case_allow_urls, case_shipped_db_not_used, case_real_port_blocked, case_coercion, case_headers]
 failed = []
 for case in CASES:

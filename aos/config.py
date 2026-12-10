@@ -674,24 +674,44 @@ class Config:
 
     def accept_trust(self, sha, use_defaults=False):
         """The user trusts the config they were shown (sha), or (use_defaults) replaces its gated keys
-        with AOS's defaults. Refused if the file changed since it was shown."""
+        with AOS's defaults, keeping the file as it was in BACKUP_NAME (trust_info["backup"]). Refused if
+        the file changed since it was shown."""
         from . import trust
         with _SAVE_LOCK:
             try:
                 with open(self.path, "rb") as f:
-                    current = trust.digest(f.read())
+                    original = f.read()
+                current = trust.digest(original)
             except OSError:
-                current = None
+                original, current = None, None
             if not sha or current != sha:
                 raise ValueError("this repository's AOS config changed since it was shown; look at it again")
             if use_defaults:
+                backup = self._keep_copy(original)
                 self.data = gate(self.data)
                 self.trusted = True
-                self.trust_info = dict(self.trust_info, trusted=True, reason="", changes=[])
+                self.trust_info = dict(self.trust_info, trusted=True, reason="", changes=[], backup=backup)
                 self._write(record=True)
                 return
             trust.record(self.repo, sha)
             self._load()
+
+    BACKUP_NAME = "config.json.before-defaults"
+
+    def _keep_copy(self, data):
+        """Write data to .aos/config.json.before-defaults, or a timestamped name if that is taken. Returns
+        the path relative to the repo."""
+        import time
+        path = os.path.join(self.dir, self.BACKUP_NAME)
+        if os.path.exists(path):
+            stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
+            path = os.path.join(self.dir, f"{self.BACKUP_NAME}-{stamp}")
+            while os.path.exists(path):
+                n += 1
+                path = os.path.join(self.dir, f"{self.BACKUP_NAME}-{stamp}-{n}")
+        with open(path, "xb") as f:
+            f.write(data)
+        return os.path.relpath(path, self.repo).replace("\\", "/")
 
     def _seed_skills(self):
         """Once per repo: give each task type the suggested skills that are installed. After that the

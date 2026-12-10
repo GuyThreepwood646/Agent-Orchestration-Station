@@ -1753,9 +1753,10 @@ async function closeRepo(p) {
 async function act(id, a, text) { await post(`/api/items/${id}/${a}`, text ? {text} : {}); }
 async function trustRepo(sha, useDefaults) {
   if (!useDefaults && !confirm("Trust this repository's AOS config? AOS will run the commands it lists as you, on this computer. Trust it only if you wrote it or have read it.")) return;
-  await post("/api/trust", {sha, use_defaults: useDefaults});
+  if (useDefaults && !confirm("Use AOS's defaults instead? The settings listed (this repository's commands, providers, guard and the rest) are replaced by AOS's defaults in .aos/config.json. The original file is kept at .aos/config.json.before-defaults (with a date added if that name is taken).")) return;
+  const j = await post("/api/trust", {sha, use_defaults: useDefaults});
   cfgLoaded = false; modelsFor = null; refresh();
-  toast(useDefaults ? "This repository now uses AOS's defaults." : "This repository's AOS config is trusted.");
+  toast(useDefaults ? `This repository now uses AOS's defaults. The original config is kept at ${j.backup || ".aos/config.json.before-defaults"}.` : "This repository's AOS config is trusted.");
 }
 async function mergeProtected(id, n) {
   if (!confirm(`#${id} changes ${n} protected file(s): guard rails such as MCP servers, skills, agents, hooks or settings, which take effect once merged. Let it merge anyway?`)) return;

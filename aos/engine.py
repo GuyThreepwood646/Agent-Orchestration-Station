@@ -512,7 +512,9 @@ class Engine:
     def trust(self, sha, use_defaults=False):
         """The user trusts this repo's config as shown (sha), or keeps AOS's defaults instead."""
         self.cfg.accept_trust(sha, use_defaults=use_defaults)
-        self.log("trust", "you chose AOS's defaults for this repository's commands" if use_defaults else
+        self.log("trust", "you chose AOS's defaults: this repository's commands and other gated settings in "
+                          f".aos/config.json were replaced by AOS's defaults; the original is kept at "
+                          f"{self.cfg.trust_info.get('backup')}" if use_defaults else
                  "you trusted this repository's AOS config")
         if not self._recovered:
             self._recover()
