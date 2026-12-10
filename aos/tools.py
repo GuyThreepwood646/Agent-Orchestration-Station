@@ -22,6 +22,8 @@ _LOCKS_GUARD = threading.Lock()
 _ACTIVE = {}                  # run id -> reservation dict
 _ACTIVE_GUARD = threading.Lock()
 _NEXT = [0]
+_STATUS = {}                  # repo -> (settings key, time, status() result)
+STATUS_MAX_AGE = 60           # seconds
 
 
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
@@ -124,12 +126,20 @@ class Tools:
         return path if path and os.path.exists(path) else None
 
     def status(self):
+        """Installed paths and Unity project for Settings and the state poll. The disk search (Unity Hub,
+        Blender folders, project globs) is cached for a minute, like skills.discover. The cache key is the
+        repo and the tools settings, so a changed exe path or project path shows at once."""
+        key = json.dumps(self.cfg["tools"] or {}, sort_keys=True)
+        hit = _STATUS.get(self.cfg.repo)
+        if hit and hit[0] == key and time.time() - hit[1] < STATUS_MAX_AGE:
+            return hit[2]
         out = {}
         for name, t in (self.cfg["tools"] or {}).items():
             out[name] = {"enabled": t.get("enabled", True), "exe": self.exe(name),
                          "exclusive": t.get("exclusive", False), "where": t.get("where", "anywhere")}
         if "unity" in out:
             out["unity"]["project"] = self.unity_project()
+        _STATUS[self.cfg.repo] = (key, time.time(), out)
         return out
 
     def unity_project(self):

@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS consults (
 );
 """
 
+# Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_work_item ON sessions(work_item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_work_items_archived_status ON work_items(archived, status)",
+    "CREATE INDEX IF NOT EXISTS idx_look_calls_work_item ON look_calls(work_item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_look_calls_session ON look_calls(session_id)",
+]
+
 JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files"}
 
 
@@ -91,8 +100,15 @@ class Store:
         self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        # WAL lets dashboard reads run while a write commits. With WAL, NORMAL syncs only at checkpoints,
+        # which is safe enough for this state and avoids an fsync on every write.
+        self.db.execute("PRAGMA journal_mode=WAL").fetchone()
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         self._migrate()
+        # Indexes come after the migrations: some columns they name are added there on old databases.
+        for stmt in INDEXES:
+            self.db.execute(stmt)
         self.db.commit()
 
     # Columns added after the first release; older state files get them on open.

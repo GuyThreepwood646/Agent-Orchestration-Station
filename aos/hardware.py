@@ -21,8 +21,14 @@ def _run(cmd, timeout=10):
 class Hardware:
     """Samples the machine every few seconds in a background thread; snapshot() is cheap."""
 
-    def __init__(self, interval=3.0):
+    def __init__(self, interval=3.0, idle_interval=15.0, busy_for=30.0):
+        # interval: the sampling gap while someone asked for a reading lately (dashboard or scheduler).
+        # idle_interval: the gap once nobody has asked for `busy_for` seconds. nvidia-smi costs about
+        # 70 ms per run, so an idle app should not run it every few seconds.
         self.interval = interval
+        self.idle_interval = idle_interval
+        self.busy_for = busy_for
+        self._asked = 0.0          # last time snapshot() was called
         self._snap = {}
         self._lock = threading.Lock()
         self._ollama_sizes = {}
@@ -33,7 +39,8 @@ class Hardware:
 
     def _loop(self):
         while True:
-            time.sleep(self.interval)
+            busy = time.time() - self._asked < self.busy_for
+            time.sleep(self.interval if busy else self.idle_interval)
             try:
                 self._sample()
             except Exception:
@@ -67,6 +74,9 @@ class Hardware:
             self._snap = snap
 
     def snapshot(self):
+        # Callers: App.summary (dashboard state poll), Engine.fits (scheduler and tool room checks),
+        # Engine.state (dashboard state poll). Each call marks the readings as wanted.
+        self._asked = time.time()
         with self._lock:
             return dict(self._snap)
 
