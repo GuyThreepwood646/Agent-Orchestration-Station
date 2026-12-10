@@ -181,6 +181,16 @@ assert e.store.get("work_items", owl)["vgac_files"] == ["Assets/VGAC/Owl.meta", 
 # 10. A file that waited in _incoming and that the Editor has since imported: the asset folder's new files count.
 e.store.update("work_items", owl, vgac_files=["Assets/VGAC/Owl/_incoming/owl.zip"])
 assert e.vgac_pending(e.store.get("work_items", owl)) == ["Assets/VGAC/Owl.meta", "Assets/VGAC/Owl/Owl.prefab"]
+
+# 11. A report that built nothing can be retried: it stops counting as done, so what depends on it waits.
+bat = e.create_item("make a bat", task_type="vgac", status="cancelled")
+e.store.update("work_items", bat, status="reported", review="Built nothing: the guard refused vgac.py.")
+new = e.item_action(bat, "requeue")
+assert e.store.get("work_items", bat)["status"] == "retried", e.store.get("work_items", bat)["status"]
+n_it = e.store.get("work_items", new)
+assert n_it["parent_id"] == bat and "Built nothing" in n_it["description"], n_it
+assert not e._chain_merged(bat, {r["id"] for r in e.store.query(
+    "SELECT id FROM work_items WHERE status IN ('merged','reported')") if r["id"] != new})
 print("OK")
 sys.stdout.flush()
 os._exit(0)

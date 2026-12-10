@@ -470,9 +470,19 @@ class Engine:
             return self._send_back(item, findings, "sent back by you")
         elif action == "requeue":
             # Retrying is new work, so it is a new item and will get a new session.
-            if item["status"] not in ("failed", "no_changes", "cancelled", "conflict", "test_failed", "sent_back"):
+            # A report can be retried too: one that reported it could not do the work (a vgac item that built
+            # nothing) is done but not met.
+            if item["status"] not in ("failed", "no_changes", "cancelled", "conflict", "test_failed", "sent_back",
+                                      "reported"):
                 raise ValueError(f"cannot requeue an item that is {item['status']}")
-            return self._next_attempt(item, "user retry", "You asked for a retry.", None, force=True)
+            if item["status"] == "reported":
+                # No longer counts as done, so items that depend on it wait for the new attempt.
+                self.store.update("work_items", iid, status="retried",
+                                  notes=f"reported: {item['notes'] or ''}"[:500])
+            extra = "You asked for a retry."
+            if item["status"] == "reported" and item["review"]:
+                extra += " What the last attempt reported:\n" + item["review"][:3000]
+            return self._next_attempt(item, "user retry", extra, None, force=True)
         elif action == "cleanup":
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             if s and s["status"] not in ("running", "starting"):
