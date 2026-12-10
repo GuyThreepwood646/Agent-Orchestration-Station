@@ -50,26 +50,89 @@ def chunks(text):
     return out
 
 
+NEEDS_GB = 3.0        # what the model takes on a graphics card (2.4 GB at its peak), with room to work
+
+
+def pick_device(torch):
+    """The graphics card with the most free memory. When none has room, refuse: on a full card the
+    model spills into system memory and runs about 40 times slower, too slow to talk."""
+    if not torch.cuda.is_available():
+        return "cpu"
+    free = [(torch.cuda.mem_get_info(i)[0] / 2**30, i) for i in range(torch.cuda.device_count())]
+    gb, i = max(free)
+    if gb < NEEDS_GB:
+        raise SystemExit(f"voice: no graphics card has {NEEDS_GB:g} GB free (most is {gb:.1f} GB); "
+                         "close other GPU work, or set AOS_VOICE_DEVICE=cpu to run slowly on the processor")
+    print(f"voice: using graphics card {i} ({gb:.1f} GB free)", flush=True)
+    return f"cuda:{i}"
+
+
 class Voice:
     def __init__(self, reference, device, voices_dir=None):
         import torch
         from chatterbox.tts import ChatterboxTTS
         self.torch = torch
         if device == "auto":
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+            device = pick_device(torch)
         self.device = device
+        self._on_card()
         self.voices_dir = voices_dir
-        self.model = ChatterboxTTS.from_pretrained(device=device)
+        # On a graphics card, the main model (text to speech tokens) runs in bfloat16: 2.4 GB at its
+        # peak instead of 3.3, a little faster, every word kept. The stages that make the sound stay
+        # in full precision: halving those too garbled the words. AOS_VOICE_PRECISION=full turns it off.
+        self.half = (device.startswith("cuda") and torch.cuda.is_bf16_supported()
+                     and os.environ.get("AOS_VOICE_PRECISION", "") != "full")
+        if self.half:
+            # Load on the processor and halve it there, so the card never holds the full-size copy.
+            m = ChatterboxTTS.from_pretrained(device="cpu")
+            m.t3.to(dtype=torch.bfloat16)
+            for part in (m.t3, m.s3gen, m.ve):
+                part.to(device)
+            m.device = device
+            if m.conds is not None:
+                m.conds = m.conds.to(device)
+            self.model = m
+        else:
+            self.model = ChatterboxTTS.from_pretrained(device=device)
         self.conds = {}               # (path, mtime) -> conditioning, so switching voices is quick
         self.lock = threading.Lock()
         if reference:
             self.use(reference)
 
+    def warm(self):
+        """Work out every voice and say one short line, while loading: the first real request
+        otherwise pays for both (about 12 seconds)."""
+        if not self.voices_dir:
+            return
+        vids = sorted(f[:-4] for f in os.listdir(self.voices_dir) if f.endswith(".wav"))
+        for vid in vids:
+            try:
+                with self._amp():
+                    self.use(self.voice_path(vid))
+            except Exception as e:                      # a bad recording should not stop the rest
+                print(f"voice: could not prepare {vid}: {e}", flush=True)
+        if vids:
+            self.wav("Ready.")
+
+    def _amp(self):
+        """bfloat16 where the main model needs it; full precision everywhere else."""
+        import contextlib
+        return (self.torch.autocast("cuda", dtype=self.torch.bfloat16) if self.half
+                else contextlib.nullcontext())
+
+    def _on_card(self):
+        """The speech package makes some tensors on plain "cuda", which is card 0 unless set, and the
+        setting is per thread: set it in every thread that runs the model."""
+        if self.device.startswith("cuda:"):
+            self.torch.cuda.set_device(int(self.device.split(":")[1]))
+
     def use(self, path):
         """Condition the model on a recording; each recording is worked out once."""
+        self._on_card()
         key = (path, os.path.getmtime(path))
         if key not in self.conds:
-            self.model.prepare_conditionals(path, exaggeration=0.5)
+            with self._amp():
+                self.model.prepare_conditionals(path, exaggeration=0.5)
             self.conds[key] = self.model.conds
         self.model.conds = self.conds[key]
 
@@ -86,7 +149,8 @@ class Voice:
         sr = self.model.sr
         gap = np.zeros(int(sr * 0.18), dtype=np.float32)
         pieces = []
-        with self.lock, self.torch.inference_mode():
+        with self.lock, self.torch.inference_mode(), self._amp():
+            self._on_card()
             if vid:
                 self.use(self.voice_path(vid))
             for c in chunks(text):
@@ -175,6 +239,7 @@ def main():
         threading.Thread(target=exit_with, args=(a.parent,), daemon=True).start()
     httpd = ThreadingHTTPServer(("127.0.0.1", a.port), None)   # claim the port before the slow load
     voice = Voice(a.reference, a.device, a.voices)
+    voice.warm()
     httpd.RequestHandlerClass = make_handler(voice, a.port)
     print(f"voice: ready on 127.0.0.1:{a.port} ({voice.device})", flush=True)
     httpd.serve_forever()

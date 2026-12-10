@@ -157,6 +157,9 @@ def make_handler(app, port):
                 if p == "/api/voice/add":
                     import base64
                     vid = app.voice.add_voice(b.get("name", ""), base64.b64decode(b.get("wav", ""), validate=True))
+                if p == "/api/voice/cached":
+                    texts = [str(t)[:2000] for t in (b.get("texts") or [])][:50]
+                    return self._send(200, {"all": bool(texts) and all(app.voice.cached(t, b.get("voice")) for t in texts)})
                     return self._send(200, dict(app.voice.status(), added=vid))
                 if p == "/api/voice/remove":
                     app.voice.remove_voice(str(b.get("id", "")))

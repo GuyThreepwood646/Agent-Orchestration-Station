@@ -6,6 +6,7 @@ stops it after a quiet spell so the speech model does not hold GPU memory while 
 If the engine is missing or there is no voice, `available()` is False and the dashboard falls back
 to the browser's own voice.
 """
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IDLE_STOP = 20 * 60          # seconds without a request before the model is unloaded
 MAX_RECORDING = 8 * 1024 * 1024
 MAX_VOICES = 20
+CACHE = os.path.join(ROOT, "cache")    # speech already made, so a replay never needs the engine
+CACHE_MB = 300
 
 
 def _free_port():
@@ -175,12 +178,29 @@ class Voice:
             return r.read()
 
     def ready(self):
+        """True once the engine has loaded, for as long as it runs. Asked only until then: a busy
+        engine can be slow to answer, which is no reason to think it is not ready."""
         if not self._alive():
+            self._was_ready = False
             return False
+        if getattr(self, "_was_ready", False):
+            return True
         try:
-            return json.loads(self._call("GET", "/health", timeout=1)).get("ready", False)
+            self._was_ready = json.loads(self._call("GET", "/health", timeout=3)).get("ready", False)
         except (OSError, ValueError):
-            return False
+            self._was_ready = False
+        return self._was_ready
+
+    @staticmethod
+    def _why_stopped():
+        """The engine's own last 'voice:' line, such as no graphics card having room."""
+        try:
+            with open(os.path.join(TMP, "voice-server.log"), encoding="utf-8", errors="replace") as f:
+                lines = [ln.strip() for ln in f.read().replace("\r", "\n").splitlines()
+                         if ln.startswith("voice: ") and not ln.startswith(("voice: using", "voice: ready"))]
+            return lines[-1][len("voice: "):] if lines else ""
+        except OSError:
+            return ""
 
     def status(self):
         return {"available": self.available(), "installed": self.installed(), "installing": self.installing(),
@@ -209,16 +229,63 @@ class Voice:
             self.last_used = time.time()
             return "starting"
 
+    @staticmethod
+    def _cache_path(vid, text):
+        """Where this text in this voice is kept once spoken: a new recording for the voice, or other
+        words, give another file."""
+        try:
+            stamp = os.path.getmtime(os.path.join(VOICES, f"{vid}.wav"))
+        except OSError:
+            return None
+        key = hashlib.sha256(f"{vid}\n{stamp}\n{text}".encode("utf-8")).hexdigest()[:32]
+        return os.path.join(CACHE, key + ".wav")
+
+    @staticmethod
+    def _prune_cache():
+        """Keep the cache under CACHE_MB, dropping the least recently played first."""
+        try:
+            files = [os.path.join(CACHE, f) for f in os.listdir(CACHE) if f.endswith(".wav")]
+            files.sort(key=os.path.getatime)
+            total = sum(os.path.getsize(f) for f in files)
+            while files and total > CACHE_MB * 1024 * 1024:
+                f = files.pop(0)
+                total -= os.path.getsize(f)
+                os.remove(f)
+        except OSError:
+            pass
+
     def speak(self, text, vid=None):
-        """WAV bytes for text in a voice (the first one if not given), starting the engine and
-        waiting for it to load if need be."""
+        """WAV bytes for text in a voice (the first one if not given). Text spoken before is played
+        from the cache, so a replay never needs the engine; otherwise this starts the engine and
+        waits for it to load if need be."""
         voices = self._load()
         vid = vid if any(v["id"] == vid for v in voices) else (voices[0]["id"] if voices else None)
+        cached = self._cache_path(vid, text) if vid else None
+        if cached and os.path.exists(cached):
+            with open(cached, "rb") as f:
+                data = f.read()
+            os.utime(cached)                       # recently played: kept longest
+            return data
+        data = self._speak(text, vid)
+        if cached:
+            os.makedirs(CACHE, exist_ok=True)
+            with open(cached + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(cached + ".tmp", cached)
+            self._prune_cache()
+        return data
+
+    def cached(self, text, vid):
+        """True when this text in this voice can be played without the engine."""
+        p = self._cache_path(vid, text) if vid else None
+        return bool(p and os.path.exists(p))
+
+    def _speak(self, text, vid):
         self.start()
         deadline = time.time() + 180
         while not self.ready():
             if not self._alive():
-                self.error = "the voice engine stopped while loading; see .tmp\\voice-server.log"
+                self.error = self._why_stopped() or "the voice engine stopped while loading; see .tmp\\voice-server.log"
                 raise ValueError(self.error)
             if time.time() > deadline:
                 raise ValueError("the voice engine took too long to load")

@@ -8,6 +8,7 @@ voice/models/
 voice/reference/
 voice/voices/
 voice/samples/
+voice/cache/
 # Local security audit reports, not for the repo
 docs/security-audit-*.md
 .aos-app.json

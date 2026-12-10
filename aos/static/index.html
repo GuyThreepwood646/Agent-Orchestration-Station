@@ -626,12 +626,29 @@ async function speak(text, always) {
   text = String(text).replace(/[`*_#>]/g, "").slice(0, 2000);
   if (!useMyVoice()) return browserSpeak(text);
   const gen = speechGen, parts = speechChunks(text), vid = $("#chatVoice").value;
-  const make = t => fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: t, voice: vid})})
+  // Never wait in silence: while the voice is loading (up to a minute) or could not load, the
+  // Windows voice reads this message, and the voice loads for the next one.
+  // A message heard before is kept, so it plays in the cloned voice even while the engine is unloaded.
+  const [st, kept] = await Promise.all([
+    fetch("/api/voice").then(r => r.json()).catch(() => ({})),
+    fetch("/api/voice/cached", {method: "POST", body: JSON.stringify({voice: vid, texts: parts})}).then(r => r.json()).catch(() => ({}))]);
+  if (gen !== speechGen) return;
+  if (!st.ready && !kept.all) {
+    const why = !st.running && st.error ? `Your voice could not load: ${st.error}.` : "Your voice is loading (up to a minute).";
+    toast(why + " The Windows voice reads this one.");
+    fetch("/api/voice/start", {method: "POST", body: "{}"}).catch(() => {});
+    return browserSpeak(text);
+  }
+  const ctl = new AbortController();
+  const make = t => fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: t, voice: vid}), signal: ctl.signal})
     .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.blob(); });
   let next = parts.length ? make(parts[0]) : null;
   for (let i = 0; i < parts.length; i++) {
     let blob;
-    try { blob = await next; } catch (e) {
+    try { blob = await Promise.race([next, slow()]); } catch (e) {
+      ctl.abort();
+  // A piece normally takes 2 to 5 seconds. Far longer means the graphics card is too busy to talk.
+  const slow = () => new Promise((_, no) => setTimeout(() => no(new Error("it is too slow right now, the graphics card may be busy")), 20000));
       if (gen !== speechGen) return;
       toast(`Your voice could not be used (${e.message}); using the Windows voice.`);
       return browserSpeak(parts.slice(i).join(" "));
@@ -640,6 +657,7 @@ async function speak(text, always) {
     next = i + 1 < parts.length ? make(parts[i + 1]) : null;
     next && next.catch(() => {});
     speechAudio = new Audio(URL.createObjectURL(blob));
+    if (gen !== speechGen) { ctl.abort(); return; }
     speechAudio.playbackRate = speechRate();      // the browser keeps the pitch, so it is just quicker
     await new Promise(res => { speechAudio.onended = speechAudio.onerror = res; speechAudio.play().catch(res); });
     if (gen !== speechGen) return;

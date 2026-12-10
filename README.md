@@ -418,10 +418,13 @@ Optimizer row; by default it uses the orchestrator's. Its sessions show as "Opti
        first 20 seconds of speech are kept. Each voice is saved in `voice\voices\`.
     3. **Hear a sample** of each voice, and remove any you don't want.
 
-    The chat then offers each voice, plus "Windows voice", and a speed (1.15x by default). AOS loads
-    the engine when Read aloud is on (up to a minute the first time; about 3 GB of GPU memory, so it
-    may fail while other GPU work fills the card) and unloads it after 20 quiet minutes or when AOS
-    closes. If it is not set up or fails, the Windows voice reads instead. To compare several
+    The chat then offers each voice, plus "Windows voice", and a speed (1.15x by default). Every
+    message has a Play button. AOS loads the engine when Read aloud is on (about 30 seconds) on the
+    graphics card with the most free memory. It needs 3 GB free and uses about 2.4 GB, because its
+    main model runs in bfloat16 (`AOS_VOICE_PRECISION=full` turns that off). The engine unloads after
+    20 quiet minutes or when AOS closes. Speech already made is kept in `voice\cache\` (up to
+    300 MB), so a replay is instant and never needs the engine. While the engine is loading, can't
+    find room, or is too slow, the Windows voice reads instead and a note says why. To compare several
     recordings of one person, put them in `voice\reference` and run
     `voice\.venv\Scripts\python.exe voice\samples.py`.
 
