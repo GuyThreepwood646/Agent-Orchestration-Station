@@ -194,6 +194,16 @@ assert "The user answered: Return 1." in q["description"]
 assert e.store.get("sessions", q["session_id"])["worktree"] == wt_before     # same worktree reused
 assert [m["who"] for m in json.loads(q["chat"])] == ["agent", "you"]
 
+# 8a. A command the CLI refused becomes a one-click allow; allowing it adds it and resumes the work.
+pm = e.create_item("needperm pp", "", "t", ["pp.py"])
+wait(lambda: e.store.get("work_items", pm)["status"] == "needs_input")
+nb = [n for n in e.needs_you() if n.get("item") == pm]
+assert nb and nb[0]["kind"] == "command_blocked" and nb[0]["commands"] == ["terraform"], nb
+e.item_action(pm, "allow_commands")
+assert "terraform" in e.cfg["guard"]["allow_commands"]
+wait(lambda: e.store.get("work_items", pm)["status"] in ("ready", "review"))
+assert "You may now run terraform" in e.store.get("work_items", pm)["description"]
+
 # 8b. A crashed attempt is retried by itself; Retry all retries what waits on you.
 cr = e.create_item("crash cc", "", "t", ["cr.py"])
 wait(lambda: e.store.query("SELECT id FROM work_items WHERE parent_id=?", (cr,)))

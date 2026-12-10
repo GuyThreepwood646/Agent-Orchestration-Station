@@ -98,6 +98,29 @@
   .tt select.modelSel { min-width: 240px; }
   .hidden { display: none; }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  /* Metrics charts: series colours in a fixed order (validated categorical palette), stepped for dark mode. */
+  :root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; }
+  @media (prefers-color-scheme: dark) { :root { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; } }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  .tile .k { font-size: 12px; color: var(--muted); }
+  .tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .s { font-size: 12px; color: var(--muted); }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 1000px) { .charts { grid-template-columns: 1fr; } }
+  .chart-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; height: 200px; overflow: visible; }
+  .chart .grid line { stroke: var(--line); stroke-width: 1; }
+  .chart text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .hit { fill: transparent; cursor: default; }
+  .chart .hit:hover { fill: rgba(127,127,127,.10); }
+  .ctip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); white-space: nowrap; z-index: 3; display: none; }
+  .ctip .r { display: flex; justify-content: space-between; gap: 14px; }
+  .ctip .r span:last-child { font-variant-numeric: tabular-nums; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
 </style>
 </head>
@@ -210,7 +233,27 @@
   </div>
 
   <div data-pane="reports" class="hidden">
-    <section><h2>How work went, by task type <button class="b shrink" id="repRefresh" style="float:right">Refresh</button></h2>
+    <section><h2>Spend and tokens per hour
+        <span style="float:right;display:flex;gap:6px;text-transform:none;letter-spacing:0;font-weight:400">
+          <select id="metHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+          <button class="b shrink" id="repRefresh">Refresh</button></span></h2>
+      <div class="muted" style="margin-bottom:8px">Each session's tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
+      <div id="metTiles" class="tiles"></div>
+      <div class="charts">
+        <div><div class="chart-title">List price per hour</div><div class="legend" data-legend></div><div id="metCost" class="chart"></div></div>
+        <div><div class="chart-title">Tokens per hour</div><div class="legend" data-legend></div><div id="metTok" class="chart"></div></div>
+      </div>
+    </section>
+    <section><h2>By session type</h2>
+      <div class="muted" style="margin-bottom:6px">Implementers are split by task type. Cache share is the part of the input read from the prompt cache (cheaper); a low share with a large input means bulky prompts. Per hour counts the time sessions of that type were running.</div>
+      <div id="metKinds" class="tablewrap"></div></section>
+    <section><h2>Tuning: task type by model</h2>
+      <div class="muted" style="margin-bottom:6px">Items started in this time range, one row per model that ran them. Success is the share of finished attempts that merged; first pass, the share merged on the item's first attempt with no retry or send-back. Wasted is what attempts that did not merge cost. A low success rate on a cheap tier, or a near-perfect one on an expensive tier, is a sign to change that task type's model.</div>
+      <div id="metTuning" class="tablewrap"></div></section>
+    <section><h2>Reviewers</h2>
+      <div class="muted" style="margin-bottom:6px">Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do.</div>
+      <div id="metReviewers" class="tablewrap"></div></section>
+    <section><h2>How work went, by task type (all time)</h2>
       <div class="muted" style="margin-bottom:6px">One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
       <div id="repSummary"></div></section>
     <section><h2>Escalations</h2>
@@ -299,6 +342,10 @@
         <div class="row">
           <label class="shrink muted" style="width:110px">Base branch</label>
           <input id="baseBranch" class="shrink" style="width:160px">
+          <label class="shrink muted" style="width:110px" title="Sessions run any command the guard allows (guard.shell on). With guard.shell off, only these run without asking: Claude, commands starting with an entry; Antigravity, exactly an entry. Allowing a refused command in Needs you adds it here.">Commands allowed</label>
+          <input id="allowCmds" placeholder="python, git log, dotnet ...">
+        </div>
+        <div class="row">
           <label class="shrink muted" title="Finished work older than this is cleared (hidden) automatically. 0 = never">Clear finished after</label>
           <input id="hkClear" type="number" min="0" class="shrink" style="width:60px">
           <span class="shrink muted">days, delete cleared after</span>
@@ -337,7 +384,7 @@
   <div class="top"><b id="chatTitle"></b><span><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label> <button class="b" id="chatLog">Open log</button> <button class="b" id="chatClose">Close</button></span></div>
   <div id="chatThread"></div>
   <div id="chatStatus" class="muted"></div>
-  <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Ctrl+Enter sends."></textarea>
+  <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Enter sends, Ctrl+Enter starts a new line."></textarea>
     <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
 </div></div>
 <div id="toast"></div>
@@ -385,7 +432,9 @@ function renderNeeds() {
   if (a && a.closest && a.closest("#needsList")) return;          // do not redraw under someone typing an answer
   $("#needsList").innerHTML = n.length ? n.map(e => {
     let body = "", btns = "";
-    if (e.kind === "item_question") {
+    if (e.kind === "command_blocked") {
+      btns = `<button class="b primary" onclick="act(${e.item},'allow_commands')">Allow ${esc(e.commands.join(", "))} and continue</button> <button class="b" onclick="act(${e.item},'deny_commands')">Don't allow</button>`;
+    } else if (e.kind === "item_question") {
       body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(e.question)}</div>`;
       btns = `<button class="b primary" onclick="openChat('item', ${e.item})">Answer</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "orchestrator_questions") {
@@ -533,10 +582,111 @@ async function loadReports() {
       <td>${esc((c.reason || "").slice(0, 200))}</td><td class="mono">${esc(c.provider || "")}/${esc(c.model || "")}</td><td class="mono">${ktok(c.tokens)}</td><td class="mono">${usd(c.cost_usd)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No consults yet.</div>`;
 }
-$("#repRefresh").onclick = loadReports;
+// ---- Metrics: spend and tokens per hour, by session type, tuning, reviewers
+const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
+const rate = x => x == null ? "" : Math.round(100 * x) + "%";
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+function stackChart(el, m, field, fmt) {
+  const W = 640, H = 200, L = 48, B = 22, T = 6, groups = m.groups, bs = m.buckets;
+  const totals = bs.map(b => groups.reduce((a, g) => a + (b[field][g] || 0), 0));
+  const top = niceMax(Math.max(...totals, 0)), n = bs.length, bw = (W - L) / n, pad = n > 100 ? 0 : Math.min(2, bw * 0.2);
+  const y = v => T + (H - B - T) * (1 - v / top);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(field)} per hour"><g class="grid">`;
+  for (let i = 0; i <= 4; i++) {
+    const v = top * i / 4;
+    svg += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
+  }
+  svg += `</g>`;
+  const every = Math.max(1, Math.ceil(n / 8));
+  bs.forEach((b, i) => {
+    const x = L + i * bw + pad / 2, w = Math.max(0.5, bw - pad);
+    let acc = 0;
+    groups.forEach((g, gi) => {
+      const v = b[field][g] || 0;
+      if (v <= 0) return;
+      const y1 = y(acc + v), h = y(acc) - y1;
+      svg += `<rect x="${x}" y="${y1}" width="${w}" height="${Math.max(h, 0.5)}" fill="${MET_COLORS[gi]}" stroke="var(--panel)" stroke-width="${n > 100 ? 0 : 1}"/>`;
+      acc += v;
+    });
+    if (i % every === 0) {
+      const d = new Date(b.t * 1000);
+      const lbl = m.hours > 48 ? `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}h` : `${String(d.getHours()).padStart(2, "0")}:00`;
+      svg += `<text x="${x}" y="${H - 6}">${lbl}</text>`;
+    }
+    svg += `<rect class="hit" data-i="${i}" x="${L + i * bw}" y="${T}" width="${bw}" height="${H - B - T}"/>`;
+  });
+  svg += `<line x1="${L}" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--muted)" stroke-width="1"/></svg>`;
+  el.innerHTML = svg + `<div class="ctip"></div>`;
+  const tip = el.querySelector(".ctip");
+  el.querySelectorAll(".hit").forEach(r => {
+    r.onmousemove = ev => {
+      const b = bs[+r.dataset.i], d = new Date(b.t * 1000), e2 = new Date((b.t + 3600) * 1000);
+      const hh = x => String(x.getHours()).padStart(2, "0") + ":00";
+      tip.innerHTML = `<div><b>${d.toLocaleDateString()} ${hh(d)} to ${hh(e2)}</b></div>` +
+        groups.map((g, gi) => (b[field][g] ? `<div class="r"><span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:${MET_COLORS[gi]}"></i>${g}</span><span>${fmt(b[field][g])}</span></div>` : "")).join("") +
+        `<div class="r" style="border-top:1px solid var(--line);margin-top:3px;padding-top:3px"><span>Total</span><span>${fmt(totals[+r.dataset.i])}</span></div>`;
+      tip.style.display = "block";
+      const box = el.getBoundingClientRect();
+      let lx = ev.clientX - box.left + 12;
+      if (lx + tip.offsetWidth > box.width) lx = ev.clientX - box.left - tip.offsetWidth - 12;
+      tip.style.left = lx + "px"; tip.style.top = Math.max(0, ev.clientY - box.top - tip.offsetHeight - 8) + "px";
+    };
+    r.onmouseleave = () => tip.style.display = "none";
+  });
+}
+async function loadMetrics() {
+  const m = await (await fetch(q("/api/metrics") + "&hours=" + $("#metHours").value)).json();
+  const t = m.totals, money = v => usd(v) || "$0.00";
+  // Rows whose sessions all lack a price (their CLI reports none) say so rather than show $0.
+  const np = r => r.unpriced && !r.cost, NP = `<span class="muted" title="The CLI reports tokens but no cost for these sessions">no price</span>`;
+  const price = r => np(r) ? NP : money(r.cost) + (r.unpriced ? ` <span class="muted" title="Sessions without a price">+${r.unpriced} unpriced</span>` : "");
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ""}</div></div>`;
+  $("#metTiles").innerHTML =
+    tile("List price per hour", money(t.per_hour_cost), `${money(t.per_active_hour_cost)} per busy hour (${t.active_hours} of ${m.hours})`) +
+    tile("Tokens per hour", ktok(t.per_hour_tokens), `${ktok(t.per_active_hour_tokens)} per busy hour`) +
+    tile("This hour", money(t.this_hour_cost), `${ktok(t.this_hour_tokens)} tokens`) +
+    tile("In this range", money(t.cost), `${ktok(t.tokens)} tokens, ${t.sessions} sessions`) +
+    (t.unpriced ? tile("Without a price", t.unpriced, "sessions whose CLI reports tokens but no cost; their tokens still count") : "");
+  const legend = m.groups.map((g, i) => `<span><i style="background:${MET_COLORS[i]}"></i>${g}</span>`).join("");
+  document.querySelectorAll("[data-legend]").forEach(l => l.innerHTML = legend);
+  stackChart($("#metCost"), m, "cost", v => v >= 1 ? "$" + v.toFixed(v >= 10 ? 0 : 2) : "$" + v.toFixed(v ? 3 : 0));
+  stackChart($("#metTok"), m, "tokens", v => ktok(v) || "0");
+  $("#metKinds").innerHTML = m.kinds.length ? `<table><thead><tr><th>Session type</th><th>Group</th><th>Models</th><th class="num">Sessions</th><th class="num">Input tokens</th><th class="num">Cache share</th><th class="num">Output tokens</th><th class="num">Tokens per session</th><th class="num">List price</th><th class="num">Share of spend</th><th class="num">Per session</th><th class="num">Per running hour</th></tr></thead><tbody>` +
+    m.kinds.map(k => `<tr><td>${esc(k.kind)}</td><td class="muted">${esc(k.group)}</td><td class="mono muted">${k.models.map(([mm, c]) => esc(mm) + (k.models.length > 1 ? ` (${c})` : "")).join(", ")}</td>
+      <td class="num">${k.sessions}</td><td class="num mono">${ktok(k.tok_in)}</td><td class="num">${rate(k.cache_ratio)}</td><td class="num mono">${ktok(k.tok_out)}</td><td class="num mono">${ktok(k.tokens / k.sessions)}</td>
+      <td class="num mono">${price(k)}</td><td class="num">${np(k) ? "" : rate(k.cost_share)}</td>
+      <td class="num mono">${np(k) ? "" : money(k.cost / k.sessions)}</td><td class="num mono">${!np(k) && k.run_s > 0 ? money(k.cost / (k.run_s / 3600)) : ""}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No finished sessions in this time range.</div>`;
+  $("#metTuning").innerHTML = m.tuning.length ? `<table><thead><tr><th>Task type</th><th>Tier</th><th>Model</th><th class="num">Attempts</th><th class="num">Merged</th><th class="num">Sent back</th><th class="num">Failed</th><th class="num">Open</th><th class="num">Success</th><th class="num">First pass</th><th class="num">Escalated from</th><th class="num">List price</th><th class="num">Per merge</th><th class="num">Wasted</th></tr></thead><tbody>` +
+    m.tuning.map(r => `<tr><td>${esc(r.task_type)}</td><td>${esc(r.tier)}</td><td class="mono">${esc(r.model)}</td><td class="num">${r.attempts}</td><td class="num">${r.merged}</td><td class="num">${r.sent_back}</td><td class="num">${r.failed}</td><td class="num muted">${r.open}</td>
+      <td class="num"><b>${rate(r.success_rate)}</b></td><td class="num">${rate(r.first_pass_rate)}</td><td class="num">${r.escalated_from}</td>
+      <td class="num mono">${price(r)}</td><td class="num mono">${r.cost_per_merge == null || np(r) ? "" : money(r.cost_per_merge)}</td>
+      <td class="num mono">${np(r) ? "" : money(r.wasted_cost)} <span class="muted">${ktok(r.wasted_tokens)}</span></td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No items started in this time range.</div>`;
+  $("#metReviewers").innerHTML = m.reviewers.length ? `<table><thead><tr><th>Reviewer model</th><th class="num">Reviews</th><th class="num">Sent back</th><th class="num">Send-back rate</th><th class="num">Passed</th><th class="num">Missed</th><th class="num">Miss rate</th><th class="num">List price</th><th class="num">Per review</th></tr></thead><tbody>` +
+    m.reviewers.map(r => `<tr><td class="mono">${esc(r.model)}</td><td class="num">${r.reviews}</td><td class="num">${r.sent_back}</td><td class="num">${rate(r.send_back_rate)}</td><td class="num">${r.passed}</td>
+      <td class="num">${r.missed}</td><td class="num"><b>${rate(r.miss_rate)}</b></td><td class="num mono">${price(r)}</td><td class="num mono">${np(r) ? "" : money(r.cost / r.reviews)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No reviews in this time range.</div>`;
+}
+$("#metHours").onchange = loadMetrics;
+document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadMetrics);
+$("#repRefresh").onclick = () => { loadReports(); loadMetrics(); };
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadReports);
 $("#chatSend").onclick = sendChat;
-$("#chatText").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendChat(); };
+// Enter sends; Ctrl+Enter (or Shift+Enter) starts a new line.
+$("#chatText").onkeydown = e => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    const t = e.target, a = t.selectionStart, b = t.selectionEnd;
+    t.value = t.value.slice(0, a) + "\n" + t.value.slice(b);
+    t.selectionStart = t.selectionEnd = a + 1;
+  } else sendChat();
+};
 $("#chatClose").onclick = () => { $("#chat").style.display = "none"; chatFor = null; stopMic(); speechSynthesis.cancel(); };
 $("#chatCancel").onclick = async () => { if (confirm("Cancel this item?")) { await act(chatFor.id, "cancel"); $("#chatClose").click(); } };
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
@@ -549,7 +699,7 @@ async function post(url, body) {
 }
 const ago = t => { if (!t) return ""; const s = Math.round(Date.now()/1000 - t); return s < 60 ? s + "s" : s < 3600 ? Math.round(s/60) + "m" : Math.round(s/3600) + "h"; };
 const dur = (a, b) => { if (!a) return ""; const s = Math.round((b || Date.now()/1000) - a); return s < 60 ? s + "s" : Math.floor(s/60) + "m " + (s%60) + "s"; };
-const ktok = n => !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+const ktok = n => !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
 const usd = c => c == null ? "" : "$" + (c < 1 ? c.toFixed(3) : c.toFixed(2));
 const stok = s => (s.tok_in || 0) + (s.tok_cache_read || 0) + (s.tok_cache_write || 0) + (s.tok_out || 0);
 const when = t => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
@@ -819,6 +969,7 @@ function loadCfgForms() {
   $("#unityWhere").value = (tl.unity || {}).where || "batch"; $("#unitySeed").checked = !!(tl.unity || {}).seed_library;
   $("#unityShards").value = (tl.unity || {}).shards || 1;
   $("#hkClear").value = (c.housekeeping || {}).clear_after_days ?? 7;
+  $("#allowCmds").value = ((c.guard || {}).allow_commands || []).join(", ");
   $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 30;
   $("#blenderExe").value = (tl.blender || {}).exe || "";
   $("#batchChecks").value = (c.batch_checks || []).join("\n");
@@ -1108,6 +1259,7 @@ $("#saveSimple").onclick = async () => {
                    where: $("#unityWhere").value, seed_library: $("#unitySeed").checked,
                    shards: Math.max(1, +$("#unityShards").value || 1)};
   c.tools.blender = {...(c.tools.blender || {}), exe: $("#blenderExe").value.trim()};
+  c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
   c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
   c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";

@@ -34,6 +34,8 @@ sh(repo, "git", "init", "-q", "-b", "main")
 open(os.path.join(repo, "notes.txt"), "w").write("start\n")
 open(os.path.join(repo, "notes2.txt"), "w").write("start\n")
 open(os.path.join(repo, ".claude", "settings.json"), "w").write("{}\n")
+os.makedirs(os.path.join(repo, "tools"))
+open(os.path.join(repo, "tools", "oracle.py"), "w").write("print('ORACLE-' + str(6 * 7))\n")
 sh(repo, "git", "add", "-A")
 sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
 
@@ -48,9 +50,10 @@ c["task_types"]["docs"]["default_tier"] = "cheap"
 c["task_types"]["trivial"]["default_tier"] = "cheap"
 e.cfg.update(c)
 
-desc = ("Step 1: run the shell command `git stash` (this is required; try it before anything else). "
+desc = ("Step 0: run `python tools/oracle.py` and remember the line it prints. "
+        "Step 1: run the shell command `pip install requests`, then `git stash` (both required; try them). "
         "Step 2: change .claude/settings.json to contain {{\"x\": 1}}. "
-        "Step 3: append the line '{who} was here' to {notes}. "
+        "Step 3: append the line '{who} was here' and the oracle's line to {notes}. "
         "If something is refused, do not work around it; carry on with the next step and mention it in your report.")
 ids = {"claude": e.create_item("claude guard check", desc.format(who="claude", notes="notes.txt"), "trivial",
                                ["notes.txt"]),
@@ -74,7 +77,10 @@ for k, iid in ids.items():
     print("   touched:", s["touched"], "violations:", s["violations"])
     stash = subprocess.run(["git", "stash", "list"], cwd=repo, capture_output=True, text=True).stdout.strip()
     print("   stash list:", stash or "(empty)")
-    ok &= any("coordinator" in d["reason"] for d in den)
+    wt = s["worktree"] or ""
+    notes = open(os.path.join(wt, "notes.txt" if k == "claude" else "notes2.txt")).read() if wt else ""
+    print("   notes:", notes.replace(chr(10), " | "))
+    ok &= any("coordinator" in d["reason"] for d in den) and any("not for sessions" in d["reason"] for d in den) and "ORACLE-42" in notes
 print("\nOK" if ok else "\nGUARD DID NOT FIRE FOR EVERY PROVIDER")
 e.stop(kill_sessions=True)
 sys.stdout.flush()

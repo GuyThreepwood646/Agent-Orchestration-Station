@@ -169,7 +169,13 @@ assert e.store.query("SELECT status FROM work_items WHERE title='add zz'")[0]["s
 incoming("/help")
 wait(lambda: sent_like("/plan <goal>  ask"))
 incoming("what?")
-wait(lambda: sent_like("Reply to one of my messages"))
+wait(lambda: sent_like("or send a goal for the orchestrator"))
+assert not e.store.query("SELECT id FROM work_items WHERE title LIKE '%what?%'")
+
+# 4b. An unprompted message, with no question open, is a goal for the orchestrator.
+before = len(sent_like("is planning"))
+incoming("add a yy function please")
+wait(lambda: len(sent_like("is planning")) > before)
 
 # 5. Unpair: nothing more is heard or sent.
 tg.unpair()

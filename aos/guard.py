@@ -82,6 +82,20 @@ def _prog(tok):
     return t[:-4] if t.endswith(".exe") else t
 
 
+def _first_cmd(toks):
+    """Index of the program in a segment: skips 'cd x', environment assignments and '&'."""
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("&", "call") or re.match(r"^\$?env:\w+=|^\w+=", t, re.I):
+            i += 1
+        elif t.lower() in ("cd", "set-location", "pushd") and i + 1 < len(toks):
+            i += 2
+        else:
+            break
+    return min(i, len(toks) - 1)
+
+
 def check_command(sess, command):
     """Reason to refuse a shell command, or ''."""
     role = sess.get("role", "implementer")
@@ -108,6 +122,20 @@ def check_command(sess, command):
                 return f"you are the {role}: run only read-only commands, not '{first}'"
             if "{" in seg or re.search(r"(^|\s)(>|>>|-outfile|out-file|set-content|add-content)(\s|$)", seg, re.I):
                 return f"you are the {role}: no script blocks or writing output to files"
+        if role not in READ_ONLY_ROLES and toks:
+            k = _first_cmd(toks)
+            start = " ".join([_prog(toks[k])] + [t.strip("\"'") for t in toks[k + 1:]])
+            # A program path with spaces may arrive unquoted: also try the segment from its last
+            # path separator before the first .exe, so "C:/Program Files/Unity/Unity.exe" is Unity.
+            raw = seg.strip().strip("&").strip().strip("\"'")
+            m = re.match(r"^(.*?\.exe)\b(.*)$", raw, re.I)
+            alt = (re.sub(r"^.*[\\/]", "", m.group(1))[:-4] + m.group(2)).strip() if m else start
+            for pat in sess.get("deny", []):
+                if re.match(pat, start, re.I) or re.match(pat, alt, re.I):
+                    shown = start if re.match(pat, start, re.I) else alt
+                    return (f"'{shown[:60]}' is not for sessions (installs, downloads, Unity and system changes "
+                            "belong to the coordinator or the user). Do the work another way, or explain in your "
+                            "report what you needed")
         if role not in READ_ONLY_ROLES and re.search(r"(^|\s)(rm|del|rmdir|rd|remove-item)\s", seg, re.I):
             wt = sess.get("worktree") or ""
             for t in toks[1:]:
@@ -224,8 +252,11 @@ def main():
         with open(sys.argv[2], encoding="utf-8") as f:
             sess = json.load(f)
         out, err, code = run(fmt, sess, read_payload())
-    except Exception as e:               # a fault in the guard never blocks the agent
-        out, err, code = (ALLOW if fmt == "agy" else ""), f"AOS guard error: {e}", 0
+    except Exception as e:
+        # The guard decides shell commands for sessions, so a fault here refuses the call rather
+        # than letting it through unchecked.
+        why = f"AOS guard error ({e}); the call was refused to stay safe"
+        out, err, code = (json.dumps({"decision": "deny", "reason": why}), "", 0) if fmt == "agy" else ("", why, 2)
     if out:
         sys.stdout.write(out)
     if err:

@@ -199,7 +199,25 @@ DEFAULTS = {
     # under "protect" are the coordinator's or the project's own guard rails, never a work item's.
     "guard": {"enabled": True,
               "protect": [".git", ".aos", ".agents/plugins/aos-guard", ".agents/hooks.json",
-                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"]},
+                          ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"],
+              # Sessions may run shell commands, and the guard decides each one: implementers run
+              # what their work needs in their worktree; the orchestrator, reviewers and reports run
+              # read-only commands. Off: CLIs keep their own headless rules (most refuse every command).
+              "shell": True,
+              # With shell off: the commands sessions may still run without asking (Claude: commands
+              # starting with an entry; Antigravity: exactly an entry). Read-only roles get only the
+              # read-only ones. "Allow" on a refused command in Needs you adds to this list.
+              "allow_commands": ["python", "py", "pytest", "dotnet", "node", "npm test", "npm run", "npx",
+                                 "git log", "git show", "git diff", "git blame", "git status", "git ls-files",
+                                 "git grep", "ls", "dir", "cat", "type", "head", "tail", "wc", "rg", "grep",
+                                 "findstr", "find", "Get-Content", "Get-ChildItem", "Select-String",
+                                 "Measure-Object", "Test-Path"],
+              # Commands no session may run (regular expressions, matched at the start of each part
+              # of a command line): installs, downloads, Unity (the coordinator runs it), system changes.
+              "deny_commands": [r"(pip3?|py(thon3?)?\s+-m\s+pip)\s+install", r"npm\s+(i|install)\s+.*(-g|--global)",
+                                r"(winget|choco|scoop)\b", r"(curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm)\b",
+                                r"(shutdown|restart-computer|stop-computer|format)\b", r"reg\s+(add|delete)",
+                                r"(unity|unity\.exe|unity hub|unityhub)\b", r"(gh|ssh|scp)\b"]},
     # How agents write tests. The rules come from .aos/TESTING.md if the project has one,
     # else AOS's built-in rules. New test cases an item may add before the reviewer wants a
     # reason (a table of cases in one parameterized test counts once).

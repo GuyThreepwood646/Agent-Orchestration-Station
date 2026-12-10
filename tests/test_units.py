@@ -182,3 +182,16 @@ from aos.engine import _question  # noqa: E402
 assert _question("work done\n**QUESTION:** Up or down?") == "Up or down?"
 assert _question("no questions") == ""
 print("OK usage and questions")
+
+# The dashboard's script must parse (a stray line break inside a string once froze the whole page).
+import re as _re, shutil as _sh, subprocess as _sp  # noqa: E402
+_node = _sh.which("node")
+if _node:
+    _html = open(os.path.join(os.path.dirname(__file__), "..", "aos", "static", "index.html"), encoding="utf-8").read()
+    _js = os.path.join(tempfile.mkdtemp(), "dash.js")
+    open(_js, "w", encoding="utf-8").write("\n".join(_re.findall(r"<script>(.*?)</script>", _html, _re.S)))
+    _r = _sp.run([_node, "--check", _js], capture_output=True, text=True)
+    assert _r.returncode == 0, _r.stderr
+    print("OK dashboard script parses")
+else:
+    print("skipped dashboard script check (node not found)")

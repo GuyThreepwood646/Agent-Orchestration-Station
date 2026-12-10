@@ -77,6 +77,12 @@ def make_handler(app, port):
                     return self._send(200, app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1"))
                 if path == "/api/reports":
                     return self._send(200, app.get(q.get("repo")).reports())
+                if path == "/api/metrics":
+                    try:
+                        hours = int(q.get("hours") or 24)
+                    except ValueError:
+                        hours = 24
+                    return self._send(200, app.get(q.get("repo")).metrics(hours))
                 if path == "/api/diff":
                     return self._send(200, app.get(q.get("repo")).diff(int(q.get("id", 0))).encode("utf-8"),
                                       "text/plain; charset=utf-8")
@@ -145,7 +151,7 @@ def make_handler(app, port):
                                           tier_reason="user override" if b.get("tier") else "",
                                           pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""))
                     return self._send(200, {"id": iid})
-                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer)$", p)
+                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands)$", p)
                 if m:
                     return self._send(200, {"id": eng.item_action(int(m.group(1)), m.group(2), b.get("text"))})
                 m = re.match(r"^/api/sessions/(\d+)/kill$", p)

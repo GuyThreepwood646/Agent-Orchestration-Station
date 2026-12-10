@@ -156,6 +156,26 @@ assert e.store.get("work_items", nxt["id"])["status"] == "merged"
 branches = subprocess.run(["git", "branch", "--list", "agent/*"], cwd=repo, capture_output=True, text=True).stdout
 first = e.store.get("sessions", e.store.get("work_items", fixed)["session_id"])["branch"]
 assert first not in branches, branches
+
+# 7. Metrics: a session's cost is spread over the hours it ran; groups, kinds, tuning and reviewers fill in.
+import time as _t
+now = (int(_t.time() // 3600)) * 3600 + 1800              # half past this hour
+e.store.insert("sessions", role="implementer", work_item_id=good, provider="fake-cheap", model="m-cheap",
+               status="done", started=now - 3600, ended=now, tok_in=1000, tok_cache_read=3000, tok_cache_write=0,
+               tok_out=200, cost_usd=2.0)
+e.store.insert("sessions", role="orchestrator", provider="fake-orch", model="o", status="done", started=now - 60,
+               ended=now - 60, tok_in=10, tok_cache_read=0, tok_cache_write=0, tok_out=10, cost_usd=None)
+m = e.metrics(24, now=now)
+assert len(m["buckets"]) == 24 and m["groups"][0] == "Planning"
+last, prev = m["buckets"][-1], m["buckets"][-2]
+assert abs(last["cost"]["Implementers"] - 1.0) < 0.01 and abs(prev["cost"]["Implementers"] - 1.0) < 0.01, (prev, last)
+assert m["totals"]["unpriced"] >= 1 and m["totals"]["cost"] >= 2.0
+k = next(x for x in m["kinds"] if x["kind"] == "t")
+assert k["group"] == "Implementers" and k["sessions"] >= 1 and k["cache_ratio"] is not None
+assert any(r["task_type"] == "t" for r in m["tuning"]), m["tuning"]
+assert any(r["merged"] for r in m["tuning"]) and all(0 <= (r["success_rate"] or 0) <= 1 for r in m["tuning"])
+assert m["reviewers"] and m["reviewers"][0]["reviews"] >= 1, m["reviewers"]
+print("metrics:", [(r["task_type"], r["tier"], r["model"], r["attempts"], r["merged"]) for r in m["tuning"]])
 print("OK")
 sys.stdout.flush()
 os._exit(0)

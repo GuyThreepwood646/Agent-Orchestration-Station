@@ -29,5 +29,11 @@ else:
     name = title.split()[-1]
     body += f"\n\ndef {name}():\n    return 1\n"
 ask = title.startswith("ask") and " answered: " not in brief
+if title.startswith("needperm") and "You may now run" not in brief:
+    import json as _j
+    print(_j.dumps({"type": "result", "permission_denials": [
+        {"tool_name": "Bash", "tool_input": {"command": "terraform plan -out x"}}]}))
+    print("I could not run terraform.")
+    sys.exit(0)
 print(f"=== FILE: {files[0]} ===\n{body}\n=== END FILE ===\nDone: {title}"
       + ("\nQUESTION: Should it return 1 or 2? Options: 1 (recommended), 2." if ask else ""))

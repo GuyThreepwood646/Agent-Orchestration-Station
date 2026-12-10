@@ -166,7 +166,20 @@ phone: reply commit or stash).
 
 ## Reports
 
-The Reports tab shows, per task type, how many items merged on the first try, were retried,
+The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 days:
+
+- **Spend and tokens per hour:** stacked charts by planning, consults, implementers, reviewers and
+  reports. Each session's tokens and list price are spread over the hours it ran.
+- **By session type:** sessions, input and output tokens, cache share, list price, share of spend,
+  and cost per session and per running hour. Implementers are split by task type.
+- **Tuning (task type by model):** attempts, merges, send-backs, failures, success and first-pass
+  rates, escalations away from that model, cost per merge, and what failed attempts cost. Use it
+  to pick each task type's models.
+- **Reviewers:** send-back rate, and misses (work passed that then failed the batch tests).
+
+Sessions whose CLI reports tokens but no cost (Antigravity) show "no price"; their tokens still count.
+
+Below the metrics it shows, per task type over all time, how many items merged on the first try, were retried,
 escalated or dropped, attempts per item, tokens (and how many went to attempts that did not merge) and
 list price per merged item; every escalation (from which provider and model to which, why, and what
 the lower tier spent first); and every orchestrator consult with its decision and cost. Escalations
@@ -201,7 +214,8 @@ runs. Set up in Settings, Phone:
 
 Replies: to a question, your answer; to proposed items, yes; to a failed item, retry or cancel; to a
 stuck review, accept or "send back ...". A message that is not a reply answers the only open question,
-if there is exactly one. Commands: /status, /plan <goal> (/plan <repo>: <goal> with several repos
+if there is exactly one; otherwise it goes to the orchestrator as a goal to plan (start it with
+"<repo>: " when several repos are open). Its items wait for your approval as usual. Commands: /status, /plan <goal> (/plan <repo>: <goal> with several repos
 open), /help.
 
 Who can use it: only your Telegram account, in your private chat with the bot. Telegram stamps every
@@ -262,6 +276,19 @@ provider, that the worktree is still on its branch and still contains its starti
 Each brief opens with a short role card (`providers.ROLE_CARDS`); add project rules for a role in
 `.aos/roles/<role>.md`. The project's own committed Claude hooks (`.claude/settings.json`) still
 run in worktrees as well. Turn the guard off with `"guard": {"enabled": false}`.
+
+### Running commands
+
+Sessions run what their work needs without asking anyone, and the guard decides each command
+(`guard.shell`, on by default). Implementers may run the project's scripts and tools, read-only git
+and their targeted check in their worktree; the orchestrator, reviewers and reports may run read-only
+commands. The guard refuses commits and branch changes, `guard.deny_commands` (installs, downloads,
+Unity, system changes, gh, ssh) and deletes outside the worktree, and refuses any call if it fails
+itself. Claude Code sessions get Bash and PowerShell in their allowed tools; Antigravity sessions get
+`command(*)` in per-session `--settings` (never saved to its own settings), because its rules match a
+whole command exactly. With `guard.shell` off, only `guard.allow_commands` run. When a CLI refuses a
+command anyway, Needs you (or Telegram) offers "Allow ... and continue" or "Don't allow", and the
+session carries on where it stopped.
 
 ## How agents write tests
 

@@ -21,7 +21,8 @@ import urllib.error
 import urllib.request
 
 API = os.environ.get("AOS_TELEGRAM_API", "https://api.telegram.org")
-HELP = ("Reply to one of my messages to answer it.\n"
+HELP = ("Reply to one of my messages to answer it. Any other message is a goal for the orchestrator to plan "
+        "(unless exactly one question is open: then it answers that).\n"
         "Replies: to a question, your answer; to proposed items, yes to approve them all; to a failed item, "
         "retry or cancel; to a review that needs you, accept, or send back followed by what to fix.\n"
         "Commands:\n/status  what waits on you\n/plan <goal>  ask the orchestrator to plan "
@@ -142,6 +143,8 @@ class Telegram:
     def _format(self, eng, n):
         tag = self._repo_tag(eng) + (f"{n['who']}\n" if n.get("who") else "")
         k = n["kind"]
+        if k == "command_blocked":
+            return f"{tag}{n['text']}\n\nReply allow or deny."
         if k == "item_question":
             return f"{tag}{n['text']}\n\n{n['question']}\n\nReply to this message with your answer."
         if k == "orchestrator_questions":
@@ -285,9 +288,14 @@ class Telegram:
             if len(qs) == 1:
                 e, n = qs[0]
                 target = {"repo": e.repo, "kind": n["kind"], "item": n.get("item")}
+            elif qs:
+                return (f"{len(qs)} questions are open, so reply to the one this answers (/status lists them). "
+                        "To give the orchestrator a new goal instead, send /plan <goal>.")
+            elif len(text.split()) < 3:
+                # Too short to be a goal ("yes", "allow", "what?"): don't start a plan from it.
+                return "Reply to one of my messages to answer it, or send a goal for the orchestrator to plan.\n/help for more."
             else:
-                return ("Reply to one of my messages so I know which it answers"
-                        + (f" ({len(qs)} questions are open; /status lists them)." if qs else ".") + "\n/help for more.")
+                return self._plan(text, plain=True)       # unprompted: a goal for the orchestrator
         try:
             eng = self.app.get(target["repo"])
         except ValueError:
@@ -298,6 +306,14 @@ class Telegram:
         k, iid = t["kind"], t.get("item")
         item = eng.store.get("work_items", iid) if iid else None
         try:
+            if k == "command_blocked":
+                if low in YES or low in ("allow", "allow it"):
+                    eng.item_action(iid, "allow_commands")
+                    return f"Allowed. #{iid} carries on."
+                if low in ("deny", "no", "don't", "dont", "do not allow"):
+                    eng.item_action(iid, "deny_commands")
+                    return f"Not allowed. #{iid} carries on without it."
+                return "Reply allow or deny."
             if k == "item_question":
                 if not item or item["status"] != "needs_input":
                     return f"#{iid} is no longer waiting for an answer (it is {item['status'] if item else 'gone'})."
@@ -337,7 +353,7 @@ class Telegram:
         except ValueError as e:
             return f"Could not do that: {e}"
 
-    def _plan(self, rest):
+    def _plan(self, rest, plain=False):
         engines = list(self.app.engines.values())
         if not engines:
             return "No repository is open in AOS."
@@ -349,7 +365,8 @@ class Telegram:
             rest = m.group(2)
         if not eng:
             names = ", ".join(os.path.basename(e.repo) for e in engines)
-            return f"Several repositories are open ({names}). Send /plan <repo>: <goal>."
+            how = "Start the message with <repo>: " if plain else "Send /plan <repo>: <goal>"
+            return f"Several repositories are open ({names}). {how} so I know which one it is for."
         if not rest.strip():
             return "Send /plan followed by the goal."
         try:

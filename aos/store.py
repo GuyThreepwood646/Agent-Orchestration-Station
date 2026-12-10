@@ -93,7 +93,7 @@ class Store:
         "work_items": [("tier", "TEXT"), ("tier_reason", "TEXT NOT NULL DEFAULT ''"),
                        ("round", "INTEGER NOT NULL DEFAULT 1"), ("pass_mark", "TEXT NOT NULL DEFAULT ''"),
                        ("tests", "TEXT NOT NULL DEFAULT ''"), ("start_from", "TEXT"),
-                       ("chat", "TEXT NOT NULL DEFAULT '[]'"), ("resume", "TEXT"),
+                       ("chat", "TEXT NOT NULL DEFAULT '[]'"), ("resume", "TEXT"), ("blocked", "TEXT NOT NULL DEFAULT '[]'"),
                        ("review", "TEXT NOT NULL DEFAULT ''"), ("ended", "REAL"),
                        ("archived", "INTEGER NOT NULL DEFAULT 0")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],

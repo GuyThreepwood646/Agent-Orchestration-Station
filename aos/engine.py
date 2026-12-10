@@ -21,7 +21,7 @@ import threading
 import time
 import traceback
 
-from . import git_ops, providers, shards, skills, testing
+from . import git_ops, guard, providers, shards, skills, testing
 from .config import TIERS, Config
 from .hardware import Hardware
 from .policy import Policy
@@ -49,6 +49,57 @@ def hook_kind(prov):
 
 # Statuses with nothing left to do. failed, conflict and test_failed are final but wait on you.
 SETTLED_ITEM = ("merged", "cancelled", "reported", "no_changes", "sent_back", "retried")
+
+
+def _allow_shell(cmd, kind, shell=True, allow=()):
+    """Let a headless Claude Code session run shell commands without asking. shell on: every command,
+    because the guard hook decides each one. shell off: only commands starting with an allow_commands
+    entry. (Antigravity gets its rules through --settings; see _guard_hooks.)"""
+    cmd = list(cmd)
+    if kind != "claude":
+        return cmd
+    tools = ["Bash", "PowerShell"] if shell else [f"Bash({c}:*)" for c in allow] + [f"PowerShell({c}:*)" for c in allow]
+    if "--allowedTools" in cmd:
+        i = cmd.index("--allowedTools") + 1
+        have = [t.strip() for t in cmd[i].split(",") if t.strip()]
+        cmd[i] = ",".join(have + [t for t in tools if t not in have])
+    elif tools:
+        cmd[1:1] = ["--allowedTools", ",".join(tools)]
+    return cmd
+
+
+READ_ONLY_PREFIXES = ("git log", "git show", "git diff", "git blame", "git status", "git ls-files", "git grep",
+                      "ls", "dir", "cat", "type", "head", "tail", "wc", "rg", "grep", "findstr", "find",
+                      "Get-Content", "Get-ChildItem", "Select-String", "Measure-Object", "Test-Path")
+
+
+def _refused_commands(out):
+    """Commands the CLI itself refused (not AOS's guard): Antigravity's "denied permission to run
+    command" errors and Claude Code's permission_denials. Returns [(prefix, full command)]."""
+    found = []
+    for m in re.finditer(r'denied permission to run command:\\n(.+?)\\n', out):
+        found.append(m.group(1).encode().decode("unicode_escape", errors="ignore"))
+    for line in out.splitlines():
+        if '"permission_denials"' in line:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            found += [(x.get("tool_input") or {}).get("command", "") for x in d.get("permission_denials", [])
+                      if (x.get("tool_input") or {}).get("command")]
+    out_ = []
+    for c in found:
+        toks = c.strip().split()
+        if not toks:
+            continue
+        prog = re.sub(r"^.*[\\/]", "", toks[0].strip("\"'"))
+        prog = prog[:-4] if prog.lower().endswith(".exe") else prog
+        sub = toks[1] if len(toks) > 1 and prog.lower() in ("git", "npm", "dotnet", "npx", "cargo", "go") and \
+            not toks[1].startswith("-") else ""
+        pre = f"{prog} {sub}".strip()
+        if pre and pre not in [p for p, _ in out_]:
+            out_.append((pre, c.strip()[:200]))
+    return out_
 
 
 def _question(report):
@@ -351,6 +402,19 @@ class Engine:
             if ch.get("task_type") in self.cfg["task_types"]:
                 upd["task_type"] = ch["task_type"]
             self.store.update("work_items", iid, **upd)
+        elif action in ("allow_commands", "deny_commands") and item["status"] == "needs_input":
+            names = json.loads(item["blocked"] or "[]")
+            if not names:
+                raise ValueError("this item is not waiting for a command permission")
+            if action == "allow_commands":
+                g = self.cfg.data["guard"]
+                g["allow_commands"] = list(dict.fromkeys((g.get("allow_commands") or []) + names))
+                self.cfg.update(self.cfg.data)
+                msg = (f"You may now run {', '.join(names)}. Run what you needed yourself and carry on.")
+            else:
+                msg = f"Do not run {', '.join(names)}. Carry on without it, or explain in your report what is missing."
+            self.store.update("work_items", iid, blocked="[]")
+            return self.answer_item(self.store.get("work_items", iid), msg, who="you")
         elif action == "answer" and item["status"] == "needs_input":
             return self.answer_item(item, text)
         elif action == "rereview" and item["status"] == "review":
@@ -748,6 +812,7 @@ class Engine:
         where = "the orchestrator brief in .aos" if role == "orchestrator" else providers.BRIEF_NAME
         sess = {"sid": sid, "role": role, "worktree": cwd, "repo": self.repo,
                 "protect": list(self.cfg["guard"]["protect"]),
+                "deny": list(self.cfg["guard"].get("deny_commands") or []),
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),
@@ -760,6 +825,19 @@ class Engine:
         sess = os.path.join(self.guard_dir, f"s{sid}.json")
         if not self.cfg["guard"]["enabled"] or not os.path.isfile(sess):
             return cmd
+        role = json.load(open(sess, encoding="utf-8")).get("role", "implementer")
+        allow = [c for c in self.cfg["guard"].get("allow_commands") or []
+                 if role not in guard.READ_ONLY_ROLES or c in READ_ONLY_PREFIXES]
+        cmd = _allow_shell(cmd, hook_kind(prov), self.cfg["guard"].get("shell", True), allow)
+        if hook_kind(prov) == "agy":
+            # Antigravity's command rules for this session only (its --settings are never saved). Its
+            # rules match a whole command exactly, so with the guard deciding (shell on) the rule is
+            # command(*); with shell off, only the exact commands in allow_commands run.
+            rules = ["command(*)"] if self.cfg["guard"].get("shell", True) else [f"command({c})" for c in allow]
+            path = os.path.join(self.guard_dir, f"s{sid}-agy-settings.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"permissions": {"allow": rules}}, f, indent=1)
+            cmd = cmd[:1] + ["--settings", path] + cmd[1:]
         py, script = sys.executable.replace("\\", "/"), GUARD_SCRIPT.replace("\\", "/")
         kind = hook_kind(prov)
         run = f'"{py}" "{script}" {kind} "{sess.replace(chr(92), "/")}"'
@@ -967,6 +1045,19 @@ class Engine:
         self.log("session", f"s{sid} {status} (exit {code}), {len(changed)} file(s) changed"
                  + (f", {len(written)} written from text reply" if written else ""))
         question = _question(result)
+        blocked = [b for b in _refused_commands(out)
+                   if b[0] not in (self.cfg["guard"].get("allow_commands") or [])]
+        if blocked and (question or not changed or code):
+            # The CLI refused a command the work needed. Ask for a one-click "allow" instead of a
+            # question the user would have to work out; the work waits in its worktree.
+            names = ", ".join(f"`{p}`" for p, _ in blocked)
+            ask = (f"The session needs to run {names} (for example: {blocked[0][1][:120]}). "
+                   "Allow sessions to run it?")
+            chat = json.loads(item["chat"] or "[]") + [{"who": "agent", "text": ask, "ts": time.time(), "sid": sid}]
+            self.store.update("work_items", item["id"], status="needs_input", review=ask, chat=json.dumps(chat),
+                              blocked=json.dumps([p for p, _ in blocked]), notes=f"Needs permission: {names}")
+            self.log("item", f"#{item['id']} needs permission to run {names}")
+            return
         if question and code == 0:
             # The worktree and branch stay as they are; the answer continues in them, resuming this
             # conversation when the CLI can (see answer_item).
@@ -1570,6 +1661,157 @@ class Engine:
         return {"summary": sorted(summary.values(), key=lambda r: -r["items"]), "escalations": esc,
                 "consults": consults}
 
+    # Groups for the hourly charts, in a fixed order so each keeps its colour.
+    METRIC_GROUPS = ("Planning", "Consults", "Implementers", "Reviewers", "Reports")
+
+    def metrics(self, hours=24, now=None):
+        """Spend and tokens per hour and by session type, plus a tuning table (task type x model) and how
+        reviewers did. A session's tokens and cost are spread evenly over the hours it ran."""
+        now = now or time.time()
+        hours = max(1, min(int(hours or 24), 24 * 90))
+        end = (int(now // 3600) + 1) * 3600
+        start = end - hours * 3600
+        consult_sids = {r["session_id"] for r in self.store.query("SELECT session_id FROM consults")}
+        sess = self.store.query(
+            "SELECT s.id, s.role, s.provider, s.model, s.tier, s.started, s.ended, s.tok_in, s.tok_cache_read, "
+            "s.tok_cache_write, s.tok_out, s.cost_usd, s.work_item_id, w.task_type, w.status AS item_status "
+            "FROM sessions s LEFT JOIN work_items w ON w.id = s.work_item_id WHERE s.ended IS NOT NULL")
+        report_types = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
+        buckets = [{"t": start + i * 3600, "cost": {}, "tokens": {}} for i in range(hours)]
+        kinds, unpriced = {}, 0
+        for s in sess:
+            if s["tok_out"] is None and s["cost_usd"] is None:
+                continue                                  # the CLI reported no usage for it
+            tin = (s["tok_in"] or 0) + (s["tok_cache_read"] or 0) + (s["tok_cache_write"] or 0)
+            tok = tin + (s["tok_out"] or 0)
+            cost = s["cost_usd"]
+            if s["role"] == "orchestrator":
+                group = kind = "Consults" if s["id"] in consult_sids else "Planning"
+            elif s["role"] == "reviewer":
+                group = kind = "Reviewers"
+            else:
+                group = "Reports" if (s["role"] == "report" or s["task_type"] in report_types) else "Implementers"
+                kind = s["task_type"] or "?"
+            t0 = s["started"] or s["ended"] or 0
+            t1 = max(s["ended"] or t0, t0)
+            if t1 >= start and t0 < end:
+                unpriced += cost is None
+                k = kinds.setdefault(kind, {"kind": kind, "group": group, "sessions": 0, "tok_in": 0, "tok_cache": 0,
+                                            "tok_out": 0, "tokens": 0, "cost": 0.0, "unpriced": 0, "run_s": 0.0,
+                                            "models": {}})
+                k["sessions"] += 1
+                k["tok_in"] += tin
+                k["tok_cache"] += s["tok_cache_read"] or 0
+                k["tok_out"] += s["tok_out"] or 0
+                k["tokens"] += tok
+                k["cost"] += cost or 0
+                k["unpriced"] += cost is None
+                k["run_s"] += t1 - t0
+                m = f"{s['provider']}/{s['model']}"
+                k["models"][m] = k["models"].get(m, 0) + 1
+                # Spread over the hours the session ran (all in one hour when it has no length).
+                span = t1 - t0
+                for b in buckets:
+                    if span <= 0:
+                        share = 1.0 if b["t"] <= t0 < b["t"] + 3600 else 0.0
+                    else:
+                        share = max(0.0, min(t1, b["t"] + 3600) - max(t0, b["t"])) / span
+                    if share:
+                        b["cost"][group] = b["cost"].get(group, 0) + (cost or 0) * share
+                        b["tokens"][group] = b["tokens"].get(group, 0) + tok * share
+        total_cost = sum(k["cost"] for k in kinds.values())
+        total_tok = sum(k["tokens"] for k in kinds.values())
+        for k in kinds.values():
+            k["cache_ratio"] = k["tok_cache"] / k["tok_in"] if k["tok_in"] else None
+            k["cost_share"] = k["cost"] / total_cost if total_cost else None
+            k["models"] = sorted(k["models"].items(), key=lambda x: -x[1])
+        busy = [b for b in buckets if b["cost"] or b["tokens"]]
+        last = buckets[-1] if buckets else {"cost": {}, "tokens": {}}
+        totals = {"cost": total_cost, "tokens": total_tok, "sessions": sum(k["sessions"] for k in kinds.values()),
+                  "unpriced": unpriced, "per_hour_cost": total_cost / hours, "per_hour_tokens": total_tok / hours,
+                  "active_hours": len(busy),
+                  "per_active_hour_cost": total_cost / len(busy) if busy else 0,
+                  "per_active_hour_tokens": total_tok / len(busy) if busy else 0,
+                  "this_hour_cost": sum(last["cost"].values()), "this_hour_tokens": sum(last["tokens"].values()),
+                  "peak_cost": max((sum(b["cost"].values()) for b in buckets), default=0)}
+        return {"hours": hours, "start": start, "end": end, "groups": list(self.METRIC_GROUPS), "buckets": buckets,
+                "totals": totals, "kinds": sorted(kinds.values(), key=lambda k: -(k["cost"] or 0) - k["tokens"] / 1e9),
+                **self._tuning(sess, start, end)}
+
+    def _tuning(self, sess, start, end):
+        """Per task type and implementer model: how attempts ended and what a merge cost. Per reviewer model:
+        how often it sent work back, and how often work it passed then broke the batch tests (a miss)."""
+        items = {i["id"]: i for i in self.store.query(
+            "SELECT id, parent_id, task_type, status, tier, provider, model, created FROM work_items")}
+        impl_cost, rev = {}, {}
+        for s in sess:
+            if not s["work_item_id"]:
+                continue
+            if s["role"] in ("implementer", "report"):
+                c = impl_cost.setdefault(s["work_item_id"], [0.0, 0, 0])
+                c[0] += s["cost_usd"] or 0
+                c[1] += sum(s[k] or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
+                c[2] += s["cost_usd"] is None
+            elif s["role"] == "reviewer":
+                rev.setdefault(s["work_item_id"], []).append(s)
+        rows = {}
+        bad = ("failed", "no_changes", "conflict", "test_failed", "sent_back", "retried")
+        for iid, it in items.items():
+            if not (start <= (it["created"] or 0) < end) or it["status"] == "cancelled" or not it["model"]:
+                continue
+            key = (it["task_type"], it["tier"] or "", f"{it['provider']}/{it['model']}")
+            r = rows.setdefault(key, {"task_type": key[0], "tier": key[1], "model": key[2], "attempts": 0,
+                                      "merged": 0, "first_pass": 0, "sent_back": 0, "failed": 0, "open": 0,
+                                      "escalated_from": 0, "cost": 0.0, "wasted_cost": 0.0, "tokens": 0,
+                                      "wasted_tokens": 0, "unpriced": 0})
+            cost, tok, unp = impl_cost.get(iid, (0.0, 0, 0))
+            r["attempts"] += 1
+            r["cost"] += cost
+            r["tokens"] += tok
+            r["unpriced"] += unp
+            st = it["status"]
+            if st in ("merged", "reported"):
+                r["merged"] += 1
+                r["first_pass"] += it["parent_id"] is None
+            elif st in bad:
+                r["sent_back" if st == "sent_back" else "failed"] += 1
+                r["wasted_cost"] += cost
+                r["wasted_tokens"] += tok
+            else:
+                r["open"] += 1
+        for e in self.store.query("SELECT task_type, from_tier, from_provider, from_model, ts FROM escalations"):
+            if start <= e["ts"] < end:
+                r = rows.get((e["task_type"], e["from_tier"] or "", f"{e['from_provider']}/{e['from_model']}"))
+                if r:
+                    r["escalated_from"] += 1
+        for r in rows.values():
+            done = r["merged"] + r["sent_back"] + r["failed"]
+            r["success_rate"] = r["merged"] / done if done else None
+            r["first_pass_rate"] = r["first_pass"] / done if done else None
+            r["cost_per_merge"] = r["cost"] / r["merged"] if r["merged"] else None
+        reviewers = {}
+        for iid, ss in rev.items():
+            it = items.get(iid)
+            if not it or not any(start <= (s["started"] or 0) < end for s in ss):
+                continue
+            s = ss[-1]
+            r = reviewers.setdefault(f"{s['provider']}/{s['model']}", {
+                "model": f"{s['provider']}/{s['model']}", "reviews": 0, "sent_back": 0, "passed": 0, "missed": 0,
+                "cost": 0.0, "unpriced": 0})
+            r["reviews"] += len(ss)
+            r["cost"] += sum(x["cost_usd"] or 0 for x in ss)
+            r["unpriced"] += sum(x["cost_usd"] is None for x in ss)
+            if it["status"] == "sent_back":
+                r["sent_back"] += 1
+            elif it["status"] in ("merged", "test_failed", "conflict", "ready", "merging"):
+                r["passed"] += 1
+                r["missed"] += it["status"] == "test_failed"
+        for r in reviewers.values():
+            r["send_back_rate"] = r["sent_back"] / r["reviews"] if r["reviews"] else None
+            r["miss_rate"] = r["missed"] / r["passed"] if r["passed"] else None
+        return {"tuning": sorted(rows.values(), key=lambda r: (r["task_type"], r["tier"], -r["attempts"])),
+                "reviewers": sorted(reviewers.values(), key=lambda r: -r["reviews"])}
+
     def retry_all(self):
         """Retry every failed item that waits on you."""
         ids = [i["id"] for i in self.store.query(
@@ -1691,7 +1933,11 @@ class Engine:
             if it["id"] in self.consulting:
                 continue                                  # the orchestrator is on it
             who = self._who(it)
-            if st == "needs_input":
+            if st == "needs_input" and json.loads(it["blocked"] or "[]"):
+                out.append({"who": who, "key": f"c{it['id']}-{it['updated']}", "kind": "command_blocked",
+                            "item": it["id"], "ts": it["updated"], "commands": json.loads(it["blocked"]),
+                            "text": it["review"]})
+            elif st == "needs_input":
                 out.append({"who": who, "key": f"q{it['id']}", "kind": "item_question", "item": it["id"], "ts": it["updated"],
                             "text": f"#{it['id']} {it['title']} asks:", "question": it["review"]})
             elif st == "review" and it["review"] and it["id"] not in self.reviewing and not (it["notes"] or "").startswith("Waiting for review"):
