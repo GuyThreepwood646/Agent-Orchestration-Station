@@ -141,6 +141,15 @@
   .ctip .r { display: flex; justify-content: space-between; gap: 14px; }
   .ctip .r span:last-child { font-variant-numeric: tabular-nums; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.rt thead tr:first-child th { cursor: pointer; user-select: none; white-space: nowrap; }
+  table.rt thead tr:first-child th:hover { color: var(--ink); }
+  table.rt th .arr { font-size: 10px; margin-left: 3px; color: var(--accent); }
+  table.rt tr.frow th { padding: 2px 4px 6px; }
+  table.rt tr.frow input { width: 100%; min-width: 48px; font-size: 12px; padding: 2px 4px; }
+  .rtcount { font-size: 12px; margin-top: 4px; }
+  #optOut ol, #optOut ul { margin: 4px 0 10px; padding-left: 22px; } #optOut li { margin: 3px 0; }
+  #optOut .sum { margin: 6px 0 10px; line-height: 1.5; }
+  #optOut h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 12px 0 4px; }
   #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
 </style>
 </head>
@@ -253,11 +262,15 @@
   </div>
 
   <div data-pane="reports" class="hidden">
+    <section><h2>Inferences and optimizations
+        <span style="float:right;text-transform:none;letter-spacing:0;font-weight:400"><button class="b primary shrink" id="optRun">Draw inferences and suggest optimizations</button></span></h2>
+      <div class="muted" style="margin-bottom:6px">An agent reads the data behind these reports and says whether each session type runs on the right model, tier and effort for the results it gets, and what to change. It reads only; nothing changes until you apply a suggestion. Set its model in Settings.</div>
+      <div id="optOut"></div></section>
     <section><h2>Spend and tokens per hour
         <span style="float:right;display:flex;gap:6px;text-transform:none;letter-spacing:0;font-weight:400">
           <select id="metHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
           <button class="b shrink" id="repRefresh">Refresh</button></span></h2>
-      <div class="muted" style="margin-bottom:8px">Each session's tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
+      <div class="muted" style="margin-bottom:8px">Each session's tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge. Click a column heading to sort; type in the box under it to filter (text, or a number with &gt;, &lt;, &gt;=, &lt;= or =). Per 1M tokens is the list price divided by all tokens (input, cache and output).</div>
       <div id="metTiles" class="tiles"></div>
       <div class="charts">
         <div><div class="chart-title">List price per hour</div><div class="legend" data-legend></div><div id="metCost" class="chart"></div></div>
@@ -308,6 +321,15 @@
           <select id="orchModel" class="modelSel"></select>
           <select id="orchEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
           <button class="b shrink" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button>
+        </div>
+        <div class="row pm" id="optRow">
+          <label class="shrink muted" style="width:110px" title="The agent behind Reports > Draw inferences and suggest optimizations">Optimizer</label>
+          <label class="shrink" title="Use the orchestrator's provider, model and effort"><input type="checkbox" id="optSame" style="width:auto"> Same as orchestrator</label>
+          <select id="optProv" class="shrink provSel" style="width:150px"></select>
+          <select id="optModel" class="modelSel"></select>
+          <select id="optEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
+          <label class="shrink muted" title="How far back the data it reads goes">Reads</label>
+          <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option></select>
         </div>
         <div class="row pm">
           <label class="shrink" style="width:110px"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
@@ -598,23 +620,136 @@ $("#tgTest").onclick = async () => { tgRender(await post("/api/telegram/test"));
 $("#tgUnpair").onclick = async () => { if (confirm("Stop messaging this phone?")) tgRender(await post("/api/telegram/unpair")); };
 $("#tgClear").onclick = async () => { if (confirm("Remove the bot token and unpair?")) tgRender(await post("/api/telegram/token", {token: ""})); };
 document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => tgRender());
+// ---- Report tables: click a heading to sort, type under it to filter. State survives a refresh.
+const RT = {};
+const per1m = (cost, tok) => tok && cost != null && cost > 0 ? usd(cost / tok * 1e6) : "";
+const p1mTd = (cost, tok, hide) => `<td class="num mono" data-v="${!hide && tok && cost ? cost / tok * 1e6 : ""}">${hide ? "" : per1m(cost, tok)}</td>`;
+function rtVal(td) {
+  if (!td) return null;
+  if (td.dataset.v !== undefined) return td.dataset.v === "" ? null : +td.dataset.v;
+  const t = td.textContent.trim();
+  if (!t) return null;
+  const m = t.match(/^#?\$?(-?\d[\d,]*(?:\.\d+)?)\s*([kM%])?(?:\s|$|\b)/);
+  if (!m) return t.toLowerCase();
+  let n = parseFloat(m[1].replace(/,/g, ""));
+  if (m[2] === "k") n *= 1e3; else if (m[2] === "M") n *= 1e6;
+  return n;
+}
+function rtMatch(td, f) {
+  const m = f.match(/^(>=|<=|>|<|=)\s*\$?(-?[\d.]+)\s*([kM%])?$/);
+  if (m) {
+    const v = rtVal(td); if (typeof v !== "number") return false;
+    let n = parseFloat(m[2]); if (m[3] === "k") n *= 1e3; else if (m[3] === "M") n *= 1e6;
+    return m[1] === ">" ? v > n : m[1] === "<" ? v < n : m[1] === ">=" ? v >= n : m[1] === "<=" ? v <= n : Math.abs(v - n) < 1e-9;
+  }
+  return (td ? td.textContent : "").toLowerCase().includes(f.toLowerCase());
+}
+function rtable(sel) {
+  const box = $(sel), t = box && box.querySelector("table");
+  if (!t) return;
+  const st = RT[sel] || (RT[sel] = {col: -1, dir: 1, f: {}});
+  t.classList.add("rt");
+  const heads = [...t.tHead.rows[0].cells], body = t.tBodies[0];
+  const rows = [...body.rows];
+  rows.forEach((r, i) => r.dataset.o = i);
+  t.tHead.insertAdjacentHTML("beforeend", `<tr class="frow">${heads.map((h, i) => `<th><input data-rt="${i}" placeholder="Filter" value="${esc(st.f[i] || "")}" title="Text, or a number with >, <, >=, <= or ="></th>`).join("")}</tr>`);
+  const count = document.createElement("div"); count.className = "rtcount muted"; box.appendChild(count);
+  const apply = () => {
+    heads.forEach((h, i) => { const a = h.querySelector(".arr"); if (a) a.remove(); if (i === st.col) h.insertAdjacentHTML("beforeend", `<span class="arr">${st.dir > 0 ? "&#9650;" : "&#9660;"}</span>`); });
+    const sorted = rows.slice().sort((a, b) => {
+      if (st.col < 0) return a.dataset.o - b.dataset.o;
+      const x = rtVal(a.cells[st.col]), y = rtVal(b.cells[st.col]);
+      if (x == null && y == null) return a.dataset.o - b.dataset.o;
+      if (x == null) return 1; if (y == null) return -1;           // blanks last either way
+      const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true});
+      return (c || a.dataset.o - b.dataset.o) * (c ? st.dir : 1);
+    });
+    let shown = 0;
+    sorted.forEach(r => {
+      const ok = Object.entries(st.f).every(([i, f]) => !f || rtMatch(r.cells[+i], f.trim()));
+      r.style.display = ok ? "" : "none"; shown += ok; body.appendChild(r);
+    });
+    count.textContent = shown < rows.length ? `${shown} of ${rows.length} rows match the filters.` : "";
+  };
+  // First click: numbers largest first, text A to Z. Second: the other way. Third: the original order.
+  heads.forEach((h, i) => h.onclick = () => {
+    const first = rows.map(r => r.cells[i]).find(c => rtVal(c) != null);
+    if (st.col !== i) { st.col = i; st.dir = typeof rtVal(first) === "number" ? -1 : 1; st.n = 1; }
+    else if (st.n === 1) { st.dir = -st.dir; st.n = 2; }
+    else { st.col = -1; st.n = 0; }
+    apply();
+  });
+  t.tHead.rows[1].querySelectorAll("input").forEach(inp => inp.oninput = () => { st.f[inp.dataset.rt] = inp.value; apply(); });
+  apply();
+}
+// ---- Inferences and optimizations
+let optWas = null;
+function optChange(sg) {
+  const c = sg.change || {}, cfg = S && S.config;
+  const pm = x => x ? `${x.provider}/${x.model}${x.effort ? ` (${x.effort})` : ""}` : "?";
+  if (sg.target === "task_type") {
+    const tt = cfg && cfg.task_types[sg.task_type];
+    if ("default_tier" in c) return `<b>${esc(sg.task_type)}</b>: start on ${esc(c.default_tier)}` + (tt ? ` <span class="muted">(now ${esc(tt.default_tier)})</span>` : "");
+    return `<b>${esc(sg.task_type)}</b> ${esc(sg.tier || "?")} tier: ${esc(pm(c))}` + (tt && tt.tiers[sg.tier] ? ` <span class="muted">(now ${esc(pm(tt.tiers[sg.tier]))})</span>` : "");
+  }
+  return `<b>${esc(sg.target || "?")}</b>: ${esc(pm(c))}` + (cfg && cfg[sg.target] ? ` <span class="muted">(now ${esc(pm(cfg[sg.target]))})</span>` : "");
+}
+function renderOpt(o, running) {
+  const btn = $("#optRun");
+  btn.disabled = !!running; btn.textContent = running ? "Analysing..." : "Draw inferences and suggest optimizations";
+  const oc = (S && S.config && S.config.optimizer) || {}, orch = (S && S.config && S.config.orchestrator) || {};
+  const who = oc.same_as_orchestrator !== false ? orch : oc;
+  let h = running ? `<div class="muted">The analyst (${esc(who.provider || "")}/${esc(who.model || "")}) is reading the reports. This takes a few minutes; the result appears here.</div>` : "";
+  if (!o) return $("#optOut").innerHTML = h || `<div class="empty">No analysis yet. Press the button to run one.</div>`;
+  h += `<div class="muted" style="font-size:12px">${running ? "Last result: " : ""}${when(o.ended || o.ts)}, ${esc(o.provider)}/${esc(o.model)}${o.effort ? ` (${esc(o.effort)})` : ""}, the last ${Math.round(o.hours / 24)} days of data.</div>`;
+  if (o.error) h += `<div class="warn" style="margin:6px 0">The analysis did not finish: ${esc(o.error.slice(0, 600))}</div>`;
+  if (o.summary) h += `<div class="sum">${esc(o.summary)}</div>`;
+  if (o.inferences && o.inferences.length) h += `<h3>Inferences</h3><ol>${o.inferences.map(x => `<li>${esc(x)}</li>`).join("")}</ol>`;
+  if (o.suggestions && o.suggestions.length) {
+    h += `<h3>Suggestions</h3><div id="optSug" class="tablewrap"><table><thead><tr><th class="num">#</th><th>Suggestion</th><th>Change</th><th>Expected</th><th>Confidence</th><th class="num">Sample</th><th></th></tr></thead><tbody>` +
+      o.suggestions.map((sg, i) => `<tr><td class="num">${i + 1}</td><td><b>${esc(sg.title)}</b><div class="muted" style="font-size:12px;margin-top:2px">${esc(sg.why || "")}</div></td>
+        <td>${optChange(sg)}</td><td>${esc(sg.expected || "")}</td><td data-v="${{low: 1, medium: 2, high: 3}[sg.confidence] || ""}">${esc(sg.confidence || "")}</td><td class="num">${sg.sample ?? ""}</td>
+        <td>${sg.applied ? `<span class="s-merged">Applied</span>` : sg.applicable ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`}</td></tr>`).join("") + `</tbody></table></div>`;
+  } else if (!o.error) h += `<div class="muted" style="margin:6px 0">No changes suggested.</div>`;
+  if (o.data_gaps && o.data_gaps.length) h += `<h3>What more data would settle</h3><ul>${o.data_gaps.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  $("#optOut").innerHTML = h;
+  rtable("#optSug");
+}
+async function loadOpt() {
+  const r = await (await fetch(q("/api/reports"))).json();
+  optWas = r.optimizing; renderOpt(r.optimize, r.optimizing);
+}
+async function applyOpt(i) {
+  const r = await (await fetch(q("/api/reports"))).json(), sg = ((r.optimize || {}).suggestions || [])[i];
+  if (!sg) return;
+  const plain = optChange(sg).replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
+  if (!confirm(`Change this setting?\n\n${plain}`)) return;
+  try { const j = await post("/api/optimize/apply", {index: i}); cfgLoaded = false; toast("Applied: " + j.applied); loadOpt(); } catch (e) {}
+}
+$("#optRun").onclick = async () => {
+  try { await post("/api/optimize", {}); optWas = true; renderOpt(null, true); toast("The analyst is reading the reports."); loadOpt(); } catch (e) {}
+};
 // ---- Reports
 async function loadReports() {
   const r = await (await fetch(q("/api/reports"))).json();
+  optWas = r.optimizing; renderOpt(r.optimize, r.optimizing);
   const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "";
-  $("#repSummary").innerHTML = r.summary.length ? `<table><thead><tr><th>Task type</th><th>Items</th><th>Merged</th><th>First try</th><th>Retried</th><th>Escalated</th><th>Dropped</th><th>Open</th><th>Attempts per item</th><th>Tokens</th><th>Wasted tokens</th><th>List price</th><th>Per merged item</th></tr></thead><tbody>` +
+  $("#repSummary").innerHTML = r.summary.length ? `<table><thead><tr><th>Task type</th><th>Items</th><th>Merged</th><th>First try</th><th>Retried</th><th>Escalated</th><th>Dropped</th><th>Open</th><th>Attempts per item</th><th>Tokens</th><th>Wasted tokens</th><th>List price</th><th class="num">Per 1M tokens</th><th>Per merged item</th></tr></thead><tbody>` +
     r.summary.map(s => `<tr><td>${esc(s.task_type)}</td><td>${s.items}</td><td>${s.merged}</td><td>${pct(s.first_try, s.merged)}</td><td>${s.retried}</td><td>${s.escalated}</td><td>${s.dropped}</td><td>${s.open}</td>
-      <td>${(s.attempts / s.items).toFixed(1)}</td><td class="mono">${ktok(s.tokens)}</td><td class="mono">${ktok(s.wasted_tokens)} <span class="muted">${pct(s.wasted_tokens, s.tokens)}</span></td><td class="mono">${usd(s.cost)}</td><td class="mono">${s.merged ? usd(s.cost / s.merged) : ""}</td></tr>`).join("") + `</tbody></table>`
+      <td>${(s.attempts / s.items).toFixed(1)}</td><td class="mono">${ktok(s.tokens)}</td><td class="mono">${ktok(s.wasted_tokens)} <span class="muted">${pct(s.wasted_tokens, s.tokens)}</span></td><td class="mono">${usd(s.cost)}</td>${p1mTd(s.cost, s.tokens)}<td class="mono">${s.merged ? usd(s.cost / s.merged) : ""}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No finished work yet.</div>`;
-  $("#repEsc").innerHTML = r.escalations.length ? `<table><thead><tr><th>When</th><th>Item</th><th>Task type</th><th>From</th><th>To</th><th>Why</th><th>Attempts before</th><th>Spent before</th><th>Spent after</th><th>Outcome</th></tr></thead><tbody>` +
-    r.escalations.map(e => `<tr><td class="mono muted">${when(e.ts)}</td><td>#${e.root_id} ${esc((e.title || "").slice(0, 60))}</td><td>${esc(e.task_type)}</td>
+  rtable("#repSummary");
+  $("#repEsc").innerHTML = r.escalations.length ? `<table><thead><tr><th>When</th><th>Item</th><th>Task type</th><th>From</th><th>To</th><th>Why</th><th>Attempts before</th><th>Spent before</th><th class="num">Per 1M tokens</th><th>Spent after</th><th>Outcome</th></tr></thead><tbody>` +
+    r.escalations.map(e => `<tr><td class="mono muted" data-v="${e.ts || ""}">${when(e.ts)}</td><td>#${e.root_id} ${esc((e.title || "").slice(0, 60))}</td><td>${esc(e.task_type)}</td>
       <td class="mono">${esc(e.from_tier)}: ${esc(e.from_provider || "")}/${esc(e.from_model || "")}</td><td class="mono">${esc(e.to_tier)}: ${esc(e.to_provider || "")}/${esc(e.to_model || "")}</td>
-      <td>${esc((e.reason || "").slice(0, 140))}</td><td>${e.attempts}</td><td class="mono">${ktok(e.tokens)} ${usd(e.cost)}</td><td class="mono">${ktok(e.after_tokens)}</td><td class="s-${esc(e.outcome)}">${esc(e.outcome)}</td></tr>`).join("") + `</tbody></table>`
+      <td>${esc((e.reason || "").slice(0, 140))}</td><td>${e.attempts}</td><td class="mono" data-v="${e.cost ?? ""}">${ktok(e.tokens)} ${usd(e.cost)}</td>${p1mTd(e.cost, e.tokens)}<td class="mono">${ktok(e.after_tokens)}</td><td class="s-${esc(e.outcome)}">${esc(e.outcome)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No escalations yet.</div>`;
-  $("#repCons").innerHTML = r.consults.length ? `<table><thead><tr><th>When</th><th>Item</th><th>Situation</th><th>Decision</th><th>Reason</th><th>Model</th><th>Tokens</th><th>List price</th></tr></thead><tbody>` +
-    r.consults.map(c => `<tr><td class="mono muted">${when(c.ts)}</td><td>#${c.item_id} ${esc((c.title || "").slice(0, 60))}</td><td>${esc(c.situation.replace("_", " "))}</td><td><b>${esc(c.action.replace("_", " "))}</b></td>
-      <td>${esc((c.reason || "").slice(0, 200))}</td><td class="mono">${esc(c.provider || "")}/${esc(c.model || "")}</td><td class="mono">${ktok(c.tokens)}</td><td class="mono">${usd(c.cost_usd)}</td></tr>`).join("") + `</tbody></table>`
+  rtable("#repEsc");
+  $("#repCons").innerHTML = r.consults.length ? `<table><thead><tr><th>When</th><th>Item</th><th>Situation</th><th>Decision</th><th>Reason</th><th>Model</th><th>Tokens</th><th>List price</th><th class="num">Per 1M tokens</th></tr></thead><tbody>` +
+    r.consults.map(c => `<tr><td class="mono muted" data-v="${c.ts || ""}">${when(c.ts)}</td><td>#${c.item_id} ${esc((c.title || "").slice(0, 60))}</td><td>${esc(c.situation.replace("_", " "))}</td><td><b>${esc(c.action.replace("_", " "))}</b></td>
+      <td>${esc((c.reason || "").slice(0, 200))}</td><td class="mono">${esc(c.provider || "")}/${esc(c.model || "")}</td><td class="mono">${ktok(c.tokens)}</td><td class="mono">${usd(c.cost_usd)}</td>${p1mTd(c.cost_usd, c.tokens)}</tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No consults yet.</div>`;
+  rtable("#repCons");
 }
 // ---- Metrics: spend and tokens per hour, by session type, tuning, reviewers
 const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"];
@@ -689,22 +824,25 @@ async function loadMetrics() {
   document.querySelectorAll("[data-legend]").forEach(l => l.innerHTML = legend);
   stackChart($("#metCost"), m, "cost", v => v >= 1 ? "$" + v.toFixed(v >= 10 ? 0 : 2) : "$" + v.toFixed(v ? 3 : 0));
   stackChart($("#metTok"), m, "tokens", v => ktok(v) || "0");
-  $("#metKinds").innerHTML = m.kinds.length ? `<table><thead><tr><th>Session type</th><th>Group</th><th>Models</th><th class="num">Sessions</th><th class="num">Input tokens</th><th class="num">Cache share</th><th class="num">Output tokens</th><th class="num">Tokens per session</th><th class="num">List price</th><th class="num">Share of spend</th><th class="num">Per session</th><th class="num">Per running hour</th></tr></thead><tbody>` +
+  $("#metKinds").innerHTML = m.kinds.length ? `<table><thead><tr><th>Session type</th><th>Group</th><th>Models</th><th class="num">Sessions</th><th class="num">Input tokens</th><th class="num">Cache share</th><th class="num">Output tokens</th><th class="num">Tokens per session</th><th class="num">List price</th><th class="num">Per 1M tokens</th><th class="num">Share of spend</th><th class="num">Per session</th><th class="num">Per running hour</th></tr></thead><tbody>` +
     m.kinds.map(k => `<tr><td>${esc(k.kind)}</td><td class="muted">${esc(k.group)}</td><td class="mono muted">${k.models.map(([mm, c]) => esc(mm) + (k.models.length > 1 ? ` (${c})` : "")).join(", ")}</td>
       <td class="num" title="${k.calls ? "Look command calls: one vision-model request each" : ""}">${k.sessions}${k.calls ? " calls" : ""}</td><td class="num mono">${ktok(k.tok_in)}</td><td class="num">${rate(k.cache_ratio)}</td><td class="num mono">${ktok(k.tok_out)}</td><td class="num mono">${ktok(k.tokens / k.sessions)}</td>
-      <td class="num mono">${price(k)}</td><td class="num">${np(k) ? "" : rate(k.cost_share)}</td>
+      <td class="num mono" data-v="${np(k) ? "" : k.cost}">${price(k)}</td>${p1mTd(k.cost, k.tokens, np(k))}<td class="num">${np(k) ? "" : rate(k.cost_share)}</td>
       <td class="num mono">${np(k) ? "" : money(k.cost / k.sessions)}</td><td class="num mono">${!np(k) && k.run_s > 0 ? money(k.cost / (k.run_s / 3600)) : ""}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No finished sessions in this time range.</div>`;
-  $("#metTuning").innerHTML = m.tuning.length ? `<table><thead><tr><th>Task type</th><th>Tier</th><th>Model</th><th class="num">Attempts</th><th class="num">Merged</th><th class="num">Sent back</th><th class="num">Failed</th><th class="num">Open</th><th class="num">Success</th><th class="num">First pass</th><th class="num">Escalated from</th><th class="num">List price</th><th class="num">Per merge</th><th class="num">Wasted</th></tr></thead><tbody>` +
+  rtable("#metKinds");
+  $("#metTuning").innerHTML = m.tuning.length ? `<table><thead><tr><th>Task type</th><th>Tier</th><th>Model</th><th class="num">Attempts</th><th class="num">Merged</th><th class="num">Sent back</th><th class="num">Failed</th><th class="num">Open</th><th class="num">Success</th><th class="num">First pass</th><th class="num">Escalated from</th><th class="num">Tokens</th><th class="num">List price</th><th class="num">Per 1M tokens</th><th class="num">Per merge</th><th class="num">Wasted</th></tr></thead><tbody>` +
     m.tuning.map(r => `<tr><td>${esc(r.task_type)}</td><td>${esc(r.tier)}</td><td class="mono">${esc(r.model)}</td><td class="num">${r.attempts}</td><td class="num">${r.merged}</td><td class="num">${r.sent_back}</td><td class="num">${r.failed}</td><td class="num muted">${r.open}</td>
       <td class="num"><b>${rate(r.success_rate)}</b></td><td class="num">${rate(r.first_pass_rate)}</td><td class="num">${r.escalated_from}</td>
-      <td class="num mono">${price(r)}</td><td class="num mono">${r.cost_per_merge == null || np(r) ? "" : money(r.cost_per_merge)}</td>
-      <td class="num mono">${np(r) ? "" : money(r.wasted_cost)} <span class="muted">${ktok(r.wasted_tokens)}</span></td></tr>`).join("") + `</tbody></table>`
+      <td class="num mono">${ktok(r.tokens)}</td><td class="num mono" data-v="${np(r) ? "" : r.cost}">${price(r)}</td>${p1mTd(r.cost, r.tokens, np(r))}<td class="num mono">${r.cost_per_merge == null || np(r) ? "" : money(r.cost_per_merge)}</td>
+      <td class="num mono" data-v="${np(r) ? "" : r.wasted_cost}">${np(r) ? "" : money(r.wasted_cost)} <span class="muted">${ktok(r.wasted_tokens)}</span></td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No items started in this time range.</div>`;
-  $("#metReviewers").innerHTML = m.reviewers.length ? `<table><thead><tr><th>Reviewer model</th><th class="num">Reviews</th><th class="num">Sent back</th><th class="num">Send-back rate</th><th class="num">Passed</th><th class="num">Missed</th><th class="num">Miss rate</th><th class="num">List price</th><th class="num">Per review</th></tr></thead><tbody>` +
+  rtable("#metTuning");
+  $("#metReviewers").innerHTML = m.reviewers.length ? `<table><thead><tr><th>Reviewer model</th><th class="num">Reviews</th><th class="num">Sent back</th><th class="num">Send-back rate</th><th class="num">Passed</th><th class="num">Missed</th><th class="num">Miss rate</th><th class="num">Tokens</th><th class="num">List price</th><th class="num">Per 1M tokens</th><th class="num">Per review</th></tr></thead><tbody>` +
     m.reviewers.map(r => `<tr><td class="mono">${esc(r.model)}</td><td class="num">${r.reviews}</td><td class="num">${r.sent_back}</td><td class="num">${rate(r.send_back_rate)}</td><td class="num">${r.passed}</td>
-      <td class="num">${r.missed}</td><td class="num"><b>${rate(r.miss_rate)}</b></td><td class="num mono">${price(r)}</td><td class="num mono">${np(r) ? "" : money(r.cost / r.reviews)}</td></tr>`).join("") + `</tbody></table>`
+      <td class="num">${r.missed}</td><td class="num"><b>${rate(r.miss_rate)}</b></td><td class="num mono">${ktok(r.tokens)}</td><td class="num mono" data-v="${np(r) ? "" : r.cost}">${price(r)}</td>${p1mTd(r.cost, r.tokens, np(r))}<td class="num mono">${np(r) ? "" : money(r.cost / r.reviews)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No reviews in this time range.</div>`;
+  rtable("#metReviewers");
 }
 $("#metHours").onchange = loadMetrics;
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadMetrics);
@@ -924,7 +1062,7 @@ function render() {
   $("#sessions").innerHTML = S.sessions.length ? ftable("sessions", [
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
       {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
-      {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : ""}</span>`},
+      {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
       {h: "Provider / model", f: "select", v: s => `${s.provider}/${s.model}`, td: s => `<span class="mono">${esc(s.provider)}/${esc(s.model)}</span>${s.tier ? ` <span class="muted" title="${esc(s.reason)}">${esc(s.tier)}</span>` : ""}`},
       {h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
       {h: "Branch", f: "text", v: s => s.branch || "", td: s => `<span class="mono muted" title="${esc(s.worktree || "")}">${esc(s.branch || "")}</span>`, cls: "mid"},
@@ -994,6 +1132,15 @@ function loadCfgForms() {
   $("#orchProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.orchestrator.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#orchModel").innerHTML = modelOptions(c.orchestrator.provider, c.orchestrator.model);
   setEffort($("#orchEff"), c.orchestrator.provider, c.orchestrator.effort, c.orchestrator.model);
+  const oc = c.optimizer || {}, op = oc.provider || c.orchestrator.provider, om = oc.model || c.orchestrator.model;
+  $("#optSame").checked = oc.same_as_orchestrator !== false;
+  $("#optProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === op ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#optModel").innerHTML = modelOptions(op, om);
+  setEffort($("#optEff"), op, oc.effort, om);
+  const oh = String(oc.hours || 720);
+  if (![...$("#optHours").options].some(o => o.value === oh)) $("#optHours").insertAdjacentHTML("beforeend", `<option value="${esc(oh)}">Last ${esc(oh)} hours</option>`);
+  $("#optHours").value = oh;
+  optSameView();
   $("#revOn").checked = c.review.enabled; $("#revRounds").value = c.review.max_rounds_per_tier;
   $("#revSlots").value = c.review.max_concurrent || 2;
   $("#maxSess").value = c.limits.max_sessions;
@@ -1172,6 +1319,7 @@ async function refresh() {
     const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : ""));
     if (!r.ok) return;
     S = await r.json(); render();
+    if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
   } catch (e) { $("#repo").textContent = "Disconnected from aos"; }
 }
 function switchRepo(p) { repo = p; cfgLoaded = false; panelForced = false; refresh(); }
@@ -1361,11 +1509,18 @@ $("#ttAdd").onclick = () => {
   const r = {provider: "claude", model: "claude-haiku-5-5"};
   $("#ttBody").insertAdjacentHTML("beforeend", ttRow("new-type", {default_tier: "cheap", tiers: {cheap: r, mid: r, top: r}, cpu: 1, ram_gb: 1, vram_gb: 0}, Object.keys(S.config.providers)));
 };
+function optSameView() {
+  const same = $("#optSame").checked;
+  ["#optProv", "#optModel", "#optEff"].forEach(id => { $(id).disabled = same; $(id).style.opacity = same ? .5 : 1; });
+}
+$("#optSame").onchange = optSameView;
 $("#saveSimple").onclick = async () => {
   const c = structuredClone(S.config);
-  const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.value || s.value === "__other");
+  const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.disabled && (!s.value || s.value === "__other"));
   if (badModel) return toast("Pick a model for the orchestrator and every task type first.");
   c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim(), effort: effortOf($("#orchProv").closest(".pm"))};
+  c.optimizer = {...(c.optimizer || {}), same_as_orchestrator: $("#optSame").checked, provider: $("#optProv").value,
+                 model: $("#optModel").value.trim(), effort: effortOf($("#optRow")), hours: +$("#optHours").value || 720};
   c.task_types = {};
   for (const tr of $("#ttBody").children) {
     const g = f => tr.querySelector(`[data-f="${f}"]`).value;

@@ -193,6 +193,10 @@ def make_handler(app, port):
                 if p == "/api/orchestrator/reset":
                     eng.reset_orchestrator()
                     return self._send(200, {"ok": True})
+                if p == "/api/optimize":
+                    return self._send(200, {"result": eng.optimize(b.get("hours"))})
+                if p == "/api/optimize/apply":
+                    return self._send(200, {"applied": eng.apply_suggestion(int(b.get("index", -1)))})
                 if p == "/api/batch":
                     return self._send(200, {"id": eng.run_batch()})
                 self._send(404, {"error": "not found"})

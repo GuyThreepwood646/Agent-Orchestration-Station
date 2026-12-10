@@ -21,7 +21,7 @@ import shlex
 import sys
 import time
 
-READ_ONLY_ROLES = {"orchestrator", "reviewer", "report"}
+READ_ONLY_ROLES = {"orchestrator", "reviewer", "report", "optimizer"}
 # git subcommands that only read, or only stage inside the worktree. Everything else (commit, push,
 # reset, checkout, switch, restore, clean, stash, rebase, merge, branch -D, worktree ...) is the
 # coordinator's job: it commits, merges and cleans up, and an agent doing it can lose other work.

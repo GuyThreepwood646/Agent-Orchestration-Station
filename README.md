@@ -288,6 +288,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_app.py` checks that two open repos share one session and hardware budget.
 `tests\test_review.py` checks review, send-backs, the tier ladder, targeted checks and the routing log.
 `tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
+`tests\test_optimize.py` checks the optimization analyst: its settings, the data it reads, and applying its suggestions.
 `tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
 `tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
@@ -339,6 +340,20 @@ escalated or dropped, attempts per item, tokens (and how many went to attempts t
 list price per merged item; every escalation (from which provider and model to which, why, and what
 the lower tier spent first); and every orchestrator consult with its decision and cost. Escalations
 and consults are kept in their own tables, so housekeeping does not erase them.
+
+Every table sorts by a click on a column heading (again to reverse, a third time for the original
+order) and filters by the box under each heading: text, or a number with `>`, `<`, `>=`, `<=` or `=`
+(`>5`, `<1k`, `>=50%`). "Per 1M tokens" is list price divided by all tokens (input, cache and output),
+so a model that is dear per token stands apart from sessions that are simply long.
+
+**Inferences and optimizations.** "Draw inferences and suggest optimizations" starts a read-only agent
+that reads the data behind these reports (written to `.aos/optimize/data.json`) with the bundled
+`model-optimizer` skill, and says whether each task type, the reviewer and the orchestrator run on the
+right model, tier and effort for the results they get. It returns a summary, findings with their
+numbers, up to 10 suggested setting changes with their confidence and sample size, and what more data
+would settle. "Apply" makes a suggested change in Settings (after you confirm); nothing changes until
+you do. The agent's provider, model, effort and how far back it reads are set in Settings, on the
+Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
 
 ## When agents need you
 

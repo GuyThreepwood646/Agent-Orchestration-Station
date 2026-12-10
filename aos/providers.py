@@ -32,6 +32,11 @@ nothing that changes anything. End with the report the brief asks for.""",
     "reviewer": """## Your role: reviewer of one finished work item (read first; it holds for the whole session)
 You review work item #{id}, "{title}", in {worktree}. You read only: you change no files and no git
 state. End with the JSON verdict the brief asks for.""",
+    "optimizer": """## Your role: optimization analyst (read first; it holds for the whole session)
+You are AOS's optimization analyst for {repo}. You read AOS's usage and outcome data and suggest
+which model and reasoning effort each kind of session should use, to get the work done well for the
+least spend. You read only: you change no files, no settings and no git state, and you start no
+sessions. End with the JSON the brief asks for.""",
 }
 
 KEEP_IN_SUMMARY = """AOS: when you summarize this conversation, keep these exactly:
@@ -320,6 +325,47 @@ Reply with ONLY a JSON object, no code fence. "actions" lists zero or more of th
 example:
 {{"reply": "Nothing is queued now. Pausing is ready below, so nothing new starts until you resume.",
  "actions": [{{"type": "pause"}}]}}
+"""
+
+OPTIMIZE_BRIEF = """You are AOS's optimization analyst. The user pressed "Draw inferences and suggest
+optimizations" on the Reports page: find out whether each kind of session runs on the right model and
+reasoning effort to get the best results at the lowest price, and say what to change.
+
+{skill}
+
+## The data
+{data_note}
+It covers the last {hours} hours (now is {now}). Prices are API list prices: on a subscription they show
+relative cost, not a charge. Sessions without a price still count their tokens.
+
+## What the settings can change
+Each task type has three tiers (cheap, mid, top), each a provider, a model and an effort, and a default
+tier items start on. Items that fail move up a tier after the set rounds. The reviewer and the
+orchestrator each have one provider, model and effort.
+Providers configured: {providers}.
+Models seen in the data or settings, per provider: {models}.
+Effort levels a provider accepts: {efforts}.
+Suggest only providers from that list, and only models listed for that provider unless you say why
+another one exists and fits.
+
+Reply with ONLY a JSON object, no code fence, in this shape:
+{{"summary": "Two to four plain sentences: the overall picture and the biggest saving or quality win.",
+ "inferences": ["One finding per line, each with its numbers, e.g. 'bugfix on haiku merges 12 of 13 (92%)
+  at $0.04 per merge; mid tier ran 0 times.'"],
+ "suggestions": [
+  {{"title": "Short imperative, e.g. 'Start ui items on mid instead of cheap'",
+   "target": "task_type" | "review" | "orchestrator",
+   "task_type": "ui", "tier": "cheap" | "mid" | "top",
+   "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
+            or {{"default_tier": "mid"}},
+   "why": "The reasoning, with the numbers it rests on.",
+   "expected": "What should happen, e.g. 'about 30% less per merge' or 'fewer escalations'.",
+   "confidence": "low" | "medium" | "high",
+   "sample": 14}}],
+ "data_gaps": ["What more data or a trial would settle, e.g. 'balance has only 2 items: run 5 more on cheap'."]}}
+Leave out task_type and tier when target is review or orchestrator. Leave out effort when the provider
+accepts none. Order suggestions by expected value, best first, and give at most 10. When the data is too
+thin for any change, say so in the summary and return no suggestions rather than guessing.
 """
 
 CONSULT_OPTIONS = {

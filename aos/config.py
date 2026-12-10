@@ -161,6 +161,11 @@ DEFAULTS = {
         },
     },
     "orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+    # The agent behind Reports > "Draw inferences and suggest optimizations". It reads the usage data and
+    # suggests cheaper or better models and effort per session type. same_as_orchestrator: use the
+    # orchestrator's provider, model and effort (the default); otherwise the ones below. hours: how
+    # far back the data it reads goes.
+    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",

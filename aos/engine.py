@@ -11,6 +11,7 @@ send-back or a fix after a failed batch is a NEW item with a NEW session. Follow
 same model tier for up to review.max_rounds_per_tier attempts, then move up a tier (model-router
 skill, section 9).
 """
+import copy
 import json
 import os
 import re
@@ -277,6 +278,7 @@ class Engine:
         self.batch_lock = threading.Lock()
         self.planning = False
         self.talking = False       # the orchestrator is answering a chat message
+        self.optimizing = False    # the optimization analyst is reading the reports
         self._last_touch_scan = 0
         if moved:
             self.log("engine", f"renamed app: {moved}")
@@ -872,7 +874,7 @@ class Engine:
         if not self.cfg["guard"]["enabled"]:
             return
         os.makedirs(self.guard_dir, exist_ok=True)
-        where = "the orchestrator brief in .aos" if role == "orchestrator" else providers.BRIEF_NAME
+        where = "the brief in .aos" if role in ("orchestrator", "optimizer") else providers.BRIEF_NAME
         sess = {"sid": sid, "role": role, "worktree": cwd, "repo": self.repo,
                 "protect": list(self.cfg["guard"]["protect"]),
                 "deny": list(self.cfg["guard"].get("deny_commands") or []),
@@ -1719,7 +1721,8 @@ class Engine:
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
                     pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
                     background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
-                sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, provider=pname, model=model,
+                sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, about_item=iid,
+                                        provider=pname, model=model,
                                         effort=orch.get("effort") if providers.effort_args(prov) else None,
                                         status="starting", worktree=self.repo, started=time.time(),
                                         reason=f"consult on #{iid}: {situation}")
@@ -1871,7 +1874,249 @@ class Engine:
         for c in consults:
             c["tokens"] = sum(c.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
         return {"summary": sorted(summary.values(), key=lambda r: -r["items"]), "escalations": esc,
-                "consults": consults}
+                "consults": consults, "optimize": self.optimize_last(), "optimizing": self.optimizing}
+
+    # ------------------------------------------------------------------ inferences and optimizations
+    def optimizer_cfg(self):
+        """Provider, model and effort for the optimization analyst: the orchestrator's unless Settings
+        names its own."""
+        o = self.cfg.data.get("optimizer") or {}
+        if o.get("same_as_orchestrator", True) or not (o.get("provider") and o.get("model")):
+            src = self.cfg["orchestrator"]
+        else:
+            src = o
+        return {"provider": src["provider"], "model": src["model"], "effort": src.get("effort")}
+
+    def optimize_last(self):
+        return json.loads(self.store.kv_get("optimize_last") or "null")
+
+    def optimize(self, hours=None):
+        """Start the optimization analyst in the background. It reads the usage data and returns
+        inferences and suggested model and effort changes; nothing changes until the user applies one."""
+        if self.optimizing:
+            raise ValueError("the analysis is already running")
+        o = self.optimizer_cfg()
+        prov = self.cfg["providers"].get(o["provider"])
+        if not prov:
+            raise ValueError(f"the optimizer's provider '{o['provider']}' is not configured; pick another in Settings")
+        miss = providers.cli_missing(prov)
+        if miss:
+            raise ValueError(f"the optimizer is set to {o['provider']}, which is not installed ('{miss}' is not on "
+                             "PATH). Install it, or pick another in Settings")
+        try:
+            hours = int(hours or (self.cfg.data.get("optimizer") or {}).get("hours") or 720)
+        except (TypeError, ValueError):
+            hours = 720
+        self.optimizing = True
+        threading.Thread(target=self._optimize, args=(max(1, min(hours, 24 * 90)), o), daemon=True).start()
+        return "started"
+
+    def optimize_data(self, hours):
+        """Everything the analyst reads, as one JSON-ready dict: settings, the Reports tables, and one
+        row per finished item attempt."""
+        m = self.metrics(hours)
+        r = self.reports()
+        r.pop("optimize", None)
+        r.pop("optimizing", None)
+        keep = ("task_type", "default_tier", "tiers", "about", "produces", "skills")
+        tts = {k: {f: v[f] for f in keep if f in v} for k, v in self.cfg["task_types"].items()}
+        items = self.store.query(
+            "SELECT w.id, w.parent_id, w.task_type, w.status, w.tier, w.provider, w.model, w.round, w.created, "
+            "w.title, COUNT(s.id) sessions, SUM(COALESCE(s.tok_in,0)+COALESCE(s.tok_cache_read,0)"
+            "+COALESCE(s.tok_cache_write,0)+COALESCE(s.tok_out,0)) tokens, SUM(s.cost_usd) cost, "
+            "SUM(COALESCE(s.ended,0)-COALESCE(s.started,0)) seconds, MAX(s.effort) effort "
+            "FROM work_items w LEFT JOIN sessions s ON s.work_item_id = w.id AND s.role IN ('implementer','report') "
+            "WHERE w.created >= ? GROUP BY w.id ORDER BY w.id DESC LIMIT 600", (m["start"],))
+        for i in items:
+            i["title"] = (i["title"] or "")[:80]
+        trim = lambda rows, keys: [{k: x.get(k) for k in keys} for x in rows[:150]]
+        return {
+            "generated": time.strftime("%Y-%m-%d %H:%M"), "hours": hours,
+            "settings": {"orchestrator": self.cfg["orchestrator"],
+                         "review": {k: self.cfg["review"].get(k) for k in ("enabled", "provider", "model", "effort",
+                                                                          "max_rounds_per_tier")},
+                         "task_types": tts},
+            "totals": m["totals"],
+            "by_session_type": m["kinds"],
+            "tuning_task_type_by_model": m["tuning"],
+            "reviewers": m["reviewers"],
+            "work_by_task_type_all_time": r["summary"],
+            "escalations": trim(r["escalations"], ("ts", "root_id", "task_type", "from_tier", "from_provider",
+                                                   "from_model", "to_tier", "to_provider", "to_model", "reason",
+                                                   "attempts", "tokens", "cost", "after_tokens", "outcome")),
+            "consults": trim(r["consults"], ("ts", "item_id", "task_type", "situation", "action", "reason",
+                                             "provider", "model", "tokens", "cost_usd")),
+            "item_attempts": items,
+        }
+
+    def _optimizer_models(self):
+        seen = {}
+        for r in self.store.query("SELECT DISTINCT provider, model FROM sessions WHERE provider IS NOT NULL"):
+            seen.setdefault(r["provider"], set()).add(r["model"])
+        for tt in self.cfg["task_types"].values():
+            for t in tt["tiers"].values():
+                seen.setdefault(t["provider"], set()).add(t["model"])
+        for k in ("orchestrator", "review"):
+            seen.setdefault(self.cfg[k]["provider"], set()).add(self.cfg[k]["model"])
+        for p, v in self.cfg["providers"].items():
+            for mm in v.get("models") or []:
+                seen.setdefault(p, set()).add(mm if isinstance(mm, str) else mm.get("id"))
+        return "; ".join(f"{p}: {', '.join(sorted(x for x in ms if x))}" for p, ms in sorted(seen.items())
+                         if p in self.cfg["providers"]) or "(none)"
+
+    def _optimize(self, hours, o):
+        pname, model = o["provider"], o["model"]
+        sid, out_dir = None, os.path.join(self.cfg.dir, "optimize")
+        rec = {"ts": time.time(), "hours": hours, "provider": pname, "model": model, "effort": o.get("effort"),
+               "status": "failed", "summary": "", "inferences": [], "suggestions": [], "data_gaps": []}
+        try:
+            prov = self.cfg["providers"][pname]
+            os.makedirs(out_dir, exist_ok=True)
+            data = self.optimize_data(hours)
+            data_path = os.path.join(out_dir, "data.json")
+            with open(data_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1, default=str)
+            text_mode = prov.get("kind") == "text"
+            skill_dir = os.path.join(skills.BUNDLED, "model-optimizer")
+            skill_md = os.path.join(skill_dir, "SKILL.md")
+            use_plugin = hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN)
+            if text_mode:
+                body = open(skill_md, encoding="utf-8").read() if os.path.isfile(skill_md) else ""
+                skill = "## Method\n" + re.sub(r"^---.*?---\s*", "", body, flags=re.S)
+                data_note = "Here it is as JSON:\n" + json.dumps(data, default=str)[:60000]
+            else:
+                if use_plugin:
+                    skill = ("## Method\nLoad the skill `aos-skills:model-optimizer` with the Skill tool first and "
+                             "follow it.")
+                else:                   # a CLI that cannot load Claude skills reads a copy beside the data
+                    dst = os.path.join(out_dir, "model-optimizer")
+                    shutil.rmtree(dst, ignore_errors=True)
+                    if os.path.isdir(skill_dir):
+                        shutil.copytree(skill_dir, dst, ignore=shutil.ignore_patterns("__pycache__"))
+                    skill = (f"## Method\nRead {os.path.join(dst, 'SKILL.md')} first (and the files it points to "
+                             "as you need them) and follow it.")
+                data_note = (f"Read {data_path}. It holds the settings, the tables on the Reports page and one row "
+                             "per item attempt; the skill explains each part.")
+            efforts = "; ".join(f"{p}: {', '.join(v.get('efforts') or ['low', 'medium', 'high', 'xhigh', 'max'])}"
+                                for p, v in self.cfg["providers"].items() if providers.effort_args(v)) or "(none)"
+            card = self._role_card("optimizer")
+            text = card + "\n\n" + providers.OPTIMIZE_BRIEF.format(
+                skill=skill, data_note=data_note, hours=hours, now=time.strftime("%Y-%m-%d %H:%M"),
+                providers=", ".join(self.cfg["providers"]), models=self._optimizer_models(), efforts=efforts)
+            effort = o.get("effort") if providers.effort_args(prov) else None
+            sid = self.store.insert("sessions", role="optimizer", provider=pname, model=model, status="running",
+                                    worktree=self.repo, started=time.time(), effort=effort,
+                                    reason="inferences and optimizations")
+            rec["sid"] = sid
+            brief = os.path.join(self.cfg.dir, f"optimize-brief-{sid}.md")
+            with open(brief, "w", encoding="utf-8") as f:
+                f.write(text)
+            self._guard_session(sid, "optimizer", self.repo, card)
+            before = self._checkout_snapshot()
+            log_path = os.path.join(self.logs, f"optimize-{sid}.log")
+            self.store.update("sessions", sid, log_path=log_path)
+            self.log("optimizer", f"s{sid} reading {hours} hours of reports on {pname}/{model}")
+            cmd = providers.build_command(prov, model, brief, plan=True, effort=o.get("effort"))
+            if use_plugin:
+                cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]
+            proc = self._spawn(sid, cmd, self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None,
+                               None, prov)
+            code = proc.wait()
+            self.procs.pop(sid, None)
+            self._guard_cleanup(sid, self.repo)
+            self._check_checkout(before, sid)
+            try:
+                os.remove(brief)
+            except OSError:
+                pass
+            out = open(log_path, encoding="utf-8", errors="replace").read()
+            self._record_usage(sid, out)
+            result, _ = providers.parse_output(out)
+            res = providers.extract_json(result or "")
+            if not (isinstance(res, dict) and ("summary" in res or "suggestions" in res)):
+                res = providers.extract_json(out)
+            res = res if isinstance(res, dict) else {}
+            rec["summary"] = str(res.get("summary") or "").strip()
+            rec["inferences"] = [str(x) for x in res.get("inferences") or [] if x][:30]
+            rec["data_gaps"] = [str(x) for x in res.get("data_gaps") or [] if x][:15]
+            for sg in (res.get("suggestions") or [])[:10]:
+                if isinstance(sg, dict) and sg.get("title"):
+                    sg = {k: sg.get(k) for k in ("title", "target", "task_type", "tier", "change", "why",
+                                                 "expected", "confidence", "sample")}
+                    sg["applicable"] = self._suggestion_problem(sg) is None
+                    sg["applied"] = False
+                    rec["suggestions"].append(sg)
+            if not (rec["summary"] or rec["suggestions"] or rec["inferences"]):
+                rec["error"] = (result or "").strip()[:2000] or f"no answer (exit {code})"
+            else:
+                rec["status"] = "done"
+            self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
+                              exit_code=code, summary=(rec["summary"] or rec.get("error") or "")[:2000])
+            self.log("optimizer", f"s{sid}: {len(rec['suggestions'])} suggestion(s)")
+        except Exception as e:
+            self.log("error", f"optimization analysis: {e}")
+            rec["error"] = str(e)[:2000]
+            if sid:
+                self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
+        finally:
+            rec["ended"] = time.time()
+            self.store.kv_set("optimize_last", json.dumps(rec))
+            self.optimizing = False
+
+    def _suggestion_problem(self, sg):
+        """Why a suggestion cannot be applied as given, or None when it can."""
+        ch = sg.get("change")
+        if not isinstance(ch, dict) or not ch:
+            return "it names no change"
+        tgt = sg.get("target")
+        if tgt == "task_type":
+            if sg.get("task_type") not in self.cfg["task_types"]:
+                return f"there is no task type '{sg.get('task_type')}'"
+            if "default_tier" in ch:
+                return None if ch["default_tier"] in TIERS else f"'{ch['default_tier']}' is not a tier"
+            if sg.get("tier") not in TIERS:
+                return "it names no tier"
+        elif tgt not in ("review", "orchestrator"):
+            return "it names no setting to change"
+        if not ch.get("provider") or not ch.get("model"):
+            return "it names no provider and model"
+        if ch["provider"] not in self.cfg["providers"]:
+            return f"there is no provider '{ch['provider']}'"
+        return None
+
+    def apply_suggestion(self, index):
+        """Apply one suggestion from the last analysis to the settings."""
+        rec = self.optimize_last()
+        if not rec or not (0 <= int(index) < len(rec.get("suggestions") or [])):
+            raise ValueError("no such suggestion")
+        sg = rec["suggestions"][int(index)]
+        why = self._suggestion_problem(sg)
+        if why:
+            raise ValueError(f"this suggestion cannot be applied: {why}")
+        ch, data = sg["change"], copy.deepcopy(self.cfg.data)
+        prov = self.cfg["providers"].get(ch.get("provider"), {})
+        pm = {"provider": ch.get("provider"), "model": ch.get("model")}
+        if ch.get("effort") and providers.effort_args(prov):
+            pm["effort"] = ch["effort"]
+        if sg["target"] == "task_type":
+            tt = data["task_types"][sg["task_type"]]
+            if "default_tier" in ch:
+                tt["default_tier"] = ch["default_tier"]
+                what = f"{sg['task_type']} starts on {ch['default_tier']}"
+            else:
+                tt["tiers"][sg["tier"]] = pm
+                what = f"{sg['task_type']} {sg['tier']} tier: {pm['provider']}/{pm['model']}"
+        else:
+            keep = {k: v for k, v in data[sg["target"]].items() if k not in ("provider", "model", "effort")}
+            data[sg["target"]] = {**keep, **pm}
+            what = f"{sg['target']}: {pm['provider']}/{pm['model']}"
+        if pm.get("effort") and "default_tier" not in ch:
+            what += f" ({pm['effort']} effort)"
+        self.cfg.update(data)
+        sg["applied"] = True
+        self.store.kv_set("optimize_last", json.dumps(rec))
+        self.log("optimizer", f"applied: {what}")
+        return what
 
     # Groups for the hourly charts, in a fixed order so each keeps its colour.
     METRIC_GROUPS = ("Planning", "Consults", "Implementers", "Reviewers", "Reports", "Vision")
@@ -1903,6 +2148,8 @@ class Engine:
                     kind = "Chat with you"                # counted with planning, listed on its own
             elif s["role"] == "reviewer":
                 group = kind = "Reviewers"
+            elif s["role"] == "optimizer":
+                group, kind = "Planning", "Optimization analysis"
             else:
                 group = "Reports" if (s["role"] == "report" or s["task_type"] in report_types) else "Implementers"
                 kind = s["task_type"] or "?"
@@ -2045,8 +2292,9 @@ class Engine:
             rm = f"{s['provider']}/{s['model']}" + (f" ({s['effort']})" if s["effort"] else "")
             r = reviewers.setdefault(rm, {
                 "model": rm, "reviews": 0, "sent_back": 0, "passed": 0, "missed": 0,
-                "cost": 0.0, "unpriced": 0})
+                "cost": 0.0, "tokens": 0, "unpriced": 0})
             r["reviews"] += len(ss)
+            r["tokens"] += sum(x[k] or 0 for x in ss for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
             r["cost"] += sum(x["cost_usd"] or 0 for x in ss)
             r["unpriced"] += sum(x["cost_usd"] is None for x in ss)
             if it["status"] == "sent_back":
@@ -2868,10 +3116,11 @@ class Engine:
             "SELECT id FROM work_items WHERE archived=1 AND COALESCE(ended, updated, created) < ?", (cutoff,))
             if i["id"] not in keep]
         gone = {i["id"] for i in items}
+        live_ids = {i["id"] for i in live}
         sessions = [s for s in self.store.query(
             "SELECT * FROM sessions WHERE archived=1 AND status NOT IN ('starting','running') "
             "AND COALESCE(ended, started, 0) < ?", (cutoff,))
-            if s["work_item_id"] is None or s["work_item_id"] in gone]
+            if (s["work_item_id"] is None or s["work_item_id"] in gone) and s["about_item"] not in live_ids]
         batches = self.store.query("SELECT * FROM batches WHERE archived=1 AND COALESCE(ended, started, 0) < ?",
                                    (cutoff,))
         for s in sessions:
@@ -2942,7 +3191,8 @@ class Engine:
             n_sess = db.execute(
                 "UPDATE sessions SET archived=1 WHERE archived=0 AND status NOT IN ('starting','running') AND "
                 "COALESCE(ended, started, 0) < ? AND "
-                "(work_item_id IS NULL OR work_item_id IN (SELECT id FROM work_items WHERE archived=1))",
+                "(work_item_id IS NULL OR work_item_id IN (SELECT id FROM work_items WHERE archived=1)) AND "
+                "(about_item IS NULL OR about_item NOT IN (SELECT id FROM work_items WHERE archived=0))",
                 (cutoff,)).rowcount
             n_batch = db.execute("UPDATE batches SET archived=1 WHERE archived=0 AND status != 'running' "
                                  "AND COALESCE(ended, started, 0) < ?", (cutoff,)).rowcount
@@ -3012,6 +3262,7 @@ class Engine:
             "needs_you": self.needs_you(),
             "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
             "orch_talking": self.talking,
+            "optimizing": self.optimizing,
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
                                  for s in skills.discover(self.repo).values()],
             "batch_hold": self.batch_hold[1] if self.batch_hold and time.time() < self.batch_hold[0] else "",
