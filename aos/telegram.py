@@ -141,6 +141,7 @@ class Telegram:
                 "proposed": [("Approve all", "yes")],
                 "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
                 "review_stuck": [("Accept", "accept")],
+                "vgac_commit": [("Commit them", "commit")],
                 "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
                 }.get(k, [])
 
@@ -176,6 +177,9 @@ class Telegram:
             return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
         if k == "provider_missing":
             return f"{tag}{n['text']}\nThis needs the computer: install the tool there, or change the provider in Settings."
+        if k == "vgac_commit":
+            paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
+            return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
         return f"{tag}{n['text']}"
@@ -495,6 +499,10 @@ class Telegram:
                 if low in ("commit", "stash"):
                     return f"Done: changes {eng.settle_checkout(low)}. Automatic batches carry on."
                 return "Reply commit or stash."
+            if k == "vgac_commit":
+                if low in ("commit", "commit them") or low in YES:
+                    return f"Done: {eng.item_action(iid, 'commit_vgac')}. The items waiting for them can start."
+                return "Reply commit to commit the files, or commit them yourself."
             if k == "plan_failed":
                 return "Send /plan with the goal to try again."
             return "Nothing to do for that message."
