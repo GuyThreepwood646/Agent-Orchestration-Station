@@ -343,13 +343,16 @@ json.dump({"task_types_version": 6, "skills_seeded": True, "task_types": dict(DE
           open(os.path.join(_v5, ".aos", "config.json"), "w"))
 _m6 = _Cfg(_v5)["task_types"]["vgac"]
 assert "VGAC_WAIT:" in _m6["brief"] and VGAC_QUEUE_V6 not in _m6["brief"] and _m6["max_pending_builds"] == 6
-for _c, _ok in [('python -X utf8 "C:/x y/vgac-unity-assets/scripts/vgac.py" health', True),
-                ("py F:/s/vgac.py status 3", True), ("python evil.py", False), ('python -c "x"', False),
-                ("python F:/s/vgac.py.bak", False)]:
+# Helpers are pinned to their real files (the bundled skill here); a vgac.py anywhere else is not the helper.
+_VP = _guard.helper_paths("vgac.py")[0].replace("\\", "/")
+for _c, _ok in [(f'python -X utf8 "{_VP}" health', True), (f"py {_VP} status 3", True),
+                ("py F:/s/vgac.py status 3", False), ("python evil.py", False), ('python -c "x"', False),
+                (f"python {_VP}.bak", False), (f"python -X utf8 {_VP} health > F:/x", False)]:
     assert bool(_re.match(VGAC_HELPER, _c, _re.I)) == _ok, _c
 _sess = {"role": "report", "worktree": _vr, "allow_run": [VGAC_HELPER]}
-assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3") == ""
-assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3 && python evil.py") != ""
+assert _guard.check_command(_sess, f"python -X utf8 {_VP} build 3") == ""
+assert _guard.check_command(_sess, "python -X utf8 F:/s/vgac.py build 3") != ""
+assert _guard.check_command(_sess, f"python -X utf8 {_VP} build 3 && python evil.py") != ""
 assert _guard.check_command(dict(_sess, allow_run=[]), "python F:/s/vgac.py health") != ""
 assert _guard.check_write(_sess, "Assets/x.prefab") != ""          # still writes nothing itself
 # The script on its own is refused, and the refusal says how to run it (a #152 reporter read it as "no VGAC").
@@ -358,10 +361,10 @@ assert "python -X utf8 <full path>/vgac.py" in _r, _r
 assert "You may still run" not in _guard.check_command(dict(_sess, allow_run=[]), "vgac.py health")
 assert _guard.helper_scripts([VGAC_HELPER, LOOK_HELPER, VGAC_HELPER]) == ["vgac.py", "look.py"]
 # The forms sessions s207, s212 and s292 wrote and were refused: the path in a literal variable, or a cd first.
-_V = "F:/Projects/AOS/aos-skills/skills/vgac-unity-assets/scripts"
-for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects > "$AOS_SCRATCH/p.txt" 2>&1; head -c 3000 "$AOS_SCRATCH/p.txt"',
+_V = os.path.dirname(_VP)
+for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects 2>&1 | head -c 3000',
            f'$s="{_V}\\vgac.py"; python -X utf8 $s health; python -X utf8 $S projects',
-           f'$s = \'{_V}/vgac.py\'; python -X utf8 ${{s}} health',
+           f'$s = \'{_V}/vgac.py\'; python -X utf8 $s health',
            f'cd "{_V}" && python -X utf8 vgac.py make -h | head -80',
            f'cd {_V} && python -X utf8 ./vgac.py looks']:
     assert _guard.check_command(_sess, _c) == "", (_c, _guard.check_command(_sess, _c))
@@ -369,7 +372,9 @@ for _c in ['S="F:/s/vgac.py"; python -X utf8 "$S" health && python evil.py',    
            'S=$(echo F:/s/vgac.py); python -X utf8 "$S" health',                  # not a literal
            'S="F:/s/vgac.py"; python -X utf8 "$T" health',                        # unknown variable
            'cd somewhere && python -X utf8 vgac.py health',                        # relative cd, no known folder
-           'python -X utf8 vgac.py health']:                                       # no cd at all
+           'python -X utf8 vgac.py health',                                        # no cd at all
+           f'S="{_V}/vgac.py"; python -X utf8 "$S" projects > "$AOS_SCRATCH/p.txt"',  # read-only: no redirects
+           f'$s = \'{_V}/vgac.py\'; python -X utf8 ${{s}} health']:                 # no ${...}
     assert _guard.check_command(_sess, _c) != "", _c
 assert _guard.check_command(dict(_sess, allow_run=[]), 'S="F:/s/vgac.py"; python -X utf8 "$S" health') != ""
 # The reporter card names the scripts, so it no longer contradicts the VGAC brief.

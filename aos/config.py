@@ -66,10 +66,17 @@ VGAC_BRIEF = """## How VGAC work runs here
 """
 
 def helper_pattern(script):
-    """A guard pattern for `python [-X utf8] <path>/<script> ...` and nothing else."""
-    s = re.escape(script)
-    return (r"""^\s*(&\s*)?["']?([^"'\s]*[\\/])?(py|python3?)(\.exe)?["']?\s+(-X\s+utf8\s+)?["']?[^"'|;&<>]*[\\/]"""
-            + s + r"""["']?(\s|$)""")
+    """A guard pattern for `python [-X utf8] <script's real path> <plain arguments>` and nothing else.
+    The path is pinned to where AOS keeps the script (aos/ for look.py and unity_cmd.py, the trusted skill
+    folders for vgac.py), and the line is anchored at both ends. The guard itself re-checks every helper
+    call against the real files (guard.helper_paths), so a looser pattern saved in an older config, or a
+    skill installed after this was built, is handled there."""
+    from .guard import helper_paths
+    paths = helper_paths(script, existing=False)
+    alts = "|".join("[\\\\/]".join(re.escape(part) for part in re.split(r"[\\/]", p)) for p in paths) or "(?!)"
+    arg = r"""(?:"(?:[^"$`\\]|\\[^"$`])*"|'[^']*'|[^\s"'$`&|;<>(){}@\\]+)"""
+    return (r"""^\s*(?:&\s*)?(["']?)(?:py|python3?)(?:\.exe)?\1\s+(?:-X\s+utf8\s+)?(["']?)(?:""" + alts
+            + r""")\2(?:\s+""" + arg + r""")*\s*$""")
 
 
 # Commands a vgac session may run although it changes no files itself: the VGAC skill's helper script.

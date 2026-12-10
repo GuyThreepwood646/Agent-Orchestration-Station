@@ -510,6 +510,10 @@ and any change at all by the orchestrator, reviewer or report sessions. Refusals
 `.aos/logs/guard.log` and in the event list. After a session AOS also checks, for every
 provider, that the worktree is still on its branch and still contains its starting commit.
 
+The guard is a role guardrail, not a sandbox. It keeps honest sessions, and sessions misled by what
+they read, inside their role, but implementers run the project's code as you, so do not open a
+repository or run work you would not trust on your own machine.
+
 Git work a session may not do, the coordinator does for it. Before it commits a session's work it puts
 back, as they are on the base branch, the files tools rewrite on their own (`guard.revert_generated`,
 by default `.vscode/settings.json`, which Unity points at the lane's solution) unless the item claims
