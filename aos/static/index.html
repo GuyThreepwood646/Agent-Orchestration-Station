@@ -515,7 +515,8 @@ function renderNeeds() {
   localStorage.setItem("aos.seenNeeds", JSON.stringify([...seenNeeds].slice(-300)));
   needsPrimed = true;
   const a = document.activeElement;
-  if (a && a.closest && a.closest("#needsList")) return;          // do not redraw under someone typing an answer
+  // Do not redraw under someone typing an answer. A focused button is fine: cards keep their nodes.
+  if (a && a.closest && a.closest("#needsList") && a.matches("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
   // One node per entry, keyed by its key: a card is rewritten only when its own content changes, and
   // its age ticks in a span of its own, so buttons stay the same nodes between polls.
   const list = $("#needsList");
@@ -1111,7 +1112,18 @@ $("#optRun").onclick = async () => {
   try { await post("/api/optimize", {}); optWas = true; renderOpt(null, true); toast("The analyst is reading the reports."); loadOpt(); } catch (e) {}
 };
 // ---- Reports
+// Reports need an open repository's state; a click before the first poll leaves a loading line and
+// the poll that brings the state loads them.
+let reportsPending = false;
+function reportsReady() {
+  if (S && repo) return true;
+  reportsPending = true;
+  $("#repSummary").innerHTML = `<div class="muted">Loading...</div>`;
+  $("#metTiles").innerHTML = "";
+  return false;
+}
 async function loadReports() {
+  if (!reportsReady()) return;
   const r = await (await fetch(q("/api/reports"))).json();
   optWas = r.optimizing; renderOpt(r.optimize, r.optimizing);
   const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "";
@@ -1189,6 +1201,7 @@ function stackChart(el, m, field, fmt) {
   });
 }
 async function loadMetrics() {
+  if (!reportsReady()) return;
   const m = await (await fetch(q("/api/metrics") + "&hours=" + $("#metHours").value)).json();
   const t = m.totals, money = v => usd(v) || "$0.00";
   // Rows whose sessions all lack a price (their CLI reports none) say so rather than show $0.
@@ -1333,6 +1346,14 @@ async function svc(name, action) {
   toast(`${name}: ${j.result}`); modelsFor = null; if (S) loadModels(true);
 }
 function renderRepos() {
+  // Before the first poll there is no list yet: show the panel (if asked for) with a loading line;
+  // the first poll draws it.
+  if (!A) {
+    $("#repoPanel").classList.toggle("hidden", !panelForced);
+    setHTML("#openList", `<div class="muted">Loading...</div>`);
+    setHTML("#recentList", "");
+    return;
+  }
   const sel = $("#repoSel");
   const opts = A.repos.map(r => `<option value="${esc(r.path)}" ${r.path === repo ? "selected" : ""}>${esc(r.name)}${r.running ? ` (${r.running} running)` : ""}</option>`).join("");
   if (sel.innerHTML !== opts) sel.innerHTML = opts;
@@ -1762,6 +1783,7 @@ async function refresh() {
       S.sessions.forEach(s => s.usage = usage[s.id] || null);
     } else S = j;
     render(false);
+    if (reportsPending && curTab === "reports") { reportsPending = false; loadReports(); loadMetrics(); }
     if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
   } catch (e) { $("#repo").textContent = "Disconnected from aos"; }
 }
