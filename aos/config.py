@@ -86,6 +86,12 @@ UNITY_HELPER = helper_pattern("unity_cmd.py")
 # AOS's look command: hands an image to a cheap vision model so it never enters the session's context.
 # Report types that judge images may run it although they otherwise only read.
 LOOK_HELPER = helper_pattern("look.py")
+UNITY_EDITOR_PICTURES = """- Unity runs with a graphics device here (no window opens), so an Editor method can take a picture:
+  render a Camera into a RenderTexture, read it into a Texture2D and save it with EncodeToPNG under
+  .aos-scratch, then check it with AOS's look command. ScreenCapture and the Game view need play mode,
+  so use a camera. If the wrapper says Unity has no graphics device, rendering fails: say so and
+  describe the result in text instead.
+"""
 UNITY_EDITOR_BRIEF = """## How Unity work runs here
 - Your worktree is the Unity lane: one copy of the project that keeps its imported Library between items,
   so Unity starts in minutes, not hours. One unity-editor item runs at a time.
@@ -100,6 +106,9 @@ UNITY_EDITOR_BRIEF = """## How Unity work runs here
   commits them. Never hand-write files Unity serializes (prefabs, NetworkObject hashes, guids).
 - Before you finish, run the item's audit or check one last time and quote its result line in your report.
 """
+# The unity-editor brief before task_types_version 8, when Unity always ran with -nographics.
+UNITY_EDITOR_BRIEF_OLD = UNITY_EDITOR_BRIEF
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + UNITY_EDITOR_PICTURES
 
 
 # Placeholders available in provider command templates:
@@ -288,7 +297,10 @@ DEFAULTS = {
                                 about="Work that needs Unity to run: editor generators and menus, prefabs and "
                                       "assets Unity must serialize, Addressables, imports, editor audits and tests",
                                 lane=True, max_running=1, needs_tool="unity", allow_commands=[UNITY_HELPER],
-                                timeout_minutes=180, brief=UNITY_EDITOR_BRIEF),
+                                timeout_minutes=180, brief=UNITY_EDITOR_BRIEF,
+                                # Unity starts with a graphics device (still -batchmode, no window), so
+                                # Editor code can render a camera to a picture. False: -nographics.
+                                graphics=True),
         "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Build scripts, CI, packages and project settings"),
         "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
@@ -297,7 +309,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 7,
+    "task_types_version": 8,
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -461,7 +473,7 @@ class StaleConfig(ValueError):
 GATED = ("providers", "test_command", "setup_command", "batch_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans")
 GATED_PARTS = {"batch": ("auto",), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
-GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands")
+GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
 UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "
              "commands and starts nothing. Trust it, or use AOS's defaults, from Needs you first.")
@@ -610,6 +622,11 @@ class Config:
                     vg["about"] = VGAC_ABOUT
                 if vg.get("max_running") == 1:
                     vg["max_running"] = 2
+            ue = self.data["task_types"].get("unity-editor")
+            if loaded_version < 8 and ue is not None:   # the Unity lane can render pictures
+                ue.setdefault("graphics", True)
+                if ue.get("brief") == UNITY_EDITOR_BRIEF_OLD:
+                    ue["brief"] = UNITY_EDITOR_BRIEF
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

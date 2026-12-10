@@ -5,6 +5,8 @@ A unity-editor session may run Unity only through this script (the guard refuses
 
 The coordinator sets the Unity editor, the project folder and the time limit in the environment, so
 the session cannot point Unity at another project (such as the main checkout the user has open).
+It also decides, through AOS_UNITY_GRAPHICS, whether Unity starts with a graphics device (still
+-batchmode, no window) so Editor code can render pictures; the session's own flags never change that.
 Prints the error lines and the end of Unity's log, saves the whole log, and exits with Unity's code.
 """
 import os
@@ -43,11 +45,14 @@ def main(argv):
     if seed and os.path.isdir(seed) and not os.path.isdir(lib):
         print(f"First run in this lane: copying the Unity Library from {seed} (once; this can take a while).", flush=True)
         shutil.copytree(seed, lib, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"), dirs_exist_ok=True)
-    cmd = [exe, "-batchmode", "-nographics", "-projectPath", project, "-logFile", "-", *args]
+    graphics = os.environ.get("AOS_UNITY_GRAPHICS") == "1"
+    cmd = [exe, "-batchmode", *([] if graphics else ["-nographics"]), "-projectPath", project, "-logFile", "-", *args]
     if "-runTests" not in args:
         cmd.append("-quit")
     timeout = float(os.environ.get("AOS_UNITY_TIMEOUT_MIN", "60")) * 60
     print("Running: Unity " + " ".join(cmd[1:]), flush=True)
+    if not graphics:
+        print("Unity has no graphics device in this lane (-nographics): rendering and pictures will fail.", flush=True)
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         out, code = p.stdout + p.stderr, p.returncode

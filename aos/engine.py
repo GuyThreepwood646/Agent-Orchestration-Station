@@ -1516,7 +1516,7 @@ class Engine:
                              tt.get("mcp_servers") or [], skills_off=True)
         elif hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
-        extra_env = self._unity_lane_env(wt) if tt.get("needs_tool") == "unity" else {}
+        extra_env = self._unity_lane_env(wt, tt) if tt.get("needs_tool") == "unity" else {}
         extra_env.update(self._scratch_env(sid, scratch))
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
                            extra_env)
@@ -1873,15 +1873,18 @@ class Engine:
             self.log("session", f"s{sid}: kept {len(kept)} evidence file(s) in .aos/evidence/item{item['id']}")
         return text
 
-    def _unity_lane_env(self, wt):
-        """What AOS's Unity wrapper needs: the editor, this lane's project, where to seed its Library from."""
+    def _unity_lane_env(self, wt, tt=None):
+        """What AOS's Unity wrapper needs: the editor, this lane's project, where to seed its Library from,
+        and whether Unity gets a graphics device (the task type's graphics setting, which the trust gate
+        holds to AOS's default for an untrusted repo; the session cannot change it)."""
         rel = self.tools.unity_project() or ""
         t = self.tools.spec("unity") or {}
         return {"AOS_UNITY_EXE": self.tools.exe("unity") or "",
                 "AOS_UNITY_PROJECT": os.path.normpath(os.path.join(wt, rel)),
                 "AOS_UNITY_SEED_FROM": os.path.join(self.repo, rel, "Library"),
                 "AOS_UNITY_TIMEOUT_MIN": str(t.get("timeout_minutes", 45)),
-                "AOS_UNITY_LOG_DIR": self.logs}
+                "AOS_UNITY_LOG_DIR": self.logs,
+                "AOS_UNITY_GRAPHICS": "1" if (tt or {}).get("graphics") is True else "0"}
 
     def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None):
         self._need_trust()
