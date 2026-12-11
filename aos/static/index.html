@@ -510,41 +510,49 @@
           <label class="shrink muted" style="width:110px" title="Copied from the main checkout into each new worktree. Each must be git-ignored there; one that is not is refused, so a copy can never be committed.">Copy files</label>
           <textarea id="wsCopy" rows="2" class="mono" placeholder="Git-ignored files or globs, one per line, e.g.&#10;.env.local&#10;config/dev.json"></textarea>
         </div>
-        <div id="wsProblems" class="warn" style="font-size:12px"></div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Git-ignored files or globs copied from the main checkout into each new worktree, such as .env.local. A path that is not git-ignored is skipped with a warning, so a copy can never be committed.</div>
+        <div id="wsProblems" class="warn" style="font-size:12px;overflow-wrap:anywhere;min-width:0"></div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="Run once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent. Replaces the old setup command.">Install command</label>
           <input id="wsInstall" placeholder="e.g. npm ci --prefer-offline   (empty = no install)">
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="Which worktrees get the install. A setup command moved here from an older config runs in the integration worktree only, as before.">Install in</label>
           <label class="shrink"><input type="checkbox" id="wsInWork" style="width:auto"> item worktrees</label>
           <label class="shrink"><input type="checkbox" id="wsInLane" style="width:auto"> lanes (Unity)</label>
           <label class="shrink"><input type="checkbox" id="wsInInteg" style="width:auto"> integration (batch tests)</label>
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Which worktrees get the install. An old setup command moved here runs in the integration worktree only, as before.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="Where the install runs again in a worktree that stays (a lane, the integration worktree): when any of these files differs from the last install there.">Install again when</label>
           <input id="wsWhen" placeholder="package-lock.json, pnpm-lock.yaml, yarn.lock, requirements*.txt, poetry.lock, uv.lock">
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">In a worktree that stays (a lane, the integration worktree) the install runs again when any of these files differs from the last install.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="One package cache shared by every worktree. Empty = the _cache folder beside the worktrees, on the project's drive.">Package cache</label>
           <input id="wsCache" placeholder="Folder (empty = _cache beside the worktrees)">
           <button class="b shrink" data-browse="wsCache" data-kind="folder">Browse</button>
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">One package cache for every worktree. Empty: the _cache folder beside the worktrees, on the project's drive.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="Each worktree gets its own ports, never shared, given to the session as PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), and named in its brief. Also on while the environment below uses {port}.">Ports</label>
           <label class="shrink"><input type="checkbox" id="wsPorts" style="width:auto"> hand out</label>
           <span class="shrink muted">from</span><input id="wsStart" type="number" min="1024" max="65000" class="shrink" style="width:80px">
           <span class="shrink muted">each worktree gets</span><input id="wsPer" type="number" min="1" max="50" class="shrink" style="width:60px">
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Each worktree gets its own ports, never shared: PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), named in its brief. Also on while the environment uses {port}.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="Extra environment for each worktree's session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.">Environment</label>
           <textarea id="wsEnv" rows="2" class="mono" placeholder="NAME=value, one per line, e.g.&#10;DATABASE_URL=sqlite:///{worktree}/dev.db&#10;COMPOSE_PROJECT_NAME=aos{item}"></textarea>
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Extra environment for each worktree's session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px" title="What the install reserves on this machine while it runs, like a test run.">Install reserves</label>
           <input id="wsCpu" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">cores</span>
           <input id="wsRam" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">GB RAM</span>
         </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">What the install reserves on this machine while it runs, like a test run does.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px">Base branch</label>
           <input id="baseBranch" class="shrink" style="width:160px">
@@ -1775,7 +1783,7 @@ function renderWork(full, runningS) {
     if (p.copied) bits.push(`${p.copied} file(s) copied`);
     if (p.ports && p.ports.length) bits.push("port " + p.ports.join(", "));
     return `<div><span class="muted">Worktree setup:</span> <span class="${p.ok ? "" : "bad"}">${esc(bits.join(", ") || (p.ok ? "done" : "failed"))}</span> <span class="muted">${esc(when(p.at))}</span>
-      ${(p.refused || []).map(r => `<div class="warn">Not copied: ${esc(r)}</div>`).join("")}
+      ${(p.refused || []).map(r => `<div class="warn" style="overflow-wrap:anywhere">Not copied: ${esc(r)}</div>`).join("")}
       ${p.log ? ` <button class="b" onclick="showLog('prep',${i.session_id})">Install log</button>` : ""}</div>`;
   };
   const itemDetail = listed => {
@@ -1957,8 +1965,7 @@ function loadCfgForms() {
   $("#wsEnv").value = Object.entries(ws.env || {}).map(([k, v]) => k + "=" + v).join("\n");
   $("#wsCpu").value = ws.install_cpu ?? 1; $("#wsRam").value = ws.install_ram_gb ?? 1;
   const wprob = (S.worktree_setup || {}).problems || [];
-  $("#wsProblems").className = "warn"; $("#wsProblems").style.fontSize = "12px";
-  $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
+    $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
   const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
