@@ -28,6 +28,7 @@ HELP = ("Any message that is not a reply goes to the orchestrator, as in the das
         "followed by what to fix.\n"
         "With several repos open, start a message with <repo>: to say which.\n"
         "Commands:\n/status  what waits on you\n/plan <goal>  plan a goal straight away\n"
+        "/away  work without me: the orchestrator decides for you\n/back  decisions wait for you again\n"
         "/new  start a fresh conversation with the orchestrator\n/help  this message")
 YES = {"yes", "y", "ok", "okay", "approve", "approved", "go", "go ahead", "sure", "yep"}
 
@@ -366,6 +367,11 @@ class Telegram:
                                                                  "item": n.get("item"), "provider": n.get("provider")}
             self._save()
             return None
+        if low in ("/away", "/back"):
+            on = self.app.set_away(low == "/away")
+            return ("Working without you: the orchestrator decides for you in every repository. Trust, command "
+                    "grants, protected files and sign-ins still wait. /back to stop." if on
+                    else "Welcome back. Decisions wait for you again.")
         if low.startswith("/plan"):
             return self._plan(text[5:].strip())
         if low.startswith("/new"):

@@ -69,7 +69,7 @@ class App:
         self.engines = {}          # normalized path -> Engine
         self.lock = threading.Lock()
         self._save_lock = threading.Lock()
-        self.settings = {"open": [], "recent": []}
+        self.settings = {"open": [], "recent": [], "away": False}
         from . import migrate
         self.settings_file = settings_path()
         migrate.app_settings(self.settings_file)
@@ -128,6 +128,7 @@ class App:
                 if getattr(self, "reload_state", ""):
                     self.engines[key].begin_drain()     # opened during a reload: it starts no work either
             eng = self.engines[key]
+            eng.away = bool(self.settings.get("away"))
             eng.recheck_config()           # opened again: a change to its config since asks for trust again
             for lst in ("open", "recent"):
                 self.settings[lst] = [p for p in self.settings[lst] if _key(p) != key]
@@ -255,6 +256,18 @@ class App:
             raise ValueError("that repository is not open")
         return eng
 
+    def set_away(self, on):
+        """Work without me, for every open repository: the orchestrator stands in for you (Engine.autopilot)."""
+        on = bool(on)
+        with self.lock:
+            self.settings["away"] = on
+            self._save()
+            for eng in self.engines.values():
+                eng.away = on
+                eng.log("away", "Work without me is on: the orchestrator stands in for you" if on
+                        else "Work without me is off: decisions wait for you again")
+        return on
+
     def summary(self):
         repos = []
         for eng in list(self.engines.values()):
@@ -265,7 +278,8 @@ class App:
                           "queued": counts.get("queued", 0), "proposed": counts.get("proposed", 0)})
         open_keys = {_key(r["path"]) for r in repos}
         return {"repos": repos, "recent": [p for p in self.settings["recent"] if _key(p) not in open_keys],
-                "hardware": self.hw.snapshot(), "services": self.services.status()}
+                "hardware": self.hw.snapshot(), "services": self.services.status(),
+                "away": bool(self.settings.get("away"))}
 
 
 def _drained(eng):

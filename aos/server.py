@@ -276,6 +276,8 @@ def make_handler(app, port):
                     return self._send(200, app.voice.status())
                 if p == "/api/browse":
                     return self._send(200, {"path": browse_folder(b.get("initial"))})
+                if p == "/api/away":
+                    return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
                 if p == "/api/trust":
                     return self._send(200, eng.trust(str(b.get("sha", "")), bool(b.get("use_defaults"))))

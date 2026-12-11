@@ -492,6 +492,12 @@ CONSULT_OPTIONS = {
 - ask_user: only the user can settle it; put the question in "question".""",
 }
 
+# Added to the options while the user has Work without me on.
+CONSULT_AWAY = """
+The user is away and will not answer until they are back; you stand in for them. Decide yourself: take
+the option you would recommend and say why in "reason". Use ask_user only when a wrong choice would be
+costly or hard to undo (money, deleting the user's work, legal); the item then waits for the user while
+other work carries on."""
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 

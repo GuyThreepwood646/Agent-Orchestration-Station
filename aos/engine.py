@@ -203,6 +203,8 @@ VGAC_FINISHED = ("done", "paused", "error", "idle", "missing")
 VGAC_PROBLEM = ("paused", "error", "missing")
 VGAC_SECTION = "## VGAC builds (from AOS)"
 VGAC_SECTION_END = "(End of the VGAC build state.)"
+AWAY_PLAN_ANSWER = ("I am away and cannot answer now. Decide each question yourself: take the option you would "
+                    "recommend, state the assumption in the item's description, and plan on.")
 VGAC_HELD_NOTE = "Needs you in VGAC: "      # an item waiting on a build the user must fix or continue
 
 
@@ -594,6 +596,12 @@ class Engine:
         # themselves with batch.clear_untracked on).
         self.held_untracked = None
         self._untracked_check = 0.0
+        # Work without me (an app-wide switch the App sets on every engine): the orchestrator stands in for
+        # you. Batches run and clear what is in their way, plans are queued, failed items get one more try,
+        # and questions and stuck reviews are settled by the orchestrator instead of waiting in Needs you.
+        # Trust, command grants, protected files and sign-ins still wait for you.
+        self.away = False
+        self._last_autopilot = 0.0
         self._usage = {}           # sid -> {"key", "n", "cpu", "ram"} while a session runs
         # sid -> the last reading _sample_usage took. The dashboard shows these instead of measuring
         # itself: a second measurer would reset the CPU baselines the learned averages rely on.
@@ -923,6 +931,9 @@ class Engine:
                 if time.time() - self._last_touch_scan > 10:
                     self._last_touch_scan = time.time()
                     self.scan_touches()
+                if self.away and time.time() - self._last_autopilot > 20:
+                    self._last_autopilot = time.time()
+                    self.autopilot()
                 self.maybe_auto_batch()
                 self._enforce_timeouts()
                 if time.time() - self._last_housekeeping > 3600:
@@ -3172,7 +3183,9 @@ class Engine:
             # You have already answered questions on this item: the orchestrator gets to check the new
             # one against those answers first, so a repeat does not come back to you.
             cap += int(auto.get("answered_question_consults", 4))
-        if not auto.get("consult_orchestrator", True) or done >= cap:
+        if self.away:
+            cap += int(auto.get("away_consults", 3))          # you are away: it decides more before giving up
+        if not (auto.get("consult_orchestrator", True) or self.away) or done >= cap:
             self._to_user(item, situation, detail, "The orchestrator has already been consulted on this item."
                           if done else "")
             return
@@ -3216,7 +3229,8 @@ class Engine:
                 # What a consult is, the background, the options and the reply format first (the same for
                 # every consult in this situation); the item and its history last.
                 rules = providers.CONSULT_BRIEF.format(
-                    background=self.policy.brief_background() or "(none)", options=providers.CONSULT_OPTIONS[situation])
+                    background=self.policy.brief_background() or "(none)",
+                    options=providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else ""))
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
@@ -4250,6 +4264,55 @@ class Engine:
         self.log("batch", f"main checkout changes {done}")
         return done
 
+    def autopilot(self):
+        """Work without me: act for you on what waits in Needs you. Each kind is handled at most once per
+        entry (kv away:<key>), so nothing loops; what only you may decide stays listed."""
+        if not self.away or self.paused or self._draining or not self.cfg.trusted:
+            return
+        for n in self.needs_you():
+            # An item's entry is new each time it changes; the others say the same thing until settled.
+            k, key = n["kind"], f"away:{n['key']}" + (f":{n.get('ts')}" if n.get("item") else "")
+            if self.store.kv_get(key):
+                continue
+            try:
+                done = self._autopilot_one(n)
+            except Exception as e:                                  # noqa: BLE001
+                done = f"could not settle it: {e}"
+            if done:
+                self.store.kv_set(key, "1")
+                self.log("away", f"{n.get('who') or k}: {done}")
+
+    def _autopilot_one(self, n):
+        k = n["kind"]
+        if k == "proposed":
+            return f"queued {len(self.approve_all())} proposed item(s)"
+        if k == "batch_untracked":
+            return self.settle_checkout("clear")
+        if k == "batch_held" and n.get("dirty"):
+            return "uncommitted changes " + self.settle_checkout("stash")
+        if k == "vgac_commit":
+            return str(self.item_action(n["item"], "commit_vgac"))
+        if k == "orchestrator_questions":
+            self.answer_orchestrator(AWAY_PLAN_ANSWER)
+            return "told the orchestrator to decide its questions itself and plan on"
+        item = self.store.get("work_items", n["item"]) if n.get("item") else None
+        if not item:
+            return ""
+        if k == "item_failed":
+            root = self._root(item)
+            if self.store.kv_get(f"away_retry:{root['id']}"):
+                return ""                                  # one retry per item while you are away
+            self.store.kv_set(f"away_retry:{root['id']}", "1")
+            new = self.item_action(item["id"], "requeue")
+            return f"retried #{item['id']}" + (f" as #{new}" if new else "")
+        if k == "item_question":
+            self._consult(item, "question", item["review"] or "")
+            return f"asked the orchestrator to answer #{item['id']}'s question"
+        if k == "review_stuck":
+            self._consult(item, "stuck_review", item["review"] or "")
+            return f"asked the orchestrator to settle #{item['id']}'s review"
+        return ""                       # trust, grants, protected files, sign-ins, VGAC builds: yours
+
     def set_clear_untracked(self, on):
         """batch.clear_untracked: batches clear untracked files in the way of their merge by themselves."""
         data = copy.deepcopy(self.cfg.data)
@@ -4790,7 +4853,8 @@ class Engine:
     # ------------------------------------------------------------------ batch merge and test
     def maybe_auto_batch(self):
         b = self.cfg["batch"]
-        if not b["auto"] or self.batch_lock.locked() or self.paused or self._draining or not self.cfg.trusted:
+        if not (b["auto"] or self.away) or self.batch_lock.locked() or self.paused or self._draining \
+                or not self.cfg.trusted:
             return
         if self.batch_hold and time.time() < self.batch_hold[0]:
             return                       # a batch just failed for a reason retrying will not fix
@@ -4801,7 +4865,7 @@ class Engine:
                 return
             self._untracked_check = time.time()
             try:
-                if b.get("clear_untracked"):
+                if self._clears_untracked():
                     self.settle_checkout("clear")
                 elif self._untracked_in_the_way(self.held_untracked["target"]) != ([], []):
                     return
@@ -4901,6 +4965,9 @@ class Engine:
             return (f"the main checkout has uncommitted changes on {self.cfg['base_branch']} "
                     f"({', '.join(dirty[:3])}{'...' if len(dirty) > 3 else ''}); commit or stash them first")
         return ""
+
+    def _clears_untracked(self):
+        return bool(self.cfg["batch"].get("clear_untracked") or self.away)
 
     def _untracked_in_the_way(self, target):
         """Untracked files in the main checkout that a fast-forward to target would add, so git refuses
@@ -5085,7 +5152,7 @@ class Engine:
                     raise RuntimeError(f"{base} moved while the batch ran; items go back to ready")
                 if git_ops.current_branch(self.repo) == base:
                     same, differ = self._untracked_in_the_way(new_head)
-                    if (same or differ) and self.cfg["batch"].get("clear_untracked"):
+                    if (same or differ) and self._clears_untracked():
                         note(f"\n{self._clear_untracked(new_head)[0]}")
                     elif same or differ:
                         self.held_untracked = {"target": new_head, "same": same, "differ": differ}

@@ -193,6 +193,7 @@
     <button data-tab="settings">Settings</button>
   </nav>
   <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
+  <button class="b" id="awayBtn" title="For every repository: the orchestrator stands in for you. Batches merge, plans are queued, failed items get one more try, and questions and stuck reviews are settled by the orchestrator. Trust, command grants, protected files and sign-ins still wait for you.">Work without me</button>
   <button class="b" id="pauseBtn" title="Running sessions finish; no new session, review or automatic batch starts">Pause</button>
   <button class="b" id="batchBtn">Merge and test ready work</button>
   <span class="clearGroup">
@@ -1949,6 +1950,8 @@ async function refresh() {
     if (!A.repos.some(r => r.path === repo)) { repo = A.repos.length ? A.repos[0].path : ""; cfgLoaded = false; }
     localStorage.setItem("aos.repo", repo);
     renderRepos(); showPanes();
+    $("#awayBtn").textContent = A.away ? "Working without you" : "Work without me";
+    $("#awayBtn").classList.toggle("primary", !!A.away);
     renderServices();
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
@@ -2168,6 +2171,13 @@ $("#deleteClearedBtn").onclick = async () => {
   toast(`Deleted ${j.items} item(s), ${j.sessions} session(s) and ${j.batches} batch(es).`);
 };
 $("#showCleared").onchange = e => { showCleared = e.target.checked; refresh(); };
+$("#awayBtn").onclick = async () => {
+  const on = !(A && A.away);
+  const j = await post("/api/away", {on}); if (A) A.away = j.away;
+  toast(on ? "Working without you: the orchestrator decides for you in every repository. See the event log for what it did."
+           : "Decisions wait for you again.");
+  refresh();
+};
 $("#pauseBtn").onclick = async () => { await post("/api/pause", {on: !S.paused}); refresh(); };
 $("#approveAllBtn").onclick = async () => { const j = await post("/api/items/approve_all"); toast(`Approved ${j.ids.length} item(s).`); };
 $("#orchResetBtn").onclick = async () => { await post("/api/orchestrator/reset"); toast("The next plan starts a fresh orchestrator conversation."); };
