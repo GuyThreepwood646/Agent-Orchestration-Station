@@ -87,7 +87,7 @@ PACKS = {
         "types": [],           # phase 5 adds e2e here
         # product-reviewer does not exist yet; suggested_for skips skills that are not installed.
         "skills": {"visual-check": ["senior-ux-engineer"], "feature-review": ["product-reviewer"]},
-        "sections": [],
+        "sections": ["web"],
         "requirements": [
             _req("node", "Node.js and npm",
                  "Installs and runs this project's own packages, dev server and tests (it has a package.json).",
@@ -102,7 +102,7 @@ PACKS = {
                  after="Then install a browser (Playwright Chromium) and press Check again.",
                  holds=["visual-check screenshots (the browser tool)"], optional=True, install="playwright"),
             _req("playwright-chromium", "Playwright Chromium",
-                 "The browser AOS's Playwright drives. About 150 to 300 MB, kept in the folder you choose, never on C: unasked.",
+                 "The browser AOS's Playwright drives. About 1 GB (Chromium, its headless build and ffmpeg), kept in the folder you choose, never on C: unasked.",
                  {"kind": "browsers"}, link=PLAYWRIGHT_DOCS,
                  command="python -m playwright install chromium",
                  after="Set PLAYWRIGHT_BROWSERS_PATH to your browsers folder first. Then press Check again.",

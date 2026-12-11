@@ -194,6 +194,9 @@ def make_handler(app, port):
                     if q.get("kind") == "install":          # the Install button's log, plain text
                         p = eng.install_log(int(q.get("id", 0)))
                         q["view"] = "raw"
+                    elif q.get("kind") == "dev":            # a session's dev server log (0: the batch's)
+                        p = eng.dev_log(int(q.get("id", 0)))
+                        q["view"] = "raw"
                     elif q.get("kind") == "prep":           # a worktree's install log (0: the integration one)
                         p = eng.prep_log(int(q.get("id", 0)))
                         q["view"] = "raw"
@@ -413,6 +416,7 @@ class ExclusiveServer(ThreadingHTTPServer):
 def bind(app, port):
     """Claim the port first, so a second copy of AOS stops before it touches any repo."""
     os.environ["AOS_PORT"] = str(port)        # a local service an item is granted can never be this one
+    os.environ["AOS_DASHBOARD_PORT"] = str(port)    # browse.py and the dev server never use it
     return ExclusiveServer(("127.0.0.1", port), make_handler(app, port))
 
 
