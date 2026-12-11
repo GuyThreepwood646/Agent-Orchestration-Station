@@ -141,6 +141,9 @@ UNITY_HELPER = helper_pattern("unity_cmd.py")
 LOOK_HELPER = helper_pattern("look.py")
 # AOS's browse command: drives a headless browser against the session's own local app only (aos/browse.py).
 BROWSE_HELPER = helper_pattern("browse.py")
+# Agents may not download browsers themselves: AOS installs Playwright's (Settings, Requirements).
+PLAYWRIGHT_INSTALL_DENY = [r"npx\s+(-y\s+)?playwright\s+install", r"playwright\s+install",
+                           r"(py|python3?)(\.exe)?\s+(-X\s+\S+\s+)?-m\s+playwright\s+install"]
 UNITY_EDITOR_PICTURES = """- Unity runs with a graphics device here (no window opens), so an Editor method can take a picture:
   render a Camera into a RenderTexture, read it into a Texture2D and save it with EncodeToPNG under
   .aos-scratch, then check it with AOS's look command. ScreenCapture and the Game view need play mode,
@@ -203,6 +206,13 @@ DEFAULTS = {
         "install_cpu": 1,
         "install_ram_gb": 1.0,
     },
+    # The project's dev server (web pack). AOS starts it in the worktree for the task types in for_types, after
+    # the worktree is prepared, waits for url to answer, and stops it when the session ends. With for_batch
+    # it also runs around the batch checks in the integration worktree. command: no shell; {port} is the
+    # worktree's own port (setting a command turns worktree ports on). url: {port} too; any HTTP status counts
+    # as up. A command is a command, so the trust rule covers it (GATED).
+    "dev_server": {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
+                   "for_types": ["ui", "visual-check", "feature-review"], "for_batch": False},
     "test_timeout_minutes": 30,
     "providers": {
         "claude": {
@@ -362,10 +372,10 @@ DEFAULTS = {
         # Report types read and report; they change no files and are never merged.
         "visual-check":     _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about="Judge screenshots, renders or images against a written checklist; never by their maker",
-                                report_commands=[LOOK_HELPER]),
+                                report_commands=[LOOK_HELPER, BROWSE_HELPER]),
         "feature-review":   _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about="Does a finished feature meet its design and player intent",
-                                report_commands=[LOOK_HELPER]),
+                                report_commands=[LOOK_HELPER, BROWSE_HELPER]),
         "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
                                 about="Audit one small area for defects, with file:line citations"),
         "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
@@ -393,7 +403,8 @@ DEFAULTS = {
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Find and fix the cause of a failure that is not yet understood"),
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
-                                about="Screens and flows; follow with a visual-check item"),
+                                about="Screens and flows; follow with a visual-check item",
+                                allow_commands=[BROWSE_HELPER]),
         "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
                                       "compiled and checked later by the batch's headless Unity",
@@ -417,7 +428,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 12,
+    "task_types_version": 13,
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -502,7 +513,8 @@ DEFAULTS = {
               "deny_commands": [r"(pip3?|py(thon3?)?\s+-m\s+pip)\s+install", r"npm\s+(i|install)\s+.*(-g|--global)",
                                 r"(winget|choco|scoop)\b", r"(curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm)\b",
                                 r"(shutdown|restart-computer|stop-computer|format)\b", r"reg\s+(add|delete)",
-                                r"(unity|unity\.exe|unity hub|unityhub)\b", r"(gh|ssh|scp)\b"]},
+                                r"(unity|unity\.exe|unity hub|unityhub)\b", r"(gh|ssh|scp)\b"]
+                                + PLAYWRIGHT_INSTALL_DENY},
     # How agents write tests. The rules come from .aos/TESTING.md if the project has one,
     # else AOS's built-in rules. New test cases an item may add before the reviewer wants a
     # reason (a table of cases in one parameterized test counts once).
@@ -612,7 +624,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "batch_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "batch_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
@@ -714,6 +726,18 @@ def tidy(data):
                        "per_worktree": _number(pt.get("per_worktree"), 1, 1, 50, int)}
         ws["install_cpu"] = _number(ws.get("install_cpu"), 1, 0, 1024)
         ws["install_ram_gb"] = _number(ws.get("install_ram_gb"), 1.0, 0, 1024)
+    dv = data.get("dev_server")
+    if isinstance(dv, dict):
+        base = DEFAULTS["dev_server"]
+        for k in ("command", "url"):
+            dv[k] = dv[k].strip() if isinstance(dv.get(k), str) else base[k]
+        dv["url"] = dv["url"] or base["url"]
+        dv["start_timeout_s"] = _number(dv.get("start_timeout_s"), base["start_timeout_s"], 1, 3600, int)
+        v = dv.get("for_types")
+        dv["for_types"] = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else list(base["for_types"])
+        dv["for_batch"] = bool(dv.get("for_batch", False))
+        if dv["command"] and isinstance(ws, dict):
+            ws["ports"]["enabled"] = True             # the server gets its own port from the worktree's ports
     chs = data.get("chapters")
     if isinstance(chs, dict):
         if chs.get("mode") not in ("", "epics", "goals", "auto"):
@@ -847,6 +871,15 @@ class Config:
                 if not wtsetup.command_needs_shell(self.data["setup_command"]):
                     ws["install_command"] = self.data["setup_command"].strip()
                     ws["install_in"] = ["integration"]            # where setup_command always ran
+            if loaded_version < 13:         # browse.py for web checks; agents may not download browsers
+                for name, key in (("visual-check", "report_commands"), ("feature-review", "report_commands"),
+                                  ("ui", "allow_commands")):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and BROWSE_HELPER not in (tt.get(key) or []):
+                        tt[key] = (tt.get(key) or []) + [BROWSE_HELPER]
+                g = self.data.get("guard")
+                if isinstance(g, dict) and isinstance(g.get("deny_commands"), list):
+                    g["deny_commands"] += [d for d in PLAYWRIGHT_INSTALL_DENY if d not in g["deny_commands"]]
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

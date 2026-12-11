@@ -937,6 +937,24 @@ SCRATCH_BRIEF = """## Screenshots, images and bulky output
 - Long logs and dumps: write them to a file in the scratch folder and search it (grep, Select-String)
   instead of printing them whole."""
 
+# Checking web work in a browser (the web pack's ui, visual-check and feature-review types), with AOS's browse command.
+BROWSE_BRIEF = """## Checking your work in the browser
+- Your app runs on your worktree's own port (named under "This session" when AOS started it for you). Drive it
+  only with AOS's browse command: it reaches only your own port, never the web or AOS itself.
+    python -X utf8 {browse} shot <route> --viewport 375x812 [--full] [--wait "<selector>"] [--name <name>]
+        (saves a picture under your evidence folder and prints its path)
+    python -X utf8 {browse} console <route>      (console errors and failed requests; exit 1 if any)
+    python -X utf8 {browse} a11y <route>         (accessibility violations by impact; exit 1 if any)
+    python -X utf8 {browse} run <flow.json>      (a short flow: goto, click, fill, press, wait_for, shot)
+- Look at each screen at three sizes: 375x812 (phone), 768x1024 (tablet) and 1280x800 (desktop).
+- Judge every picture with look.py (`python -X utf8 {look} check <image> --check "..."`) and never open it
+  yourself. Check the console and accessibility as text first.
+- Do not install browsers (`playwright install` is refused): AOS did that already."""
+BROWSE_BRIEF_MISSING = """## Checking your work in the browser
+- Playwright and its browser are not installed for AOS yet, so the browse command will not work here. Do not try
+  to install them. Say in your report that the page was not checked in a browser, and check what you can from the
+  code, the tests and text output. The user installs them in Settings, Requirements."""
+
 # The session's own scratch folder and evidence folders, in the "This session" block.
 SCRATCH_WHERE = """Your scratch folder is {scratch}.
 {evidence}"""

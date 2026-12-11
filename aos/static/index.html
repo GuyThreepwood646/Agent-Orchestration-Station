@@ -94,10 +94,15 @@
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   input, select, textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
   textarea { font-family: inherit; resize: vertical; }
-  .form { display: grid; gap: 8px; }
+  /* One column that may shrink below its content, so a long path or error text wraps and never widens the page. */
+  .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .form > * { min-width: 0; overflow-wrap: anywhere; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .row > .shrink { flex: 0 0 auto; }
+  /* A row with many controls wraps to a second line instead of widening the page (Settings at 1024 px). */
+  .row { flex-wrap: wrap; row-gap: 6px; }
+  .row.pm > .modelSel { flex: 1 1 14em; min-width: 0; }
   .warn { color: var(--warn); }
   .ok { color: var(--ok); }
   /* Requirements rows: long paths, reasons and commands wrap instead of widening the page. */
@@ -553,6 +558,32 @@
           <input id="wsRam" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">GB RAM</span>
         </div>
         <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">What the install reserves on this machine while it runs, like a test run does.</div>
+        <h2 data-section="web" style="margin:12px 0 6px">Dev server <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(off while the command is empty; AOS starts and stops it, never the agent)</span></h2>
+        <div class="row" data-section="web">
+          <label class="shrink muted" style="width:110px" title="Run in the worktree without a shell, after the worktree is prepared. {port} is the worktree's own port.">Command</label>
+          <input id="dsCmd" class="mono" placeholder="e.g. npm run dev -- --port {port}   (empty = no dev server)">
+        </div>
+        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">Started by AOS in each worktree whose task type is listed below, without a shell; {port} is that worktree's own port (also in PORT and AOS_PORT). Setting a command turns on Ports under Preparing worktrees, since the server needs one. It never starts on AOS's own port.</div>
+        <div class="row" data-section="web">
+          <label class="shrink muted" style="width:110px" title="AOS waits until this answers (any HTTP status). {port} is the worktree's port.">Address</label>
+          <input id="dsUrl" class="mono" placeholder="http://127.0.0.1:{port}/">
+        </div>
+        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">AOS waits until this address answers, with any HTTP status. It must be on this machine. {port} is the worktree's port.</div>
+        <div class="row" data-section="web">
+          <label class="shrink muted" style="width:110px" title="A server that has not answered by then is an infrastructure failure: the item is retried and shows the end of the server's log.">Start timeout</label>
+          <input id="dsTimeout" type="number" min="1" max="3600" class="shrink" style="width:80px"><span class="shrink muted">seconds</span>
+        </div>
+        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">A server that has not answered by then is an infrastructure failure: the item is retried, and shows the end of the server's log.</div>
+        <div class="row" data-section="web">
+          <label class="shrink muted" style="width:110px" title="The task types whose sessions get the dev server, comma separated. It stops when the session ends, fails or is cancelled.">Task types</label>
+          <input id="dsTypes" placeholder="ui, visual-check, feature-review">
+        </div>
+        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">Task types whose sessions find the app already running, comma separated. The server stops when the session ends, fails or is cancelled.</div>
+        <div class="row" data-section="web">
+          <label class="shrink muted" style="width:110px" title="Also start it in the integration worktree before the batch checks run, and stop it after, so an end-to-end suite can run against it.">Batch checks</label>
+          <label class="shrink"><input type="checkbox" id="dsBatch" style="width:auto"> run it around the batch checks</label>
+        </div>
+        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px">Base branch</label>
           <input id="baseBranch" class="shrink" style="width:160px">
@@ -1784,7 +1815,9 @@ function renderWork(full, runningS) {
     if (p.ports && p.ports.length) bits.push("port " + p.ports.join(", "));
     return `<div><span class="muted">Worktree setup:</span> <span class="${p.ok ? "" : "bad"}">${esc(bits.join(", ") || (p.ok ? "done" : "failed"))}</span> <span class="muted">${esc(when(p.at))}</span>
       ${(p.refused || []).map(r => `<div class="warn" style="overflow-wrap:anywhere">Not copied: ${esc(r)}</div>`).join("")}
-      ${p.log ? ` <button class="b" onclick="showLog('prep',${i.session_id})">Install log</button>` : ""}</div>`;
+      ${p.log ? ` <button class="b" onclick="showLog('prep',${i.session_id})">Install log</button>` : ""}
+      ${p.dev ? ` <span class="muted">Dev server at</span> ${esc(p.dev.url)} <button class="b" onclick="showLog('dev',${i.session_id})">Dev server log</button>` : ""}
+      ${p.dev && p.error ? `<div class="bad" style="overflow-wrap:anywhere;white-space:pre-wrap">${esc(p.error)}</div>` : ""}</div>`;
   };
   const itemDetail = listed => {
     // Opened rows show the whole text: the full row is fetched once, then the list redraws.
@@ -1964,6 +1997,10 @@ function loadCfgForms() {
   $("#wsPorts").checked = !!wp.enabled; $("#wsStart").value = wp.start || 41000; $("#wsPer").value = wp.per_worktree || 1;
   $("#wsEnv").value = Object.entries(ws.env || {}).map(([k, v]) => k + "=" + v).join("\n");
   $("#wsCpu").value = ws.install_cpu ?? 1; $("#wsRam").value = ws.install_ram_gb ?? 1;
+  const dv = c.dev_server || {};
+  $("#dsCmd").value = dv.command || ""; $("#dsUrl").value = dv.url || "http://127.0.0.1:{port}/";
+  $("#dsTimeout").value = dv.start_timeout_s || 60; $("#dsTypes").value = (dv.for_types || ["ui", "visual-check", "feature-review"]).join(", ");
+  $("#dsBatch").checked = !!dv.for_batch;
   const wprob = (S.worktree_setup || {}).problems || [];
     $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
@@ -2310,7 +2347,7 @@ async function showLog(kind, id) {
   $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
   $("#modalSteps").innerHTML = ""; $("#modalSteps").dataset.html = "";
   modalSrc = [kind, id];
-  $("#modalTitle").textContent = kind === "install" || kind === "prep" ? "Install log" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
+  $("#modalTitle").textContent = kind === "install" || kind === "prep" ? "Install log" : kind === "dev" ? "Dev server log (session s" + id + ")" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
   $("#modal").style.display = "flex"; await loadLog(true);
 }
 // The log view follows the log live: it reloads every 2 seconds while open, keeps to the bottom unless
@@ -2464,7 +2501,7 @@ async function setLocation(key, kind, label) {
 }
 async function installReq(name) {
   const have = ((S.config.tools || {}).playwright || {}).browsers_path || "";
-  const folder = prompt("Where should Playwright's browsers go? About 150 to 300 MB are downloaded there. Nothing is downloaded until you choose a folder; AOS never uses a folder on C: by itself. Edit the folder or press OK to use this one:", have || S.suggested_browsers_path || "");
+  const folder = prompt("Where should Playwright's browsers go? About 1 GB (Chromium, its headless build and ffmpeg) is downloaded there. Nothing is downloaded until you choose a folder; AOS never uses a folder on C: by itself. Edit the folder or press OK to use this one:", have || S.suggested_browsers_path || "");
   if (!folder || !folder.trim()) return toast("Nothing was installed: no folder was chosen.");
   const j = await post("/api/requirements/install", {name, browsers_path: folder.trim()});
   cfgLoaded = false; showLog("install", j.install);
@@ -2639,6 +2676,10 @@ $("#saveSimple").onclick = async () => {
     ports: {enabled: $("#wsPorts").checked, start: +$("#wsStart").value || 41000, per_worktree: Math.max(1, +$("#wsPer").value || 1)},
     env: Object.fromEntries($("#wsEnv").value.split("\n").map(x => x.trim()).filter(x => x.includes("=")).map(x => [x.slice(0, x.indexOf("=")).trim(), x.slice(x.indexOf("=") + 1)])),
     install_cpu: +$("#wsCpu").value || 0, install_ram_gb: +$("#wsRam").value || 0};
+  c.dev_server = {...(c.dev_server || {}), command: $("#dsCmd").value.trim(), url: $("#dsUrl").value.trim() || "http://127.0.0.1:{port}/",
+    start_timeout_s: Math.max(1, +$("#dsTimeout").value || 60), for_types: $("#dsTypes").value.split(",").map(x => x.trim()).filter(Boolean),
+    for_batch: $("#dsBatch").checked};
+  if (c.dev_server.command) c.worktree_setup.ports = {...c.worktree_setup.ports, enabled: true};
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;

@@ -27,9 +27,9 @@ import urllib.request
 
 import psutil
 
-from . import git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
-from .config import TIERS, UNTRUSTED, Config
+from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
 from .store import Store
@@ -46,6 +46,7 @@ ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input", "waiting_
 IN_FLIGHT = ("queued", "proposed") + ACTIVE_ITEM + ("failed", "conflict", "test_failed")
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
+BROWSE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browse.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
 # The dashboard's state carries a short preview of these long text columns; the page fetches the full
 # row (full_row) where it shows or edits the whole text. "cut" on a row names the fields cut short.
@@ -657,6 +658,8 @@ class Engine(ChapterMixin):
         self.tools = Tools(self.cfg, self.log)
         self.installs = {}                       # id -> the Install button's runs (log path, status)
         self.wt_registry = wtsetup.Registry(self.store)    # ports and last install per prepared worktree
+        self.dev_servers = {}                    # session id (0: the integration worktree) -> its running DevServer
+        self._dev_lock = threading.Lock()
         self._install_guard = threading.Lock()
         self.install_runner = self._run_install_step
         self.services = services     # None (tests, embedding): treat every provider as available
@@ -963,6 +966,7 @@ class Engine(ChapterMixin):
 
     def stop(self, kill_sessions=False):
         self.stopped = True
+        self._stop_dev_servers()               # AOS's own children: they never outlive it
         if kill_sessions:
             for sid, proc in list(self.procs.items()):
                 self.killed.add(sid)
@@ -2278,8 +2282,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     git_ops.remove_worktree(self.repo, wt, branch, branch)
                     self.wt_registry.forget(wt)
                 raise RuntimeError(str(e)) from e
-            self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
             prep_env, prep_line = prep["env"], prep["line"]
+            if self._dev_wanted(item["task_type"]):
+                try:
+                    dev_line = self._start_dev_server(sid, wt, prep, os.path.join(self.logs, f"dev-s{sid}.log"))
+                except wtsetup.SetupError as e:
+                    self.store.update("sessions", sid, status="failed", ended=time.time(),
+                                      prep=json.dumps(dict(prep["info"], ok=False, error=str(e),
+                                                         dev={"url": self._dev_url(prep["info"]["ports"]), "log": True})))
+                    self.store.update("work_items", item["id"], session_id=sid)
+                    if not res:
+                        git_ops.remove_worktree(self.repo, wt, branch, branch)
+                        self.wt_registry.forget(wt)
+                    raise RuntimeError(str(e)) from e
+                prep_line += ("\n" if prep_line else "") + dev_line
+                prep["info"]["dev"] = {"url": self._dev_url(prep["info"]["ports"]), "log": True}
+            self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
         report = self.is_report(item)
@@ -2322,6 +2340,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             session += "\n" + prep_line
         if prov.get("kind") != "text":
             shared.append(providers.SCRATCH_BRIEF.format(look=LOOK_SCRIPT))
+            if self._browse_brief_on(tt):
+                shared.append(self._browse_brief())
             session += "\n" + self._scratch_where(item, scratch, report)
         if item["task_type"] == VGAC_TYPE:
             session += "\n" + self._vgac_brief(item)
@@ -2370,8 +2390,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
             extra_env.update(self._vgac_env(pinned))
-        proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
-                           extra_env, prompt=text)
+        try:
+            proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
+                               extra_env, prompt=text)
+        except BaseException:
+            self._stop_dev_server(sid)
+            raise
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
                             f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
         threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
@@ -2743,6 +2767,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                "AOS_LOOK_LOG": os.path.join(self.logs, "look.log")}
         if v.get("cmd"):
             env["AOS_LOOK_CMD"] = json.dumps(v["cmd"])
+        # browse.py: AOS's own port (it refuses it), where it logs its calls, and the browsers folder chosen in
+        # Settings (empty: browse.py refuses, it never uses Playwright's default folder on C:).
+        env["AOS_DASHBOARD_PORT"] = str(self.dashboard_port())
+        env["AOS_BROWSE_LOG"] = os.path.join(self.logs, "browse.log")
+        env.update(playwright_env(self.cfg))
         if v.get("redirect_temp", True):
             tmp = os.path.join(scratch, "tmp")
             env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
@@ -2888,6 +2917,82 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         p = os.path.join(self.logs, "prep-integration.log" if not sid else f"prep-s{sid}.log")
         return p if os.path.exists(p) else None
 
+    def _browse_brief_on(self, tt):
+        """The browser section goes into the brief of a type that may run browse.py, in a project with the web pack."""
+        cmds = (tt.get("report_commands") or []) + (tt.get("allow_commands") or [])
+        return BROWSE_HELPER in cmds and "web" in self.packs_active()
+
+    def _browse_brief(self):
+        ready = {r["name"]: r["state"] for r in requirements.status(self.cfg, self.packs_active())
+                 if r["name"] in ("playwright-python", "playwright-chromium")}
+        if len(ready) < 2 or any(v != "found" for v in ready.values()):
+            return providers.BROWSE_BRIEF_MISSING
+        return providers.BROWSE_BRIEF.format(browse=BROWSE_SCRIPT, look=LOOK_SCRIPT)
+
+    def dev_log(self, sid):
+        """The dev server's log of a session (id > 0) or of the batch's integration worktree (0)."""
+        p = os.path.join(self.logs, "dev-integration.log" if not sid else f"dev-s{sid}.log")
+        return p if os.path.exists(p) else None
+
+    # ------------------------------------------------------------------ the dev server
+    def dashboard_port(self):
+        """The port AOS's own dashboard listens on (server.bind exports it); no dev server or browser call may use it."""
+        for k in ("AOS_DASHBOARD_PORT", "AOS_PORT"):
+            try:
+                return int((os.environ.get(k) or "").strip())
+            except ValueError:
+                pass
+        return 8877
+
+    def _dev_wanted(self, task_type):
+        dv = self.cfg["dev_server"]
+        return bool((dv["command"] or "").strip()) and task_type in dv["for_types"]
+
+    def _dev_url(self, ports):
+        return devserver.fill(self.cfg["dev_server"]["url"], ports[0] if ports else "")
+
+    def _start_dev_server(self, key, wt, prep, log_path):
+        """Start the dev server in wt (prepared: prep has its ports and environment), wait for its url, and
+        keep it under key (session id; 0 for the integration worktree) until _stop_dev_server. Returns the
+        line the brief gets. Raises wtsetup.SetupError (an infrastructure failure) when it cannot start."""
+        dv = self.cfg["dev_server"]
+        ports = prep["info"]["ports"]
+        port = ports[0] if ports else None
+        url = self._dev_url(ports)
+        argv = split_command(devserver.fill(dv["command"], port))
+        why = devserver.vet(argv, url, port, self.dashboard_port())
+        if why:
+            raise devserver.DevServerError(why, {"ok": False, "error": why})
+        env = dict(os.environ)
+        env.update(prep["env"])
+        env["AOS_DASHBOARD_PORT"] = str(self.dashboard_port())
+        env.update(playwright_env(self.cfg))
+        server = devserver.DevServer(argv, wt, env, log_path, url, port)
+        self.log("session", f"dev server: starting in {wt}: {' '.join(argv)}")
+        with self._dev_lock:
+            old = self.dev_servers.pop(key, None)
+        if old:
+            old.stop()
+        server.start(dv["start_timeout_s"])
+        with self._dev_lock:
+            self.dev_servers[key] = server
+        self.log("session", f"dev server: up at {url}")
+        return (f"Your app is already running at {url} (port {port}), started by AOS in your worktree. "
+                "Do not start another server or use another port; check your work against this one.")
+
+    def _stop_dev_server(self, key):
+        with self._dev_lock:
+            server = self.dev_servers.pop(key, None)
+        if server:
+            server.stop()
+            self.log("session", "dev server: stopped" + (f" (s{key})" if key else " (batch)"))
+
+    def _stop_dev_servers(self):
+        with self._dev_lock:
+            keys = list(self.dev_servers)
+        for k in keys:
+            self._stop_dev_server(k)
+
     def wt_setup_view(self):
         """For the dashboard: whether preparing is on, what copy_files refuses, each live worktree's ports and
         last install. The refusals are checked at most every 30 s."""
@@ -2965,6 +3070,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _wait_session(self, sid, proc):
         """proc is a Popen, or an _Adopted for a session an earlier process started."""
         code = proc.wait()
+        self._stop_dev_server(sid)             # whatever ended the session: the dev server goes with it
         if code is None:                       # an adopted process whose code nobody saw
             try:
                 with open(self.store.get("sessions", sid)["log_path"], encoding="utf-8", errors="replace") as f:
@@ -5986,6 +6092,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return conflicts
 
             def test(subset):
+                try:
+                    return test_run(subset)
+                finally:
+                    self._stop_dev_server(0)       # the batch's dev server (for_batch) never outlives the checks
+
+            def test_run(subset):
                 nonlocal runs
                 if build(subset):
                     return False
@@ -6010,6 +6122,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if prep["info"]["ran"]:
                         note(f"installed in {prep['info']['secs']} s ({cmd})")
                     run_env = {**os.environ, **prep["env"]}
+                    dv = self.cfg["dev_server"]
+                    if dv["for_batch"] and (dv["command"] or "").strip():
+                        try:
+                            self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
+                        except wtsetup.SetupError as e:
+                            note(f"the dev server did not start: {e}")
+                            raise RuntimeError(f"the dev server did not start: {e}") from e
                 for c in [cmd if legacy else "", *checks]:
                     if not c:
                         continue
