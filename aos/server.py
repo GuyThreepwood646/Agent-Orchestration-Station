@@ -11,7 +11,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .app import browse_folder
+from .app import browse_file, browse_folder
 try:
     from .app import CONTROL_DIR
 except ImportError:
@@ -191,8 +191,12 @@ def make_handler(app, port):
                                       "text/plain; charset=utf-8")
                 if path == "/api/log":
                     eng = app.get(q.get("repo"))
-                    row = eng.store.get("batches" if q.get("kind") == "batch" else "sessions", int(q.get("id", 0)))
-                    p = row and row.get("log_path")
+                    if q.get("kind") == "install":          # the Install button's log, plain text
+                        p = eng.install_log(int(q.get("id", 0)))
+                        q["view"] = "raw"
+                    else:
+                        row = eng.store.get("batches" if q.get("kind") == "batch" else "sessions", int(q.get("id", 0)))
+                        p = row and row.get("log_path")
                     if not p or not os.path.exists(p):
                         return self._send(404, {"error": "no log"})
                     # The page sends back the stamp of the log it shows; an unchanged log is not read again.
@@ -281,7 +285,7 @@ def make_handler(app, port):
                     app.voice.remove_voice(str(b.get("id", "")))
                     return self._send(200, app.voice.status())
                 if p == "/api/browse":
-                    return self._send(200, {"path": browse_folder(b.get("initial"))})
+                    return self._send(200, {"path": browse_folder(b.get("initial"), str(b.get("title") or "Choose a git repository for AOS"))})
                 if p == "/api/away":
                     return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
@@ -344,6 +348,18 @@ def make_handler(app, port):
                 if p == "/api/orchestrator/reset":
                     eng.reset_orchestrator()
                     return self._send(200, {"ok": True})
+                if p == "/api/requirements/check":
+                    return self._send(200, {"requirements": eng.check_requirement(b.get("name") or None)})
+                if p == "/api/requirements/dismiss":
+                    eng.dismiss_requirement(str(b.get("name", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/requirements/install":
+                    return self._send(200, {"install": eng.install_requirement(str(b.get("name", "")),
+                                                                               str(b.get("browsers_path", "")))})
+                if p == "/api/requirements/open_vgac":
+                    return self._send(200, {"result": eng.open_vgac()})
+                if p == "/api/browse_file":
+                    return self._send(200, {"path": browse_file(b.get("initial"), str(b.get("title") or "Choose the program"))})
                 if p == "/api/packs":
                     names = b.get("packs")
                     if not isinstance(names, list):

@@ -27,13 +27,13 @@ import urllib.request
 
 import psutil
 
-from . import git_ops, guard, logview, packs, providers, shards, skills, testing
+from . import git_ops, guard, logview, packs, providers, requirements, shards, skills, testing
 from .chapters import ChapterMixin
 from .config import TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
 from .store import Store
-from .tools import Tools, active_reservations
+from .tools import Tools, active_reservations, playwright_env
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -253,8 +253,15 @@ def _vgac_asset_dir(path):
     return None, None
 
 
-def _vgac_base(task_type):
-    url = ((task_type or {}).get("needs_service") or {}).get("url") or "http://127.0.0.1:8765/api/health"
+OLD_VGAC_HEALTH = "http://127.0.0.1:8765/api/health"     # what older configs saved on the vgac type
+
+
+def _vgac_base(task_type, setting=""):
+    """VGAC's base address: a url on the vgac type's needs_service wins (older configs saved the default
+    there, which does not count), else vgac.url from Settings."""
+    url = ((task_type or {}).get("needs_service") or {}).get("url") or ""
+    if not url or url == OLD_VGAC_HEALTH:
+        url = (setting or "http://127.0.0.1:8765").rstrip("/") + "/api/health"
     return re.sub(r"/api/health/?$", "", url).rstrip("/")
 
 
@@ -648,6 +655,9 @@ class Engine(ChapterMixin):
         self.peers = peers or (lambda: [])
         self.policy = Policy(self.cfg)
         self.tools = Tools(self.cfg, self.log)
+        self.installs = {}                       # id -> the Install button's runs (log path, status)
+        self._install_guard = threading.Lock()
+        self.install_runner = self._run_install_step
         self.services = services     # None (tests, embedding): treat every provider as available
         self.reviewing = set()     # item ids with a review in progress
         self.consulting = set()    # item ids the orchestrator is being consulted on
@@ -1422,8 +1432,9 @@ class Engine(ChapterMixin):
             return f"unknown provider {pname}"
         miss = providers.cli_missing(prov)
         if miss:
-            return (f"{pname} is not installed ('{miss}' is not on PATH): install it, or move this item to a tier "
-                    "that uses another provider")
+            label = (packs.PROVIDER_REQUIREMENTS.get(pname) or {}).get("label") or pname
+            return (f"{label} is not installed ('{miss}' is not on PATH; see Requirements in Settings): install it, "
+                    "or move this item to a tier that uses another provider")
         # A dependency counts as merged when it, or a later attempt at it, has merged.
         pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
         if pending:
@@ -1449,7 +1460,8 @@ class Engine(ChapterMixin):
                 return (f"VGAC already has {pending} builds from waiting items (at most {tt['max_pending_builds']}); "
                         "this item starts when some finish")
         if tt.get("needs_tool") and not self.tools.exe(tt["needs_tool"]):
-            return f"{tt['needs_tool']} is not installed, or its path is not set in Settings"
+            return (f"{tt['needs_tool']} is not installed, or its path is not set in Settings "
+                    f"(requirement: {self._tool_requirement(tt['needs_tool'])})")
         if tt.get("lane"):
             busy = self.store.query("SELECT id, status FROM work_items WHERE task_type=? AND id<>? AND status IN "
                                     "('running','review','needs_input')", (item["task_type"], item["id"]))
@@ -1457,8 +1469,9 @@ class Engine(ChapterMixin):
                 return (f"the {item['task_type']} lane is in use by #{busy[0]['id']} ({busy[0]['status']}); "
                         "one item uses it at a time")
         svc = tt.get("needs_service")
-        if svc and svc.get("url") and not self._service_up(svc["url"]):
-            return f"{svc.get('name') or svc['url']} is not running: open it, and this item starts"
+        url = (self.vgac_base() + "/api/health") if svc and item["task_type"] == VGAC_TYPE else (svc or {}).get("url")
+        if svc and url and not self._service_up(url):
+            return f"{svc.get('name') or url} is not running: open it, and this item starts"
         if item["task_type"] == VGAC_TYPE and not item["resume"]:
             why = self._vgac_project_wait(item)
             if why:
@@ -1636,8 +1649,16 @@ class Engine(ChapterMixin):
         return line
 
     # ------------------------------------------------------------------ the game's VGAC project
+    def vgac_base(self):
+        """Where VGAC answers: vgac.url (Settings), or the vgac type's own needs_service url if it has one."""
+        return _vgac_base(self.cfg["task_types"].get(VGAC_TYPE), (self.cfg["vgac"] or {}).get("url") or "")
+
+    def _vgac_env(self, pinned):
+        """What a vgac session's helper reads: VGAC's address (vgac.url in Settings), and the pinned project."""
+        return {"VGAC_URL": self.vgac_base(), "AOS_VGAC_PROJECT": pinned, "AOS_VGAC_SETUP": "1" if not pinned else "0"}
+
     def _vgac_call(self, method, path, body=None, timeout=10):
-        base = _vgac_base(self.cfg["task_types"].get(VGAC_TYPE))
+        base = self.vgac_base()
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(base + path, data=data, method=method)
         if data is not None:
@@ -2320,8 +2341,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if item["task_type"] == VGAC_TYPE:
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
-            extra_env["AOS_VGAC_PROJECT"] = pinned
-            extra_env["AOS_VGAC_SETUP"] = "1" if not pinned else "0"
+            extra_env.update(self._vgac_env(pinned))
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
                            extra_env, prompt=text)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
@@ -3152,7 +3172,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         rows = self.store.query("SELECT * FROM work_items WHERE status='waiting_vgac'")
         if not rows:
             return
-        base = _vgac_base(self.cfg["task_types"].get(VGAC_TYPE))
+        base = self.vgac_base()
         for it in rows:
             w = json.loads(self.store.kv_get(f"vgac_wait:{it['id']}") or "null")
             if not w:
@@ -4929,11 +4949,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if proposed:
             out.append({"who": "orchestrator: plan awaiting approval", "key": "p" + ",".join(str(p["id"]) for p in proposed), "kind": "proposed",
                         "ts": time.time(), "text": f"{len(proposed)} proposed item(s) wait for your approval"})
-        for pname, uses in self.missing_providers().items():
-            out.append({"who": f"provider: {pname}", "key": f"m{pname}", "kind": "provider_missing", "ts": time.time(),
-                        "provider": pname, "text": f"{pname} is set for {', '.join(uses)}, but its command-line tool "
-                        f"'{providers.cli_missing(self.cfg['providers'][pname])}' is not installed. Install it, or "
-                        "pick another provider in Settings."})
+        out += self.requirements_needed()
         uses = self._provider_uses()
         for pname, h in self.signed_out_providers().items():
             spec = providers.auth_spec(self.cfg["providers"].get(pname) or {})
@@ -4998,6 +5014,172 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         for pname, n in waiting.items():
             uses.setdefault(pname, []).append(f"{n} queued item(s)")
         return uses
+
+    # ------------------------------------------------------------------ requirements
+    # What the packs that are on need (aos/requirements.py): shown in Settings, asked for once in Needs you
+    # and on Telegram, and named in the Notes of the items that wait for them. AOS never installs a program
+    # on its own; the Install button of its own Playwright extra runs only when pressed.
+    def req_status(self):
+        return requirements.status(self.cfg, self.packs_active())
+
+    def _tool_requirement(self, tool):
+        r = next((x for x in self.req_status() if x["name"] == {"unity": "unity-editor"}.get(tool, tool)), None)
+        return r["label"] if r else tool
+
+    def req_held(self, r):
+        """Ids of queued items that wait because of this requirement: their task type is one it holds, or
+        (an agent CLI) they route to its provider."""
+        names, prov, ids = set(r["holds"]), r.get("provider"), []
+        for it in self.store.query("SELECT id, task_type, tier FROM work_items WHERE archived=0 AND "
+                                   "status IN ('queued','running')"):
+            if it["task_type"] not in self.cfg["task_types"]:
+                continue
+            if it["task_type"] in names or (prov and self.cfg.route(it["task_type"], it["tier"])[0] == prov):
+                ids.append(it["id"])
+        return ids
+
+    def requirements_needed(self):
+        """One Needs you card per missing, non-optional requirement of a pack that is on. It shows once; when an
+        item is held by it, one more shows (a new key). Dismissing hides it until the requirement is found
+        again and goes missing once more."""
+        out = []
+        dismissed = json.loads(self.store.kv_get("req_dismissed") or "{}")
+        since = json.loads(self.store.kv_get("req_since") or "{}")
+        before = (json.dumps(dismissed, sort_keys=True), json.dumps(since, sort_keys=True))
+        for r in self.req_status():
+            if r["found"]:
+                dismissed.pop(r["name"], None)
+                since.pop(r["name"], None)
+                continue
+            if r["optional"] or dismissed.get(r["name"]) == r["state"]:
+                continue
+            held = self.req_held(r)
+            if r.get("provider") and not r.get("role_use") and not held:
+                continue                  # an agent CLI only some task type's tier uses: listed in Settings, no card
+            ts = since.setdefault(r["name"], time.time())
+            text = f"{r['label']} is missing: {r['reason']}. {r['why']}"
+            if held:
+                text += " Waiting for it: " + ", ".join(f"#{i}" for i in held[:12]) + (" and more" if len(held) > 12 else "") + "."
+            out.append({"who": f"requirement: {r['label']}", "key": f"req-{r['name']}" + ("-held" if held else ""),
+                        "kind": "requirement", "ts": ts, "name": r["name"], "text": text, "link": r["link"],
+                        "command": r["command"], "after": r["after"], "held": held, "pack": r["pack"]})
+        if before != (json.dumps(dismissed, sort_keys=True), json.dumps(since, sort_keys=True)):
+            self.store.kv_set("req_dismissed", json.dumps(dismissed))
+            self.store.kv_set("req_since", json.dumps(since))
+        return out
+
+    def dismiss_requirement(self, name):
+        """Hide a requirement's card until its status changes."""
+        r = next((x for x in self.req_status() if x["name"] == name), None)
+        if not r:
+            raise ValueError(f"unknown requirement {name}")
+        dismissed = json.loads(self.store.kv_get("req_dismissed") or "{}")
+        dismissed[name] = r["state"]
+        self.store.kv_set("req_dismissed", json.dumps(dismissed))
+
+    def check_requirement(self, name=None):
+        """Check again: look for one requirement (or all) afresh, whatever was remembered."""
+        requirements.refresh(self.repo, name)
+        providers._WHICH.clear()
+        self.__dict__.pop("_svc_cache", None)
+        from . import tools as _tools
+        _tools._STATUS.pop(self.repo, None)
+        return [r for r in self.req_status() if name in (None, r["name"])]
+
+    AOS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def suggested_browsers_path(self):
+        return os.path.join(self.AOS_DIR, ".playwright-browsers")
+
+    def install_steps(self, browsers_path):
+        """[(argv, extra env)] for the Install button: pip install playwright into AOS's own Python (cache in
+        AOS's .pipcache), then Chromium into the chosen folder. Both run with AOS's own interpreter."""
+        tmp = os.path.join(self.AOS_DIR, ".tmp")
+        base = {"TEMP": tmp, "TMP": tmp}
+        return [([sys.executable, "-m", "pip", "install", "playwright"],
+                 dict(base, PIP_CACHE_DIR=os.path.join(self.AOS_DIR, ".pipcache"))),
+                ([sys.executable, "-m", "playwright", "install", "chromium"],
+                 dict(base, PLAYWRIGHT_BROWSERS_PATH=browsers_path))]
+
+    @staticmethod
+    def _run_install_step(argv, env, logf):
+        """Run one install command, writing its output to the log as it comes. Returns the exit code."""
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                             errors="replace", env=dict(os.environ, **env), creationflags=NO_WINDOW)
+        for line in p.stdout:
+            logf.write(line)
+            logf.flush()
+        return p.wait()
+
+    def install_requirement(self, name, browsers_path=""):
+        """The Install button, for AOS's own Playwright extra only. The browsers folder comes first: it is saved
+        (tools.playwright.browsers_path) and nothing runs without one. Runs in the background and writes a log
+        the dashboard opens like a session log. Returns the install's id."""
+        r = requirements.find_requirement(name)
+        if not r or r["install"] != "playwright":
+            raise ValueError("AOS installs only its own Playwright extra: use the link and the command for this one")
+        path = os.path.expanduser(str(browsers_path or "").strip())
+        if not path:
+            path = os.path.expanduser(str(requirements.setting(self.cfg, "tools.playwright.browsers_path") or ""))
+        if not path:
+            raise ValueError("choose the folder for the browsers first: nothing is downloaded until you do")
+        if not os.path.isabs(path):
+            raise ValueError("the browsers folder must be a full path, such as F:\\Projects\\Agent-Orchestration-Station\\.playwright-browsers")
+        path = os.path.normpath(path)
+        with self._install_guard:
+            if any(i["status"] == "running" for i in self.installs.values()):
+                raise ValueError("an install is already running: wait for it to finish")
+            data = json.loads(json.dumps(self.cfg.data))
+            data["tools"].setdefault("playwright", {})["browsers_path"] = path
+            self.cfg.update(data)
+            iid = max(self.installs, default=0) + 1
+            os.makedirs(self.logs, exist_ok=True)
+            self.installs[iid] = {"id": iid, "name": name, "status": "running", "started": time.time(),
+                                  "log_path": os.path.join(self.logs, f"install-{iid}.log"), "path": path}
+        threading.Thread(target=self._install_run, args=(iid, path), daemon=True, name=f"install-{iid}").start()
+        self.log("config", f"installing Playwright for AOS (browsers in {path})")
+        return iid
+
+    def _install_run(self, iid, path):
+        rec, code = self.installs[iid], 1
+        try:
+            os.makedirs(path, exist_ok=True)
+            with open(rec["log_path"], "w", encoding="utf-8") as logf:
+                for argv, env in self.install_steps(path):
+                    shown = [f"{k}={v}" for k, v in env.items() if k.startswith(("PLAYWRIGHT", "PIP"))]
+                    logf.write(f"$ {' '.join(shown + argv)}\n")
+                    logf.flush()
+                    code = self.install_runner(argv, env, logf)
+                    logf.write(f"(exit code {code})\n\n")
+                    logf.flush()
+                    if code != 0:
+                        break
+                logf.write("Done. Press Check again if the list has not refreshed.\n" if code == 0
+                           else "Stopped: that step failed, see above.\n")
+        except Exception as e:                                         # noqa: BLE001
+            with open(rec["log_path"], "a", encoding="utf-8") as logf:
+                logf.write(f"Could not run: {e}\n")
+        rec["status"] = "done" if code == 0 else "failed"
+        for n in ("playwright-python", "playwright-chromium"):
+            requirements.refresh(self.repo, n)
+        self.log("config", f"Playwright install {rec['status']}")
+
+    def install_log(self, iid):
+        rec = self.installs.get(iid)
+        return rec["log_path"] if rec else None
+
+    def open_vgac(self):
+        """Open VGAC (vgac.exe from Settings), detached, only when the user pressed the button."""
+        exe = os.path.expanduser(str((self.cfg["vgac"] or {}).get("exe") or "").strip())
+        if not exe or not os.path.isfile(exe):
+            raise ValueError("set the VGAC program in Settings first (Browse for its exe)")
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([exe], cwd=os.path.dirname(exe) or None, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+        self.__dict__.pop("_svc_cache", None)
+        requirements.refresh(self.repo, "vgac")
+        self.log("config", f"opened VGAC: {exe}")
+        return f"started {os.path.basename(exe)}; press Check again once it is up"
 
     def reset_orchestrator(self):
         """New orchestrator: clear the chat and hand over to a fresh orchestrator. A chapter that has a
@@ -6046,6 +6228,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                      "gpu_index": s["gpu_index"], "res_vram": s["res_vram"]} for s in self.peers()],
             "planning": self.planning,
             "tools": self.tools.status(),
+            "requirements": [dict(r, held=([] if r["found"] else self.req_held(r))) for r in self.req_status()],
+            "installs": [{k: v for k, v in i.items() if k != "log_path"} for i in list(self.installs.values())[-5:]],
+            "suggested_browsers_path": self.suggested_browsers_path(),
             # Which task types plans offer, from the cached tool status (no disk search per poll).
             "plan_types": self.plan_types(self.tools.status()),
             "packs": packs.describe(self.cfg.data.get("packs"), self.packs_active(),

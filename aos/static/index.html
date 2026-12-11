@@ -99,6 +99,11 @@
   .row > * { flex: 1; }
   .row > .shrink { flex: 0 0 auto; }
   .warn { color: var(--warn); }
+  .ok { color: var(--ok); }
+  /* Requirements rows: long paths, reasons and commands wrap instead of widening the page. */
+  #reqList { min-width: 0; max-width: 100%; }
+  #reqList .req { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+  #reqList .req .mono { white-space: pre-wrap; overflow-wrap: anywhere; }
   .bad { color: var(--bad); }
   .files { max-width: 280px; }
   .notes { max-width: 340px; color: var(--muted); font-size: 12px; }
@@ -448,14 +453,34 @@
           <input id="trainingDoc" placeholder="Path to the project's orchestrator training document (empty = .aos\TRAINING.md)">
         </div>
         <div class="muted" id="policyNote" style="font-size:12px"></div>
+        <h2 style="margin:12px 0 6px">Requirements <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(programs the packs that are on need; AOS never installs them on its own)</span></h2>
+        <div id="reqList"></div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Where AOS's own Playwright keeps its browsers (PLAYWRIGHT_BROWSERS_PATH). Empty = not chosen: AOS never uses Playwright's own folder on C:">Playwright browsers</label>
+          <input id="pwPath" placeholder="Folder for the browsers (empty = not chosen yet)">
+          <button class="b shrink" data-browse="pwPath" data-kind="folder">Browse</button>
+        </div>
+        <h2 data-section="unity" style="margin:12px 0 6px">Unity</h2>
         <div class="row" data-section="unity">
           <label class="shrink muted" style="width:110px">Unity</label>
           <input id="unityExe" placeholder="Unity.exe path (empty = find the editor matching the project)">
+          <button class="b shrink" data-browse="unityExe" data-kind="file">Browse</button>
           <input id="unityProj" class="shrink" style="width:180px" placeholder="Project folder in repo (auto)">
           <select id="unityWhere" class="shrink" style="width:170px"><option value="batch">Batch only</option><option value="anywhere">Batch and item checks</option></select>
           <label class="shrink" title="Copy the main checkout's Library into the integration worktree once, to skip a full import (can be many GB)"><input type="checkbox" id="unitySeed" style="width:auto"> Copy Library once</label>
           <label class="shrink muted" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label>
           <input id="unityShards" type="number" min="1" max="16" class="shrink" style="width:60px">
+        </div>
+        <div class="row" data-section="unity">
+          <label class="shrink muted" style="width:110px" title="The folder with one subfolder per editor version, as set in Unity Hub's Preferences. Searched before Hub's default folders.">Unity editors</label>
+          <input id="unityEditors" placeholder="Editors folder (empty = Unity Hub's default folders)">
+          <button class="b shrink" data-browse="unityEditors" data-kind="folder">Browse</button>
+        </div>
+        <div class="row" data-section="vgac">
+          <label class="shrink muted" style="width:110px" title="Where VGAC listens. AOS checks its health there and gives vgac sessions this address (VGAC_URL).">VGAC address</label>
+          <input id="vgacUrl" placeholder="http://127.0.0.1:8765">
+          <input id="vgacExe" placeholder="VGAC program (optional: lets AOS open it when you press Open VGAC)">
+          <button class="b shrink" data-browse="vgacExe" data-kind="file">Browse</button>
         </div>
         <div class="row" data-section="vgac">
           <label class="shrink muted" style="width:110px" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label>
@@ -468,6 +493,7 @@
         <div class="row" data-section="blender">
           <label class="shrink muted" style="width:110px">Blender</label>
           <input id="blenderExe" placeholder="blender.exe path (empty = find it)">
+          <button class="b shrink" data-browse="blenderExe" data-kind="file">Browse</button>
         </div>
         <div class="muted" id="toolsNote" data-section="unity blender" style="font-size:12px"></div>
         <div class="row">
@@ -704,6 +730,14 @@ function needCard(e) {
       body = (e.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.old)}</pre>` : "")
         + `<div class="muted" style="margin-top:4px">${e.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.new)}</pre>`;
       btns = `<button class="b primary" onclick="decideProposal(${e.proposal}, true)">Approve</button> <button class="b" onclick="decideProposal(${e.proposal}, false)">Reject</button>`;
+    }
+    if (e.kind === "requirement") {
+      body = (e.link ? `<div style="margin-top:4px">Get it: <a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.link)}</a></div>` : "")
+        + (e.command ? `<div style="margin-top:4px"><span class="mono">${esc(e.command)}</span></div>` : "")
+        + (e.after ? `<div class="muted" style="margin-top:4px">Then: ${esc(e.after)}</div>` : "");
+      const n = esc(e.name);
+      btns = (e.command ? `<button class="b" data-req="copy" data-text="${esc(e.command)}">Copy command</button> ` : "")
+        + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
     }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
@@ -1448,7 +1482,7 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.displa
 // and the page does not reload itself while one is held (devCheck), so nothing typed is lost.
 let holding = 0;
 async function post(url, body) {
-  if (!url.startsWith("/api/repos") && !url.startsWith("/api/telegram") && !url.startsWith("/api/voice") && url !== "/api/browse") url = q(url);
+  if (!url.startsWith("/api/repos") && !url.startsWith("/api/telegram") && !url.startsWith("/api/voice") && url !== "/api/browse" && url !== "/api/browse_file") url = q(url);
   const t0 = Date.now();
   let held = false;
   const release = () => { if (held) { held = false; holding--; } };
@@ -1617,6 +1651,7 @@ function render(force) {
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
   renderNeeds();
+  renderReqs();
   renderChat(false);
   // A change of trust (Trust, Use defaults, an outside edit) changes the whole config: reload the forms,
   // whichever poll brings it, so an older in-flight poll cannot leave the forms on the old config.
@@ -1840,6 +1875,9 @@ function loadCfgForms() {
   $("#allowCmds").value = ((c.guard || {}).allow_commands || []).join(", ");
   $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 30;
   $("#blenderExe").value = (tl.blender || {}).exe || "";
+  $("#unityEditors").value = (tl.unity || {}).editors_dir || "";
+  $("#pwPath").value = (tl.playwright || {}).browsers_path || "";
+  $("#vgacUrl").value = vc.url || "http://127.0.0.1:8765"; $("#vgacExe").value = vc.exe || "";
   $("#batchChecks").value = (c.batch_checks || []).join("\n");
   $("#toolsNote").textContent = Object.entries(ts).map(([n, t]) => `${n}: ${t.exe ? t.exe : "not found"}`
     + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
@@ -1902,7 +1940,7 @@ function refreshModelSelects() {
     const v = o.getAttribute("value") ?? o.textContent;
     o.setAttribute("value", v);
     const err = (M[v] || {}).error || "";
-    o.textContent = v + (err.startsWith("not installed") ? " (not installed)" : "");
+    o.textContent = v + (err.startsWith("not installed") ? " (missing: see Requirements in Settings)" : "");
   });
   const notes = Object.entries(M).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
   $("#modelsNote").textContent = notes.length ? "Could not list some models. " + notes.join("; ") : "";
@@ -2195,7 +2233,7 @@ async function showLog(kind, id) {
   $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
   $("#modalSteps").innerHTML = ""; $("#modalSteps").dataset.html = "";
   modalSrc = [kind, id];
-  $("#modalTitle").textContent = (kind === "batch" ? "Batch " : "Session s") + id + " log";
+  $("#modalTitle").textContent = kind === "install" ? "Install log" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
   $("#modal").style.display = "flex"; await loadLog(true);
 }
 // The log view follows the log live: it reloads every 2 seconds while open, keeps to the bottom unless
@@ -2203,13 +2241,14 @@ async function showLog(kind, id) {
 async function loadLog(first) {
   if (!modalSrc) return;
   const [k, id] = modalSrc;
-  $("#modalView").style.display = "";
+  const rawView = logRaw || k === "install";           // an install log is plain text, with no steps to parse
+  $("#modalView").style.display = k === "install" ? "none" : "";
   $("#modalView").textContent = logRaw ? "Readable" : "Raw log";
-  $("#modalSteps").style.display = logRaw ? "none" : "block";
-  $("#modalBody").style.display = logRaw ? "" : "none";
-  if (!logRaw) {
+  $("#modalSteps").style.display = rawView ? "none" : "block";
+  $("#modalBody").style.display = rawView ? "" : "none";
+  if (!rawView) {
     const r = await fetch(q(`/api/log?kind=${k}&id=${id}&view=steps`) + (first ? "" : logSince("steps")));
-    if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id || logRaw) return;
+    if (!modalSrc || modalSrc[0] !== k || modalSrc[1] !== id || rawView) return;
     if (!r.ok) { logStamp = null; $("#modalSteps").innerHTML = `<div class="empty">No log yet.</div>`; return; }
     const d = await r.json();
     if (d.same) return;                                                  // the log has not changed
@@ -2309,6 +2348,67 @@ function renderChapterBar() {
   $("#chapterBar").title = `Orchestrator chapter ${ch.id}, on ${ch.model || "?"}; ${ch.calls} call(s)` + (ch.last_input ? `, last read ${ch.last_input.toLocaleString()} input tokens` : "")
     + `. A new orchestrator takes over ${mode}` + (v.due ? `. Due now: ${v.due}` : "") + (v.records && v.records.fold ? `. ${v.records.fold} finished item(s) wait to be folded into the records` : "") + ".";
 }
+// ---- Requirements: what the packs that are on need (Settings), with Check again, Install and Browse.
+function reqRow(r) {
+  const state = r.found
+    ? `<span class="ok">found</span> <span class="mono">${esc(r.path || "")}</span>${r.version ? ` <span class="muted">${esc(r.version)}</span>` : ""}`
+    : `<span class="warn">missing</span> <span class="muted">${esc(r.reason)}</span>`;
+  const n = esc(r.name);
+  let h = `<div class="req" style="border-top:1px solid var(--line, #444);padding:6px 0"><b>${esc(r.label)}</b> <span class="muted">(${esc(r.pack)} pack${r.optional ? ", optional" : ""})</span> ${state}`;
+  h += `<div class="muted" style="font-size:12px">${esc(r.why)}${(r.used_by || []).length ? ` Used by ${esc(r.used_by.join("; "))}.` : ""}</div>`;
+  if (!r.found) {
+    if (r.link) h += `<div style="font-size:12px">Get it: <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.link)}</a></div>`;
+    if (r.command) h += `<div style="font-size:12px"><span class="mono">${esc(r.command)}</span> <button class="b shrink" data-req="copy" data-text="${esc(r.command)}">Copy</button></div>`;
+    if (r.after) h += `<div class="muted" style="font-size:12px">Then: ${esc(r.after)}</div>`;
+    if ((r.holds || []).length) h += `<div class="muted" style="font-size:12px">${r.optional ? "Without it" : "Waits without it"}: ${esc(r.holds.join(", "))}${(r.held || []).length ? `. Waiting now: ${r.held.map(i => "#" + i).join(", ")}` : ""}</div>`;
+  }
+  h += `<div style="margin-top:4px"><button class="b" data-req="check" data-name="${n}">Check again</button>`;
+  if (r.install) h += ` <button class="b primary" data-req="install" data-name="${n}">Install</button>`;
+  for (const l of r.locate || []) if (l.kind !== "text") h += ` <button class="b" data-req="loc" data-key="${esc(l.key)}" data-kind="${esc(l.kind)}" data-label="${esc(l.label)}">${r.found ? "Change" : "Browse"}: ${esc(l.label)}</button>`;
+  if (r.open && !r.found && (S.config.vgac || {}).exe) h += ` <button class="b" data-req="open">${esc(r.open.label)}</button>`;
+  return h + `</div></div>`;
+}
+function renderReqs() {
+  const box = $("#reqList"), rs = S.requirements || [];
+  const html = rs.length ? rs.map(reqRow).join("") : `<div class="muted">The packs that are on need nothing more.</div>`;
+  if (box.dataset.html === html) return;
+  box.dataset.html = html; box.innerHTML = html;
+}
+async function setLocation(key, kind, label) {
+  const parts = key.split("."), c = structuredClone(S.config);
+  let cur = c; for (const p of parts.slice(0, -1)) cur = cur[p] = cur[p] || {};
+  const old = cur[parts[parts.length - 1]] || "";
+  toast("A picker opened on your desktop (it may be behind this window).");
+  const j = await post(kind === "file" ? "/api/browse_file" : "/api/browse", {initial: old, title: "Choose: " + label});
+  if (!j.path) return;
+  cur[parts[parts.length - 1]] = j.path;
+  await post("/api/config", {...c, _base_rev: cfgRev}); cfgLoaded = false;
+  await post("/api/requirements/check", {}); toast(`${label} saved.`); refresh();
+}
+async function installReq(name) {
+  const have = ((S.config.tools || {}).playwright || {}).browsers_path || "";
+  const folder = prompt("Where should Playwright's browsers go? About 150 to 300 MB are downloaded there. Nothing is downloaded until you choose a folder; AOS never uses a folder on C: by itself. Edit the folder or press OK to use this one:", have || S.suggested_browsers_path || "");
+  if (!folder || !folder.trim()) return toast("Nothing was installed: no folder was chosen.");
+  const j = await post("/api/requirements/install", {name, browsers_path: folder.trim()});
+  cfgLoaded = false; showLog("install", j.install);
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest && e.target.closest("[data-req]"); if (!b) return;
+  const a = b.dataset.req;
+  if (a === "copy") { try { await navigator.clipboard.writeText(b.dataset.text); toast("Copied."); } catch (x) { toast("Could not copy: select the command and copy it."); } }
+  else if (a === "check") { await post("/api/requirements/check", {name: b.dataset.name}); toast("Checked."); refresh(); }
+  else if (a === "dismiss") { await post("/api/requirements/dismiss", {name: b.dataset.name}); refresh(); }
+  else if (a === "install") installReq(b.dataset.name);
+  else if (a === "loc") setLocation(b.dataset.key, b.dataset.kind, b.dataset.label);
+  else if (a === "open") { const j = await post("/api/requirements/open_vgac", {}); toast(j.result); }
+});
+document.addEventListener("click", async e => {
+  const b = e.target.closest && e.target.closest("[data-browse]"); if (!b) return;
+  const input = $("#" + b.dataset.browse);
+  toast("A picker opened on your desktop (it may be behind this window).");
+  const j = await post(b.dataset.kind === "file" ? "/api/browse_file" : "/api/browse", {initial: input.value});
+  if (j.path) { input.value = j.path; toast("Chosen. Press Save to keep it."); }
+});
 async function applyPackCard() {
   const names = [...document.querySelectorAll("#needsList .packCard")].filter(c => c.checked).map(c => c.value);
   await post("/api/packs", {packs: names}); cfgLoaded = false; toast("Packs saved."); refresh();
@@ -2443,8 +2543,10 @@ $("#saveSimple").onclick = async () => {
   if (packsTouched) c.packs = [...document.querySelectorAll(".packSet")].filter(b => b.checked).map(b => b.value);
   c.training_doc = $("#trainingDoc").value.trim();
   c.tools = structuredClone(c.tools || {});
-  c.vgac = {...(c.vgac || {}), auto_commit: $("#vgacCommit").checked, auto_wire: $("#vgacWire").checked};
-  c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), project_path: $("#unityProj").value.trim(),
+  c.vgac = {...(c.vgac || {}), auto_commit: $("#vgacCommit").checked, auto_wire: $("#vgacWire").checked,
+            url: $("#vgacUrl").value.trim() || "http://127.0.0.1:8765", exe: $("#vgacExe").value.trim()};
+  c.tools.playwright = {...(c.tools.playwright || {}), browsers_path: $("#pwPath").value.trim()};
+  c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), editors_dir: $("#unityEditors").value.trim(), project_path: $("#unityProj").value.trim(),
                    where: $("#unityWhere").value, seed_library: $("#unitySeed").checked,
                    shards: Math.max(1, +$("#unityShards").value || 1)};
   c.tools.blender = {...(c.tools.blender || {}), exe: $("#blenderExe").value.trim()};

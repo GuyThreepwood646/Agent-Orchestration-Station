@@ -24,6 +24,8 @@ _ACTIVE_GUARD = threading.Lock()
 _NEXT = [0]
 _STATUS = {}                  # repo -> (settings key, time, status() result)
 STATUS_MAX_AGE = 60           # seconds
+# Entries under "tools" that are settings, not programs a check can start.
+NOT_PROGRAMS = {"playwright"}
 
 
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
@@ -49,6 +51,13 @@ def summarize_test_results(path):
 def _lock(name):
     with _LOCKS_GUARD:
         return _LOCKS.setdefault(name, threading.Lock())
+
+
+def playwright_env(cfg):
+    """{PLAYWRIGHT_BROWSERS_PATH: the folder chosen in Settings}, or {} when none is chosen. Every Playwright
+    run of AOS's own starts with this, so its browsers never land in the default folder on C:."""
+    path = os.path.expanduser(str(((cfg["tools"] or {}).get("playwright") or {}).get("browsers_path") or "")).strip()
+    return {"PLAYWRIGHT_BROWSERS_PATH": path} if path else {}
 
 
 def active_reservations():
@@ -78,8 +87,9 @@ def find_unity_project(root, depth=3):
     return None
 
 
-def _unity_editor_roots():
-    """Unity Hub's default folder plus the custom install folder set in the Hub, if any."""
+def _unity_editor_roots(editors_dir=""):
+    """The editors folder set in AOS (tools.unity.editors_dir) first, then the custom install folder set
+    in Unity Hub, if any, then Hub's default folder."""
     roots = [r"C:\Program Files\Unity\Hub\Editor"]
     cfg = os.path.join(os.environ.get("APPDATA", ""), "UnityHub", "secondaryInstallPath.json")
     try:
@@ -88,13 +98,16 @@ def _unity_editor_roots():
             roots.insert(0, extra.strip())
     except (OSError, ValueError):
         pass
+    own = os.path.expanduser(str(editors_dir or "")).strip()
+    if own:
+        roots.insert(0, own)
     return roots
 
 
-def detect(name, repo=None):
-    """Best guess at the program path for a tool, or None."""
+def detect(name, repo=None, editors_dir=""):
+    """Best guess at the program path for a tool, or None. editors_dir: tools.unity.editors_dir."""
     if name == "unity":
-        editors = sorted(e for root in _unity_editor_roots()
+        editors = sorted(e for root in _unity_editor_roots(editors_dir)
                          for e in glob.glob(os.path.join(root, "*", "Editor", "Unity.exe")))
         if repo:
             rel = find_unity_project(repo)
@@ -122,7 +135,7 @@ class Tools:
 
     def exe(self, name):
         t = self.spec(name) or {}
-        path = os.path.expanduser(t.get("exe") or "") or detect(name, self.cfg.repo)
+        path = os.path.expanduser(t.get("exe") or "") or detect(name, self.cfg.repo, t.get("editors_dir") or "")
         return path if path and os.path.exists(path) else None
 
     def status(self):
@@ -135,6 +148,8 @@ class Tools:
             return hit[2]
         out = {}
         for name, t in (self.cfg["tools"] or {}).items():
+            if name in NOT_PROGRAMS:
+                continue
             out[name] = {"enabled": t.get("enabled", True), "exe": self.exe(name),
                          "exclusive": t.get("exclusive", False), "where": t.get("where", "anywhere")}
         if "unity" in out:
