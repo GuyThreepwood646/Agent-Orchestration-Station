@@ -45,6 +45,9 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_worktree_setup.py` checks copied git-ignored files, the AOS-run install and its shared cache, ports and the per-worktree environment, a failed install as an infrastructure failure, and the `setup_command` migration.
 `tests\test_browse.py` checks browse.py's addresses, refusals, steps, guard entry and log; it needs no Playwright and no browser.
 `tests\live_browse.py` runs browse.py against a real headless browser and a small local page. It needs Playwright installed in `.venv` and a browsers folder: set `PLAYWRIGHT_BROWSERS_PATH` to the folder you chose in Settings. Without them it skips with a message.
+`tests\test_dev_server.py` checks the dev server: started for the task types in `for_types` and not others, its address waited for, the whole process tree stopped when the session ends, fails, is cancelled or AOS stops, a server that never answers as an infrastructure failure, `for_batch`, the dashboard port refused, and the browser section of the brief (web pack only), using a fake dev server and a fake agent.
+`tests\test_web_task_types.py` checks the `e2e`, `migration` and `dependency` types: plan types per pack, one migration at a time, the lockfiles and manifests a dependency item claims, its allowed commands (and that the deny list still wins), the old-config migration and the web planning note. No agents run.
+`tests\test_support_link.py` checks the Support AOS link in the top bar (a plain link, nothing loaded from Ko-fi) and that the README line matches it exactly.
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
 `tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
 `tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).

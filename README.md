@@ -51,9 +51,10 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   [Web apps and software projects](docs/web-and-software.md#packs-and-detection)
 - **Web apps.** Each worktree is prepared before its session starts: git-ignored files such as
   `.env.local` copied in, an install with a package cache shared by every worktree, and ports of its own.
-  `browse.py` takes screenshots, console errors and accessibility scans of the worktree's own running
-  app, and agents judge the pictures with the look command. Playwright is installed only when you press
-  Install, into a folder you choose.
+  AOS can start your dev server in each worktree on its port and stop it when the session ends.
+  `browse.py` takes screenshots, console errors and accessibility scans of that running app, agents judge
+  the pictures with the look command, and `e2e` items write end-to-end tests against it. Playwright is
+  installed only when you press Install, into a folder you choose.
   [Web apps and software projects](docs/web-and-software.md)
 - **Game development built in.** Headless Unity and Blender checks, a dedicated Unity lane, Unity test
   runs split across copies of the project, and AI-made 3D assets through the Video Game Asset Creator.
@@ -87,8 +88,8 @@ flowchart LR
 1. **Plan.** You type a goal. The orchestrator reads the repository and returns work items, each with a
    task type, the files it may change, a pass mark and its dependencies. You approve them, or let plans
    queue by themselves.
-2. **Route.** Each of the 22 task types (feature, bugfix, tests, refactor, ui, docs, research,
-   visual-check, unity-editor, asset-3d, copy and more; the packs that are on decide which plans offer)
+2. **Route.** Each of the 25 task types (feature, bugfix, tests, refactor, ui, docs, research,
+   visual-check, e2e, migration, dependency, unity-editor, asset-3d, copy and more; the packs that are on decide which plans offer)
    has a cheap, mid and top model. Items start on the type's default tier.
 3. **Work.** Each item runs as its own agent session on a new branch in its own worktree, which AOS
    prepares first if you set that up (copied files, an install, ports). Its brief holds the pass mark,
@@ -218,7 +219,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 |---|---|
 | [How AOS works](docs/how-it-works.md) | The whole flow, orchestrator memory and chapters, review, working on its own, when it asks you, logs and tables |
 | [Configuration](docs/configuration.md) | Repositories, packs, requirements, preparing worktrees, providers and models, reasoning effort, skills and what each session gets, sharing the machine |
-| [Web apps and software projects](docs/web-and-software.md) | Packs and detection, requirements and install prompts, preparing worktrees, screenshots of the running app with browse.py |
+| [Web apps and software projects](docs/web-and-software.md) | Packs and detection, requirements and install prompts, preparing worktrees, the dev server, screenshots of the running app with browse.py, the web task types |
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |

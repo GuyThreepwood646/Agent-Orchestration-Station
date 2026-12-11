@@ -41,7 +41,27 @@ downloads are off, and a flow file accepts a fixed list of actions, not a script
 
 Agents cannot fetch browsers: the guard refuses `pip install`, global npm installs, `winget` and
 downloads, and only the Install button in Settings (you pressing it, with a folder you chose) installs
-Playwright and its browser.
+Playwright and its browser. Three entries in `guard.deny_commands` refuse an agent's own Playwright browser
+install, in the forms an agent would try:
+
+```text
+npx\s+(-y\s+)?playwright\s+install
+playwright\s+install
+(py|python3?)(\.exe)?\s+(-X\s+\S+\s+)?-m\s+playwright\s+install
+```
+
+A config saved before they existed has them added once. They are regular expressions matched at the start
+of each part of a command line, like the rest of the list.
+
+## Dev servers
+
+A dev server is started by AOS, not by the agent, from the `dev_server` command you set (a trusted setting,
+so it runs only from AOS's defaults or a config you trusted). It runs without a shell, in the worktree, on
+that worktree's own port. It is never started on the AOS dashboard's port, and the address AOS waits on must
+be on this machine and not the dashboard's port: otherwise the session does not start and the reason is
+shown. AOS stops the server and everything it started when the session ends, fails or is cancelled, and
+when AOS itself stops. `browse.py` can reach only the ports its own worktree was given, as described above.
+As with the rest of the guard, a dev server runs your project's code as you.
 
 ## Safety and controls
 

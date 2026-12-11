@@ -27,7 +27,7 @@ AOS then uses what it detects from the files and asks once in Needs you. Setting
 pack decides which task types plans offer, which skills each type is suggested, and which Settings sections
 show (Unity, Blender and VGAC hide while their pack is off). `plan_types.include` and `plan_types.exclude`
 still win. Packs are built into AOS, so a repository's config cannot define one. What each pack adds and
-how detection works: [Web apps and software projects](web-and-software.md#packs-and-detection).
+how detection works: [Web apps and software projects](web-and-software.md#packs-and-detection). The Web pack adds `e2e`; the software pack adds `migration` and `dependency`.
 
 ## Requirements
 
@@ -70,6 +70,23 @@ environment. It is all off until you fill it in. Settings, **Preparing worktrees
 The older `setup_command` is migrated into `install_command` (for the integration worktree) when it needs
 no shell. What each field does, and the git-ignored rule for copied files, is in
 [Preparing each worktree](web-and-software.md#preparing-each-worktree).
+
+## Dev server
+
+`dev_server` (Settings, **Dev server**, shown while the Web pack is on) makes AOS start the project's own dev
+server in each worktree whose task type needs the running app. It is off while `command` is empty.
+
+| Config key | Default |
+|---|---|
+| `dev_server.command` | `""` (no dev server) |
+| `dev_server.url` | `http://127.0.0.1:{port}/` |
+| `dev_server.start_timeout_s` | `60` |
+| `dev_server.for_types` | `["ui", "visual-check", "feature-review", "e2e"]` |
+| `dev_server.for_batch` | `false` |
+
+`{port}` is the worktree's own port, so setting a command turns `worktree_setup.ports.enabled` on. The command
+runs without a shell, and `command` is a trusted setting. What each field does, and what happens when the
+server does not start, is in [The dev server](web-and-software.md#the-dev-server).
 
 ## Providers
 
@@ -175,8 +192,9 @@ type follows the packs that are on:
 
 | Skill | Pack | Suggested for |
 |---|---|---|
-| senior-fullstack-engineer | software | feature, bugfix, refactor, tests, debugging, code-review |
+| senior-fullstack-engineer | software | feature, bugfix, refactor, tests, debugging, code-review, migration, dependency |
 | senior-ux-engineer | software, web | ui (software); visual-check (web) |
+| qa-engineer | web | e2e |
 | product-reviewer | web | feature-review: whether a finished feature does what its intent and the user need, judged from evidence such as screenshots |
 | unity-engineer | game-unity | unity-scene, build-config |
 | game-mechanics-designer | game-unity | design |
@@ -194,7 +212,7 @@ These also ship, for other uses:
 | model-router | The orchestrator's planning, routing, briefing and review rules |
 | model-router-media | Add-on rules for image, video, audio and 3D pipelines, read when the training document names it |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
-| qa-engineer, release-triage, game-playtest-harness | Hand-offs the skills above point to |
+| qa-engineer, release-triage, game-playtest-harness | Hand-offs the skills above point to (`qa-engineer` is also suggested for `e2e` on a web project) |
 
 Claude Code sessions get each skill's text in their brief (with `lean_sessions` off, they get the
 plugin with `--plugin-dir` and load skills as `aos-skills:<name>`); Antigravity and ChatGPT (Codex)

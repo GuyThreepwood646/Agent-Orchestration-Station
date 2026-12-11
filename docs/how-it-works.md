@@ -28,6 +28,10 @@ Back to the [README](../README.md).
    install command with a package cache shared by every worktree, and hands out the worktree's own
    ports and environment. The session starts only once that succeeded; a failed install is retried as a
    hiccup that is not the agent's fault ([Preparing each worktree](web-and-software.md#preparing-each-worktree)).
+   If you set a `dev_server` command and the item's task type is listed, AOS then starts the dev server in
+   the worktree on its port, waits for its address to answer, and tells the session where the app runs; it
+   stops when the session ends. A server that does not start is retried like a failed install
+   ([The dev server](web-and-software.md#the-dev-server)).
    Its brief follows the skill's standard:
    pass mark, files to change, files to keep off (those other items hold), shared resources, the
    targeted check, report format and the training document's Briefs section.
@@ -95,20 +99,21 @@ approve or correct it in Needs you.
 
 ## Task types and packs
 
-There are 22 built-in task types. Which of them plans offer depends on the packs that are on
+There are 25 built-in task types. Which of them plans offer depends on the packs that are on
 ([Web apps and software projects](web-and-software.md#packs-and-detection)); a type no pack lists, such as one
 you added, is always offered.
 
 | Pack | Task types |
 |---|---|
-| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review` |
-| Web | none of its own yet; web skills for `visual-check` and `feature-review` |
+| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review`, `migration`, `dependency` |
+| Web | `e2e`; web skills for `visual-check`, `feature-review` and `e2e` |
 | Game (Unity) | `unity-scene`, `unity-editor`, `balance` |
 | 3D art | `asset-3d`, `vgac` |
 | Story and text | `creative-writing`, `storyboard`, `copy` |
 
-Types for end-to-end tests, migrations and dependency upgrades are planned for the web and software
-packs and are not built yet.
+`e2e` writes end-to-end tests that drive the running app, `migration` writes database migrations one at a
+time, and `dependency` adds, upgrades or removes a package and claims the manifests and lockfiles it
+changes. Details: [Task types for web and software projects](web-and-software.md#task-types-for-web-and-software-projects).
 
 ## Chat with the orchestrator
 
