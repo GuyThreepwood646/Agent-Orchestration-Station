@@ -8,6 +8,7 @@ Two kinds of provider:
 import json
 import os
 import re
+import time
 
 BRIEF_NAME = ".aos-task.md"
 
@@ -513,11 +514,22 @@ CONSULT_OPTIONS = {
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
+# program -> (when looked up, found on PATH). The scheduler asks for every queued item on every tick,
+# and searching PATH costs tens of milliseconds on Windows, so an answer is kept for a minute.
+_WHICH = {}
+WHICH_TTL = 60
+
+
 def cli_missing(provider):
     """The provider's command-line tool if it is not installed (not on PATH), else ""."""
     import shutil
     exe = str((provider.get("cmd") or [""])[0])
-    return exe if exe and not shutil.which(exe) else ""
+    if not exe:
+        return ""
+    hit = _WHICH.get(exe)
+    if not hit or time.time() - hit[0] > WHICH_TTL:
+        hit = _WHICH[exe] = (time.time(), bool(shutil.which(exe)))
+    return "" if hit[1] else exe
 
 
 # How each CLI says it is signed out, and its own commands to check and to sign in. The patterns
