@@ -141,6 +141,7 @@ def hook_kind(prov):
 
 # Statuses with nothing left to do. failed, conflict and test_failed are final but wait on you.
 SETTLED_ITEM = ("merged", "cancelled", "reported", "no_changes", "sent_back", "retried")
+WAITS_ON_YOU = ("needs_input", "failed", "conflict", "test_failed")   # a consult about one stays in view
 
 
 def _allow_shell(cmd, kind, shell=True, allow=()):
@@ -5085,10 +5086,12 @@ class Engine:
 
     def clear_finished(self, older_than_days=0):
         """Hide settled work from the dashboard: items whose whole line of attempts is settled, sessions
-        that are over and whose item is hidden (or have none), and finished batches. "Show cleared"
-        brings them back. Never cleared: running or waiting work, items that wait on a decision of
-        yours (failed, conflict, test failed: retry or cancel them), and earlier attempts of an item
-        that is still open, so the history of live work stays in view."""
+        that are over, and finished batches. "Show cleared" brings them back. Never cleared: running or
+        waiting work, items that wait on a decision of yours (failed, conflict, test failed: retry or
+        cancel them), earlier attempts of an item that is still open, so the history of live work stays
+        in view, the latest session of an item still shown, whose log and branch that item points to,
+        and a consult about an item that waits on you. Earlier sessions of a live item are cleared:
+        the item keeps their count and cost."""
         cutoff = time.time() - older_than_days * 86400
         rows = self.store.query("SELECT id, parent_id, status, archived, COALESCE(ended, updated, created) AS t "
                                 "FROM work_items")
@@ -5111,9 +5114,10 @@ class Engine:
             n_sess = db.execute(
                 "UPDATE sessions SET archived=1 WHERE archived=0 AND status NOT IN ('starting','running') AND "
                 "COALESCE(ended, started, 0) < ? AND "
-                "(work_item_id IS NULL OR work_item_id IN (SELECT id FROM work_items WHERE archived=1)) AND "
-                "(about_item IS NULL OR about_item NOT IN (SELECT id FROM work_items WHERE archived=0))",
-                (cutoff,)).rowcount
+                "id NOT IN (SELECT session_id FROM work_items WHERE archived=0 AND session_id IS NOT NULL) AND "
+                "(about_item IS NULL OR about_item NOT IN (SELECT id FROM work_items WHERE archived=0 AND "
+                f"status IN ({','.join('?' * len(WAITS_ON_YOU))})))",
+                (cutoff, *WAITS_ON_YOU)).rowcount
             n_batch = db.execute("UPDATE batches SET archived=1 WHERE archived=0 AND status != 'running' "
                                  "AND COALESCE(ended, started, 0) < ?", (cutoff,)).rowcount
             db.commit()

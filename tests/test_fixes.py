@@ -169,10 +169,18 @@ e.store.db.execute("UPDATE work_items SET ended=? WHERE id IN (?, ?)", (old, sb,
 # A finished consult about the failed item stays in view while the item does.
 cs = e.store.insert("sessions", role="orchestrator", work_item_id=None, about_item=fl, provider="fake", model="m",
                     status="done", started=old, ended=old, reason=f"consult on #{fl}: failed")
+# The old attempt's done sessions: an earlier one is cleared, its latest (the one the item points to) stays.
+sb_old = e.store.insert("sessions", role="implementer", work_item_id=sb, provider="fake", model="m",
+                        status="done", started=old, ended=old)
+sb_last = e.store.insert("sessions", role="implementer", work_item_id=sb, provider="fake", model="m",
+                         status="done", started=old, ended=old)
+e.store.update("work_items", sb, session_id=sb_last)
 e.store.db.commit()
 assert e.clear_finished(older_than_days=7)["items"] == len(fin)
 assert not e.store.get("work_items", sb)["archived"] and not e.store.get("work_items", fl)["archived"]
 assert not e.store.get("sessions", cs)["archived"], "consult cleared while its item is still open"
+assert e.store.get("sessions", sb_old)["archived"], "earlier done session of a live item not cleared"
+assert not e.store.get("sessions", sb_last)["archived"], "a live item's latest session was cleared"
 e.item_action(fu, "cancel")
 e.item_action(fl, "cancel")
 assert e.clear_finished()["items"] == 3                    # settled now: the attempt, its follow-up, the failed one

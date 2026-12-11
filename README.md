@@ -618,8 +618,11 @@ Work items, Sessions, Batches and Activity fold away by clicking their heading (
 folded). Work item rows are one line; click one to see all of it (description, pass mark, check,
 branch, worktree, notes, review). Every table has filters under its headings: a list for columns
 such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
-and batches show when they started and ended. "Clear finished" hides finished items, their sessions
-and finished batches, and "Show cleared" brings them back. Housekeeping runs hourly: finished work
+and batches show when they started and ended. "Clear finished", "Show cleared" and "Delete cleared"
+sit in the top bar. "Clear finished" hides finished items, finished sessions and finished batches,
+and "Show cleared" brings them back. A session stays while it runs, while it is the latest session
+of an item still shown, or while it is a consult about an item waiting on you; earlier sessions of a
+live item are cleared, and the item keeps their count and cost. Housekeeping runs hourly: finished work
 older than `housekeeping.clear_after_days` (default 7) is cleared, and cleared work older than
 `housekeeping.delete_after_days` (default 30) is deleted for good, with its log files, any worktree
 or branch it left, and activity entries that old. "Delete cleared" does the deletion now. Anything a
