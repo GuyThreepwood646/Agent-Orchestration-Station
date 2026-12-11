@@ -24,8 +24,9 @@ Licences are the authors' own terms; read the linked ones if a lot depends on it
   contribute would need their agreement first.
 - The skills bundled in `aos-skills/` are part of the app and under the same licence.
 - AOS puts none of its own code into your repository. Its guard hook and the skills it hands to
-  Antigravity are written into each worktree's `.agents/` folder, which is git-ignored and never
-  committed, and its state lives in `<repo>\.aos\`, which it adds to the repo's local exclude list.
+  Antigravity and Codex are written into each worktree's `.agents/` folder, which is git-ignored and
+  never committed, and its state lives in `<repo>\.aos\`, which it adds to the repo's local exclude
+  list (with its brief file and scratch folder).
 
 ## What you own in a project AOS works on
 
@@ -41,5 +42,7 @@ Licences are the authors' own terms; read the linked ones if a lot depends on it
 |---|---|---|
 | Python | the app | PSF License |
 | psutil | CPU, memory and process readings | BSD-3-Clause |
+| Pillow | image shrinking and pixel diffs for the look command | MIT-CMU (HPND) |
+| Chatterbox, PyTorch | the optional cloned Read aloud voice (downloaded on request) | MIT, BSD-3-Clause |
 | Git | worktrees, branches and merges | GPL-2.0 (called, not bundled) |
 | Claude Code, Antigravity, Codex CLI, Ollama | the agents AOS runs | their makers' terms (called, not bundled) |

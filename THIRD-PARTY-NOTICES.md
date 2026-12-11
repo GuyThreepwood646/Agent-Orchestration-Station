@@ -12,6 +12,18 @@ Installed from `requirements.txt` into `.venv` by `run.ps1`.
 | Package | Version tested | Licence |
 |---|---|---|
 | psutil | 7.2.2 | BSD-3-Clause |
+| Pillow | 13.0.0 | MIT-CMU (HPND) |
+
+## Downloaded on request: the Read aloud voice
+
+Only if you install it (Settings, "Read aloud voice", or `voice\setup.ps1`), into `voice\.venv` and
+`voice\models`. Nothing here is shipped with AOS; each package keeps its own licence in `voice\.venv`.
+
+| Package | Licence |
+|---|---|
+| Chatterbox (`chatterbox_tts`) and its model | MIT |
+| PyTorch and torchaudio | BSD-3-Clause |
+| Everything else, pinned in `voice\requirements-lock.txt` | each package's own (mostly MIT, BSD and Apache-2.0) |
 
 ## Not shipped: programs AOS starts
 
@@ -27,3 +39,5 @@ each comes from its maker under its own terms, and you agree to those terms when
 | Unity | `Unity.exe` | Unity's licence (Personal or Pro) |
 | Blender | `blender` | GPL |
 | Git | `git` | GPL-2.0 |
+| Video Game Asset Creator (VGAC) | local app on port 8765 | its maker's terms |
+| uv (optional, for the voice setup) | `uv` | MIT or Apache-2.0 |

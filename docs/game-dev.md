@@ -1,0 +1,164 @@
+# Game development: screenshots, Unity, Blender and VGAC
+
+Checking pictures cheaply, running Unity and Blender headless, and making 3D assets with the Video Game Asset Creator.
+
+Back to the [README](../README.md).
+
+## Screenshots and the look command
+
+An image a session opens stays in its conversation and is read again on every later step, so a long
+visual pass full of screenshots is the most expensive kind of session. AOS keeps images out of sessions:
+
+- **A scratch folder per session**, `<worktree>\.aos-scratch\` (git-ignored, never committed). Sessions
+  save screenshots, renders, long logs and dumps there, and their `TEMP` and `TMP` point inside it
+  (`vision.redirect_temp`). It is emptied when a session starts and deleted when it ends; an item that
+  waits on your answer keeps it for the resumed session.
+- **Evidence is kept.** Images a session puts in `.aos-scratch\evidence\` move to
+  `.aos\evidence\item<id>\` when it ends, and report text pointing at them is rewritten to the new path.
+  They are deleted with the item (housekeeping).
+- **The look command**, `aos\look.py`, which every brief explains. The session never opens the image:
+  - `look.py check <image> --check "..." [--check "..."]` sends a shrunk copy to a cheap vision model in a
+    separate one-off call and prints one PASS, FAIL or UNSURE line per check (exit 1 if any is not PASS).
+  - `look.py ask <image> "<question>"` gives a short answer.
+  - `look.py diff <image> <baseline>` compares pixels with no model: the share of changed pixels, the
+    changed areas and a marked copy (default tolerance 0.1%; raise `--tolerance` for animated scenes).
+  - `look.py shrink <image>` makes a small copy, for the rare case the session must open it itself.
+
+The vision call is Claude Code started lean (only the Read tool, no MCP servers, skills or settings) on
+`vision.model` (default `claude-haiku-5-5`), with images shrunk to `vision.max_edge` pixels (default
+1280). Measured: about 2.5-3.5k tokens and $0.0006-0.0009 list price per call, against about 2,700
+tokens for one 1920x1080 screenshot opened in a session and then carried on every later step.
+
+Look calls use tokens, so the dashboard counts them. Each call is written to `.aos\logs\look.log` and
+read into the state every 30 seconds and when a session ends, tied to the session that made it and that
+session's item. A call's tokens and list price count toward its item and task type (item tokens, cost
+per merge, escalations, Reports), because they are part of what the work cost. Where spend is broken down
+by who spent it, they are their own **Vision** group ("Look (vision)" in the by-type table, a "look
+(vision)" row in Token use), so the vision model's tokens are never mixed into the session's model. A
+session's Tokens and List price cells show its look calls as "+<tokens> look" and "+$<cost>". `vision.cmd` replaces the command
+(a JSON list with `{model}`; the prompt goes on stdin; it must print Claude's `--output-format json`).
+Sessions on every provider can use it, since it runs as a command.
+
+## 3D assets: VGAC, Blender or Unity
+
+Four task types make or use 3D work. The orchestrator picks by what an item delivers:
+
+| Task type | For | Examples |
+|---|---|---|
+| `vgac` | A new look that is organic, textured, rigged or animated, made with the Video Game Asset Creator | creatures, characters, NPCs, weapons, held items, props with character, vehicles, buildings, plants, tileable textures |
+| `asset-3d` | Geometry where the numbers are the spec, or an edit to a mesh that exists, as Blender scripts | modular kit pieces, greybox blockouts, collision meshes, simple geometric props, pivot, scale, decimation and UV fixes, renders and icons |
+| `unity-scene` | Unity work done by editing text; it cannot run Unity | game code, editor scripts and generators, small text edits to scenes and assets |
+| `unity-editor` | Work that needs Unity itself to run | running generators and menus, prefabs and assets Unity must create, Addressables, imports, editor audits and EditMode tests |
+
+A creature is two items: a `vgac` item that makes it, then a `unity-editor` item that depends on it,
+wires the prefab into the game and tests it. When the plan has no such item, AOS adds one (below). While a mechanic is still changing, the orchestrator plans primitives or
+a Blender blockout instead, and leaves VGAC (15 to 30 minutes of GPU time per asset) until the design
+settles.
+
+How a `vgac` item runs:
+
+- It waits until VGAC answers on `http://127.0.0.1:8765` ("VGAC is not running: open it"). Its time limit
+  is 4 hours, not the usual hour.
+- The session uses the bundled `vgac-unity-assets` skill. It may run that skill's helper script and
+  nothing else beyond reading; it changes no file in its worktree.
+- The session queues every asset in the item at once, then ends its turn with
+  `VGAC_WAIT: <asset ids>`. The item shows as waiting for VGAC builds without holding a session.
+- AOS checks VGAC every minute and continues the same conversation when a build stops on a problem,
+  when all of them finish, or after 6 hours. A build that needs you in the VGAC window shows in Needs
+  you.
+- Two vgac items run at a time (`max_running`), and a new one waits while waiting items already have
+  6 builds in VGAC (`max_pending_builds`).
+
+**One VGAC project per game.** Every asset of the game is made in the same VGAC project, so the look,
+platform and Unity folders stay the same for all of them. AOS keeps that project (Settings, **VGAC
+project**) and gives its id to every vgac session; the helper then uses it, refuses any other, and refuses
+to make projects or change their Unity settings. Under a pinned project that sorts by folder, every
+asset needs `--folder`.
+
+- Before a project is pinned, the first vgac item sets one up and the other vgac items wait for it. Its
+  brief lists the VGAC projects already linked to the game and the game's own art folders. It reuses a
+  linked project that fits, or makes one with the look and platform the item's description and the game's
+  notes and art give; when they do not settle the look, it asks you (a question in Needs you). It writes
+  `VGAC_PROJECT: <id>` and one `VGAC_FOLDER: <name> = <what goes in it>` line per folder, and AOS pins it.
+  To choose it yourself, paste the project id in Settings and press **Use this project**; clearing it lets
+  the next vgac item set one up again.
+- The project is linked to the main project folder, never a worktree. A pinned project that VGAC shows as
+  unlinked is linked again before the next item; one linked to another game holds vgac items, saying why.
+  So does a Unity folder that git ignores, since nothing made there could be checked in.
+- Assets land in the game's own art folder, sorted: the project's Unity folder is that art folder (for
+  example `Assets/Game/Art`) with by-folder on, and its folders are named like the game's category folders
+  (`Fauna`, `Props`, ...). A session gives every asset its folder (`vgac.py make --folder Fauna ...`), so
+  it lands at `Assets/Game/Art/Fauna/<Name>_<id8>/`, where the game uses it. Nothing is moved or copied
+  afterwards, which is what would make duplicates. With the Unity Editor open, the import waits in
+  `Assets/VGAC/<Name>/_incoming/` until the Editor takes it.
+
+**Nothing is left unclaimed.**
+
+- AOS notes what was uncommitted where VGAC writes (the project's Unity folder, `Assets/VGAC`, and the
+  importer's `Assets/Editor/VgacImport.cs`, `Assets/Editor/VgacSpringCheck.cs`, `Assets/VgacScripts` and
+  `Assets/VgacShaders`) in the main
+  checkout when the session starts, and compares when it reports. Of the new or changed paths, the item
+  claims the folders of the assets it named (by the 8 characters of the id in the folder name), the
+  importer's files, new files under `Assets/VGAC`, and the folder `.meta` files above them; another item's assets and your own files stay
+  out. If the app restarted mid-session, the paths the report names are used instead. Files an earlier,
+  failed attempt at the same item left there count too.
+- The claimed files are checked in to the base branch by themselves when the item reports (setting **Check
+  in by itself**), and again when the Unity Editor imports more later (a `.meta`, an `_incoming` import).
+  It skips while a batch merges, waits while the Editor has not imported yet, and falls back to the notice
+  below when the main checkout is on another branch or has other staged changes.
+- AOS then adds a `unity-editor` item, **Wire and test the VGAC assets from #N** (setting **Add a
+  wire-and-test item**), unless some item already depends on the vgac item. It depends on the vgac item,
+  carries its description and report, and asks for a game prefab around each VGAC prefab, hooking it into
+  what uses it, and a check in Unity with a picture. It is proposed for your approval like a plan's items
+  (queued at once with auto-approve).
+- Files where VGAC writes that no item claimed show in Needs you (from VGAC, listed by folder, with a
+  suggestion to plan a vgac item that adopts them), while no vgac item is running or waiting.
+- An item that depends on a `vgac` item does not start until those files are on the base branch, because
+  its worktree is cut from it. It shows "waiting for VGAC files from #N to be committed to main: ...".
+  While it waits, each check looks again in the asset's folders: files that appeared or changed since the
+  report join the list. Files that were already uncommitted there before the session started, and have not
+  changed since, stay out.
+- When they cannot be checked in by themselves, Needs you lists the files with a **Commit them** button
+  (and Telegram sends the same notice with a Commit button, or reply `commit`). It commits exactly those
+  files to the base branch in the main checkout and nothing else. Committing them yourself works just as
+  well: the dependent item starts once the files on the base branch match the ones on disk.
+
+## Work that needs Unity to run (`unity-editor`)
+
+Ordinary sessions cannot start Unity: each works in its own copy of the project, where Unity would
+import everything from scratch, and Unity locks the folder it opens. Work that only Unity can do goes
+to the `unity-editor` type instead, and the orchestrator splits stories that way: a `unity-scene` item
+writes the code and the editor generator, then a `unity-editor` item that depends on it runs the
+generator and the audit and commits what they make.
+
+- **The lane.** `unity-editor` items run in one persistent copy of the project
+  (`<worktrees>/_lane-unity-editor`). It is switched to each item's branch and cleaned, but keeps its
+  Library, so Unity imports only what changed. On its first run it copies the main checkout's Library
+  once. One item uses the lane at a time: while it runs, is in review or waits for your answer.
+- **Starting Unity.** The session may run Unity only through AOS's wrapper:
+  `python -X utf8 <AOS>/aos/unity_cmd.py -executeMethod Namespace.Class.Method`. The wrapper runs Unity
+  headless on the lane's project (it ignores any `-projectPath` the session gives), prints the error
+  lines and the end of the log, saves the full log in `.aos/logs`, and returns Unity's exit code.
+  Unity.exe itself and the Unity MCP tools stay refused, so nothing touches the project you have open.
+  Unity starts with a graphics device (still batch mode, no window), so Editor code can render
+  pictures to check with the look command; set the task type's `graphics` to false for `-nographics`.
+- It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.
+
+## Headless Unity and Blender
+
+A targeted check or a batch check that starts with `unity` or `blender` runs that program headless:
+
+- `unity -executeMethod Build.Check` becomes `Unity.exe -batchmode -nographics -projectPath <worktree project> -logFile - ... -quit`
+  (`-quit` is added unless the command uses `-runTests`, which quits by itself).
+- `blender scenes/rock.blend -P checks/rock.py` becomes `blender.exe -b --python-exit-code 1 ...`, so a
+  failing script fails the check.
+
+The program is found automatically (the Unity editor matching the project's `ProjectVersion.txt`, the
+newest Blender), or set in Settings. While a tool runs, the app reserves its CPU, RAM and VRAM
+(`tools.<name>`), so it does not start sessions into a machine that a Unity import is filling.
+
+Unity is special: it locks its project folder, and each worktree is a separate project that would
+import everything from scratch. So by default (`tools.unity.where: "batch"`) Unity runs only in the
+integration worktree, one run at a time per project folder, and that worktree keeps its Library
+between batches. Add Unity checks under "Batch checks" in Settings. "Copy Library once" seeds the
+integration worktree from the main checkout's Library to skip the first import (it can be many GB).

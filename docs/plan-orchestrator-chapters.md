@@ -2,10 +2,26 @@
 
 Date: 2026-12-11. Background and reasons: `docs/orchestrator-memory-review.md`.
 
+## Status (checked 2026-12-11)
+
+Phases 1 to 5 are built. Where the result differs from the plan below:
+
+1. The `chapters` table holds title, start and end, provider, model, conversation, state and end
+   reason. Mode lives in config, the weight is computed, and each summary is `chapters/<id>.md`.
+2. The setup question shows whenever `chapters.mode` is unset; the epic shows in the chapter bar, not on
+   the plan form. "New orchestrator" is in the top bar.
+3. The tests live in `tests/test_chapters.py` and `tests/test_prompt_tokens.py`; there is no
+   `tests/test_records.py`.
+4. Not done: `policy.tried_and_dropped` reading the knowledge files first, rules quoted in the
+   compaction text, labelling the chat "orchestrator of chapter N", logging weight and cost triggers
+   reached while busy, and logging a CLI compaction.
+5. The note on uncommitted files under "Order and risks" describes the working tree when the plan was
+   written and no longer applies.
+
 ## Decisions taken
 
 1. **Read-back at a new chapter** follows "Queue orchestrator plans without my approval" (`auto_approve_plans`). If it is checked, AOS shows the read-back and carries on. If it is not, the read-back waits in Needs you for your approval or correction.
-2. **Records live in `<repo>/.aos/records/`.** `.aos/` is already in `.git/info/exclude` (`git_ops.ensure_repo`), already protected from agents by the guard, and already where AOS keeps per-project data. Records are never committed to the project. They get their own small git repo inside `.aos/records/` for history, like VGAC-work, so every curation pass can be compared and undone. Workers never write there: they get read paths, and AOS applies every record edit itself.
+2. **Records live in `<repo>/.aos/records/`.** `.aos/` is already in `.git/info/exclude` (`git_ops.ensure_repo`), already protected from agents by the guard, and already where AOS keeps per-project data. Records are never committed to the project. They get their own small git repo inside `.aos/records/` for history, like a private orchestration folder, so every curation pass can be compared and undone. Workers never write there: they get read paths, and AOS applies every record edit itself.
 3. **Consults are the orchestrator.** There is no separate consult and chat model any more. A consult is the chapter's orchestrator answering a worker, in its own conversation. When it hands the question to you, your answer goes into the worker's own conversation, which `answer_item` already does by resuming the same session.
 
 ## What changes, in phases

@@ -1,6 +1,23 @@
 # Orchestrator memory: what VGAC teaches AOS
 
-Review date: 2026-12-11. Sources: `F:\Projects\VGAC-work` (TRAINING.md, STATE.md, PUNCH-LIST.md, goals/, items/, INBOX.md, VERDICTS.md, log/, prompts/, hooks/) and the model-router skill's `references/handover.md`, compared with how AOS plans, consults and chats today (`aos/engine.py` `_plan`, `_consult_run`, `_talk`; `aos/policy.py`).
+Review date: 2026-12-11. Sources: a private orchestration folder kept beside a game project (TRAINING.md, STATE.md, PUNCH-LIST.md, goals/, items/, INBOX.md, VERDICTS.md, log/, prompts/, hooks/) and the model-router skill's `references/handover.md`, compared with how AOS plans, consults and chats today (`aos/engine.py` `_plan`, `_consult_run`, `_talk`; `aos/policy.py`).
+
+## Status (checked 2026-12-11)
+
+The recommendations were taken up by `docs/plan-orchestrator-chapters.md`, now built (`aos/records.py`,
+`aos/chapters.py`). The open decisions in section 6 were settled there.
+
+1. Done: records split by how fast they change, generated STATE, lazy reading, reports on disk, ten-line
+   notes, read-back, work-done and cost triggers, size budgets, rules versus lessons, the engine-run
+   handover, one conversation per chapter, and the three chapter modes.
+2. Done differently: workers only read the records; the orchestrator folds finished work in on its next
+   call (no separate cheap curator model).
+3. Partly done: "tried and dropped" for plans still comes from failed items, not the knowledge files;
+   the read-back check tests item ids only; compaction text carries the role card but no rules;
+   Needs you entries have no general default action; triggers reached while busy are logged only for
+   manual, epic and change-of-subject handovers.
+4. Not done: the reviewer-versus-owner calibration record (verdict view), a current-priority field, and
+   a slimmed training-document template.
 
 ## 1. How VGAC works, in brief
 
@@ -151,5 +168,5 @@ The two curation moments, both run as AOS steps rather than left to discipline:
 ## 6. Decisions for you
 
 1. **The read-back:** should AOS wait for your correction at each new chapter, as VGAC does, or show it and carry on unless you object?
-2. **Where records live:** in the project repo (visible, versioned with the code), in AOS's own data folder per project, or in a private side folder like VGAC-work.
+2. **Where records live:** in the project repo (visible, versioned with the code), in AOS's own data folder per project, or in a private side folder beside the project.
 3. **Consults:** on the chapter's orchestrator (its model and its context), or kept on the cheaper model with only judgement calls sent to the orchestrator.

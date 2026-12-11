@@ -1,6 +1,23 @@
 # AOS optimization review (2026-12-10)
 
-This review is read-only. No code was changed. Measurements come from the live Scrapitalism state database (opened read-only) and from this machine's `.venv`.
+This review is read-only. No code was changed. Measurements come from the state database of a live game project (opened read-only) and from this machine's `.venv`.
+
+## Status (checked 2026-12-11)
+
+This review describes AOS as it was on 2026-12-10. Most findings have since been fixed, so many of the
+"today" statements below no longer hold, and its `engine.py` and `index.html` line numbers have moved.
+
+1. Done: A1 (resumed plans get a delta; the repo overview replaces the path list; "in flight" is
+   narrowed), A2 (static text first in every brief), A3 (no skills for review, consult, chat or plan),
+   A4.2 and A4.3 (chat resumes with a delta; turn cap), A5 (20,000-character review diff cap), B1.1,
+   B1.3, B2, B3, B4, B5, B6, the B7 nvidia-smi slow-down, `tools.status()` cache, `needs_you` batching
+   and the isolated guard interpreter.
+2. Done differently: A4.1 (no separate consult and chat model; consults and chat run on the
+   orchestrator in the chapter conversation), B1.2 (a hash of the stable state answers "same" instead of
+   a version stamp; `state()` still computes everything each poll).
+3. Partly done: B1.4 (config is in the hashed part, so it is re-sent when any stable field changes).
+4. Not done: A6 (Antigravity's prompt flag and the 60-path keep-off list), B6 offset reads, and B7
+   `live_sessions()` called twice with `usage_summary` and `learned_all` on every poll.
 
 There are two groups of findings:
 
@@ -27,7 +44,7 @@ Within each group, findings are ranked by impact.
 
 It then resumes the previous orchestrator conversation (`conv = kv orch_conv:...`). Every plan in a resumed conversation carries all earlier briefs plus a new full copy, so context grows by about 21k tokens per plan until the CLI compacts it.
 
-The measured parts of the Scrapitalism brief:
+The measured parts of that project's brief:
 
 | Part | Size |
 |---|---|
