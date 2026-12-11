@@ -11,8 +11,8 @@ step_update events, Codex's JSON Lines, or plain text (Ollama, batch merges and 
   {"kind": "result", "title", "text", "error", "details"}
   {"kind": "error", "text"}
   {"kind": "output", "title", "text", "error"}   plain-text output, split at each "$ command" line
-The prompt the session was started with is kept beside the log (prompt_path); the log window shows it
-as the first step.
+The prompt the session was started with is kept beside the log (prompt_path); the server sends it as
+"prompt" and the log window shows it first, open.
 Noise (rate-limit pings, token counters, heartbeat events) is left out; the raw log still has it.
 """
 import json
@@ -20,6 +20,7 @@ import os
 import re
 
 MAX = 20_000          # longest text kept in one step; the raw log has the rest
+PROMPT_MAX = 200_000  # longest starting prompt sent to the log window
 
 
 def prompt_path(log_path):
@@ -37,9 +38,9 @@ def read_prompt(log_path):
         return ""
 
 
-def _cut(s, n=MAX):
+def _cut(s, n=MAX, where="in the raw log"):
     s = "" if s is None else str(s)
-    return s if len(s) <= n else s[:n] + f"\n... ({len(s) - n:,} more characters in the raw log)"
+    return s if len(s) <= n else s[:n] + f"\n... ({len(s) - n:,} more characters {where})"
 
 
 def _short(s, n=140):

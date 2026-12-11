@@ -1657,6 +1657,7 @@ function renderSessions() {
   setHTML("#sessions", S.sessions.length ? ftable("sessions", [
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
       {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
+      {h: "Type", f: "select", v: s => s.type || "", td: s => esc(s.type || "")},
       {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
       {h: "Provider / model", f: "select", v: s => `${s.provider}/${s.model}`, td: s => `<span class="mono">${esc(s.provider)}/${esc(s.model)}</span>${s.tier ? ` <span class="muted" title="${esc(s.reason)}">${esc(s.tier)}</span>` : ""}`},
       {h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
@@ -2057,18 +2058,28 @@ function prettyMaybe(t) { try { const j = JSON.parse(t); return typeof j === "ob
 function renderSteps(d) {
   const box = $("#modalSteps");
   const open = new Set([...box.querySelectorAll("details[open]")].map(x => x.dataset.k));
-  const atBottom = !box.innerHTML || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  const head = d.command ? `<details class="st" data-k="cmd"><summary class="muted">How AOS started it</summary><pre>${esc(d.command + (d.cwd ? `\n(in ${d.cwd})` : ""))}</pre></details>` : "";
+  // The starting prompt comes first and open, so you see what the session was asked to do; it stays
+  // closed across reloads only once you close it.
+  const pd = box.querySelector('details[data-k="prompt"]');
+  const promptOpen = !pd || pd.open;
+  // A log opens at the top, on its prompt; after that the view follows the log while you are at its end.
+  const first = !box.innerHTML;
+  const atBottom = !first && box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const promptHtml = d.prompt != null ? (d.prompt
+      ? `<details class="st" data-k="prompt"${promptOpen ? " open" : ""}><summary><b>Initial prompt</b> <span class="muted">what this session was asked to do</span></summary><pre style="max-height:45vh;overflow:auto">${esc(d.prompt)}</pre></details>`
+      : `<div class="note">No initial prompt was kept for this session (it started before AOS kept them).</div>`) : "";
+  const head = (d.command ? `<details class="st" data-k="cmd"><summary class="muted">How AOS started it</summary><pre>${esc(d.command + (d.cwd ? `\n(in ${d.cwd})` : ""))}</pre></details>` : "");
   // Claude repeats its last message as the run's result; show it once, in the result.
   const steps = d.steps.filter((st, i) => !(st.kind === "say" && d.steps.slice(i + 1).some(r => r.kind === "result" && r.text && r.text.trim() === st.text.trim())));
   d = {...d, steps};
-  const html = (d.partial ? `<div class="note">The log is long; this shows its last part. Raw log has the end of the file as it is.</div>` : "")
+  const html = promptHtml + (d.partial ? `<div class="note">The log is long; this shows its last part. Raw log has the end of the file as it is.</div>` : "")
     + head + (d.steps.length ? d.steps.map(stepHtml).join("") : `<div class="empty">Nothing yet.</div>`);
   if (box.dataset.html === html) return;
   box.dataset.html = html;
   box.innerHTML = html;
   box.querySelectorAll("details").forEach(x => { if (open.has(x.dataset.k)) x.open = true; });
-  if (atBottom) box.scrollTop = box.scrollHeight;
+  if (first) box.scrollTop = 0;
+  else if (atBottom) box.scrollTop = box.scrollHeight;
 }
 $("#modalView").onclick = () => { logRaw = !logRaw; localStorage.setItem("aos.logRaw", logRaw ? "1" : "0"); $("#modalSteps").dataset.html = ""; $("#modalBody").textContent = ""; loadLog(true); };
 async function showLog(kind, id) {

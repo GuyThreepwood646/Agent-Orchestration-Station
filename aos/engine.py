@@ -388,6 +388,26 @@ def claims_overlap(a, b):
     return False
 
 
+def session_kind(s, is_consult, report_types):
+    """(group, kind) of a session: what kind of work it does. s needs role, reason and task_type (its
+    item's). The metrics page totals by these and the sessions table shows the kind as its Type."""
+    if s["role"] == "orchestrator":
+        group = kind = "Consults" if is_consult else "Planning"
+        if kind == "Planning" and (s.get("reason") or "").startswith("chat"):
+            kind = "Chat with you"                # counted with planning, listed on its own
+    elif s["role"] == "reviewer":
+        group = kind = "Reviewers"
+    elif s["role"] == "optimizer":
+        group, kind = "Planning", "Optimization analysis"
+    else:
+        # VGAC sessions report rather than merge, but they drive asset builds: a group of their own,
+        # so it is not mistaken for the Reports tab.
+        group = ("Asset builds" if s.get("task_type") == VGAC_TYPE else "Report-only types"
+                 if (s["role"] == "report" or s.get("task_type") in report_types) else "Implementers")
+        kind = s.get("task_type") or "?"
+    return group, kind
+
+
 def file_claimed(path, claims):
     return any(claims_overlap(path, c) for c in claims)
 
@@ -3813,20 +3833,7 @@ class Engine:
             tin = (s["tok_in"] or 0) + (s["tok_cache_read"] or 0) + (s["tok_cache_write"] or 0)
             tok = tin + (s["tok_out"] or 0)
             cost = s["cost_usd"]
-            if s["role"] == "orchestrator":
-                group = kind = "Consults" if s["id"] in consult_sids else "Planning"
-                if kind == "Planning" and (s["reason"] or "").startswith("chat"):
-                    kind = "Chat with you"                # counted with planning, listed on its own
-            elif s["role"] == "reviewer":
-                group = kind = "Reviewers"
-            elif s["role"] == "optimizer":
-                group, kind = "Planning", "Optimization analysis"
-            else:
-                # VGAC sessions report rather than merge, but they drive asset builds: a group of their own,
-                # so it is not mistaken for the Reports tab.
-                group = ("Asset builds" if s["task_type"] == VGAC_TYPE else "Report-only types"
-                         if (s["role"] == "report" or s["task_type"] in report_types) else "Implementers")
-                kind = s["task_type"] or "?"
+            group, kind = session_kind(s, s["id"] in consult_sids, report_types)
             t0 = s["started"] or s["ended"] or 0
             t1 = max(s["ended"] or t0, t0)
             if t1 >= start and t0 < end:
@@ -5449,9 +5456,21 @@ class Engine:
             i["tokens"] += i["look_tokens"]
             if lk.get("cost") is not None:
                 i["cost"] = (i["cost"] or 0) + lk["cost"]
+        # Each session's Type: what kind of work it does, as the metrics page groups it.
+        ids = [s["id"] for s in sessions]
+        consult_sids, ttype = set(), {}
+        if ids:
+            marks = ",".join("?" * len(ids))
+            consult_sids = {r["session_id"] for r in self.store.query(
+                f"SELECT session_id FROM consults WHERE session_id IN ({marks})", ids)}
+            ttype = {r["id"]: r["task_type"] for r in self.store.query(
+                f"SELECT s.id, w.task_type FROM sessions s JOIN work_items w ON w.id = s.work_item_id "
+                f"WHERE s.id IN ({marks})", ids)}
+        report_types = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
         for s in sessions:
             lk = look_sess.get(s["id"]) or {}
             s["look_n"], s["look_tokens"], s["look_cost"] = lk.get("n") or 0, lk.get("tokens") or 0, lk.get("cost")
+            s["type"] = session_kind({**s, "task_type": ttype.get(s["id"])}, s["id"] in consult_sids, report_types)[1]
         sids = [i["session_id"] for i in items if i["session_id"]]
         if sids:                 # each item's branch and worktree, from its latest session
             where = {r["id"]: r for r in self.store.query(

@@ -203,10 +203,10 @@ def make_handler(app, port):
                             f.seek(max(0, size - 2_000_000))
                             text = f.read().decode("utf-8", "replace")
                         out = logview.parse(text, partial=size > 2_000_000)
-                        prompt = logview.read_prompt(p)
-                        if prompt:
-                            out["steps"].insert(0, {"kind": "context", "title": "Initial prompt",
-                                                    "text": logview._cut(prompt)})
+                        # The page shows it first and open: what the session was asked to do.
+                        if q.get("kind") != "batch":
+                            out["prompt"] = logview._cut(logview.read_prompt(p), logview.PROMPT_MAX,
+                                                         "in the .prompt.md file beside the log")
                         return self._send(200, out, headers=hdr)
                     with open(p, "rb") as f:
                         f.seek(0, 2)
