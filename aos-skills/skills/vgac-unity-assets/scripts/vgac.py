@@ -14,6 +14,8 @@ Commands
   item-check --category C --prompt P   Which carried items VGAC recognises in a prompt (and which it would paint in).
   project-create                 Make a project with a look, a platform and (optionally) a Unity project.
   project-unity                  Associate an existing project with a Unity project, or change where assets land.
+  folders PROJECT [--add NAME]   The project's folders (with by-folder on, each is a subfolder in Unity); --add makes one.
+  asset-folder ASSET --folder F  Put an asset in a project folder (its next import lands there).
   make                           Create an asset and start the automatic build (autopilot).
   status ASSET                   Where the build is, and every failed check with its fix.
   wait ASSET [ASSET ...]         Wait until each build finishes, pauses or fails (prints progress).
@@ -23,6 +25,10 @@ Commands
   resend ASSET                   Check where a re-import would land, then import the finished asset into Unity again.
   adjust ASSET --stage S         Change settings on the kept clean-up (prep) or skeleton (rig) and keep the result.
   moves ASSET                    A character's moves; --add / --remove to change them.
+
+Under AOS (Agent Orchestration Station) the environment names the game's one VGAC project
+(AOS_VGAC_PROJECT): make uses it when --project is left out and refuses any other, and project-create
+and project-unity are refused unless AOS asked this session to set the project up (AOS_VGAC_SETUP=1).
 """
 from __future__ import annotations
 
@@ -42,6 +48,9 @@ from typing import Any
 
 BASE = os.environ.get("VGAC_URL", "http://127.0.0.1:8765").rstrip("/")
 STAGES = ["concept", "turnaround", "mesh", "prep", "rig", "export"]
+# The game's one VGAC project, when AOS runs this session (see the module notes).
+LOCKED = os.environ.get("AOS_VGAC_PROJECT", "").strip()
+SETUP = os.environ.get("AOS_VGAC_SETUP", "").strip() == "1"
 PLAIN = {"concept": "1 Describe", "turnaround": "2 Check all sides", "mesh": "3 Build the 3D model",
          "prep": "4 Clean up", "rig": "5 Make it move", "export": "6 Hand off"}
 
@@ -422,6 +431,73 @@ def cmd_item_check(a: argparse.Namespace) -> None:
                  "here stays in the picture and is fused into the body: take it out of the prompt and make it another way."})
 
 
+def _pinned(given: str | None) -> str:
+    """The project to use: the one AOS pinned for this game when it pinned one, else the one given."""
+    if LOCKED and not SETUP:
+        if given and given != LOCKED:
+            raise SystemExit(f"this game's VGAC project is {LOCKED} (set by AOS); every asset goes in it. "
+                             f"Use --project {LOCKED} or leave --project out.")
+        return LOCKED
+    if not given:
+        raise SystemExit("give --project <id> (vgac.py projects lists them)")
+    return given
+
+
+def _no_project_changes(what: str) -> None:
+    if LOCKED and not SETUP:
+        raise SystemExit(f"{what} is refused: AOS keeps this game on one VGAC project ({LOCKED}) with fixed Unity "
+                         "settings, so assets land in the same folders every time. Make assets in it with "
+                         "make --folder <folder>; if its settings look wrong, say so in your report.")
+
+
+def _folders(pid: str) -> list[dict[str, Any]]:
+    return get(f"/api/projects/{pid}/folders") or []
+
+
+def _folder_id(pid: str, name: str, create: bool = False) -> str:
+    """The id of the project's folder with this name (case ignored); made first when create is set."""
+    rows = _folders(pid)
+    for f in rows:
+        if f["name"].lower() == name.strip().lower():
+            return f["id"]
+    if not create:
+        names = ", ".join(f["name"] for f in rows) or "(none yet)"
+        raise SystemExit(f"the project has no folder {name!r}; its folders: {names}. Use one of them, or add "
+                         f"--new-folder when none fits (and say why in your report).")
+    return post(f"/api/projects/{pid}/folders", {"name": name.strip()})["id"]
+
+
+def cmd_folders(a: argparse.Namespace) -> None:
+    pid = _pinned(a.project)
+    for name in a.add or []:
+        fid = _folder_id(pid, name, create=True)
+        print(f"folder {fid} {name!r} ready")
+    proj = get(f"/api/projects/{pid}")
+    s = proj.get("unity_settings") or {}
+    root = "Assets/" + (s.get("folder") or "VGAC").strip("/")
+    print(f"project {pid} {proj['name']!r}  unity={proj.get('unity_project_path')}  lands under {root}"
+          f"{'/<folder>' if s.get('by_folder') else ''}{'/<type>' if s.get('by_type') else ''}/<Name>_<id8>")
+    if not s.get("by_folder"):
+        print("  by-folder is off: the folders below sort assets in the VGAC window only, not in Unity")
+    for f in _folders(pid):
+        print(f"  {f['name']:24} assets={f.get('asset_count', '?')}")
+
+
+def cmd_asset_folder(a: argparse.Namespace) -> None:
+    asset = get(f"/api/assets/{a.asset}")
+    pid = _pinned(asset["project_id"])          # under AOS, only the game's own project's assets
+    fid = None if a.folder.lower() in ("", "none") else _folder_id(pid, a.folder, create=a.new_folder)
+    call("PUT", f"/api/assets/{a.asset}", {"folder_id": fid})
+    proj = get(f"/api/projects/{pid}")
+    asset = get(f"/api/assets/{a.asset}")
+    ex = kept(asset, "export")
+    name = ({**((ex or {}).get("params") or {}), **((ex or {}).get("resolved") or {})}).get("export_name") \
+        or f"<Name>_{a.asset[:8]}"
+    print(f"asset {a.asset} now in folder {a.folder!r}; its next import lands at {landing(proj, asset, name)}")
+    print("Files the game already holds stay where they are: move the Unity folder (with its .meta) to that "
+          "place in Unity or with git mv, or a re-import makes a second copy.")
+
+
 def _unity_settings(a: argparse.Namespace) -> dict[str, Any] | None:
     s: dict[str, Any] = {}
     if a.unity_folder:
@@ -433,6 +509,7 @@ def _unity_settings(a: argparse.Namespace) -> dict[str, Any] | None:
 
 
 def cmd_project_create(a: argparse.Namespace) -> None:
+    _no_project_changes("project-create")
     presets = {p["id"]: p for p in get("/api/style-presets")}
     if a.look not in presets:
         raise SystemExit(f"unknown look {a.look!r}; one of {', '.join(presets)}")
@@ -451,6 +528,7 @@ def cmd_project_create(a: argparse.Namespace) -> None:
 
 
 def cmd_project_unity(a: argparse.Namespace) -> None:
+    _no_project_changes("project-unity")
     body: dict[str, Any] = {}
     if a.unlink:
         body["unity_project_path"] = ""
@@ -467,7 +545,17 @@ def cmd_project_unity(a: argparse.Namespace) -> None:
 
 
 def cmd_make(a: argparse.Namespace) -> None:
+    a.project = _pinned(a.project)
     proj = get(f"/api/projects/{a.project}")
+    folder_id = None
+    if a.folder:
+        folder_id = _folder_id(a.project, a.folder, create=a.new_folder and not a.dry_run)
+    elif (proj.get("unity_settings") or {}).get("by_folder") and _folders(a.project):
+        names = ", ".join(f["name"] for f in _folders(a.project))
+        if LOCKED and not SETUP:
+            raise SystemExit(f"give --folder: this game's assets land in Unity by folder. One of: {names}")
+        print(f"note: no --folder, so this asset lands loose in the project's Unity folder (folders: {names})",
+              file=sys.stderr)
     look = (proj.get("style_lock") or {}).get("preset") or "painted"
     body: dict[str, Any] = {"name": a.name, "category": a.category, "style_preset": look,
                             "prompt": a.prompt or "", "platform_target": a.platform or proj.get("platform_target")}
@@ -483,6 +571,8 @@ def cmd_make(a: argparse.Namespace) -> None:
         body["movement"] = a.movement
     if a.parts:
         body["parts"] = json.loads(a.parts)
+    if folder_id:
+        body["folder_id"] = folder_id
     if a.dry_run:
         shown = dict(body)
         if "image" in shown:
@@ -498,7 +588,8 @@ def cmd_make(a: argparse.Namespace) -> None:
              "note": "items left out means 'separate' (carried items the app recognises become their own assets)"})
         return
     asset = post(f"/api/projects/{a.project}/assets", body)
-    print(f"asset {asset['id']} {asset['name']!r} ({a.category}, look {look})")
+    print(f"asset {asset['id']} {asset['name']!r} ({a.category}, look {look}"
+          f"{', folder ' + a.folder if a.folder else ''})")
     if a.no_build:
         return
     ap: dict[str, Any] = {"until_stage": a.until, "stop_on": a.stop_on}
@@ -688,12 +779,19 @@ def main() -> None:
     s.add_argument("--platform", default="pc_mid", help="mobile_low | pc_mid | high")
     s.add_argument("--rule", action="append", help="words added to every asset's picture prompt (repeatable)")
     unity_opts(s); s.set_defaults(fn=cmd_project_create)
+    s = sub.add_parser("folders"); s.add_argument("project", nargs="?"); s.add_argument("--add", nargs="+", help="make these folders")
+    s.set_defaults(fn=cmd_folders)
+    s = sub.add_parser("asset-folder"); s.add_argument("asset"); s.add_argument("--folder", required=True, help="folder name, or none")
+    s.add_argument("--new-folder", action="store_true"); s.set_defaults(fn=cmd_asset_folder)
     s = sub.add_parser("project-unity"); s.add_argument("project"); unity_opts(s)
     s.add_argument("--unlink", action="store_true", help="no Unity project: later builds are not imported anywhere")
     s.set_defaults(fn=cmd_project_unity)
 
     s = sub.add_parser("make")
-    s.add_argument("--project", required=True); s.add_argument("--name", required=True); s.add_argument("--category", required=True)
+    s.add_argument("--project", help="the VGAC project (under AOS: the game's own, the default)")
+    s.add_argument("--name", required=True); s.add_argument("--category", required=True)
+    s.add_argument("--folder", help="the project folder to put it in (with by-folder on, its Unity subfolder)")
+    s.add_argument("--new-folder", action="store_true", help="make --folder first when the project has none by that name")
     s.add_argument("--prompt", default=""); s.add_argument("--image", help="start from this picture (PNG/JPEG/WebP)")
     s.add_argument("--platform", help="override the project's platform for this asset (rarely right)")
     s.add_argument("--make-it-move", dest="make_it_move", action="store_true", default=None)

@@ -1,0 +1,53 @@
+# Contributing
+
+Running AOS from source, its tests, and the terms for contributions.
+
+Back to the [README](../README.md).
+
+## Dev mode
+
+`.\run.ps1 -Dev` (or `python -m aos --dev`) restarts AOS when a Python file under `aos/` changes. A change
+runs only after it compiles and AOS imports; otherwise the dashboard shows the error and the old
+AOS keeps running. Agent sessions keep running across the restart, and the page reconnects by itself.
+Ctrl+C stops AOS and the sessions it runs, as without dev mode.
+
+## Tests
+
+```powershell
+.venv\Scripts\python tests\test_flow.py
+```
+
+Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitting and follow-ups.
+`tests\test_app.py` checks that two open repos share one session and hardware budget.
+`tests\test_review.py` checks review, send-backs, the tier ladder, targeted checks and the routing log.
+`tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
+`tests\test_optimize.py` checks the optimization analyst: its settings, the data it reads, and applying its suggestions.
+`tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
+`tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
+`tests\test_signin.py` checks each CLI's signed-out message, the early stop, the hold and the carry-on after signing in.
+`tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
+`tests\test_restore.py` checks the coordinator's restores: generated files, `RESTORE:` lines and the orchestrator's `restore`.
+`tests\test_vgac.py` checks that an item waits for a vgac item's files to be committed (including files the Editor writes later), the one-click and Telegram commit and its refusals, and the fallback after a restart.
+`tests\test_vgac_wait.py` checks the `VGAC_WAIT` hand-off, waiting without a session, the build cap, resuming on a stop and when all finish, and waiting while VGAC does not answer.
+`tests\test_vgac_project.py` checks one VGAC project per game, sorted landing folders, relinking, claiming, the automatic check-in and the wire-and-test item.
+`tests\test_dependency_gating.py` checks inferred dependencies (shared files, titles, VGAC output), waiting across retries, split chaining and cancelled dependencies.
+`tests\test_chapters.py` checks records, the knowledge fold-in, rule proposals, close-out and read-back, and the chapter triggers.
+`tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions and the chapter conversation.
+`tests\test_resume_retry.py` and `tests\test_resumed_cost.py` check same-tier retries resuming the conversation, and the cost of resumed runs.
+`tests\test_away.py` checks Work without me; `tests\test_repeat_questions.py` that answered questions do not come back.
+`tests\test_untracked.py` checks untracked files in a batch's way; `tests\test_guard.py` the guard's shell decisions.
+`tests\test_trust.py` checks the repo-config trust gate, MCP precedence, protected paths and clickjacking headers.
+`tests\test_planner_modules.py` checks that plan briefs carry only the task types in use; `tests\test_telegram.py` the phone bridge against a fake Bot API.
+`tests\test_supervisor.py`, `tests\test_hot_reload_server.py` and `tests\test_reload_adopt.py` check dev mode and adopting running sessions.
+`tests\test_engine_runtime.py`, `tests\test_runtime_caches.py`, `tests\test_config_rev.py` and `tests\test_migrate.py` check runtime caches, stale Settings saves and the old-name migration.
+`tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
+`tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
+`tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).
+`tests\live_unity.py` runs real headless Unity in a batch (needs a small committed Unity project in `.tmp\unity-real`).
+`tests\live_check.py` runs real Claude and Antigravity sessions on a throwaway repo (costs a few cents).
+`tests\live_ollama.py` runs two real Ollama text-mode items and a batch; `tests\live_question.py` a real question and answer resuming the same conversation.
+
+## Licence of contributions
+
+By contributing you agree that your work is released under the project's licence, the GNU General
+Public License version 3 or later.

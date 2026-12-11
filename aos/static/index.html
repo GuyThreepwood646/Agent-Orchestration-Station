@@ -427,6 +427,8 @@
           <span id="provCaps" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 0"></span>
         </div>
         <div class="muted" id="modelsNote" style="font-size:12px"></div>
+        <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide" style="margin:12px 0 6px"><span class="arrow"></span> Task types <span id="ttCount" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+        <div id="taskTypesBody">
         <div class="muted" style="font-size:12px">Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier.</div>
         <div class="ttwrap"><table class="tt">
           <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th title="Whether plans offer this type. A type is left out when it needs something this project lacks (a Unity project, Blender, the VGAC skill); plan_types in config.json forces types in or out">In plans</th><th></th></tr></thead>
@@ -434,6 +436,7 @@
         </table>
         <datalist id="skillList"></datalist></div>
         <div class="row"><span></span><button class="b shrink" id="ttAdd">Add task type</button></div>
+        </div>
         <div class="row">
           <label class="shrink muted" style="width:110px">Training doc</label>
           <input id="trainingDoc" placeholder="Path to the project's orchestrator training document (empty = .aos\TRAINING.md)">
@@ -448,6 +451,14 @@
           <label class="shrink muted" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label>
           <input id="unityShards" type="number" min="1" max="16" class="shrink" style="width:60px">
         </div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label>
+          <input id="vgacProject" placeholder="Project id (empty = the next vgac item sets one up)">
+          <button class="b shrink" onclick="setVgacProject()">Use this project</button>
+          <label class="shrink" title="Check in the files a vgac item made as soon as it reports"><input type="checkbox" id="vgacCommit" style="width:auto"> Check in by itself</label>
+          <label class="shrink" title="After a vgac item, add an item that wires its assets into the game and tests them, unless the plan has one"><input type="checkbox" id="vgacWire" style="width:auto"> Add a wire-and-test item</label>
+        </div>
+        <div class="muted" id="vgacNote" style="font-size:12px"></div>
         <div class="row">
           <label class="shrink muted" style="width:110px">Blender</label>
           <input id="blenderExe" placeholder="blender.exe path (empty = find it)">
@@ -666,6 +677,9 @@ function needCard(e) {
     if (e.kind === "vgac_commit") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.paths.map(esc).join("\n")}</div>`;
       btns = `<button class="b primary" onclick="commitVgac(${e.item}, ${e.paths.length})">Commit them</button> <button class="b" onclick="showItems(${e.item})">Report</button>`;
+    }
+    if (e.kind === "vgac_unclaimed") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px;max-height:200px;overflow:auto">${e.paths.map(esc).join("\n")}</div>`;
     }
     if (e.kind === "chapter_mode") {
       btns = e.options.map((o, n) => `<button class="b${o.mode === "auto" ? " primary" : ""}" onclick="chapterMode('${o.mode}')">${esc(o.label)}</button>`).join(" ");
@@ -1804,6 +1818,11 @@ function loadCfgForms() {
   setEffort($("#revEff"), c.review.provider, c.review.effort, c.review.model);
   $("#trainingDoc").value = c.training_doc || "";
   const tl = c.tools || {}, ts = S.tools || {};
+  const vp = S.vgac_project || {}, vs = vp.settings || {}, vc = c.vgac || {};
+  $("#vgacProject").value = vp.id || ""; $("#vgacCommit").checked = vc.auto_commit !== false; $("#vgacWire").checked = vc.auto_wire !== false;
+  $("#vgacNote").textContent = vp.id
+    ? `${vp.name} (look ${vp.look || "?"}, ${vp.platform || "?"}), set by ${vp.set_by || "?"}. Assets land in Assets/${vs.folder || "VGAC"}${vs.by_folder ? "/<folder>" : ""}. Folders: ${Object.keys(vp.folders || {}).join(", ") || "none"}.`
+    : "No VGAC project yet: the next vgac item picks or makes one for the game (asking you about the look if the notes do not settle it), and the others wait for it.";
   $("#unityExe").value = (tl.unity || {}).exe || ""; $("#unityProj").value = (tl.unity || {}).project_path || "";
   $("#unityWhere").value = (tl.unity || {}).where || "batch"; $("#unitySeed").checked = !!(tl.unity || {}).seed_library;
   $("#unityShards").value = (tl.unity || {}).shards || 1;
@@ -1819,6 +1838,7 @@ function loadCfgForms() {
   $("#policyNote").textContent = (pol.skill_found ? `Rules come from the model-router skill in ${pol.skill_dir}.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
     + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
   $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs)).join("");
+  $("#ttCount").textContent = `(${Object.keys(c.task_types).length})`;
   $("#skillList").innerHTML = ((S && S.skills_available) || []).map(s => `<option value="${esc(s.name)}">${esc(s.description.slice(0, 90))}</option>`).join("");
   $("#testCmd").value = c.test_command; $("#baseBranch").value = c.base_branch;
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
@@ -1965,11 +1985,13 @@ document.addEventListener("click", e => {
 });
 function setFold(h, open) {
   $(`#${h.dataset.fold}Body`).style.display = open ? "" : "none";
+  if (h.dataset.remember) localStorage.setItem(`aos.fold.${h.dataset.fold}`, open ? "1" : "0");
   h.classList.toggle("closed", !open);
   h.querySelector(".arrow").innerHTML = open ? "&#9662;" : "&#9656;";
 }
 document.querySelectorAll("h2[data-fold]").forEach(h => {
-  setFold(h, h.dataset.open === "1");                       // Work items starts folded, the rest open
+  const saved = h.dataset.remember ? localStorage.getItem(`aos.fold.${h.dataset.fold}`) : null;
+  setFold(h, saved !== null ? saved === "1" : h.dataset.open === "1");   // Work items and Task types start folded
   h.onclick = () => setFold(h, $(`#${h.dataset.fold}Body`).style.display === "none");
 });
 // Dev mode (aos --dev): the server restarts itself when its code changes and the page follows it.
@@ -2056,6 +2078,12 @@ async function trustRepo(sha, useDefaults) {
 async function mergeProtected(id, n) {
   if (!confirm(`#${id} changes ${n} protected file(s): guard rails such as MCP servers, skills, agents, hooks or settings, which take effect once merged. Let it merge anyway?`)) return;
   await act(id, "accept");
+}
+async function setVgacProject() {
+  const id = $("#vgacProject").value.trim();
+  if (!id && !confirm("Clear the game's VGAC project? The next vgac item then sets one up.")) return;
+  const j = await post("/api/vgac/project", {id});
+  if (j && j.project !== undefined) toast(j.project.id ? `VGAC project: ${j.project.name}.` : "VGAC project cleared.");
 }
 async function commitVgac(id, n) {
   if (!confirm(`Commit the ${n} VGAC file(s) from #${id} to the base branch in the main checkout? Nothing else is committed.`)) return;
@@ -2332,6 +2360,8 @@ $("#addBtn").onclick = async () => {
 };
 $("#ttAdd").onclick = () => {
   const r = {provider: "claude", model: "claude-haiku-5-5"};
+  const ttFold = document.querySelector('h2[data-fold="taskTypes"]');
+  if (ttFold.classList.contains("closed")) setFold(ttFold, true);       // show the row being added
   $("#ttBody").insertAdjacentHTML("beforeend", ttRow("new-type", {default_tier: "cheap", tiers: {cheap: r, mid: r, top: r}, cpu: 1, ram_gb: 1, vram_gb: 0}, Object.keys(S.config.providers)));
 };
 function optSameView() {
@@ -2369,6 +2399,7 @@ $("#saveSimple").onclick = async () => {
   document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
   c.training_doc = $("#trainingDoc").value.trim();
   c.tools = structuredClone(c.tools || {});
+  c.vgac = {...(c.vgac || {}), auto_commit: $("#vgacCommit").checked, auto_wire: $("#vgacWire").checked};
   c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), project_path: $("#unityProj").value.trim(),
                    where: $("#unityWhere").value, seed_library: $("#unitySeed").checked,
                    shards: Math.max(1, +$("#unityShards").value || 1)};

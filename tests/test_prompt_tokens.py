@@ -185,6 +185,11 @@ assert card in sess["purpose"] and card in sess["keep"] and "on branch B" in ses
 e.cfg.data["providers"]["lean"] = dict(DEFAULTS["providers"]["claude"])
 lc = e._lean(["claude", "-p"], e.cfg.data["providers"]["lean"], 991, "Read,Glob,Grep", skills_off=True)
 assert "--disable-slash-commands" in lc and "Skill" not in lc[lc.index("--tools") + 1], lc
+# ...and without the user's own settings (their plugins, hooks and personal CLAUDE.md).
+assert lc[lc.index("--setting-sources") + 1] == "project,local", lc
+e.cfg.data["session_setting_sources"] = None
+assert "--setting-sources" not in e._lean(["claude", "-p"], e.cfg.data["providers"]["lean"], 992, "Read")
+e.cfg.data.pop("session_setting_sources")
 
 # 6. The first plan of a chapter gets the whole request, and lists only work still in flight.
 e.store.update("work_items", i1, status="failed")

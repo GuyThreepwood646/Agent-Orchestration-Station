@@ -220,6 +220,39 @@ def _vgac_wait_ids(report):
     return list(dict.fromkeys(re.findall(r"[0-9A-Fa-f][0-9A-Fa-f-]{7,}", m[-1].group(1)))) if m else []
 
 
+# Lines a vgac session writes for AOS: the game's VGAC project once it is set up, and what each of its
+# folders holds ("VGAC_FOLDER: Fauna = creatures and animals").
+_VGAC_PROJECT_LINE = re.compile(r"(?im)^\W*VGAC_PROJECT:[\s*_`]*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
+_VGAC_FOLDER_LINE = re.compile(r"(?im)^\W*VGAC_FOLDER:[\s*_`]*([^=\n`*]+?)\s*=\s*(.+?)[\s*_`]*$")
+_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+# A VGAC asset's own folder in Unity: <name cut short>_<first 8 of its id>.
+_VGAC_ASSET_DIR = re.compile(r"_([0-9a-f]{8})$")
+# What VGAC's importer adds to a Unity project besides the assets (relative to Assets).
+VGAC_SUPPORT = ("Editor/VgacImport.cs", "Editor/VgacSpringCheck.cs", "VgacScripts", "VgacShaders")
+VGAC_PROJECT_KEY = "vgac:project"
+
+
+def _vgac_marks(text):
+    """(project id or None, {folder: what goes in it}, asset ids) named in a vgac session's output."""
+    text = text or ""
+    m = list(_VGAC_PROJECT_LINE.finditer(text))
+    folders = {f.group(1).strip(): f.group(2).strip() for f in _VGAC_FOLDER_LINE.finditer(text)}
+    ids = list(dict.fromkeys(x.lower() for x in _UUID.findall(text)))
+    return (m[-1].group(1).lower() if m else None), folders, ids
+
+
+def _vgac_asset_dir(path):
+    """The asset folder a path is in (or is the .meta of), and its 8-character id: (folder, id8) or (None, None)."""
+    parts = path.replace("\\", "/").split("/")
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        name = part[:-5] if last and part.endswith(".meta") else part
+        m = _VGAC_ASSET_DIR.search(name)
+        if m and (not last or part.endswith(".meta")):
+            return "/".join(parts[:i] + [name]), m.group(1)
+    return None, None
+
+
 def _vgac_base(task_type):
     url = ((task_type or {}).get("needs_service") or {}).get("url") or "http://127.0.0.1:8765/api/health"
     return re.sub(r"/api/health/?$", "", url).rstrip("/")
@@ -983,6 +1016,7 @@ class Engine(ChapterMixin):
                 if time.time() - self._last_vgac_poll > VGAC_POLL_SECONDS:
                     self._last_vgac_poll = time.time()
                     self.poll_vgac_waits()
+                    self._vgac_autocommit_all()
                 if time.time() - self.__dict__.get("_last_chapter_tick", 0) > 10:
                     self._last_chapter_tick = time.time()
                     self.chapter_tick()
@@ -1425,6 +1459,10 @@ class Engine(ChapterMixin):
         svc = tt.get("needs_service")
         if svc and svc.get("url") and not self._service_up(svc["url"]):
             return f"{svc.get('name') or svc['url']} is not running: open it, and this item starts"
+        if item["task_type"] == VGAC_TYPE and not item["resume"]:
+            why = self._vgac_project_wait(item)
+            if why:
+                return why
         if per_provider.get(pname, 0) >= prov.get("max_concurrent", 99):
             return f"{pname} at its concurrency limit"
         if self.cfg["enforce_file_locks"] and not self.is_report(item):
@@ -1597,24 +1635,224 @@ class Engine(ChapterMixin):
         self.log("auth", f"opened `{line}` in a console window for you to sign in to {pname}")
         return line
 
+    # ------------------------------------------------------------------ the game's VGAC project
+    def _vgac_call(self, method, path, body=None, timeout=10):
+        base = _vgac_base(self.cfg["task_types"].get(VGAC_TYPE))
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(base + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+        return json.loads(raw.decode("utf-8")) if raw else None
+
+    def vgac_project(self):
+        """The game's one VGAC project as AOS last saw it: {id, name, look, platform, unity_path, settings,
+        folders {name: what goes in it}, set_by, at}, or {} before it is set up."""
+        return json.loads(self.store.kv_get(VGAC_PROJECT_KEY) or "null") or {}
+
+    def _vgac_unity_abs(self):
+        return os.path.normcase(os.path.normpath(os.path.join(self.repo, self.tools.unity_project() or "")))
+
+    def _vgac_refresh_project(self, pid=None, set_by=None, force=False):
+        """Read the project from VGAC (at most once a minute unless forced) and keep it as the game's project.
+        Returns it, or what AOS saw last when VGAC does not answer."""
+        cur = self.vgac_project()
+        pid = pid or cur.get("id")
+        if not pid:
+            return cur
+        if not force and pid == cur.get("id") and time.time() - cur.get("read", 0) < 60:
+            return cur
+        try:
+            p = self._vgac_call("GET", f"/api/projects/{pid}")
+            folders = self._vgac_call("GET", f"/api/projects/{pid}/folders") or []
+        except (OSError, ValueError) as e:
+            if pid != cur.get("id"):
+                raise ValueError(f"VGAC has no project {pid} or is not answering ({e})")
+            return cur
+        about = cur.get("folders", {}) if pid == cur.get("id") else {}
+        new = {"id": p["id"], "name": p.get("name") or "", "look": (p.get("style_lock") or {}).get("preset") or "",
+               "platform": p.get("platform_target") or "", "unity_path": p.get("unity_project_path") or "",
+               "settings": p.get("unity_settings") or {},
+               "folders": {f["name"]: about.get(f["name"], "") for f in folders},
+               "set_by": set_by if set_by is not None else cur.get("set_by"),
+               "at": cur.get("at") if pid == cur.get("id") else time.time(), "read": time.time()}
+        self.store.kv_set(VGAC_PROJECT_KEY, json.dumps(new))
+        if pid != cur.get("id"):
+            self.log("item", f"The game's VGAC project is now {new['name']!r} ({pid}): every vgac item uses it")
+        return new
+
+    def set_vgac_project(self, pid, set_by="you"):
+        """Pin the game's VGAC project (from the UI or a setup session)."""
+        if not pid:
+            self.store.kv_set(VGAC_PROJECT_KEY, "")
+            self.store.kv_set("vgac:setup_item", "")
+            self.log("item", "The game's VGAC project was cleared: the next vgac item sets one up")
+            return {}
+        return self._vgac_refresh_project(pid.strip().lower(), set_by=set_by, force=True)
+
+    def _vgac_note_folders(self, folders):
+        if not folders:
+            return
+        cur = self.vgac_project()
+        if not cur:
+            return
+        for name, about in folders.items():
+            match = next((k for k in cur["folders"] if k.lower() == name.lower()), name)
+            cur["folders"][match] = about[:200]
+        self.store.kv_set(VGAC_PROJECT_KEY, json.dumps(cur))
+
+    def _vgac_project_wait(self, item):
+        """Why a vgac item cannot start yet because of the game's VGAC project, or "". Without a project, the
+        first vgac item sets it up (see _vgac_brief) and the others wait for it."""
+        proj = self.vgac_project()
+        if proj:
+            proj = self._vgac_refresh_project()
+            linked = os.path.normcase(os.path.normpath(proj.get("unity_path") or "")) if proj.get("unity_path") else ""
+            if not linked:
+                try:                                   # connect it to this game: nothing of its is in a game yet
+                    self._vgac_call("PUT", f"/api/projects/{proj['id']}",
+                                    {"unity_project_path": os.path.normpath(os.path.join(self.repo, self.tools.unity_project() or ""))})
+                    self._vgac_refresh_project(force=True)
+                    self.log("item", f"Linked the VGAC project {proj['name']!r} to this game's Unity project")
+                except (OSError, ValueError) as e:
+                    return f"could not link the VGAC project {proj['name']!r} to this game: {e}"
+            elif linked != self._vgac_unity_abs():
+                return (f"the game's VGAC project {proj['name']!r} is linked to {proj['unity_path']}, not to this game: "
+                        "link it back in VGAC, or choose the game's project again in Settings")
+            land = self._vgac_dir()
+            if git_ops.git(self.repo, "check-ignore", "-q", "--", land + "/x", check=False).returncode == 0:
+                return (f"the game's VGAC project {proj['name']!r} imports into {land}, which git ignores, so what it "
+                        "makes could never be checked in: point its Unity folder at the game's art folder in VGAC "
+                        "(vgac.py project-unity), or remove the ignore rule")
+            return ""
+        setup = int(self.store.kv_get("vgac:setup_item") or 0)
+        if setup and setup != item["id"]:
+            it = self.store.get("work_items", setup)
+            if it and it["status"] in ACTIVE_ITEM:
+                return f"waiting for #{setup}, which sets up the game's VGAC project (its look and folders)"
+        self.store.kv_set("vgac:setup_item", str(item["id"]))
+        return ""
+
+    def _vgac_take_marks(self, item, text):
+        """After each turn of a vgac session: the asset ids it named, and the project and folders it set up."""
+        pid, folders, ids = _vgac_marks(text)
+        proj = self.vgac_project()
+        if pid and (not proj or int(self.store.kv_get("vgac:setup_item") or 0) == item["id"]):
+            try:
+                proj = self.set_vgac_project(pid, set_by=f"#{item['id']}")
+                self.store.kv_set("vgac:setup_item", "")
+            except ValueError as e:
+                self.log("error", f"#{item['id']} named VGAC project {pid}: {e}")
+        self._vgac_note_folders(folders)
+        skip = {proj.get("id")} if proj else set()
+        key = f"vgac_assets:{item['id']}"
+        have = json.loads(self.store.kv_get(key) or "[]")
+        new = [i for i in ids if i not in have and i not in skip]
+        if new:
+            self.store.kv_set(key, json.dumps(have + new))
+
+    def _vgac_item_ids(self, item):
+        """The 8-character ids of the assets this item (or an earlier attempt at it) worked on."""
+        out, seen, iid = set(), set(), item["id"]
+        while iid and iid not in seen:
+            seen.add(iid)
+            out |= {i[:8] for i in json.loads(self.store.kv_get(f"vgac_assets:{iid}") or "[]")}
+            prev = self.store.get("work_items", iid)
+            iid = prev["parent_id"] if prev else None
+        return out
+
+    def _vgac_brief(self, item):
+        """The per-session part of a vgac brief: the game's project and its folders, or how to set it up."""
+        proj = self.vgac_project()
+        unity = os.path.normpath(os.path.join(self.repo, self.tools.unity_project() or ""))
+        if proj:
+            st = proj.get("settings") or {}
+            root = "Assets/" + (st.get("folder") or "VGAC").strip("/")
+            rows = "\n".join(f"  - {name}: {about or '(no note yet)'} -> {root}/{name}/<Name>_<id8>/"
+                             if st.get("by_folder") else f"  - {name}: {about or '(no note yet)'}"
+                             for name, about in proj["folders"].items()) or "  (none yet)"
+            return f"""## This game's VGAC project (set by AOS; use only this one)
+- Project {proj['id']} {proj['name']!r}: look {proj['look'] or '?'}, platform {proj['platform'] or '?'}, linked to {unity}.
+  The helper uses it when you leave --project out and refuses any other, and it refuses project-create and
+  project-unity: one project keeps the look and the Unity folders the same for every asset of the game.
+- Every asset goes in one of its folders: `vgac.py make --folder <folder> ...`. Choose by what the asset is in
+  the game (a creature in the folder for creatures, a pickup in the one for items), not by its VGAC category:
+{rows}
+  {'Assets land under ' + root + '/<folder>/, where the game uses them: nothing is moved or copied afterwards.' if st.get('by_folder') else 'This project does not sort assets into Unity folders (by-folder is off): everything lands in ' + root + '/<Name>_<id8>/.'}
+- Only when no folder fits: `--folder <New name> --new-folder`, named like the game's own art folders, and a line
+  `VGAC_FOLDER: <New name> = <what goes in it>` in your report.
+"""
+        cands = []
+        try:
+            for p in self._vgac_call("GET", "/api/projects") or []:
+                path = p.get("unity_project_path") or ""
+                if path and os.path.normcase(os.path.normpath(path)) == self._vgac_unity_abs():
+                    cands.append(f"  - {p['id']} {p.get('name')!r}: look {(p.get('style_lock') or {}).get('preset')}, "
+                                 f"platform {p.get('platform_target')}, Unity settings {json.dumps(p.get('unity_settings'))}")
+        except (OSError, ValueError):
+            cands.append("  (VGAC did not answer: run `vgac.py projects --unity <the folder above>`)")
+        art = []
+        assets = os.path.join(unity, "Assets")
+        for root, dirs, _ in os.walk(assets):
+            depth = os.path.relpath(root, assets).count(os.sep)
+            dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and not _VGAC_ASSET_DIR.search(d)
+                             and d not in ("VGAC", "VgacScripts", "VgacShaders", "Editor", "Plugins", "TextMesh Pro"))
+            if depth >= 2 or len(art) > 60:
+                dirs[:] = []
+            if os.path.basename(root).lower() in ("art", "models", "prefabs") or "art" in os.path.basename(root).lower():
+                art.append("  - Assets/" + os.path.relpath(root, assets).replace(os.sep, "/") + "/: " + (", ".join(dirs) or "(empty)"))
+        return f"""## Set up this game's VGAC project first (AOS asked you: no other vgac item runs until you do)
+The game has no VGAC project pinned yet. Every vgac item after this one uses the project you choose, with
+its look and folders, so assets match and land in the same places.
+1. VGAC projects already linked to this game ({unity}):
+{chr(10).join(cands) or '  (none)'}
+   Reuse one when it matches the game's look and holds the game's assets (the one with the most); do not make
+   a second project when one fits. Otherwise make one: `vgac.py project-create --name "<game>" --look <look>
+   --platform <platform> --unity "{unity}" --unity-folder <art folder> --by-folder --no-by-type`.
+2. Look and platform: take them from this item's description, the game's notes and docs, and the art it already
+   has. If none of them settles the look, ask with a QUESTION: line (offer two or three looks with one line each)
+   rather than guess: it cannot be changed later without breaking the set.
+3. Where assets land: the game's own art folder, so they are ready to use without moving. Its art folders now:
+{chr(10).join(art) or '  (none found)'}
+   Set --unity-folder to that folder (the part under Assets) with --by-folder on (never a folder git ignores,
+   such as Assets/VGAC in many games: nothing there can be checked in), and make one project folder per
+   category folder the game has there, named exactly the same (`vgac.py folders <id> --add Fauna Flora Props`).
+   Reusing a project whose assets are already in the game: do not change its --unity-folder (its assets would be
+   imported a second time elsewhere); add the folders, and say in your report if its settings should change.
+4. Write, on lines of their own: `VGAC_PROJECT: <project id>`, and for each folder
+   `VGAC_FOLDER: <name> = <what goes in it>`. Then make this item's assets in it as below, each with --folder.
+"""
+
     # ------------------------------------------------------------------ VGAC files in the main checkout
     def _vgac_dir(self):
-        """Where VGAC imports, relative to the repo: <Unity project>/Assets/VGAC."""
-        rel = (self.tools.unity_project() or "").strip("/\\")
-        return "/".join(x for x in (rel.replace("\\", "/"), "Assets", "VGAC") if x)
+        """Where the game's VGAC project lands assets, relative to the repo: <Unity project>/Assets/<folder>."""
+        rel = (self.tools.unity_project() or "").strip("/\\").replace("\\", "/")
+        folder = ((self.vgac_project().get("settings") or {}).get("folder") or "VGAC").strip("/")
+        return "/".join(x for x in (rel, "Assets", folder) if x)
+
+    def _vgac_roots(self):
+        """Every path VGAC writes in the game, relative to the repo: the landing folder, Assets/VGAC (the
+        inbox and the preview scene) and the importer's own files."""
+        rel = (self.tools.unity_project() or "").strip("/\\").replace("\\", "/")
+        a = "/".join(x for x in (rel, "Assets") if x)
+        roots = [self._vgac_dir(), a + "/VGAC"] + [a + "/" + x for x in VGAC_SUPPORT]
+        return list(dict.fromkeys(roots))
 
     def _vgac_state(self):
-        """Uncommitted paths under the VGAC folder (and its own .meta) in the main checkout:
+        """Uncommitted paths VGAC may have written in the main checkout (see _vgac_roots, with their .meta):
         path -> (git status, size, mtime), so a path VGAC wrote again still shows as changed."""
-        d = self._vgac_dir()
+        specs = []
+        for d in self._vgac_roots():
+            specs += [d, d + ".meta"]
         for attempt in range(5):                         # another git call may hold the index for a moment
-            p = git_ops.git(self.repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", d, d + ".meta",
+            p = git_ops.git(self.repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", *specs,
                             check=False)
             if p.returncode == 0:
                 break
             time.sleep(0.5)
         else:
-            raise git_ops.GitError(f"git status of {d} failed: {(p.stderr or p.stdout).strip()[:300]}")
+            raise git_ops.GitError(f"git status of {self._vgac_dir()} failed: {(p.stderr or p.stdout).strip()[:300]}")
         out, parts, i = {}, (p.stdout or "").split("\0"), 0
         while i < len(parts):
             e = parts[i]
@@ -1632,6 +1870,28 @@ class Engine(ChapterMixin):
             out[path] = sig
         return out
 
+    def _vgac_owned(self, path, ids=None):
+        """Whether a path is VGAC's: inside a <Name>_<id8> asset folder (of one of ids, when given), or
+        under Assets/VGAC or the importer's own files."""
+        folder, id8 = _vgac_asset_dir(path)
+        if id8:
+            return not ids or id8 in ids
+        rel = (self.tools.unity_project() or "").strip("/\\").replace("\\", "/")
+        a = "/".join(x for x in (rel, "Assets") if x)
+        return any(path == r or path.startswith(r + "/") or path == r + ".meta"
+                   for r in [a + "/VGAC"] + [a + "/" + x for x in VGAC_SUPPORT])
+
+    def _vgac_claims(self, item, paths):
+        """Of the paths VGAC changed while the item ran, those that are the item's: inside the folder of an
+        asset it worked on, the importer's files, the shared Assets/VGAC files, and the .meta of a folder
+        that holds one of those. With no asset ids known (an older session), any VGAC asset folder's. The
+        game's own files in its art folder are never VGAC's."""
+        ids = self._vgac_item_ids(item)
+        mine = [p for p in paths if self._vgac_owned(p, ids)]
+        dirs = {"/".join(p.split("/")[:n]) for p in mine for n in range(1, p.count("/") + 1)}
+        mine += [p for p in paths if p.endswith(".meta") and p[:-5] in dirs]
+        return sorted(set(mine))
+
     def _record_vgac_files(self, item, report):
         """After a vgac session: the paths under the VGAC folder it added or changed in the main checkout."""
         key = f"vgac_before:{item['id']}"
@@ -1644,13 +1904,14 @@ class Engine(ChapterMixin):
             # No snapshot (the app restarted in between): the uncommitted paths the report names, or that sit
             # in a folder it names.
             def tail(x):
-                i = x.find("Assets/VGAC/")
+                i = x.find("Assets/")
                 return x[i:] if i >= 0 else x
             named = {tail(m.replace("\\", "/").rstrip(".,;:)`'\"").rstrip("/"))
-                     for m in re.findall(r"Assets[/\\]VGAC[/\\][^\s`'\"<>|*]+", report or "")}
-            named = {n for n in named if len(n) > len("Assets/VGAC/")}
+                     for m in re.findall(r"Assets[/\\][^\s`'\"<>|*]+", report or "")}
+            named = {_vgac_asset_dir(n)[0] or n for n in named if _vgac_asset_dir(n)[0] or n.startswith("Assets/VGAC/")}
             paths = [p for p in after if any(tail(p) == n or tail(p).startswith(n + "/") or tail(p) == n + ".meta"
                                              for n in named)]
+        paths = self._vgac_claims(item, paths)
         # The snapshot stays: later checks use it to tell files the Editor adds afterwards from the user's own.
         # Files an earlier attempt at this item left there (a failed run, say) are still this asset's.
         seen, pid = {item["id"]}, item["parent_id"]
@@ -1669,17 +1930,22 @@ class Engine(ChapterMixin):
                              f"checkout; they must be committed to {self.cfg['base_branch']} before items that depend on it start")
 
     def _vgac_folders(self, paths):
-        """The asset folders (Assets/VGAC/<Name>) the recorded paths are in, or are the .meta of."""
-        d = self._vgac_dir() + "/"
-        out = set()
+        """The asset folders (<landing folder>/[<folder>/]<Name>_<id8>, or the inbox Assets/VGAC/<Name>) the
+        recorded paths are in, or are the .meta of."""
+        out, roots = set(), [r + "/" for r in self._vgac_roots()[:2]]
         for p in paths:
-            if not p.startswith(d):
+            folder, _ = _vgac_asset_dir(p)
+            if folder:
+                out.add(folder)
                 continue
-            rest = p[len(d):]
-            if "/" in rest:
-                out.add(d + rest.split("/", 1)[0])
-            elif rest.endswith(".meta"):
-                out.add(d + rest[:-5])
+            for d in roots:                              # a folder with no id in its name: the first level
+                if p.startswith(d):
+                    rest = p[len(d):]
+                    if "/" in rest:
+                        out.add(d + rest.split("/", 1)[0])
+                    elif rest.endswith(".meta"):
+                        out.add(d + rest[:-5])
+                    break
         return out
 
     def _vgac_rescan(self, item):
@@ -1807,6 +2073,120 @@ class Engine(ChapterMixin):
         self.log("item", f"#{iid} committed {len(pend)} VGAC file(s) to {base}")
         return f"committed {len(pend)} VGAC file(s) from #{iid} to {base}"
 
+    def _vgac_autocommit(self, item):
+        """Check in a reported vgac item's files by itself (setting vgac.auto_commit), so nothing VGAC made
+        sits unclaimed in the main checkout. Leaves them for the notice's button when it cannot: a batch is
+        using the main checkout, the Editor has not imported yet, or commit_vgac refuses."""
+        if not item or not self.cfg["vgac"].get("auto_commit", True) or not (item.get("vgac_files") or []):
+            return ""
+        if not self.batch_lock.acquire(blocking=False):
+            return ""                                    # a batch is merging: the next poll tries again
+        try:
+            pend = self.vgac_pending(item)
+            if not pend:
+                return ""
+            if any(p.endswith("/_incoming/vgac_import.json") for p in pend):
+                self._vgac_commit_note(item, "the Unity Editor has not imported them yet: click into Unity "
+                                             "(or Tools > VGAC > Import pending assets)")
+                return ""
+            try:
+                r = self.commit_vgac(item["id"])
+            except (ValueError, git_ops.GitError) as e:
+                self._vgac_commit_note(item, str(e))
+                return ""
+            self.store.kv_set(f"vgac_commit_err:{item['id']}", "")
+            return r
+        finally:
+            self.batch_lock.release()
+
+    def _vgac_commit_note(self, item, why):
+        key = f"vgac_commit_err:{item['id']}"
+        if self.store.kv_get(key) != why:
+            self.store.kv_set(key, why)
+            self.log("item", f"#{item['id']} could not check in its VGAC files by itself: {why}")
+
+    def _vgac_autocommit_all(self):
+        """Files the Editor imported after an item reported (a .meta, an _incoming import) get checked in too."""
+        if not self.cfg.trusted or not self.cfg["vgac"].get("auto_commit", True):
+            return
+        for it in self.store.query("SELECT * FROM work_items WHERE status='reported' AND task_type=? AND "
+                                   "vgac_files<>'[]' AND updated>? ORDER BY id DESC LIMIT 20",
+                                   (VGAC_TYPE, time.time() - 7 * 86400)):
+            try:
+                self._vgac_autocommit(it)
+            except git_ops.GitError as e:
+                self.log("error", f"#{it['id']}: {e}")
+
+    def _vgac_followup(self, item):
+        """Once a vgac item has reported, the assets still have to be wired into the game and tested: unless
+        some item already builds on it (the plan chained one), add a Unity item that does (setting
+        vgac.auto_wire). It waits for the files to be checked in, like any item that depends on it."""
+        if not item or not self.cfg["vgac"].get("auto_wire", True) or self.store.kv_get(f"vgac_followup:{item['id']}"):
+            return None
+        folders = sorted(self._vgac_folders(item.get("vgac_files") or []))
+        if not folders:
+            return None
+        for w in self.store.query("SELECT id, depends_on FROM work_items WHERE status<>'cancelled'"):
+            if any(self._root_of(d, item["id"]) for d in w["depends_on"]):
+                return None
+        kind = next((t for t in ("unity-editor", "unity-scene") if t in self.cfg["task_types"]), None)
+        if not kind:
+            return None
+        rel = (self.tools.unity_project() or "").strip("/\\").replace("\\", "/")
+        assets = "/".join(x for x in (rel, "Assets") if x)
+        listing = "\n".join(f"- {f}" for f in folders)
+        desc = f"""Wire the assets VGAC made for #{item['id']} ({item['title']}) into the game, and test them.
+
+What they are for (the VGAC item's description):
+{(item['description'] or '(none)')[:3000]}
+
+The asset folders VGAC wrote (already in the place the game keeps its art; do not move or copy them):
+{listing}
+
+The VGAC item's report (prefab paths, Animator parameters, sockets, failed checks):
+{(item['review'] or '')[:5000]}
+
+Per asset:
+1. Use the VGAC prefab (<Name>.prefab, never the .fbx). Put gameplay components, colliders you add and
+   Animator overrides on a prefab of the game's own that holds the VGAC prefab as a child: a VGAC re-import
+   replaces the VGAC prefab and loses anything added to it.
+2. Hook it into what the description above says uses it (the system, spawn or loot table, scene, or
+   Addressables group), the way the game's existing assets of that kind are hooked in.
+3. Test it in Unity: it stands on the ground at the right size next to the player, faces +Z, has no pink
+   material or console error; rigged ones animate and their Animator triggers fire. Take a picture.
+Report per asset: the game prefab, where it is used, what you checked and how, and any asset left unused
+with the reason. Nothing VGAC made may be left unused without a reason."""
+        status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+        iid = self.create_item(f"Wire and test the VGAC assets from #{item['id']}", desc, kind,
+                               files=[assets + "/**"], depends_on=[item["id"]], status=status,
+                               pass_mark="Every asset folder listed is used by the game (a scene, a game prefab, "
+                                         "an Addressables entry or code) or the report says why not, and each was "
+                                         "checked in Unity with a picture under the evidence folder.")
+        self.store.kv_set(f"vgac_followup:{item['id']}", str(iid))
+        return iid
+
+    def vgac_unclaimed(self):
+        """Uncommitted files where VGAC writes that no vgac item claimed (none while one is still running:
+        its files are claimed when it reports). Cached for 30 s."""
+        hit = self.__dict__.get("_unclaimed_cache")
+        if hit and time.time() - hit[0] < 30:
+            return hit[1]
+        out = []
+        used = self.vgac_project() or self.store.query("SELECT id FROM work_items WHERE task_type=? LIMIT 1", (VGAC_TYPE,))
+        if used and self.cfg.trusted and not self.store.query(
+                "SELECT id FROM work_items WHERE task_type=? AND status IN ('running','needs_input','waiting_vgac')",
+                (VGAC_TYPE,)):
+            claimed = set()
+            for it in self.store.query("SELECT vgac_files FROM work_items WHERE task_type=? AND vgac_files<>'[]'",
+                                       (VGAC_TYPE,)):
+                claimed |= set(it["vgac_files"])
+            try:
+                out = sorted(p for p in self._vgac_state() if p not in claimed and self._vgac_owned(p))
+            except git_ops.GitError:
+                out = []
+        self._unclaimed_cache = (time.time(), out)
+        return out
+
     def _service_up(self, url):
         """Whether a local service answers (cached for 20 s, so a waiting list does not poll it per item)."""
         cache = self.__dict__.setdefault("_svc_cache", {})
@@ -1895,6 +2275,8 @@ class Engine(ChapterMixin):
         if prov.get("kind") != "text":
             shared.append(providers.SCRATCH_BRIEF.format(look=LOOK_SCRIPT))
             session += "\n" + self._scratch_where(item, scratch, report)
+        if item["task_type"] == VGAC_TYPE:
+            session += "\n" + self._vgac_brief(item)
         text = "\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n" + item_text
         if tail:
             text += "\n\n" + tail
@@ -1935,6 +2317,11 @@ class Engine(ChapterMixin):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
         extra_env = self._unity_lane_env(wt, tt) if tt.get("needs_tool") == "unity" else {}
         extra_env.update(self._scratch_env(sid, scratch))
+        if item["task_type"] == VGAC_TYPE:
+            # The helper pins the game's project, and allows setting one up only to the session asked to.
+            pinned = self.vgac_project().get("id") or ""
+            extra_env["AOS_VGAC_PROJECT"] = pinned
+            extra_env["AOS_VGAC_SETUP"] = "1" if not pinned else "0"
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
                            extra_env, prompt=text)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
@@ -2043,7 +2430,9 @@ class Engine(ChapterMixin):
         """Start Claude Code with only `tools`, only the named MCP servers (none of the user's others and
         no claude.ai connectors), and with skills_off, no skills listed: the brief carries the ones the
         task type uses. Without this every session begins with every tool, connector and skill installed
-        (about 50k tokens), and pays for them again on each turn."""
+        (about 50k tokens), and pays for them again on each turn. The user's own Claude Code settings are
+        left out too (session_setting_sources): their plugins, hooks and personal CLAUDE.md belong to
+        their own work, not to an AOS session; the project's settings and CLAUDE.md still load."""
         if not self._lean_on(prov):
             return cmd
         os.makedirs(self.guard_dir, exist_ok=True)
@@ -2051,6 +2440,9 @@ class Engine(ChapterMixin):
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"mcpServers": mcp_definitions(mcp_servers, self.repo)}, f, indent=1)
         extra = ["--strict-mcp-config", "--mcp-config", path, "--tools", ",".join(_tool_list(tools))]
+        sources = self.cfg.data.get("session_setting_sources", "project,local")
+        if sources is not None:
+            extra += ["--setting-sources", ",".join(_tool_list(sources))]
         if skills_off:
             extra.append("--disable-slash-commands")
         return cmd[:1] + extra + cmd[1:]
@@ -2679,6 +3071,8 @@ class Engine(ChapterMixin):
         except OSError as e:
             self.log("error", f"s{s['id']} scratch folder: {e}")
         ok = code == 0 and bool(report)
+        if item["task_type"] == VGAC_TYPE:
+            self._vgac_take_marks(item, report)
         waits = _vgac_wait_ids(report) if ok and item["task_type"] == VGAC_TYPE else []
         if waits:
             self._park_for_vgac(item, s, code, report, conv, waits)
@@ -2698,6 +3092,13 @@ class Engine(ChapterMixin):
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))
         self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
+        if item["task_type"] == VGAC_TYPE:
+            if int(self.store.kv_get("vgac:setup_item") or 0) == item["id"] and not self.vgac_project():
+                self.store.kv_set("vgac:setup_item", "")     # it did not set one up: the next vgac item tries
+            if ok:
+                done = self.store.get("work_items", item["id"])
+                self._vgac_autocommit(done)
+                self._vgac_followup(done)
 
     # ------------------------------------------------------------------ waiting on VGAC
     def _park_for_vgac(self, item, s, code, report, conv, assets):
@@ -3737,7 +4138,10 @@ class Engine(ChapterMixin):
             text_mode = prov.get("kind") == "text"
             skill_dir = os.path.join(skills.BUNDLED, "model-optimizer")
             skill_md = os.path.join(skill_dir, "SKILL.md")
-            use_plugin = hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN)
+            # A lean session reads the skill's copy instead of loading it with the Skill tool, which would
+            # also list every other skill installed.
+            lean = self._lean_on(prov)
+            use_plugin = hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN) and not lean
             if text_mode:
                 body = open(skill_md, encoding="utf-8").read() if os.path.isfile(skill_md) else ""
                 skill = "## Method\n" + re.sub(r"^---.*?---\s*", "", body, flags=re.S)
@@ -3774,7 +4178,8 @@ class Engine(ChapterMixin):
             log_path = os.path.join(self.logs, f"optimize-{sid}.log")
             self.store.update("sessions", sid, log_path=log_path)
             self.log("optimizer", f"s{sid} reading {hours} hours of reports on {pname}/{model}")
-            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")), prov, sid, READ_TOOLS + ",Skill")
+            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, effort=o.get("effort")), prov, sid,
+                             READ_TOOLS, skills_off=True)
             if use_plugin:
                 cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]
             proc = self._spawn(sid, cmd, self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None,
@@ -4535,6 +4940,15 @@ class Engine(ChapterMixin):
                         "provider": pname, "login": login, "said": h["what"],
                         "text": f"{pname} is signed out, so {waits} wait. Sign in, and the work carries on by "
                                 "itself: nothing is lost or counted as failed."})
+        loose = self.vgac_unclaimed()
+        if loose:
+            folders = sorted({_vgac_asset_dir(p)[0] or p for p in loose})
+            out.append({"who": "VGAC", "key": f"vu{len(loose)}", "kind": "vgac_unclaimed", "ts": time.time(),
+                        "paths": folders[:200],
+                        "text": f"{len(loose)} VGAC file(s) in the main checkout that no vgac item made or claimed "
+                                f"({len(folders)} folder(s)). They are not committed and nothing wires them into "
+                                "the game. Plan a vgac item to adopt them (sort them into the game's VGAC folders, "
+                                "then wire and test them), or remove the ones you do not want."})
         for it, pend, deps in self._vgac_waiting_items():
             out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
                         "ts": it["updated"], "paths": pend, "dependents": deps,
@@ -5607,6 +6021,7 @@ class Engine(ChapterMixin):
                        "training_path": self.policy.training_path(),
                        "training_found": os.path.isfile(self.policy.training_path())},
             "batch_running": self.batch_lock.locked(),
+            "vgac_project": self.vgac_project(),
             "paused": self.paused,
             # Every live session, archived ones and those past the list's limit included: a restart kills them.
             "live_sessions": len(self.live_sessions()),

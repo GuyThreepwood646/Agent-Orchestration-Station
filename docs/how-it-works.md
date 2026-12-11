@@ -1,0 +1,219 @@
+# How AOS works
+
+What happens from a goal to merged work, how the orchestrator remembers, and when AOS asks you.
+
+Back to the [README](../README.md).
+
+## How work flows
+
+1. **Plan.** Type a goal in the Orchestrator box. The orchestrator model reads the repo (read-only,
+   in the main checkout) and returns work items, each with a task type, the files it may change, a
+   pass mark set before any work, an optional targeted check, dependencies and a priority. Its prompt
+   carries the model-router skill's routing and splitting rules, the project's training document,
+   the work in flight and the "tried and dropped" list. Items arrive as *proposed*; approve them, or
+   turn on "Queue orchestrator plans without my approval". You can also add items by hand.
+2. **Route.** Every task type has three tiers (cheap, mid, top), each a provider and model. Items
+   start on the task type's default tier. The orchestrator may start an item higher only with a stated
+   reason; without one it stays on the default (skill section 5). You can change an item's tier while
+   it is proposed or queued.
+3. **Schedule.** Every 2 seconds the scheduler starts queued items when:
+   - their dependencies (or a later attempt at them) are merged,
+   - none of their claimed files is held by another running, in-review or unmerged item,
+   - the provider is under its concurrency limit, and its local service (Ollama) is running,
+   - the CPU cores, RAM and VRAM the task type reserves are free (live readings plus reservations,
+     with the headroom in settings).
+4. **One item, one session, one worktree.** Each item gets a fresh session on a new branch
+   `agent/<item>-s<session>-<slug>` in its own worktree. Its brief follows the skill's standard:
+   pass mark, files to change, files to keep off (those other items hold), shared resources, the
+   targeted check, report format and the training document's Briefs section.
+5. **Watch.** Every 10 seconds the app reads each running worktree's changed files and flags edits to
+   files the item does not hold.
+6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
+   targeted check (without a shell, and only if it starts with an allowed program). A failing check
+   sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
+   the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
+   findings. You can also accept or send back by hand.
+7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
+   attempt's branch, with the findings in its brief. On the same tier it carries on in the previous
+   session's own conversation and worktree, and is sent only the findings, so it keeps what it
+   tried and why. It starts a fresh session instead after a round that changed nothing, on a move up
+   a tier, or once the conversation reads more than `review.resume_limit` (120,000) tokens a call; a
+   fresh session gets the last one's report. `review.resume_retries` turns this off. After
+   `review.max_rounds_per_tier` attempts (3) on one tier, the next attempt moves up a tier; after
+   the top tier the orchestrator is consulted (it may retry, split or drop the item), and only then
+   does it wait for you.
+8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
+   branch and runs your test command **once**. If it passes, the base branch fast-forwards. If it
+   fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
+   test failures go back through step 7.
+9. **Routing log.** Every implementer, report and reviewer session, and every orchestrator plan, adds
+   one row to `~/.claude/model-router/routing.log` (setting `routing_log`; empty turns it off), with
+   its model and reason.
+
+The model-router skill is read from `skill_dir` (default `aos:model-router`, the copy bundled in
+`aos-skills/`) at run time;
+if it is missing, built-in rules are used. The training document is `training_doc`; if that is
+empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
+records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
+
+## Orchestrators, chapters and records
+
+The orchestrator keeps what it knows in two places. Within a chapter, it is one conversation: plans,
+consults and the chat all go on in it, so it remembers what it planned and decided. Across chapters,
+it is the records in `.aos/records`, which git ignores and agents only read:
+
+- `RULES.md`: the project's rules (the training document moves here). The orchestrator only proposes
+  changes; each waits in Needs you for your approval.
+- `LESSONS.md`: dated lessons, each with a review date.
+- `knowledge/<chapter or epic>.md`: done-when, facts with their evidence, tried and dropped, open items.
+- `chapters/<n>.md`: each chapter's summary and up to ten lines of notes for the next orchestrator.
+- `archive/`: closed knowledge. `STATE.md`: the current state, written by AOS from its database.
+
+The folder is its own git repository: every change is a commit, shown on the Records tab. Each file
+has a size budget in characters (Settings); the orchestrator is asked to trim one that goes over.
+Merged and reported work is folded into the knowledge file by the orchestrator's next request, or by a
+call of its own once it has waited `records.idle_curate_hours` (6) hours. "Keep records" in Settings
+turns the folder off.
+
+A fresh orchestrator takes over at a break: per epic you name ("Next epic" in the top bar), per goal
+you plan, or, by default, when AOS decides (a merged-item weight of 15, where an item counts double
+when its type is listed as heavy or it took more than one round, or a change of subject). In every mode,
+a conversation whose last call read more than 150,000 input tokens (`chapters.cost_limit`) also hands
+over. AOS asks once which you want, and Settings has it on the "New orchestrator" row with the weight,
+the token limit and the heavy types; "New orchestrator" in the top bar starts one now. The handover
+waits for a quiet point (no merge, test, review, plan, consult or chat reply half done). The outgoing
+orchestrator brings the records up to date and writes its notes; the new one reads the rules, the state
+and the notes and says what it understood, and AOS flags any item it names that does not exist or is no
+longer in flight. With "Queue orchestrator plans without my approval" or "Work without me" on, that
+read-back is shown and work goes on; otherwise consults wait, and new plans are refused, until you
+approve or correct it in Needs you.
+
+## Chat with the orchestrator
+
+The Chat button in the Orchestrator panel opens a conversation with the orchestrator at any time,
+also while sessions, a plan or a batch are running. Ask what is happening, why an item failed, or
+what to do next. You are talking to the orchestrator itself: plans, consults and the chat all go on
+in one orchestrator conversation, a chapter, so it remembers what it planned and decided. Each message
+gives it the work items, what waits on you, recent activity and the last 24 hours' spend (after the
+first message, only what changed). While it is planning or consulted, your message waits its turn.
+
+It cannot change anything itself. When something should be done it adds buttons under its reply
+(plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or
+resume), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
+once. While the orchestrator has open questions about a plan, your message answers them instead.
+"New orchestrator" clears the chat and hands over to a fresh orchestrator (see [Orchestrators, chapters and records](#orchestrators-chapters-and-records)). Chat sessions are listed as "Chat with you" in Reports.
+
+## Report task types
+
+`visual-check`, `feature-review`, `code-review` and `research` (and `vgac`, see [Game development](game-dev.md)) produce a report,
+not a change. Their sessions run read-only (the provider's `plan_cmd`, or under the guard when the type
+has `report_commands`, as `visual-check` and `feature-review` do for the look command and `vgac` for its
+helper) in their own worktree, must cite evidence
+(`path:line` and a quote, or a file name for images), hold no file locks and never merge. The report
+shows on the item, which ends as *reported*; items that depend on it may then start.
+
+Each report is also saved as `.aos/reports/<id>-<title>.md`. Every plan request lists those
+files, so a goal such as "review the audits and fix what you agree with" works: the orchestrator reads
+the reports it needs and copies each item's findings into that item's description (implementers cannot
+see `.aos`). A plan that ends without an answer says why (for example a refused command) in Needs
+you; the next plan goes on in the same chapter conversation.
+
+## What review checks
+
+Reviewers judge by reading. Proof that needs running (compiling, tests, timing) is the batch's job, so
+a reviewer that finds no defect accepts and says what the batch's test run should confirm; it never
+sends back only because something is unproven. If a review sends back an attempt that changed nothing
+since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
+settle waits for you to accept or send back.
+
+## Working on its own
+
+AOS tries to settle problems before they reach you (settings in `autonomy`):
+
+- A hiccup that is not the agent's fault (the app restarted, a git lock, a session that could not
+  start) is retried on the same tier, up to `infra_retries` (3) times. Finishing a session is itself
+  retried 3 times over about 30 seconds first, so a passing git lock does not lose the work.
+- A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
+  saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
+  `review.max_rounds_per_tier` tries, then the next tier up.
+  A crash with work done and a batch whose tests failed with the item merged resume the session's
+  conversation the same way.
+- Sessions are told to work through errors themselves (a failing test, a build error, a broken
+  script) and to ask only for a decision the user must make, saying what they tried.
+- The orchestrator is consulted, at most `consults_per_item` (2) times per item, when an agent asks
+  a question (it answers if the code, training document or goal settle it), when the ladder is used
+  up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
+  sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
+  to you, with its question.
+- Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
+  "Retry all failed" retries everything failed at once.
+
+**Work without me** (top bar) lets the orchestrator stand in for you in every open repo: plans are
+queued, batches merge, failed items get one more try, and questions and stuck reviews are settled by
+the orchestrator. Trust, command grants, protected files and sign-ins still wait for you. Once you
+have answered a question on an item, a repeat question gets up to `autonomy.answered_question_consults`
+(4) more consults before it comes back to you.
+
+Every message to you starts with who sent it: session, role, and a few words on what it is working on.
+A batch held by uncommitted changes in the main checkout offers "Commit them" and "Stash them" (on the
+phone: reply commit or stash).
+
+## When agents need you
+
+- **Questions.** An implementer that cannot finish without a decision only you can make keeps its
+  work and ends with `QUESTION: ...`. The item waits as `needs_input` (its files stay claimed). The
+  orchestrator is consulted first and may answer from the code, the goal or your earlier answers; only
+  what it cannot settle waits for you. Answer in the chat window: the item continues in the same
+  worktree and branch and, when the provider and model are unchanged and the CLI can resume (Claude,
+  Antigravity), in the same conversation. Other providers (ChatGPT/Codex, Ollama) start a fresh session
+  in the same worktree, with the question and answer in the brief. The orchestrator may return up to 3
+  `questions` with a plan when the goal leaves a choice open; it plans what does not depend on them, and
+  your answers send it back to plan the rest in the same conversation.
+- **Needs you.** The header button and the tab title count what waits on you: questions, permission
+  and resource requests, proposed items, stuck reviews, protected-file changes, failed items and plans,
+  held batches, VGAC files, sign-ins, an untrusted repo config, and orchestrator set-up and handover
+  checks. "Turn on desktop alerts" shows a notification when something new arrives; clicking it opens
+  the question's chat, or the Needs you list.
+
+## Reading a session's log
+
+The Log button opens a session's or batch's log as readable steps, like a chat: what the agent said,
+each tool it used as one line ("Ran: ...", "Read PlayerMotor.cs", "Edited calc.py", with how long it
+took), and how it ended (time, turns, tokens and list price). A tool's input and output, the agent's
+thinking, skill text handed to it and the command AOS started it with are folded away; click a line
+to open it. The log opens on the session's initial prompt, what it was asked to do. Failed tools are
+marked in red. It works for Claude Code, Antigravity and Codex output,
+and splits plain-text logs (Ollama, batches) at each command. "Raw log" shows the file as it is; the
+choice is remembered. Both follow the log live while a session runs.
+
+## Dashboard tables
+
+Work items, Sessions, Batches and Activity fold away by clicking their heading (Work items starts
+folded). So does the Task types table in Settings, which starts folded and remembers how you left
+it. Work item rows are one line; click one to see all of it (description, pass mark, check,
+branch, worktree, notes, review). Every table has filters under its headings: a list for columns
+such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
+and batches show when they started and ended. "Clear finished", "Show cleared" and "Delete cleared"
+sit in the top bar. "Clear finished" hides finished items, finished sessions and finished batches,
+and "Show cleared" brings them back. A session stays while it runs, while it is the latest session
+of an item still shown, or while it is a consult about an item waiting on you; earlier sessions of a
+live item are cleared, and the item keeps their count and cost. Housekeeping runs hourly: finished work
+older than `housekeeping.clear_after_days` (default 7) is cleared, and cleared work older than
+`housekeeping.delete_after_days` (default 30) is deleted for good, with its log files, any worktree
+or branch it left, and activity entries that old. "Delete cleared" does the deletion now. Anything a
+live item still depends on, descends from or starts from is kept. Both day counts are in Settings
+(0 turns a step off). The orchestrator's "tried and dropped" list only sees items not yet deleted;
+what earlier work learned stays in the records (`.aos/records`: `LESSONS.md` and `knowledge/`), which
+housekeeping never deletes.
+
+## How agents write tests
+
+Implementer briefs for code work include test-writing rules (`aos/testing.py`, or the project's
+own `.aos/TESTING.md`) and a list of the existing tests that already touch the item's files, so
+agents extend tests instead of duplicating them. The rules: test behaviour someone relies on, bugs that
+happened, branching logic and costly invariants; not getters, constants, engine or library behaviour;
+one parameterized test for cases that differ only in inputs; the lowest, fastest test level that reaches
+the behaviour; each new test shown to fail on a planted bug; at most `testing.max_new_tests_per_item`
+new cases (default 6) without a stated reason. The reviewer is told how many test cases the change adds
+and removes and sends back tests that break these rules. The orchestrator plans tests inside the item
+that changes the behaviour and writes pass marks as behaviours rather than counts.

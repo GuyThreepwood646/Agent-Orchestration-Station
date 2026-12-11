@@ -1,0 +1,54 @@
+# Reports and cost
+
+What the Reports tab shows, how tokens and list prices are counted, and the optimizer that suggests model changes.
+
+Back to the [README](../README.md).
+
+## Reports
+
+The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 days:
+
+- **Spend and tokens per hour:** stacked charts by planning, consults, implementers, reviewers,
+  report-only types, asset builds (vgac sessions) and vision (look calls). Each session's tokens and list price are spread over the hours it ran.
+- **By session type:** sessions, input and output tokens, cache share, list price, share of spend,
+  and cost per session and per running hour. Implementers are split by task type.
+- **Tuning (task type by model):** attempts, merges, send-backs, failures, success and first-pass
+  rates, escalations away from that model, cost per merge, and what failed attempts cost. Use it
+  to pick each task type's models.
+- **Reviewers:** send-back rate, and misses (work passed that then failed the batch tests).
+
+Sessions whose CLI reports tokens but no cost (Antigravity) show "no price"; their tokens still count.
+
+Below the metrics it shows, per task type over all time, how many items merged on the first try, were retried,
+escalated or dropped, attempts per item, tokens (and how many went to attempts that did not merge) and
+list price per merged item; every escalation (from which provider and model to which, why, and what
+the lower tier spent first); and every orchestrator consult with its decision and cost. Escalations
+and consults are kept in their own tables, so housekeeping does not erase them.
+
+Every table sorts by a click on a column heading (again to reverse, a third time for the original
+order) and filters by the box under each heading: text, or a number with `>`, `<`, `>=`, `<=` or `=`
+(`>5`, `<1k`, `>=50%`). "Per 1M tokens" is list price divided by all tokens (input, cache and output),
+so a model that is dear per token stands apart from sessions that are simply long.
+
+**Inferences and optimizations.** "Draw inferences and suggest optimizations" starts a read-only agent
+that reads the data behind these reports (written to `.aos/optimize/data.json`) with the bundled
+`model-optimizer` skill, and says whether each task type, the reviewer and the orchestrator run on the
+right model, tier and effort for the results they get. It returns a summary, findings with their
+numbers, up to 10 suggested setting changes with their confidence and sample size, and what more data
+would settle. "Apply" makes a suggested change in Settings (after you confirm); nothing changes until
+you do. The agent's provider, model, effort and how far back it reads are set in Settings, on the
+Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
+
+## Token use
+
+Every session records the tokens its CLI reports (read, from cache, cache write, written) and, where
+the CLI gives one, the list price (Claude does; for others add `providers.<name>.prices.<model>` in USD
+per million tokens: input, cache_read, cache_write, output). Sessions and items show tokens and list
+price; Files and hardware has totals per task type and model. On a subscription the list price is a
+measure of relative cost, not a charge: usage counts toward your plan.
+
+To save tokens the orchestrator plans one coherent change per item, folds trivial changes into the
+item that touches the same files, and writes complete descriptions so implementers do not explore.
+`review.skip_small` skips review for small changes (default 40 lines) of the listed task types
+(default trivial, docs, copy) that stayed in their files and passed their targeted check (or named
+none).
