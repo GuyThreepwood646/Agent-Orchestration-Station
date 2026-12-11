@@ -1,6 +1,6 @@
 # Web apps and software projects
 
-Packs, the programs a project needs, preparing each worktree, and screenshots of a running app.
+Packs, the programs a project needs, preparing each worktree, the dev server, screenshots of a running app and the web task types.
 
 Back to the [README](../README.md).
 
@@ -16,8 +16,8 @@ example, wants the game packs and the web pack together.
 
 | Pack | Adds | Needs |
 |---|---|---|
-| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review` | A coding agent CLI and git |
-| Web | Web skills for `visual-check` and `feature-review` (`product-reviewer`); screenshots with `browse.py` | Node.js when the repository has a `package.json`; optionally Playwright for AOS |
+| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review`, `migration`, `dependency` | A coding agent CLI and git |
+| Web | `e2e`; web skills for `visual-check`, `feature-review` (`product-reviewer`) and `e2e` (`qa-engineer`); the dev server and `browse.py` | Node.js when the repository has a `package.json`; optionally Playwright for AOS |
 | Game (Unity), `game-unity` | `unity-scene`, `unity-editor`, `balance`, and game skills for `design`, `ui`, `visual-check` and `feature-review` | The Unity Editor matching `ProjectVersion.txt` |
 | 3D art (Blender, VGAC), `game-3d` | `asset-3d`, `vgac`, and the Blender and VGAC settings | Blender; VGAC running |
 | Story and text, `narrative` | `creative-writing`, `storyboard`, `copy` | Nothing |
@@ -158,7 +158,7 @@ An agent cannot judge a web page it has no picture of, and opening pictures in a
 `aos\browse.py` makes the picture without putting it in the conversation, in the same spirit as the
 look command: it saves a file, prints the path, and the session judges the picture with
 [`look.py`](game-dev.md#screenshots-and-the-look-command). It is the only way a session drives a browser, and
-the guard lets sessions run it the way it lets them run `look.py` and `unity_cmd.py`.
+the guard lets the task types that need it (`ui`, `e2e`, `visual-check`, `feature-review`) run it the way it lets sessions run `look.py` and `unity_cmd.py`.
 
 It needs Playwright and a browsers folder (see Requirements above). It refuses to run if
 `PLAYWRIGHT_BROWSERS_PATH` is not set, and never falls back to Playwright's own folder.
@@ -216,16 +216,88 @@ session ends, like other evidence, and are deleted with the item. Judge one with
 `look.py check <image> --check "..."` or `look.py ask <image> "<question>"`; the session never opens it. Each
 call is also logged to `.aos\logs\browse.log`.
 
-## Coming next
+## The dev server
 
-Not built yet; this guide will describe each when it lands.
+Pictures and end-to-end checks need the app running. With a `dev_server` command set, AOS starts it in the
+worktree, not the agent, and stops it when the session ends. The **Dev server** block in Settings (shown
+while the Web pack is on) holds the fields:
 
-- **A dev server per worktree.** AOS starts the project's dev server in a worktree on its own port when a
-  check needs it, and stops it when the session ends.
-- **Briefs that use `browse.py`.** Task briefs for `visual-check`, `ui` and `feature-review` telling sessions
-  how and when to take pictures with it, and sessions started with the browsers folder in their environment.
-  Until then, `browse.py` is a tool you or a session can run by hand when those variables are set.
-- **`e2e` task type.** Writing and fixing end-to-end tests, with the project's own test runner as a batch
-  check.
-- **`migration` task type.** Database migrations, one at a time.
-- **`dependency` task type.** Package upgrades, run by AOS's install step with the lockfile claimed.
+| Field in config | Settings label | Default | What it does |
+|---|---|---|---|
+| `command` | Command | empty (no dev server) | Run in the worktree without a shell, after the worktree is prepared, for example `npm run dev -- --port {port}`. `{port}` is the worktree's own port |
+| `url` | Address | `http://127.0.0.1:{port}/` | AOS waits until this answers. Any HTTP status counts as up. It must be on this machine (`localhost`, `127.0.0.1` or `::1`) |
+| `start_timeout_s` | Start timeout | `60` (1 to 3600 seconds) | How long to wait for the address to answer |
+| `for_types` | Task types | `ui`, `visual-check`, `feature-review`, `e2e` | The task types whose sessions get the dev server |
+| `for_batch` | Batch checks | off | Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as `npx playwright test` can run against it |
+
+Setting a command turns worktree ports on (`worktree_setup.ports.enabled`), because the server needs a port
+of its own. The server gets `PORT` and `AOS_PORT` set to that port, plus the worktree's other environment,
+and the session's brief says where the app is running and tells the agent not to start another server or
+use another port. `dev_server` is a command setting and falls under the trust rule
+([Safety](safety.md#trusting-a-repositorys-config)). A config saved before the `e2e` type existed had it
+added to `for_types` once.
+
+AOS stops the whole process tree when the session ends, fails or is cancelled, and waits for it to exit.
+The server's output goes to a log, shown on the item as **Dev server log** next to the address it runs at.
+It never starts on the AOS dashboard's port, and a command that needs a shell (`&&`, `|`) or an address that
+is not on this machine is refused with the reason. Put several steps in one script and run that.
+
+A server that cannot start, exits early or does not answer within the start timeout is an infrastructure
+failure, like a failed install: the session never starts, the item is retried without counting against the
+agent, and the message ends with the tail of the server's log.
+
+With `for_batch` on, the server is started in the integration worktree before the batch's checks. If it does
+not start, the batch stops with an error ("the dev server did not start", with the end of the server's log
+in the batch log), the accepted items go back to ready, and automatic batches wait 10 minutes or a manual
+**Merge and test**. The server is stopped when the checks end, whatever the result.
+
+## What a web session is told
+
+A session whose task type may run `browse.py` (`ui`, `e2e`, `visual-check`, `feature-review`) gets a
+**Checking your work in the browser** section in its brief while the Web pack is on. It says:
+
+- the app runs on the worktree's own port, and `browse.py` is the only way to drive it;
+- the four commands (`shot`, `console`, `a11y`, `run`) with the options above;
+- look at each screen at three sizes: 375x812 (phone), 768x1024 (tablet) and 1280x800 (desktop);
+- judge every picture with `look.py` and never open it; read the console and accessibility output as text first;
+- do not install browsers: `playwright install` is refused, AOS did that already.
+
+If Playwright or its browser is not installed for AOS yet, the section says so instead: the browser will not
+work, the agent must not try to install it, and its report says the page was not checked in a browser. Each
+session also gets the browsers folder and AOS's own port in its environment, which is how `browse.py` finds
+the folder and refuses the dashboard.
+
+## Task types for web and software projects
+
+Three task types are for this kind of work. Their models and tiers are set in Settings like any other type.
+
+| Type | Pack | What it is for | Notes |
+|---|---|---|---|
+| `e2e` | Web | Write or fix end-to-end tests that drive the running app in a browser. One user flow per item, with stable selectors and no fixed sleeps | Cheap tier by default. May run `browse.py` to check a flow by hand first. Gets the dev server (it is in `for_types`) |
+| `migration` | Software | Database schema and data migrations. One migration per item | Mid tier by default. `max_running` is 1: migrations run one at a time, because their numbers and order collide across worktrees. Its files should claim the migrations folder; a data migration says in its description how it is undone |
+| `dependency` | Software | Add, upgrade or remove a package. One package or one coordinated group per item, with the reason in the description | Cheap tier by default. AOS adds the manifests and lockfiles the repository has to its files (see below) |
+
+**What `dependency` claims.** When a `dependency` item is created, AOS adds every manifest and lockfile the
+repository tracks, at the root or one folder down, to the item's files: `package.json`, `package-lock.json`,
+`pnpm-lock.yaml`, `yarn.lock`, `pyproject.toml`, `poetry.lock`, `uv.lock` and `requirements*.txt`. Two package
+changes never run at once. Another item waits only if it claims one of those files too; a feature item does
+not claim lockfiles automatically.
+
+**Its commands.** The type's `allow_commands` list holds one pattern per package command: `npm install` (with at
+least one package name) and `npm i`, `npm uninstall`, `pnpm add`, `remove` and `install`, `yarn add`, `remove`
+and `install`, `uv lock`, `add` and `remove`, `poetry lock`, `add` and `remove`, and `pip-compile`. Each allows
+package names and plain flags only: no global installs (`-g`, `--global`, `--location`, `--prefix`), no URLs or
+paths as packages, no shell punctuation.
+
+Like every implementer, a `dependency` session is held back only by the guard's deny list, not by a sandbox.
+The list limits what read-only roles may run and documents what the type is for; it does not stop an
+implementer from running something else the deny list allows. The batch's tests are what prove a package
+change works.
+
+## Planning notes for web work
+
+While the Web pack is on, the orchestrator is told to split a screen change into a `ui` item and a
+`visual-check` item that depends on it, so another session than the builder judges the screen; to put
+user-flow tests in `e2e` items, one flow each; and to route a package change to a `dependency` item and a
+schema change to a `migration` item instead of folding them into a feature. Each of the three types also
+carries its own planning note.

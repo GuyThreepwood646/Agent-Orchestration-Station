@@ -17,6 +17,8 @@ The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 
   to pick each task type's models.
 - **Reviewers:** send-back rate, and misses (work passed that then failed the batch tests).
 
+`browse.py` calls are not counted in Reports yet. Unlike look calls (which are read from `look.log` and counted as vision spend on their item), `browse.py` only writes its own `browse.log` and uses no model, so its time and calls do not appear in any table or on the item.
+
 Sessions whose CLI reports tokens but no cost (Antigravity) show "no price"; their tokens still count.
 
 Below the metrics it shows, per task type over all time, how many items merged on the first try, were retried,

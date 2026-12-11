@@ -1,6 +1,34 @@
 # Plan: project packs, so AOS serves ordinary software projects as well as games
 
-Date: 2026-12-11. Status: decisions taken 2026-12-11, nothing built yet.
+Date: 2026-12-11. Status: all six phases built and merged; see the status section below.
+
+## Status (checked 2026-12-11)
+
+All six phases are built. Where the result differs from the plan below:
+
+1. `worktree_setup.install_in` is new: it says which worktrees get the install (`work`, `lane`,
+   `integration`; all three by default). A `setup_command` moved into `install_command` runs in the
+   integration worktree only, as it always did.
+2. Worktree ports are off by default (`ports.enabled` is false, `start` 41000, `per_worktree` 1). They
+   turn on when a `dev_server` command is set or an `env` value uses `{port}`.
+3. The web pack has its own task type, `e2e`. `migration` and `dependency` sit in the software pack, so a
+   project without a web framework plans them too.
+4. The Playwright download is about 1 GB (Chromium, its headless build, ffmpeg and winldd), kept in a
+   folder you choose.
+5. The `product-reviewer` skill is new, suggested for `feature-review` on a web project; `qa-engineer` is
+   suggested for `e2e`.
+6. The dependency command list (`DEPENDENCY_COMMANDS`) does not bind implementers: a `dependency` session is
+   held back only by the guard's deny list, like every implementer. The list limits read-only roles and
+   documents what the type is for.
+7. Guard entries refuse an agent's own `playwright install`; the dev server's `for_types` includes `e2e`.
+8. A Ko-fi "Support AOS" link in the top bar was added, which the plan did not mention.
+
+Not done:
+
+- `browse.py` calls are written to `.aos\logs\browse.log` but not shown on the item or counted in Reports,
+  unlike `look.py`'s.
+- A session resumed after an AOS restart gets no dev server.
+- New screenshots of a web project (its Work tab and the Requirements section) have not been taken.
 
 ## Why
 
