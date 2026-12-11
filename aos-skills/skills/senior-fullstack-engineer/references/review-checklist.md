@@ -1,5 +1,5 @@
 # Review, commits and definition of done
-What it is: the code-review standard and comment style, a stack-specific review checklist, Conventional Commits, hooks for finding the project's definition of done and story record, and templates for the story update and the review handoff note.
+What it is: the code-review standard and comment style, a stack review checklist, Conventional Commits, hooks for finding the project's definition of done and story record, and templates for the story update and the review handoff note.
 When to read it: at the end of implementation (self-review and handoff), when asked to review someone else's change, and when writing a commit message.
 Evidence quality: Google eng-practices and Conventional Commits Fetched; senior-reviewer emphasis Via search; the stack checklist and generic definition of done are Unverified synthesis [S50] that the project's own rules override.
 
@@ -38,17 +38,17 @@ From Google [S45]:
 - Label severity: `Nit:` (minor, optional), `Optional:` or `Consider:`, `FYI:`. Unlabelled comments are blocking.
 - "Explanations written only in the code review tool are not helpful to future code readers": if the author has to explain the code in the review, ask for the code or a comment to say it instead.
 
-## 4. Stack-specific checklist (self-review and review)
+## 4. Stack checklist (self-review and review)
 Synthesis [S50, Unverified]; tick every line or write why it does not apply.
-1. Layering: no engine or SDK usings in Domain; adapters sit behind ports; no new outward dependency (architecture-and-testing.md section 1).
-2. Main-thread safety: no `.Result`/`.Wait()`; `async void` only in event handlers with a try/catch; SDK callbacks marshalled; no locks across awaits (csharp-and-unity.md section 4).
-3. Per-frame paths allocation-free (csharp-and-unity.md section 6).
+1. Layering: no framework, engine or SDK imports in Domain; adapters sit behind ports; no new outward dependency (architecture-and-testing.md section 1).
+2. Concurrency: no blocking on pending async work; fire-and-forget handlers wrapped so failures are logged; no locks held across awaits; SDK or service callbacks marshalled to the thread that owns the state (csharp-and-unity.md section 4 for C# and Unity).
+3. Hot paths free of avoidable allocation: per-frame game code (csharp-and-unity.md section 6); request handlers as the profiler shows.
 4. Determinism: randomness and time injected in rules code; seeds logged in failing tests.
 5. Every AC has a test that would fail without the change, in the framework the folder uses; no framework mixing; no package added to make a test compile.
 6. Failure paths tested: network error, auth missing, duplicate, pending, invalid input.
-7. Backend: each new collection has rules and rules tests; no client write to server-owned documents; money paths idempotent on the store's key; secrets via the platform secret store (backend-firebase.md, receipts-and-security.md).
-8. Wiring: serialized fields assigned, scenes in the build list, DI registrations or installers updated. A test seam that nothing in a scene calls never reaches a player.
-9. Player-facing text follows the project's voice doc (hand the copy to narrative-designer if unsure) and uses the project's string or localization mechanism.
+7. Backend: each new collection or table has access rules and their tests; no client write to server-owned records; money paths idempotent on the provider's key; secrets via the platform secret store (backend-firebase.md, receipts-and-security.md).
+8. Wiring: UI controls bound, routes or handlers registered, DI registrations or installers updated, config keys set. A test seam that nothing calls never reaches a user. Games: serialized fields and build-list scenes (game-client.md section 1).
+9. User-facing text follows the project's voice doc (hand the copy to its owner, or narrative-designer in a game, if unsure) and uses the project's string or localization mechanism.
 10. No secrets, generated folders, recovery folders, tool state or anything else the project forbids in the diff.
 11. Scope: nothing outside the story's AC and scope boundary; drift noticed is noted, not fixed silently.
 12. Records: story file, status tracker and deferred-work file updated the way the project does it; commit message follows the project's convention.
@@ -61,13 +61,13 @@ Every project defines "done" differently, and the project's definition is the on
 | Test policy (framework per folder, fail-first, naming) | CLAUDE.md / AGENTS.md; the story template's test section; a sibling test |
 | Story template and record sections | the most recent story marked done; a template file in the planning folder |
 | Status values and tracker file | profile "Source of truth"; a sprint or status file; the issue tracker |
-| Extra done rules (Editor verification, scene wiring, design review, screenshots) | CLAUDE.md / AGENTS.md; the story template; the profile |
+| Extra done rules (device or Editor verification, wiring checks, design review, screenshots) | CLAUDE.md / AGENTS.md; the story template; the profile |
 | Known-gaps / deferred-work file | profile "known gaps" |
 | Forbidden paths and files | CLAUDE.md / AGENTS.md; `.gitignore` |
 | Commit and branch rules | CONTRIBUTING, CLAUDE.md, recent `git log` |
 If a fact is missing from the profile but present elsewhere, use it and suggest adding it to the profile (game-playtest-harness owns the profile).
 
-Fallback definition of done when the project has none [S50, Unverified]: every AC has a passing test or an explicit, recorded manual check; the full gate is green with counts reported; wiring done or the gap recorded in the known-gaps file; rules and functions tests green if the backend changed; no secrets in the diff; story record and status tracker updated; handed to review. A green gate is necessary, not sufficient: if the story adds a player-facing control and nothing in a scene reaches it, it is not done.
+Fallback definition of done when the project has none [S50, Unverified]: every AC has a passing test or an explicit, recorded manual check; the full gate is green with counts reported; wiring done or the gap recorded in the known-gaps file; access-rule and backend tests green if the backend changed; no secrets in the diff; story record and status tracker updated; handed to review. A green gate is necessary, not sufficient: if the story adds a user-facing control and nothing reaches it, it is not done.
 
 ## 6. Updating the story record
 Use the project's own shape; copy the section headings from the latest completed story. Typical sections and what to put in them:
@@ -110,7 +110,7 @@ If the project follows Conventional Commits 1.0.0 (check `git log` and CONTRIBUT
 - `<type>[optional scope]: <description>`, then an optional body and footers.
 - `feat` maps to a MINOR release, `fix` to PATCH; `!` before the colon or a `BREAKING CHANGE:` footer maps to MAJOR.
 - Other common types: `build`, `chore`, `ci`, `docs`, `style`, `refactor`, `perf`, `test`.
-- Example: `feat(store): verify Play purchases server-side before crediting coins`.
+- Example: `feat(api): verify webhook signatures before crediting an order`.
 Add any trailer lines the project or environment requires, and reference the story ID the way recent commits do.
 
 ## 9. Reviewing someone else's change

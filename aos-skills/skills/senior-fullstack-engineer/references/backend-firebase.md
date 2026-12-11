@@ -24,6 +24,7 @@ A backend is the most expensive thing to add to a game: it has a bill, a deploy 
 - Unity SDK method names (for example the `...Async` variants) were not verified by the research; read the SDK's API docs for the pinned version.
 
 ## 3. Firestore security rules
+- Core principle (also in SKILL.md, "Access rules are code"): rules are default-deny, server-owned records have no client write path, and every rule ships with tests for the owner, another user and an anonymous caller [S24][S25].
 - Gate on `request.auth != null` before reading any property of `request.auth`; the owner pattern is `request.auth.uid == userId` [S24].
 - Commonly recommended [S49, Unverified]: default deny; server-owned documents (wallets, purchases, entitlements, match results the server arbitrates) get no client write rule at all, only reads scoped to the owner; functions write them with admin privileges, which bypass rules.
 - Validate shape on client-writable documents: allowed keys, types, ranges, and that immutable fields (owner, created time) do not change on update.
