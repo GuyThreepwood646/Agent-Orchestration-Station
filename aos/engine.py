@@ -1081,7 +1081,7 @@ class Engine:
                     "SELECT id FROM work_items WHERE start_from=? AND status NOT IN ('merged','cancelled')",
                     (s["branch"],))
                 # A later attempt starts from this branch: remove the worktree but keep the branch.
-                git_ops.remove_worktree(self.repo, s["worktree"], None if needed else s["branch"])
+                git_ops.remove_worktree(self.repo, s["worktree"], None if needed else s["branch"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
         else:
             raise ValueError(f"cannot {action} an item that is {item['status']}")
@@ -3019,7 +3019,7 @@ class Engine:
                           notes=f"Sent back: {why}"[:500])
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
         if s and s["worktree"]:
-            git_ops.remove_worktree(self.repo, s["worktree"])
+            git_ops.remove_worktree(self.repo, s["worktree"], owner=s["branch"])
             self.store.update("sessions", s["id"], worktree=None)
         self.log("review", f"#{item['id']} sent back: {why}"[:300])
         extra = ("A previous attempt is already in your worktree (it starts from that attempt's branch). "
@@ -5207,7 +5207,8 @@ class Engine:
 
     def _free_worktree(self, session, keep_branch):
         if session and session["worktree"]:
-            git_ops.remove_worktree(self.repo, session["worktree"], None if keep_branch else session["branch"])
+            git_ops.remove_worktree(self.repo, session["worktree"], None if keep_branch else session["branch"],
+                                    session["branch"])
             self.store.update("sessions", session["id"], worktree=None)
 
     def _drop_ancestor_branches(self, item):
@@ -5253,7 +5254,7 @@ class Engine:
         for s in sessions:
             if s["worktree"] or (s["branch"] and s["branch"] not in needed_branches):
                 git_ops.remove_worktree(self.repo, s["worktree"],
-                                        s["branch"] if s["branch"] not in needed_branches else None)
+                                        s["branch"] if s["branch"] not in needed_branches else None, s["branch"])
             for p in (s["log_path"], os.path.join(self.guard_dir, f"s{s['id']}.json"),
                       os.path.join(self.guard_dir, f"s{s['id']}-claude.json"),
                       os.path.join(self.guard_dir, f"s{s['id']}-mcp.json")):
@@ -5331,7 +5332,47 @@ class Engine:
         if n_items or n_sess or n_batch or not older_than_days:
             self.log("engine", f"cleared {n_items} finished item(s), {n_sess} session(s), {n_batch} batch(es)"
                                + (f" older than {older_than_days} days" if older_than_days else ""))
+        # Removing Unity-sized worktrees takes a while: the button answers at once.
+        threading.Thread(target=self.sweep_worktrees, daemon=True, name="sweep-worktrees").start()
         return {"items": n_items, "sessions": n_sess, "batches": n_batch}
+
+    def sweep_worktrees(self):
+        """Remove the item worktrees (s<session>-item<item>) no shown work needs: those of cleared items,
+        and those left behind by an item or session that no longer exists. Kept: any whose item is
+        still shown (it may resume there or be looked at) and any whose session is starting or running.
+        Branches stay; deleting cleared work removes them later. Lanes and _integration are never touched."""
+        lock = self.__dict__.setdefault("_sweep_lock", threading.Lock())       # one sweep per repo at a time
+        if not lock.acquire(blocking=False):
+            return 0
+        try:
+            root = self.cfg.worktree_root
+            names = [n for n in os.listdir(root) if re.fullmatch(r"s\d+-item\d+", n)]
+            if not names:
+                return 0
+            shown = {r["id"] for r in self.store.query("SELECT id FROM work_items WHERE archived=0")}
+            live = {r["id"] for r in self.store.query(
+                "SELECT id FROM sessions WHERE status IN ('starting','running')")}
+            removed = 0
+            for n in names:
+                sid, iid = map(int, re.findall(r"\d+", n))
+                if iid in shown or sid in live:
+                    continue
+                path = os.path.join(root, n)
+                git_ops.remove_worktree(self.repo, path)
+                if os.path.isdir(path):              # not a registered worktree any more, or a half-removed one
+                    shutil.rmtree(path, ignore_errors=True)
+                same = os.path.normcase(os.path.normpath(path))
+                ids = [r["id"] for r in self.store.query("SELECT id, worktree FROM sessions WHERE worktree LIKE ?",
+                                                         (f"%{n}",))
+                       if os.path.normcase(os.path.normpath(r["worktree"])) == same]
+                for x in ids:
+                    self.store.update("sessions", x, worktree=None)
+                removed += not os.path.isdir(path)
+            if removed:
+                self.log("engine", f"removed {removed} worktree(s) of cleared or abandoned work")
+            return removed
+        finally:
+            lock.release()
 
     def full_row(self, kind, id_):
         """One work item's or session's whole row, for the dashboard where it shows or edits the full

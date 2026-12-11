@@ -460,7 +460,20 @@ _go.add_worktree(_vr, _lane, "agent/2-b", "main")
 assert _go.current_branch(_lane) == "agent/2-b" and os.path.isfile(os.path.join(_lane, ".gitignore"))
 assert os.path.isfile(os.path.join(_lane, "Library", "x"))
 _go.remove_worktree(_vr, _lane, "agent/2-b")
-_imp = {"role": "implementer", "worktree": _lane, "deny": DEFAULTS["guard"]["deny_commands"], "allow_run": [UNITY_HELPER]}
+# Removing an earlier session's lane leaves the lane alone once another item has it: only its old branch goes.
+_go.add_worktree(_vr, _lane, "agent/3-c", "main")
+_sp.run(["git", "-C", _vr, "branch", "agent/9-old", "main"], check=True)
+open(os.path.join(_lane, "work.txt"), "w").write("in progress")
+open(os.path.join(_lane, ".gitignore"), "a").write("edited\n")
+_go.remove_worktree(_vr, _lane, "agent/9-old")                   # cleared-work deletion of an old session
+_go.remove_worktree(_vr, _lane, None, "agent/9-old")             # kept-branch cleanup of an old session
+_go.remove_worktree(_vr, _lane)                                  # owner unknown: never reset
+assert _go.current_branch(_lane) == "agent/3-c"
+assert os.path.isfile(os.path.join(_lane, "work.txt")) and "edited" in open(os.path.join(_lane, ".gitignore")).read()
+assert _go.git(_vr, "branch", "--list", "agent/9-old") == ""
+_go.remove_worktree(_vr, _lane, "agent/3-c")                     # its own session still resets it
+assert not os.path.exists(os.path.join(_lane, "work.txt")) and _go.git(_vr, "branch", "--list", "agent/3-c") == ""
+_imp ={"role": "implementer", "worktree": _lane, "deny": DEFAULTS["guard"]["deny_commands"], "allow_run": [UNITY_HELPER]}
 assert C(_imp, 'python -X utf8 "F:/AOS x/aos/unity_cmd.py" -executeMethod A.B.Run') == ""
 assert C(_imp, '"C:/Program Files/Unity/Editor/Unity.exe" -batchmode -executeMethod A.B') != ""
 assert C(dict(_imp, allow_run=[]), "python F:/a/aos/unity_cmd.py -executeMethod A.B") == ""   # python itself is fine
@@ -496,3 +509,24 @@ assert _e._unity_lane_env("F:/lane", dict(_e.cfg["task_types"]["unity-editor"], 
 assert _e._unity_lane_env("F:/lane")["AOS_UNITY_GRAPHICS"] == "0"
 assert "unity-editor" in _e.cfg["task_types"]["unity-scene"]["plan_notes"] and _e.cfg["task_types"]["unity-editor"]["plan_notes"]
 print("OK unity-editor lane")
+
+# Clearing finished work removes the item worktrees nothing shown needs, leaked ones included.
+_root = _e.cfg.worktree_root
+_kept = _e.create_item("still shown")
+_gone = _e.create_item("cleared")
+import time as _time  # noqa: E402
+_live_s = _e.store.insert("sessions", role="implementer", provider="x", model="x", status="running", started=_time.time())
+_wts = {}
+for _n, _b in ((f"s900-item{_kept}", "agent/k"), (f"s901-item{_gone}", "agent/g"), ("s902-item99999", "agent/o"),
+               (f"s{_live_s}-item99998", "agent/l")):
+    _wts[_n] = os.path.join(_root, _n)
+    _go.add_worktree(_vr, _wts[_n], _b, "main")
+_e.store.insert("sessions", role="implementer", provider="x", model="x", status="done", work_item_id=_gone, worktree=_wts[f"s901-item{_gone}"])
+_e.store.update("work_items", _gone, status="cancelled", archived=1)
+os.makedirs(os.path.join(_root, "s903-item99997", "half"))           # half-removed, not a worktree any more
+assert _e.sweep_worktrees() == 3
+assert os.path.isdir(_wts[f"s900-item{_kept}"]) and os.path.isdir(_wts[f"s{_live_s}-item99998"])
+assert not any(os.path.exists(os.path.join(_root, n)) for n in (f"s901-item{_gone}", "s902-item99999", "s903-item99997"))
+assert os.path.isdir(_lane) and _e.store.query("SELECT worktree FROM sessions WHERE work_item_id=?", (_gone,))[0]["worktree"] is None
+assert _go.git(_vr, "branch", "--list", "agent/g")                    # branches stay until cleared work is deleted
+print("OK sweep worktrees")

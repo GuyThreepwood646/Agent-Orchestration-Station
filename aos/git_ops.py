@@ -69,11 +69,18 @@ def add_worktree(repo, path, branch, base):
     git(repo, "worktree", "add", "-b", branch, path, base)
 
 
-def remove_worktree(repo, path, branch=None):
+def remove_worktree(repo, path, branch=None, owner=None):
+    """Remove a session's worktree and, if branch is given, its branch. owner is the session's own
+    branch (default: branch). A lane is shared by the items of its task type, so it is only reset
+    while it is still on owner's branch: once another item has it, only the old branch goes."""
     if is_lane(path) and os.path.exists(path):
-        git(path, "checkout", "-q", "-f", "--detach", check=False)
-        git(path, "clean", "-q", "-fd", *LANE_KEEP, check=False)
-        if branch:
+        owner = owner or branch
+        held = git(path, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+        mine = bool(owner) and held == owner
+        if mine:
+            git(path, "checkout", "-q", "-f", "--detach", check=False)
+            git(path, "clean", "-q", "-fd", *LANE_KEEP, check=False)
+        if branch and (mine or branch != held):
             git(repo, "branch", "-D", branch, check=False)
         return
     if path and os.path.exists(path):
