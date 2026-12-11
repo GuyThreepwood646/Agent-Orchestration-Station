@@ -64,8 +64,34 @@ It cannot change anything itself. When something should be done it adds buttons 
 (plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or
 resume), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
 once. While the orchestrator has open questions about a plan, your message answers them instead.
-"New orchestrator" ends the chapter and clears the chat: the next plan, consult or chat starts a
-fresh conversation. Chat sessions are listed as "Chat with you" in Reports.
+"New orchestrator" clears the chat and hands over to a fresh orchestrator (see Orchestrators,
+chapters and records). Chat sessions are listed as "Chat with you" in Reports.
+
+## Orchestrators, chapters and records
+
+The orchestrator keeps what it knows in two places. Within a chapter, it is one conversation: plans,
+consults and the chat all go on in it, so it remembers what it planned and decided. Across chapters,
+it is the records in `.aos/records`, which git ignores and agents only read:
+
+- `RULES.md`: the project's rules (the training document moves here). The orchestrator only proposes
+  changes; each waits in Needs you for your approval.
+- `LESSONS.md`: dated lessons, each with a review date.
+- `knowledge/<chapter or epic>.md`: done-when, facts with their evidence, tried and dropped, open items.
+- `chapters/<n>.md`: each chapter's summary and up to ten lines of notes for the next orchestrator.
+- `archive/`: closed knowledge. `STATE.md`: the current state, written by AOS from its database.
+
+The folder is its own git repository: every change is a commit, shown on the Records tab. Each file
+has a size budget (Settings); one over it gets trimmed. Merged and reported work is folded into the
+knowledge file by the orchestrator's next request, or by a call of its own after a few idle hours.
+
+A fresh orchestrator takes over at a break: per epic you name ("Next epic" in the top bar), per goal
+you plan, or, by default, when AOS decides (about 15 merged items, a change of subject, or a
+conversation whose last call read more than 150,000 input tokens). AOS asks once which you want;
+"New orchestrator" in the top bar starts one now. The handover waits for a quiet point (no merge, test,
+review, plan or consult half done). The outgoing orchestrator brings the records up to date and writes
+its notes; the new one reads the rules, the state and the notes and says what it understood. With
+"Queue orchestrator plans without my approval" on, that read-back is shown and work goes on;
+otherwise plans and consults wait until you approve or correct it in Needs you.
 
 ## Reading a session's log
 
@@ -497,8 +523,8 @@ item that touches the same files, and writes complete descriptions so implemente
   cannot change settings or start batches.
 - **Pause** (top bar) lets running sessions finish but starts no new session, review or automatic
   batch. **Approve all proposed**, **Edit** (proposed or queued items), **Diff** and **Review again**
-  (items in review) and **New orchestrator** (a fresh orchestrator conversation) are on the
-  Work tab.
+  (items in review) are on the Work tab; **New orchestrator** (a handover to a fresh orchestrator) is
+  in the top bar.
 - A batch will not start while the main checkout has uncommitted changes to tracked files on the base
   branch; after a failed batch, automatic batches wait 10 minutes or until you run one yourself.
 - Closing AOS (Ctrl+C) stops the sessions it started.

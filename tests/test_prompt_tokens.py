@@ -328,8 +328,9 @@ lost = new_calls(start, "chat")
 assert len(lost) == 2 and resumed(lost[0]) == "gone" and "--resume" not in lost[1]["argv"], [x["argv"] for x in lost]
 assert "## Your role" in lost[1]["brief"] and e._orch_chat()[-1]["text"].startswith("Reply"), e._orch_chat()[-1]
 
-# 12. New orchestrator ends the chapter: the next chat starts fresh in chapter 2 with the role card.
-e.reset_orchestrator()
+# 12. A new chapter: the next chat starts fresh in chapter 2 with the role card. (The dashboard's "New
+# orchestrator" hands over with a close-out first: tests/test_chapters.py.)
+e.new_chapter()
 ch2 = e.chapter()
 assert ch2["id"] != ch1["id"] and not ch2["conv"] and ch2["title"] == "Chapter 2", ch2
 assert e.store.get("chapters", ch1["id"])["ended"], "the first chapter must be ended"

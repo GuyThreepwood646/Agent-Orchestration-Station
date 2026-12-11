@@ -174,6 +174,12 @@ def make_handler(app, port):
                     return self._send(200, app.get(q.get("repo")).full_row(q.get("kind", ""), int(q.get("id") or 0)))
                 if path == "/api/reports":
                     return self._send(200, app.get(q.get("repo")).reports())
+                if path == "/api/records":
+                    return self._send(200, app.get(q.get("repo")).records_overview())
+                if path == "/api/records/file":
+                    return self._send(200, {"text": app.get(q.get("repo")).records.read(q.get("path", ""))})
+                if path == "/api/records/show":
+                    return self._send(200, {"text": app.get(q.get("repo")).records.show(q.get("commit", ""))})
                 if path == "/api/metrics":
                     try:
                         hours = int(q.get("hours") or 24)
@@ -335,6 +341,21 @@ def make_handler(app, port):
                     return self._send(200, {"ok": True})
                 if p == "/api/orchestrator/reset":
                     eng.reset_orchestrator()
+                    return self._send(200, {"ok": True})
+                if p == "/api/chapter/mode":
+                    eng.set_chapter_mode(str(b.get("mode", "")), str(b.get("epic", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/chapter/epic":
+                    eng.next_epic(str(b.get("epic", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/chapter/readback":
+                    eng.decide_readback(str(b.get("correction", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/chapter/ask":
+                    eng.decide_chapter_ask(bool(b.get("yes")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/records/proposal":
+                    eng.decide_proposal(int(b.get("id", 0)), bool(b.get("approve")))
                     return self._send(200, {"ok": True})
                 if p == "/api/optimize":
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})

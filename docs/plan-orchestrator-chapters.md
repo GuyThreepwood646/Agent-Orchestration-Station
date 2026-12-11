@@ -28,6 +28,8 @@ Each phase ends with tests passing and can ship alone.
 
 ### Phase 2: the records store
 
+Done 2026-12-11 (`aos/records.py`). The training document moves in as RULES.md unless `training_doc` names another file or git tracks `.aos`. STATE.md is git-ignored inside the records repository. Workers get the records path and the chapter's knowledge file in their brief background, to read only.
+
 - `.aos/records/` holds:
   - `RULES.md`: today's training document, moved here, with `training_doc` still able to point elsewhere;
   - `LESSONS.md`: dated lessons, each with a review date;
@@ -41,12 +43,16 @@ Each phase ends with tests passing and can ship alone.
 
 ### Phase 3: curation
 
+Done 2026-12-11 (`aos/chapters.py`). Finished work is found by a scan of merged and reported items (no hooks in the merge code). Lessons are appended by the orchestrator directly; only RULES.md changes need your approval.
+
 - **When an item is accepted** (no extra model call): the item's report is already stored. Its facts and its tried-and-dropped lines wait in a "to fold" list in the database.
 - **On the orchestrator's next call** (a plan, consult or chat), the delta includes the reports waiting to fold. The orchestrator returns the knowledge edits with its answer. This adds no extra session and runs in the conversation that already reviewed the work. If nothing calls the orchestrator for a set time (default 6 hours, with items waiting to fold), AOS runs one short curation call.
 - **Chapter close** (phase 4) and **a passed budget:** one curation call. The orchestrator prunes, moves closed parts to the archive, merges duplicate rules, and retires or promotes lessons. Rule changes and lesson promotions are proposed to you in Needs you; knowledge edits apply directly.
 - Each rule and lesson carries a date and a source, and a new one names the one it replaces. Briefs and compaction text quote rules from `RULES.md` at run time, never from copies.
 
 ### Phase 4: chapter boundaries
+
+Done 2026-12-11 (`aos/chapters.py`). Differences from the plan below: the change-of-subject check runs after a plan (its files are known only then), and needs three earlier items in the chapter; goals mode hands over at each new goal without an overlap exception; the read-back check flags item ids that do not exist or are no longer in flight. "New orchestrator" also hands over with the close-out.
 
 - **The question at project setup:** when a project is opened for the first time (`engine.py` around line 563, a new config), Needs you shows "How do you break up work?" with three choices. Settings has the same choice later.
   1. **Epics:** you name the current epic. The plan form shows it, and a "Start next epic" button closes the chapter.
@@ -65,6 +71,8 @@ Each phase ends with tests passing and can ship alone.
   4. with `auto_approve_plans` checked, AOS goes on and shows the read-back. Otherwise the read-back waits in Needs you, and your correction is sent into the new conversation before any plan runs.
 
 ### Phase 5: the interface
+
+Done 2026-12-11: chapter bar, "New orchestrator" and "Next epic" in the top bar; a Records tab (chapters, proposals, files with budgets, history); Needs you cards for the setup question, the read-back, a change of subject and rule proposals; Settings fields.
 
 - Top bar: the chapter name and number, its merged-item count against the trigger, and the "New orchestrator" button.
 - Chat is labelled as the orchestrator of chapter N. A queued message shows as queued.

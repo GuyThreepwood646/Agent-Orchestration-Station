@@ -28,6 +28,7 @@ import urllib.request
 import psutil
 
 from . import git_ops, guard, logview, providers, shards, skills, testing
+from .chapters import ChapterMixin
 from .config import TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
@@ -574,7 +575,7 @@ class _Adopted:
             return None
 
 
-class Engine:
+class Engine(ChapterMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -974,6 +975,9 @@ class Engine:
                 if time.time() - self._last_vgac_poll > VGAC_POLL_SECONDS:
                     self._last_vgac_poll = time.time()
                     self.poll_vgac_waits()
+                if time.time() - self.__dict__.get("_last_chapter_tick", 0) > 10:
+                    self._last_chapter_tick = time.time()
+                    self.chapter_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -1561,7 +1565,8 @@ class Engine:
 
     def _run_deferred(self):
         """Consults held back while their provider was signed out run once it is signed in."""
-        if not self._deferred_consults or self._draining or self.auth_blocked(self.cfg["orchestrator"]["provider"]):
+        if (not self._deferred_consults or self._draining or self.readback_pending()
+                or self.auth_blocked(self.cfg["orchestrator"]["provider"])):
             return
         todo, self._deferred_consults = self._deferred_consults, []
         self._save_state()
@@ -1863,7 +1868,7 @@ class Engine:
             use = ""                     # the resumed conversation already holds the skills in its first brief
         tail = ""
         if report:
-            bg = self.policy.brief_background()
+            bg = self.policy.brief_background() + self.worker_records_note()
             rules = providers.REPORT_BRIEF.format(
                 task_type=item["task_type"],
                 background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
@@ -1960,7 +1965,7 @@ class Engine:
             writing = "\n## Writing tests\n" + testing.rules(self.cfg, self.repo) + "\n"
             tests += ("\n\n### Existing tests that already touch these files\n"
                       + (inv or "(none found by name; search the test folders before adding one)"))
-        bg = self.policy.brief_background()
+        bg = self.policy.brief_background() + self.worker_records_note()
         rules = providers.IMPLEMENTER_RULES.format(
             brief=providers.BRIEF_NAME, writing_tests=writing,
             background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
@@ -3213,8 +3218,9 @@ class Engine:
                           if done else "")
             return
         self.consulting.add(item["id"])
-        if self._draining:
-            # Parked like a consult waiting for a sign-in: kept in kv, run by the next process.
+        if self._draining or self.readback_pending():
+            # Parked like a consult waiting for a sign-in: kept in kv, run by the next process, or once
+            # you have approved the new orchestrator's read-back.
             self._deferred_consults.append((item["id"], situation, detail, root))
             self._save_state()
             return
@@ -3476,13 +3482,16 @@ class Engine:
         return {"id": ch["id"], "title": ch["title"], "started": ch["started"], "model": ch["model"],
                 "resumes": bool(ch["conv"]), "calls": calls, "last_input": st.get("last_input") or 0}
 
-    def new_chapter(self, reason="you started a new orchestrator"):
+    def new_chapter(self, reason="you started a new orchestrator", title=""):
         """End the open chapter; the next plan, consult or chat starts the next one, fresh. It does not wait
         for a call running now: that call finishes in the chapter it started in."""
         with self.store.lock:
             for ch in self.store.query("SELECT id FROM chapters WHERE ended IS NULL"):
                 self.store.update("chapters", ch["id"], ended=time.time(), end_reason=reason[:300])
             nxt = self.chapter()
+            if title:
+                self.store.update("chapters", nxt["id"], title=title[:120])
+                nxt["title"] = title[:120]
         self.log("orchestrator", f"{nxt['title']} begins: {reason}")
         return nxt["id"]
 
@@ -3510,6 +3519,8 @@ class Engine:
         card = self._role_card("orchestrator")
         while True:
             body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
+            offered = self._fold_list() if self.records_on() else []
+            body += self.records_section(bool(conv), kind)
             text = body if conv else card + "\n\n" + body
             sid = self.store.insert("sessions", role="orchestrator", about_item=about_item, provider=pname,
                                     model=model, status="starting", worktree=self.repo, started=time.time(),
@@ -3551,6 +3562,10 @@ class Engine:
                 self._chapter_save(ch, conv=None, state=st)
                 continue
             break
+        try:
+            self._take_records(providers.extract_json(result or "") or providers.extract_json(out), kind, offered)
+        except Exception as e:
+            self.log("error", f"applying the orchestrator's records changes: {e}")
         keep = (new_conv or conv) if prov.get("resume_args") else None
         if keep:
             st["kinds"] = sorted(set(st.get("kinds") or []) | {kind})
@@ -4359,6 +4374,12 @@ class Engine:
         if k == "orchestrator_questions":
             self.answer_orchestrator(AWAY_PLAN_ANSWER)
             return "told the orchestrator to decide its questions itself and plan on"
+        if k == "readback":
+            self.decide_readback("")
+            return "approved the new orchestrator's read-back"
+        if k == "chapter_ask":
+            self.decide_chapter_ask(True)
+            return "a fresh orchestrator takes over for the new work"
         item = self.store.get("work_items", n["item"]) if n.get("item") else None
         if not item:
             return ""
@@ -4375,7 +4396,7 @@ class Engine:
         if k == "review_stuck":
             self._consult(item, "stuck_review", item["review"] or "")
             return f"asked the orchestrator to settle #{item['id']}'s review"
-        return ""                       # trust, grants, protected files, sign-ins, VGAC builds: yours
+        return ""                       # trust, grants, protected files, sign-ins, VGAC builds, rules: yours
 
     def set_clear_untracked(self, on):
         """batch.clear_untracked: batches clear untracked files in the way of their merge by themselves."""
@@ -4399,7 +4420,9 @@ class Engine:
                         "who": self._who(role="orchestrator", sid=q["sid"], about="planning: " + q["goal"]),
                         "text": "The orchestrator has questions before planning the rest", "questions": q["questions"],
                         "goal": q["goal"]})
-        last = self.store.query("SELECT * FROM sessions WHERE role='orchestrator' ORDER BY id DESC LIMIT 1")
+        # Plans only: consults, chat answers and record keeping are orchestrator sessions too.
+        last = self.store.query("SELECT * FROM sessions WHERE role='orchestrator' AND (reason='' OR reason LIKE "
+                                "'plan:%') ORDER BY id DESC LIMIT 1")
         if last and last[0]["status"] == "failed" and not self.planning:
             out.append({"key": f"of{last[0]['id']}", "kind": "plan_failed", "ts": last[0]["ended"] or 0,
                         "who": self._who(role="orchestrator", sid=last[0]["id"], about="planning"),
@@ -4480,6 +4503,7 @@ class Engine:
             out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
+        out += self.chapter_needs()
         return out
 
     def missing_providers(self):
@@ -4505,12 +4529,19 @@ class Engine:
         return uses
 
     def reset_orchestrator(self):
-        """New orchestrator: end the chapter and clear the chat, so the next plan, consult and chat start a
-        fresh conversation. Open questions keep their place; answering them then plans in the new one."""
+        """New orchestrator: clear the chat and hand over to a fresh orchestrator. A chapter that has a
+        conversation hands over at the next quiet point with the close-out (the outgoing orchestrator
+        brings the records up to date and writes its notes; the new one reads back); one that has none
+        simply starts again. Open questions keep their place; answering them plans in the new one."""
         if self.talking:
             raise ValueError("the orchestrator is answering a message; try again when it has replied")
-        self.new_chapter()
         self.store.kv_set("orch_chat", "[]")
+        ch = self.chapter()
+        if ch["conv"]:
+            self.request_new_chapter("you asked for a new orchestrator")
+            self.chapter_tick()
+        else:
+            self.new_chapter()
 
     def diff(self, iid):
         item = self.store.get("work_items", iid)
@@ -4561,6 +4592,9 @@ class Engine:
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal, followup=None):
         self._need_trust()
+        if self.readback_pending():
+            raise ValueError("the new orchestrator's read-back waits for your approval in Needs you; plan once "
+                             "you have approved or corrected it")
         with self._plan_lock:
             if self.planning:
                 raise ValueError("the orchestrator is already planning")
@@ -4703,6 +4737,8 @@ class Engine:
         sid = None
         try:
             prov = self.cfg["providers"][pname]
+            if not self.chapter_before_plan(goal, followup):
+                return
             taken = {}
 
             def make_text(resumed, seen):
@@ -4820,6 +4856,7 @@ class Engine:
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
+            self.chapter_after_plan(made)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
             if sid:
@@ -5516,6 +5553,7 @@ class Engine:
             "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
             "orch_talking": self.talking,
             "orch_busy": self.orch_busy,
+            "chapters": self.chapter_view(),
             "chapter": self.chapter_info(),
             "optimizing": self.optimizing,
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}

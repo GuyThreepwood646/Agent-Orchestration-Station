@@ -2,6 +2,9 @@
 the folder named by AOS_TEST_CALLS, then answers by the kind of brief:
   plan       a goal with "ask first" asks a question; each plan has session id p<n>
   consult    asks the user, keeping the conversation it resumed (c<n> when fresh)
+  close      a chapter summary, a note and a lesson; curate: one archive file; read-back: names #999
+  records    any reply to a request listing accepted work folds one fact per item into the knowledge
+             file it names; "propose me" proposes a rule
   chat       a reply, with session id t<n> so the next message can resume it; a resumed "cap me"
              stops at the turn cap; resuming the conversation "gone" fails as not found
   implement  appends a line to each claimed file
@@ -20,7 +23,21 @@ with open(os.path.join(out, f"call-{n}.json"), "w", encoding="utf-8") as f:
     json.dump({"argv": sys.argv[1:], "brief": brief, "cwd": os.getcwd()}, f)
 
 
+# Records: a request that lists accepted work to fold in gets one fact per item in the knowledge file it
+# names; "propose me" in the request proposes a rule.
+extra = {}
+m = re.search(r"add to (\S+?records[\\/](knowledge[\\/]\S+?\.md))", brief)
+if "## Accepted work to fold" in brief and m:
+    ids = re.findall(r"^- #(\d+) ", brief.split("## Accepted work to fold", 1)[1], re.M)
+    extra["records"] = [{"file": m.group(2).replace("\\", "/"), "op": "append",
+                         "text": "".join(f"- item {i} is done (evidence: #{i})\n" for i in ids)}]
+if "propose me" in brief:
+    extra["proposals"] = [{"text": "- Always run the linter.", "why": "it caught two faults"}]
+
+
 def result(obj, conv):
+    if isinstance(obj, dict):
+        obj = {**extra, **obj}
     print(json.dumps({"type": "result", "result": json.dumps(obj), "session_id": conv}))
 
 
@@ -28,7 +45,17 @@ resume = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else
 if resume == "gone":
     print(f"No conversation found with session ID: {resume}")
     sys.exit(1)
-if "## Their latest message" in brief:
+if "## This chapter ends" in brief:
+    result({"summary": "Chapter summary.", "notes": ["Watch the flaky test."],
+            "records": extra.get("records", []) + [{"file": "LESSONS.md", "op": "append",
+                                                   "text": "- 2026-12-11: lesson (review 2027-01-11)"}]}, resume)
+elif "## Curate the project records" in brief:
+    result({"records": [{"file": "archive/old.md", "op": "write", "text": "# Old\nclosed"}], "summary": "tidied"},
+           resume or f"k{n}")
+elif "You take over as the orchestrator" in brief:
+    result({"rules_at_risk": ["no emoji"], "state": "Quiet. #999 is next.", "first_actions": ["a", "b", "c"],
+            "items": [999]}, f"r{n}")
+elif "## Their latest message" in brief:
     if resume and "cap me" in brief.split("## Their latest message", 1)[1]:
         print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": resume}))
     else:
@@ -40,7 +67,9 @@ elif "## Your questions are answered" in brief:
             "questions": []}, resume)
 elif "## Goal" in brief:
     first = "ask first" in brief
-    result({"work_items": [{"title": "first part", "description": "d", "task_type": "t", "files": ["a.py"]}],
+    far = "far away" in brief.rsplit("## Goal", 1)[1]
+    result({"work_items": [{"title": "far part" if far else "first part", "description": "d",
+                            "task_type": "r" if far else "t", "files": ["zz/q.py"] if far else ["a.py"]}],
             "questions": ["A or B?"] if first else []}, f"p{n}")
 elif "## Where to look" in brief:
     print("Meets the pass mark.\n1. a.py:1 \"# module a\"")

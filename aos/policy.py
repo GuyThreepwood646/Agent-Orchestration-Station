@@ -101,7 +101,10 @@ class Policy:
     def training_path(self):
         p = os.path.expanduser(self.cfg["training_doc"] or "")
         if not p:
-            return os.path.join(self.cfg.dir, "TRAINING.md")
+            # The records' RULES.md (aos/records.py), where the training document moves; before that, or
+            # when git tracks .aos, .aos/TRAINING.md.
+            rules = os.path.join(self.cfg.dir, "records", "RULES.md")
+            return rules if os.path.isfile(rules) else os.path.join(self.cfg.dir, "TRAINING.md")
         return p if os.path.isabs(p) else os.path.join(self.cfg.repo, p)   # relative paths are from the repo
 
     def training(self, limit=12000):

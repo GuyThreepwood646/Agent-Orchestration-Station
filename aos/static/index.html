@@ -186,10 +186,14 @@
   <select id="repoSel" title="Open repositories" style="width:auto;max-width:280px"></select>
   <button class="b" id="repoBtn">Repositories</button>
   <span class="repo" id="repo"></span>
+  <span id="chapterBar" class="muted" style="font-size:12px;white-space:nowrap"></span>
+  <button class="b" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This hands over to a fresh orchestrator at the next quiet point: the outgoing one brings the records up to date and writes its notes, and the new one reads back what it understood.">New orchestrator</button>
+  <button class="b" id="epicBtn" style="display:none" title="Start the next epic: a fresh orchestrator takes over at the next quiet point">Next epic</button>
   <nav id="tabs">
     <button data-tab="work" class="on">Work</button>
     <button data-tab="files">Files and hardware</button>
     <button data-tab="reports">Reports</button>
+    <button data-tab="records">Records</button>
     <button data-tab="settings">Settings</button>
   </nav>
   <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
@@ -240,7 +244,7 @@
         <div class="form">
           <div class="muted" id="orchInfo"></div>
           <textarea id="goal" rows="4" placeholder="Describe the goal. The orchestrator breaks it into work items, each with its own session and worktree."></textarea>
-          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Ask the orchestrator what is happening, or what to do next, at any time">Chat</button> <button class="b shrink" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This ends the chapter: the next plan, consult or chat starts a fresh orchestrator.">New orchestrator</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
+          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Ask the orchestrator what is happening, or what to do next, at any time">Chat</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
         </div>
       </section>
       <section>
@@ -327,6 +331,20 @@
     <section><h2>Orchestrator consults</h2>
       <div class="muted" style="margin-bottom:6px">Questions, used-up retries and stuck reviews the orchestrator settled before they reached you.</div>
       <div id="repCons"></div></section>
+  </div>
+  <div data-pane="records" class="hidden">
+    <section><h2>Orchestrators (chapters)
+        <span style="float:right;text-transform:none;letter-spacing:0;font-weight:400"><button class="b shrink" id="recRefresh">Refresh</button></span></h2>
+      <div class="muted" style="margin-bottom:6px">Each chapter is one orchestrator conversation: plans, consults and the chat go on in it. At a break (an epic, a goal, about 15 merged items, a change of subject, or a conversation grown too costly to re-read) the outgoing orchestrator brings the records up to date and writes notes, and a fresh one takes over from them.</div>
+      <div id="recChapters" class="tablewrap"></div></section>
+    <section><h2>Rule changes waiting for you</h2>
+      <div id="recProposals"></div></section>
+    <section><h2>Records files</h2>
+      <div class="muted" style="margin-bottom:6px" id="recRoot"></div>
+      <div id="recFiles" class="tablewrap"></div></section>
+    <section><h2>History</h2>
+      <div class="muted" style="margin-bottom:6px">Every change is a commit in the records' own git repository. Click one to see what changed.</div>
+      <div id="recHistory" class="tablewrap"></div></section>
   </div>
   <div data-pane="settings" class="hidden">
     <section>
@@ -459,7 +477,31 @@
           <label class="shrink"><input type="checkbox" id="bAuto" style="width:auto"> automatic</label>
         </div>
         <div class="row">
-          <label class="shrink"><input type="checkbox" id="autoApprove" style="width:auto"> Queue orchestrator plans without my approval</label>
+          <label class="shrink muted" style="width:110px" title="When a fresh orchestrator takes over from the records">New orchestrator</label>
+          <select id="chMode" class="shrink" style="width:230px"><option value="">Not chosen yet (AOS decides)</option><option value="auto">AOS decides</option><option value="goals">At each goal I plan</option><option value="epics">At each epic I name</option></select>
+          <input id="chEpic" class="shrink" style="width:170px" placeholder="Current epic" title="The epic you are working on (epics only)">
+          <label class="shrink muted" title="AOS decides: the merged-item weight that hands over (an item counts 1, or 2 when its task type is heavy or it took more than one round)">after weight</label>
+          <input id="chWeight" class="shrink" type="number" min="1" max="1000" style="width:70px">
+          <label class="shrink muted" title="Any mode: hand over when the conversation's last call read more input tokens than this, since each later call re-reads it all. 0 means no limit.">or input tokens over</label>
+          <input id="chCost" class="shrink" type="number" min="0" style="width:100px">
+        </div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Task types whose merged items count double toward a handover">Heavy types</label>
+          <input id="chHeavy" class="shrink" style="width:230px" placeholder="comma separated">
+        </div>
+        <div class="row">
+          <label class="shrink" style="width:110px" title="The curated records in .aos/records: rules, lessons, knowledge per chapter or epic, chapter summaries"><input type="checkbox" id="recOn" style="width:auto"> Keep records</label>
+          <label class="shrink muted" title="Characters per file before the orchestrator is asked to trim it">Budgets: rules</label>
+          <input id="recBRules" class="shrink" type="number" min="500" style="width:80px">
+          <label class="shrink muted">knowledge</label>
+          <input id="recBKnow" class="shrink" type="number" min="500" style="width:80px">
+          <label class="shrink muted">lessons</label>
+          <input id="recBLess" class="shrink" type="number" min="500" style="width:80px">
+          <label class="shrink muted" title="Accepted work waits this long for the next orchestrator call to fold it into the records before AOS asks for a call of its own">fold within hours</label>
+          <input id="recIdle" class="shrink" type="number" min="0.1" step="0.5" style="width:70px">
+        </div>
+        <div class="row">
+          <label class="shrink"><input type="checkbox" id="autoApprove" style="width:auto" title="Also: a new orchestrator's read-back is shown and work goes on, instead of waiting for your approval"> Queue orchestrator plans without my approval</label>
           <label class="shrink"><input type="checkbox" id="enforceLocks" style="width:auto"> Hold items whose files another agent holds</label>
           <span></span>
           <button class="b primary shrink" id="saveSimple">Save</button>
@@ -618,6 +660,20 @@ function needCard(e) {
     if (e.kind === "vgac_commit") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.paths.map(esc).join("\n")}</div>`;
       btns = `<button class="b primary" onclick="commitVgac(${e.item}, ${e.paths.length})">Commit them</button> <button class="b" onclick="showItems(${e.item})">Report</button>`;
+    }
+    if (e.kind === "chapter_mode") {
+      btns = e.options.map((o, n) => `<button class="b${o.mode === "auto" ? " primary" : ""}" onclick="chapterMode('${o.mode}')">${esc(o.label)}</button>`).join(" ");
+    }
+    if (e.kind === "readback") {
+      body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(e.text)}</div>`;
+      btns = `<button class="b primary" onclick="readbackOk()">Approve</button> <button class="b" onclick="readbackFix()">Correct it</button>`;
+      return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}A new orchestrator read the records and says what it understood. Plans and consults wait until you approve or correct it.${body}<div style="margin-top:6px">${btns}</div>`;
+    }
+    if (e.kind === "chapter_ask") btns = `<button class="b primary" onclick="post('/api/chapter/ask', {yes: true})">Yes, a fresh orchestrator</button> <button class="b" onclick="post('/api/chapter/ask', {yes: false})">No, keep this one</button>`;
+    if (e.kind === "records_proposal") {
+      body = (e.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.old)}</pre>` : "")
+        + `<div class="muted" style="margin-top:4px">${e.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.new)}</pre>`;
+      btns = `<button class="b primary" onclick="decideProposal(${e.proposal}, true)">Approve</button> <button class="b" onclick="decideProposal(${e.proposal}, false)">Reject</button>`;
     }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
@@ -1522,6 +1578,7 @@ function render(force) {
   const runningS = S.sessions.filter(s => s.status === "running");
   $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
   $("#pauseBtn").classList.toggle("primary", !!S.paused);
+  renderChapterBar();
   renderPauseBanner();
   $("#approveAllBtn").style.display = S.items.some(i => i.status === "proposed") ? "" : "none";
   $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
@@ -1758,6 +1815,12 @@ function loadCfgForms() {
   $("#testCmd").value = c.test_command; $("#baseBranch").value = c.base_branch;
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
+  const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
+  $("#chMode").value = ch.mode || ""; $("#chEpic").value = ch.epic || "";
+  $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
+  $("#chHeavy").value = (ch.heavy_types || []).join(", ");
+  $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
+  $("#recBRules").value = rb.rules ?? 12000; $("#recBKnow").value = rb.knowledge ?? 8000; $("#recBLess").value = rb.lessons ?? 4000;
   $("#rawCfg").value = JSON.stringify(c, null, 2);
   if (modelsFor !== repo) loadModels(false); else refreshModelSelects();   // relabel rebuilt rows
 }
@@ -2179,7 +2242,68 @@ $("#awayBtn").onclick = async () => {
 };
 $("#pauseBtn").onclick = async () => { await post("/api/pause", {on: !S.paused}); refresh(); };
 $("#approveAllBtn").onclick = async () => { const j = await post("/api/items/approve_all"); toast(`Approved ${j.ids.length} item(s).`); };
-$("#orchResetBtn").onclick = async () => { await post("/api/orchestrator/reset"); toast("New orchestrator: the next plan, consult or chat starts a fresh conversation."); };
+$("#orchResetBtn").onclick = async () => {
+  if (!confirm("Hand over to a fresh orchestrator? The current one brings the records up to date and writes its notes first; the chat is cleared.")) return;
+  await post("/api/orchestrator/reset"); toast("A fresh orchestrator takes over: the next plan, consult or chat starts its conversation.");
+};
+$("#epicBtn").onclick = async () => {
+  const name = prompt("Name the next epic. A fresh orchestrator takes over for it at the next quiet point.");
+  if (name && name.trim()) { await post("/api/chapter/epic", {epic: name.trim()}); toast(`Epic "${name.trim()}" begins at the next quiet point.`); }
+};
+function renderChapterBar() {
+  const v = S.chapters || {}, ch = v.chapter;
+  $("#epicBtn").style.display = v.mode === "epics" ? "" : "none";
+  if (!ch) { $("#chapterBar").textContent = ""; return; }
+  const mode = {auto: "AOS decides", goals: "per goal", epics: "per epic"}[v.mode] || "";
+  let t = `${ch.title} (#${ch.id})`;
+  if (v.mode === "auto") t += `, ${v.weight} of ${v.trigger_weight} merged`;
+  if (v.closing) t += ", handing over...";
+  else if (v.due) t += ", handover due";
+  $("#chapterBar").textContent = t;
+  $("#chapterBar").title = `Orchestrator chapter ${ch.id}, on ${ch.model || "?"}; ${ch.calls} call(s)` + (ch.last_input ? `, last read ${ch.last_input.toLocaleString()} input tokens` : "")
+    + `. A new orchestrator takes over ${mode}` + (v.due ? `. Due now: ${v.due}` : "") + (v.records && v.records.fold ? `. ${v.records.fold} finished item(s) wait to be folded into the records` : "") + ".";
+}
+async function chapterMode(mode) {
+  let epic = "";
+  if (mode === "epics") { epic = prompt("Which epic are you working on now?") || ""; if (!epic.trim()) return; }
+  await post("/api/chapter/mode", {mode, epic});
+}
+async function readbackOk() { await post("/api/chapter/readback", {}); toast("Approved: the new orchestrator goes on."); }
+async function readbackFix() {
+  const t = prompt("What did it get wrong? This goes into its conversation before it acts.");
+  if (t && t.trim()) { await post("/api/chapter/readback", {correction: t.trim()}); toast("Sent; the new orchestrator goes on with your correction."); }
+}
+async function decideProposal(id, approve) { await post("/api/records/proposal", {id, approve}); if (curTab === "records") loadRecords(); }
+async function loadRecords() {
+  let r;
+  try { r = await (await fetch(q("/api/records"))).json(); } catch (e) { return; }
+  if (r.error) { $("#recRoot").textContent = r.error; return; }
+  const when = t => t ? new Date(t * 1000).toLocaleString() : "";
+  $("#recChapters").innerHTML = r.chapters.length ? `<table><thead><tr><th>#</th><th>Chapter</th><th>Model</th><th>Began</th><th>Ended</th><th>Why it ended</th></tr></thead><tbody>`
+    + r.chapters.map(c => `<tr><td>${c.id}</td><td>${esc(c.title)}</td><td class="mono">${esc(c.model || "")}</td><td class="mono muted">${when(c.started)}</td><td class="mono muted">${c.ended ? when(c.ended) : "<b>open</b>"}</td><td>${esc(c.end_reason || "")}${c.ended ? ` <button class="b shrink" onclick="showRecord('chapters/${c.id}.md')">Summary</button>` : ""}</td></tr>`).join("") + "</tbody></table>"
+    : `<div class="empty">No orchestrator has run yet.</div>`;
+  $("#recProposals").innerHTML = r.proposals.length ? r.proposals.map(p => `<div class="need" style="margin-bottom:8px"><b>${esc(p.why || "A change to the rules")}</b>`
+      + (p.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(p.old)}</pre>` : "")
+      + `<div class="muted" style="margin-top:4px">${p.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(p.text)}</pre>`
+      + `<button class="b primary" onclick="decideProposal(${p.id}, true)">Approve</button> <button class="b" onclick="decideProposal(${p.id}, false)">Reject</button></div>`).join("")
+    : `<div class="empty">None.</div>`;
+  $("#recRoot").textContent = `In ${r.root}` + (r.enabled ? "" : " (record keeping is off in Settings)") + (r.fold.length ? `. ${r.fold.length} finished item(s) wait to be folded in.` : ".");
+  $("#recFiles").innerHTML = `<table><thead><tr><th>File</th><th class="num">Size</th><th class="num">Budget</th><th></th></tr></thead><tbody>`
+    + r.files.map(f => `<tr><td class="mono">${esc(f.path)}</td><td class="num">${f.size.toLocaleString()}</td><td class="num">${f.budget ? f.budget.toLocaleString() : ""}${f.over ? ' <b class="warn">over</b>' : ""}</td><td><button class="b shrink" onclick="showRecord(${esc(JSON.stringify(f.path)).replace(/"/g, "&quot;")})">Open</button></td></tr>`).join("") + "</tbody></table>";
+  $("#recHistory").innerHTML = r.history.length ? `<table><thead><tr><th>When</th><th>Change</th><th>Files</th></tr></thead><tbody>`
+    + r.history.map(h => `<tr style="cursor:pointer" onclick="showRecordCommit('${esc(h.commit)}')"><td class="mono muted">${esc(h.when)}</td><td>${esc(h.message)}</td><td class="mono muted">${esc(h.files.join(", "))}</td></tr>`).join("") + "</tbody></table>"
+    : `<div class="empty">No changes yet.</div>`;
+}
+async function showRecord(path) {
+  const r = await (await fetch(q(`/api/records/file?path=${encodeURIComponent(path)}`))).json();
+  openModal(path, r.error || r.text || "(empty)");
+}
+async function showRecordCommit(c) {
+  const r = await (await fetch(q(`/api/records/show?commit=${encodeURIComponent(c)}`))).json();
+  openModal(`Records change ${c}`, r.error || r.text);
+}
+$("#recRefresh").onclick = loadRecords;
+document.querySelector('nav button[data-tab="records"]').addEventListener("click", loadRecords);
 // The goal box empties once the orchestrator has taken the goal (it stays if the request failed, so
 // nothing is lost); the goal being planned shows under the box until the plan is done.
 let lastGoal = "";
@@ -2246,6 +2370,13 @@ $("#saveSimple").onclick = async () => {
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
+  c.chapters = {...(c.chapters || {}), mode: $("#chMode").value, epic: $("#chEpic").value.trim(),
+                trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
+                cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),
+                heavy_types: $("#chHeavy").value.split(",").map(x => x.trim()).filter(Boolean)};
+  c.records = {...(c.records || {}), enabled: $("#recOn").checked, idle_curate_hours: +$("#recIdle").value || 6,
+               budgets: {...((c.records || {}).budgets || {}), rules: +$("#recBRules").value || 12000,
+                         knowledge: +$("#recBKnow").value || 8000, lessons: +$("#recBLess").value || 4000}};
   await post("/api/config", {...c, _base_rev: cfgRev}); cfgLoaded = false; toast("Saved.");
 };
 $("#saveRaw").onclick = async () => {

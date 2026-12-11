@@ -234,6 +234,17 @@ DEFAULTS = {
     # consult or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
     # Plans have no cap.
     "orchestrator": {"provider": "claude", "model": "claude-opus-5-5", "max_turns": 15},
+    # When a new orchestrator takes over (a new chapter). mode: "epics" (a new chapter per epic you name),
+    # "goals" (per goal you plan), "auto" (AOS decides), or "" (not asked yet: AOS decides and asks in Needs
+    # you). trigger_weight: in auto mode, the merged-item weight that ends a chapter (an item counts 1, or
+    # 2 when its type is in heavy_types or it took more than one round). cost_limit: input tokens of the
+    # conversation's last call above which the chapter ends in any mode, since each call re-reads it all.
+    "chapters": {"mode": "", "epic": "", "trigger_weight": 15, "heavy_types": [], "cost_limit": 150000},
+    # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
+    # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
+    # orchestrator call to fold it in before AOS asks for a curation call of its own.
+    "records": {"enabled": True, "budgets": {"rules": 12000, "knowledge": 8000, "lessons": 4000, "chapter": 3000},
+                "idle_curate_hours": 6},
     # The agent behind Reports > "Draw inferences and suggest optimizations". It reads the usage data and
     # suggests cheaper or better models and effort per session type. same_as_orchestrator: use the
     # orchestrator's provider, model and effort (the default); otherwise the ones below. hours: how
@@ -598,6 +609,23 @@ def tidy(data):
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
             s.pop("effort")
     data.pop("consult", None)            # see _consult_to_orchestrator
+    chs = data.get("chapters")
+    if isinstance(chs, dict):
+        if chs.get("mode") not in ("", "epics", "goals", "auto"):
+            chs["mode"] = ""
+        if "trigger_weight" in chs:
+            chs["trigger_weight"] = _number(chs["trigger_weight"], 15, 1, 1000, int)
+        if "cost_limit" in chs:
+            chs["cost_limit"] = _number(chs["cost_limit"], 150000, 0, 10_000_000, int)
+    rec = data.get("records")
+    if isinstance(rec, dict):
+        if "idle_curate_hours" in rec:
+            rec["idle_curate_hours"] = _number(rec["idle_curate_hours"], 6, 0.1, 720)
+        b = rec.get("budgets")
+        if isinstance(b, dict):
+            for k, d in (("rules", 12000), ("knowledge", 8000), ("lessons", 4000), ("chapter", 3000)):
+                if k in b:
+                    b[k] = _number(b[k], d, 500, 200000, int)
     orch = data.get("orchestrator")
     if isinstance(orch, dict) and "max_turns" in orch:
         orch["max_turns"] = _number(orch["max_turns"], DEFAULTS["orchestrator"]["max_turns"], 0, 500, int)
