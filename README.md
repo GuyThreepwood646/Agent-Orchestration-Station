@@ -171,7 +171,9 @@ The dashboard has five tabs:
 
 ## What it costs
 
-AOS itself is free. The agents are not: each session uses your own Claude, Google or OpenAI account,
+AOS is free. If it is useful to you, you can [support it on Ko-fi](https://ko-fi.com/guythreepwood646). It is optional, and nothing in AOS depends on it.
+
+The agents are not free: each session uses your own Claude, Google or OpenAI account,
 or a free local model through Ollama. On a subscription, usage counts toward your plan's limits, and
 the list prices AOS shows are a measure of relative cost, not a charge. With API keys they are what
 you pay. AOS saves tokens where it can: cheap models first, briefs that share a cached prefix, sessions
