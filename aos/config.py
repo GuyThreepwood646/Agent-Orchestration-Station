@@ -229,19 +229,16 @@ DEFAULTS = {
             "service": {"start": ["ollama", "serve"], "check_port": 11434, "host_env": "OLLAMA_HOST"},
         },
     },
-    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+    # The orchestrator plans, answers consults (an item stopped with a question, a used-up tier ladder, a
+    # stuck review) and the chat, all in one conversation per chapter. max_turns: the most agent turns one
+    # consult or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
+    # Plans have no cap.
+    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5", "max_turns": 15},
     # The agent behind Reports > "Draw inferences and suggest optimizations". It reads the usage data and
     # suggests cheaper or better models and effort per session type. same_as_orchestrator: use the
     # orchestrator's provider, model and effort (the default); otherwise the ones below. hours: how
     # far back the data it reads goes.
     "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720},
-    # The model behind consults (an item stopped with a question, a used-up tier ladder, a stuck review)
-    # and the chat with the orchestrator. Both mostly answer from what the brief gives them, so they
-    # run on a cheaper model than planning. same_as_orchestrator: use the orchestrator's provider, model
-    # and effort instead. effort: "" for the CLI's default. max_turns: the most agent turns one consult
-    # or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
-    "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-5", "effort": "",
-                "max_turns": 15},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
@@ -574,6 +571,16 @@ def _number(v, default, lo, hi, cast=float):
     return int(n) if cast is int else n
 
 
+def _consult_to_orchestrator(loaded):
+    """Consults and chat had a model of their own; they now run on the orchestrator, in its conversation.
+    A saved turn cap for them moves to the orchestrator, before the defaults fill one in. Changes loaded."""
+    co = loaded.get("consult") if isinstance(loaded, dict) else None
+    orch = loaded.get("orchestrator") if isinstance(loaded, dict) else None
+    if isinstance(co, dict) and "max_turns" in co and isinstance(orch, dict) and "max_turns" not in orch:
+        orch["max_turns"] = co["max_turns"]
+    return loaded
+
+
 def tidy(data):
     """Coerce the values the dashboard puts into its HTML to their types, keep effort levels to the known
     ones, and give an older protect list the protections added since. Changes data in place."""
@@ -590,9 +597,10 @@ def tidy(data):
         s = data.get(sect)
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
             s.pop("effort")
-    co = data.get("consult")
-    if isinstance(co, dict) and "max_turns" in co:
-        co["max_turns"] = _number(co["max_turns"], DEFAULTS["consult"]["max_turns"], 0, 500, int)
+    data.pop("consult", None)            # see _consult_to_orchestrator
+    orch = data.get("orchestrator")
+    if isinstance(orch, dict) and "max_turns" in orch:
+        orch["max_turns"] = _number(orch["max_turns"], DEFAULTS["orchestrator"]["max_turns"], 0, 500, int)
     rv = data.get("review")
     if isinstance(rv, dict) and "max_concurrent" in rv:
         rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)
@@ -645,7 +653,7 @@ class Config:
             raw = f.read()
         self._stat = self._file_stat()
         loaded = json.loads(raw.decode("utf-8-sig"))
-        self.data = _merge(DEFAULTS, loaded)
+        self.data = _merge(DEFAULTS, _consult_to_orchestrator(loaded))
         loaded_version = loaded.get("task_types_version", 1)
         if loaded_version < DEFAULTS["task_types_version"]:
             from . import skills

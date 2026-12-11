@@ -73,6 +73,14 @@ CREATE TABLE IF NOT EXISTS look_calls (
   kind TEXT, model TEXT, tok_in INTEGER, tok_cache_read INTEGER, tok_cache_write INTEGER, tok_out INTEGER,
   cost_usd REAL, seconds REAL, ok INTEGER NOT NULL DEFAULT 1
 );
+-- One row per chapter: the span one orchestrator conversation covers. Plans, consults and the chat all
+-- resume the open chapter's conversation (conv); "New orchestrator" ends it and opens the next. state is
+-- JSON: which kinds of request the conversation has had (kinds), what each last saw (plan_seen,
+-- talk_seen), the chat's tag, and the input of its last call (last_input).
+CREATE TABLE IF NOT EXISTS chapters (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '', started REAL NOT NULL, ended REAL,
+  provider TEXT, model TEXT, conv TEXT, state TEXT NOT NULL DEFAULT '{}', end_reason TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS consults (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, root_id INTEGER, item_id INTEGER, session_id INTEGER,
   title TEXT, task_type TEXT, situation TEXT, action TEXT, reason TEXT, detail TEXT
@@ -86,6 +94,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_work_items_archived_status ON work_items(archived, status)",
     "CREATE INDEX IF NOT EXISTS idx_look_calls_work_item ON look_calls(work_item_id)",
     "CREATE INDEX IF NOT EXISTS idx_look_calls_session ON look_calls(session_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_chapter ON sessions(chapter_id)",
 ]
 
 JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files"}
@@ -131,7 +140,9 @@ class Store:
                      ("tok_out", "INTEGER"), ("cost_usd", "REAL"), ("effort", "TEXT"),
                      # The item an orchestrator session was about (a consult), without making it one of the
                      # item's own sessions: clearing follows the item, cost and attempt counts do not.
-                     ("about_item", "INTEGER")],
+                     ("about_item", "INTEGER"),
+                     # The chapter an orchestrator session (plan, consult or chat) ran in.
+                     ("chapter_id", "INTEGER")],
     }
 
     def _migrate(self):

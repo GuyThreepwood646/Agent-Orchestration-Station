@@ -589,7 +589,10 @@ class Engine:
         self.services = services     # None (tests, embedding): treat every provider as available
         self.reviewing = set()     # item ids with a review in progress
         self.consulting = set()    # item ids the orchestrator is being consulted on
-        self.consult_lock = threading.Lock()
+        # Plans, consults and the chat resume one conversation (the chapter's), so they take turns:
+        # two calls resuming one conversation at once would fork it. orch_busy says whose turn it is.
+        self.orch_lock = threading.Lock()
+        self.orch_busy = ""
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
         # {"target", "same", "differ"}: the last batch could not fast-forward the main checkout because
         # untracked files there are in the way. Batches wait until they are cleared (by you, or by
@@ -1538,7 +1541,7 @@ class Engine:
 
     def _run_deferred(self):
         """Consults held back while their provider was signed out run once it is signed in."""
-        if not self._deferred_consults or self._draining or self.auth_blocked(self.consult_cfg()["provider"]):
+        if not self._deferred_consults or self._draining or self.auth_blocked(self.cfg["orchestrator"]["provider"]):
             return
         todo, self._deferred_consults = self._deferred_consults, []
         self._save_state()
@@ -3210,14 +3213,10 @@ class Engine:
     def _consult_run(self, iid, situation, detail, root):
         sid = None
         action, reason, data = "ask_user", "", {}
-        with self.consult_lock:
+        with self.orch_lock:
+            self.orch_busy = f"a consult on #{iid}"
             try:
                 item = self.store.get("work_items", iid)
-                orch = self.consult_cfg()
-                pname, model = orch["provider"], orch["model"]
-                prov = self.cfg["providers"][pname]
-                if self.auth_blocked(pname):
-                    raise _SignedOut(pname)
                 history = []
                 for a in self._chain(root["id"]):
                     history.append(f"- #{a['id']} {a['tier'] or ''} tier, {a['provider'] or '?'}/{a['model'] or '?'}, "
@@ -3226,11 +3225,7 @@ class Engine:
                 sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
                        "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
                        "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}"}[situation]
-                # What a consult is, the background, the options and the reply format first (the same for
-                # every consult in this situation); the item and its history last.
-                rules = providers.CONSULT_BRIEF.format(
-                    background=self.policy.brief_background() or "(none)",
-                    options=providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else ""))
+                options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
@@ -3238,39 +3233,25 @@ class Engine:
                     answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
                                        for q, w, a in self._answered(item)) or "(none)",
                     grants=", ".join(_grant_labels(self._grants(item))) or "(none)")
-                sid = self.store.insert("sessions", role="orchestrator", work_item_id=None, about_item=iid,
-                                        provider=pname, model=model,
-                                        effort=orch.get("effort") if providers.effort_args(prov) else None,
-                                        status="starting", worktree=self.repo, started=time.time(),
-                                        reason=f"consult on #{iid}: {situation}")
-                card = self._role_card("orchestrator")
-                text = card + "\n\n" + rules + "\n" + item_text
-                brief = os.path.join(self.cfg.dir, f"consult-brief-{sid}.md")
-                with open(brief, "w", encoding="utf-8") as f:
-                    f.write(text)
-                self._guard_session(sid, "orchestrator", self.repo, card)
-                before = self._checkout_snapshot()
-                log_path = os.path.join(self.logs, f"consult-{sid}.log")
-                self.store.update("sessions", sid, log_path=log_path, status="running")
+
+                def make_text(resumed, seen):
+                    # What a consult is, the background, the options and the reply format first (the same
+                    # for every consult in this situation); the item and its history last. A conversation
+                    # that has been consulted before already holds the rules: only the options and the item.
+                    if seen:
+                        return providers.CONSULT_NEXT.format(options=options) + item_text, None
+                    rules = providers.CONSULT_BRIEF.format(
+                        background=self.policy.brief_background() or "(none)", options=options)
+                    return rules + "\n" + item_text, None
+
                 self.log("orchestrator", f"consulted on #{iid} ({situation})")
-                cmd = providers.build_command(prov, model, brief, plan=True, effort=orch["effort"],
-                                              max_turns=orch["max_turns"])
-                proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
-                                   text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
-                code = proc.wait()
-                self.procs.pop(sid, None)
-                self._guard_cleanup(sid, self.repo)
-                self._check_checkout(before, sid)
-                try:
-                    os.remove(brief)
-                except OSError:
-                    pass
-                out = open(log_path, encoding="utf-8", errors="replace").read()
-                if self._auth_after(sid, pname, out):
-                    raise _SignedOut(pname)
-                self._record_usage(sid, out)
-                result, _ = providers.parse_output(out)
-                data = providers.extract_json(result or "") or providers.extract_json(out) or {}
+                r = self._orch_call("consult", make_text, f"consult on #{iid}: {situation}",
+                                    max_turns=self.cfg["orchestrator"].get("max_turns", 15), about_item=iid,
+                                    log_name="consult")
+                sid, out, code = r["sid"], r["out"], r["code"]
+                if r["killed"]:
+                    raise RuntimeError("the consult was stopped")
+                data = providers.extract_json(r["result"] or "") or providers.extract_json(out) or {}
                 action, reason = str(data.get("action", "")), str(data.get("reason", ""))
                 self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                                   exit_code=code, summary=f"{action}: {reason}"[:3000])
@@ -3286,6 +3267,8 @@ class Engine:
                 action, reason = "ask_user", f"the consult failed: {e}"
                 if sid:
                     self.store.update("sessions", sid, status="failed", ended=time.time())
+            finally:
+                self.orch_busy = ""
         item = self.store.get("work_items", iid)
         self.store.insert("consults", ts=time.time(), root_id=root["id"], item_id=iid, session_id=sid,
                           title=root["title"], task_type=item["task_type"] if item else "", situation=situation,
@@ -3436,17 +3419,127 @@ class Engine:
                 "consults": consults, "optimize": self.optimize_last(), "optimizing": self.optimizing}
 
     # ------------------------------------------------------------------ inferences and optimizations
-    def consult_cfg(self):
-        """Provider, model, effort and turn cap for consults and the chat: Settings' own entry (Sonnet by
-        default), or the orchestrator's when it says same_as_orchestrator or names no usable provider."""
-        c = self.cfg.data.get("consult") or {}
-        if (c.get("same_as_orchestrator") or not (c.get("provider") and c.get("model"))
-                or c["provider"] not in self.cfg["providers"]):
-            src = self.cfg["orchestrator"]
-        else:
-            src = c
-        return {"provider": src["provider"], "model": src["model"], "effort": src.get("effort") or None,
-                "max_turns": int(c.get("max_turns") or 0)}
+    # ------------------------------------------------------------------ the chapter conversation
+    def chapter(self):
+        """The open chapter, opened now when there is none. A chapter is the span one orchestrator
+        conversation covers: plans, consults and the chat all resume it."""
+        with self.store.lock:
+            rows = self.store.query("SELECT * FROM chapters WHERE ended IS NULL ORDER BY id DESC LIMIT 1")
+            if rows:
+                ch = rows[0]
+            else:
+                n = self.store.query("SELECT COUNT(*) n FROM chapters")[0]["n"]
+                cid = self.store.insert("chapters", started=time.time(), title=f"Chapter {n + 1}")
+                ch = self.store.get("chapters", cid)
+                # Conversations saved before chapters (one per plan goal, and the chat's on its own model)
+                # are not carried over: the first chapter starts with a fresh one.
+                for row in self.store.query("SELECT k FROM kv WHERE k LIKE 'orch_conv:%'"):
+                    self.store.kv_set(row["k"], "")
+        ch = dict(ch)
+        ch["state"] = json.loads(ch.get("state") or "{}")
+        return ch
+
+    def _chapter_save(self, ch, **fields):
+        if "state" in fields:
+            fields["state"] = json.dumps(fields["state"])
+        self.store.update("chapters", ch["id"], **fields)
+
+    def chapter_info(self):
+        """The open chapter for the dashboard (without opening one)."""
+        rows = self.store.query("SELECT id, title, started, provider, model, conv, state FROM chapters "
+                                "WHERE ended IS NULL ORDER BY id DESC LIMIT 1")
+        if not rows:
+            return None
+        ch = rows[0]
+        st = json.loads(ch["state"] or "{}")
+        calls = self.store.query("SELECT COUNT(*) n FROM sessions WHERE chapter_id=?", (ch["id"],))[0]["n"]
+        return {"id": ch["id"], "title": ch["title"], "started": ch["started"], "model": ch["model"],
+                "resumes": bool(ch["conv"]), "calls": calls, "last_input": st.get("last_input") or 0}
+
+    def new_chapter(self, reason="you started a new orchestrator"):
+        """End the open chapter; the next plan, consult or chat starts the next one, fresh. It does not wait
+        for a call running now: that call finishes in the chapter it started in."""
+        with self.store.lock:
+            for ch in self.store.query("SELECT id FROM chapters WHERE ended IS NULL"):
+                self.store.update("chapters", ch["id"], ended=time.time(), end_reason=reason[:300])
+            nxt = self.chapter()
+        self.log("orchestrator", f"{nxt['title']} begins: {reason}")
+        return nxt["id"]
+
+    def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator"):
+        """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
+        The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
+        conversation goes on (the role card is in it already), seen says it has had a request of this kind
+        before (its rules and reply format are in it already). A conversation the CLI no longer has is
+        asked again once, fresh. Returns a dict: sid, code, out, result, killed.
+        Raises _SignedOut when the orchestrator's provider needs a sign-in."""
+        o = self.cfg["orchestrator"]
+        pname, model = o["provider"], o["model"]
+        prov = self.cfg["providers"][pname]
+        if self.auth_blocked(pname):
+            raise _SignedOut(pname)
+        ch = self.chapter()
+        st = ch["state"]
+        if (ch["provider"], ch["model"]) != (pname, model):
+            if ch["conv"]:
+                self.log("orchestrator", f"{ch['title']}: the orchestrator is now {pname}/{model}; "
+                                         "its conversation starts fresh")
+            ch["conv"], st = None, {}
+            self._chapter_save(ch, provider=pname, model=model, conv=None, state=st)
+        conv = ch["conv"] if prov.get("resume_args") else None
+        card = self._role_card("orchestrator")
+        while True:
+            body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
+            text = body if conv else card + "\n\n" + body
+            sid = self.store.insert("sessions", role="orchestrator", about_item=about_item, provider=pname,
+                                    model=model, status="starting", worktree=self.repo, started=time.time(),
+                                    conversation_id=conv, reason=reason, chapter_id=ch["id"],
+                                    effort=o.get("effort") if providers.effort_args(prov) else None)
+            brief = os.path.join(self.cfg.dir, f"{log_name}-brief-{sid}.md")
+            with open(brief, "w", encoding="utf-8") as f:
+                f.write(text)
+            self._guard_session(sid, "orchestrator", self.repo, card)
+            before = self._checkout_snapshot()
+            log_path = os.path.join(self.logs, f"{log_name}-{sid}.log")
+            self.store.update("sessions", sid, log_path=log_path, status="running")
+            cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o.get("effort"),
+                                          max_turns=max_turns)
+            proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
+                               text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
+            code = proc.wait()
+            self.procs.pop(sid, None)
+            self._guard_cleanup(sid, self.repo)
+            self._check_checkout(before, sid)
+            try:
+                os.remove(brief)
+            except OSError:
+                pass
+            if sid in self.killed:
+                self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
+                return {"sid": sid, "code": code, "out": "", "result": "", "killed": True}
+            out = open(log_path, encoding="utf-8", errors="replace").read()
+            if self._auth_after(sid, pname, out):
+                self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code)
+                raise _SignedOut(pname)
+            self._record_usage(sid, out)
+            result, new_conv = providers.parse_output(out)
+            if conv and code != 0 and not providers.hit_turn_cap(out) and providers.conversation_lost(out):
+                self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
+                                  summary="The chapter's conversation was not found; asked again in a fresh one.")
+                self.log("orchestrator", f"{ch['title']}: its conversation was not found; starting a fresh one")
+                conv, st = None, {}
+                self._chapter_save(ch, conv=None, state=st)
+                continue
+            break
+        keep = (new_conv or conv) if prov.get("resume_args") else None
+        if keep:
+            st["kinds"] = sorted(set(st.get("kinds") or []) | {kind})
+            if snap is not None:
+                st[f"{kind}_seen"] = snap
+            u = self.store.get("sessions", sid)
+            st["last_input"] = sum(u.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write"))
+            self._chapter_save(ch, conv=keep, state=st)
+        return {"sid": sid, "code": code, "out": out, "result": result, "killed": False}
 
     def optimizer_cfg(self):
         """Provider, model and effort for the optimization analyst: the orchestrator's unless Settings
@@ -3946,8 +4039,8 @@ class Engine:
         return json.loads(self.store.kv_get("orch_questions") or "null")
 
     def answer_orchestrator(self, answers):
-        """Plan again with the orchestrator's questions answered, in the conversation that asked them where
-        the CLI can resume it, so it keeps what it read and gets only the answers and what changed."""
+        """Plan again with the orchestrator's questions answered. In the chapter that asked them, its
+        conversation goes on with only the answers and what changed."""
         self._need_trust()
         q = self.orchestrator_questions()
         if not q:
@@ -3964,8 +4057,7 @@ class Engine:
         self.plan(f"{q['goal']}\n\nYou asked:\n{qa}\n\nMy answers:\n{answers.strip()}\n\n"
                   "Plan the rest of the goal now (items you already planned exist; do not repeat them).",
                   followup={"questions": qa, "answers": answers.strip(), "seen": q.get("seen"),
-                            "goal": q.get("base_goal") or q["goal"], "conv": q.get("conv"),
-                            "provider": q.get("provider"), "model": q.get("model")})
+                            "goal": q.get("base_goal") or q["goal"], "chapter": q.get("chapter")})
 
     def dismiss_orchestrator_questions(self):
         self.store.kv_set("orch_questions", "")
@@ -3981,8 +4073,8 @@ class Engine:
 
     def talk(self, text, source="dashboard"):
         """A message to the orchestrator. While it has open questions, the message answers them (and it
-        plans the rest); otherwise it answers in a short read-only session that knows the project's state,
-        and may suggest actions the user confirms."""
+        plans the rest); otherwise it answers in the chapter's conversation, read-only, and may suggest
+        actions the user confirms. While it is planning or consulted, the message waits its turn."""
         self._need_trust()
         text = (text or "").strip()
         if not text:
@@ -3995,14 +4087,14 @@ class Engine:
                 raise ValueError("the orchestrator is still answering your last message")
             self.talking = True      # claimed now, so a second message sent during the checks is refused
         try:
-            o = self.consult_cfg()
+            o = self.cfg["orchestrator"]
             miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
             if miss:
-                raise ValueError(f"the chat runs on {o['provider']}, which is not installed ('{miss}' is "
-                                 "not on PATH). Install it, or pick another model for consults and chat in Settings")
+                raise ValueError(f"the orchestrator runs on {o['provider']}, which is not installed ('{miss}' is "
+                                 "not on PATH). Install it, or pick another orchestrator in Settings")
             if self.auth_blocked(o["provider"]):
-                raise ValueError(f"the chat's provider ({o['provider']}) is signed out. Sign in from Needs you, "
-                                 "then send your message again")
+                raise ValueError(f"the orchestrator's provider ({o['provider']}) is signed out. Sign in from "
+                                 "Needs you, then send your message again")
             self._need_open()
             self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
             with self._critical():
@@ -4052,26 +4144,26 @@ class Engine:
         who = "User" if m["who"] == "you" else "You (orchestrator)"
         return f"{who}: {m['text'][:800]}" + (f" [buttons offered: {acts}]" if acts else "")
 
-    def _talk_brief(self, message, saved):
-        """(card, text, snapshot) for a chat message. Without saved, the whole brief: rules and reply
-        format first, then the state, the conversation so far and the message. With saved (resuming the
-        chat's CLI conversation, which already holds all that), only what changed and the new message."""
-        card = self._role_card("orchestrator")
+    def _talk_brief(self, message, saved, tag=None):
+        """(text, snapshot) for a chat message. Without saved, the whole request: rules and reply format
+        first, then the state, the conversation so far and the message. With saved (the snapshot the
+        chapter's conversation took at its last chat message, which it already holds with the rules),
+        only what changed and the new message. tag marks this chapter's own chat lines."""
         thread = self._orch_chat()
         now = time.strftime("%Y-%m-%d %H:%M")
         if not saved:
             items, needs, events, spend, snap = self._talk_context()
             history = "\n".join(self._chat_line(m) for m in thread[:-1][-16:]) or "(this is the first message)"
-            text = card + "\n\n" + providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
+            text = providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
                 now=now, planning=self.planning, paused=self.paused, items=items, needs=needs, events=events,
                 spend=spend, history=history, message=message)
         else:
-            items, needs, events, spend, snap = self._talk_context(saved.get("seen") or {})
-            since = float((saved.get("seen") or {}).get("ts") or 0)
-            # Messages the conversation has not seen: everything after its last message that it did not
-            # write itself (planning questions and answers, and a chat on another model in between),
-            # and what became of the buttons it offered.
-            mine = saved.get("tag")
+            items, needs, events, spend, snap = self._talk_context(saved)
+            since = float(saved.get("ts") or 0)
+            # Messages the conversation has not seen: everything after its last chat message that it did
+            # not write itself (planning questions and answers, a reply from an earlier chapter), and what
+            # became of the buttons it offered.
+            mine = tag
             between = [self._chat_line(m) for m in thread[:-1]
                        if m.get("ts", 0) > since and not (mine and m.get("chat") == mine)]
             offered = [f"- {x['label']}: {x['status']}" for m in thread[:-1][-16:] if m["who"] == "orchestrator"
@@ -4085,77 +4177,38 @@ class Engine:
                                                   needs=needs, events=events, spend=spend, between=extra,
                                                   message=message)
         snap["ts"] = thread[-1]["ts"] if thread else time.time()
-        return card, text, snap
+        return text, snap
 
     def _talk(self, message):
-        """Answer one chat message. The chat resumes its CLI conversation (provider resume_args) and sends
-        only the new message and what changed since the last one; it starts fresh when there is no saved
-        conversation, the chat's provider or model changed (the key names both), after "New conversation",
-        or when the saved conversation cannot be resumed."""
-        o = self.consult_cfg()
-        pname, model = o["provider"], o["model"]
-        key = f"orch_conv:talk:{pname}:{model}"          # reset_orchestrator clears every orch_conv:* key
+        """Answer one chat message in the chapter's conversation, after any plan or consult running now.
+        A conversation that has chatted before gets only what changed and the new message."""
         sid, msg = None, None
         try:
-            prov = self.cfg["providers"][pname]
-            saved = json.loads(self.store.kv_get(key) or "null") or None
-            if not (saved and saved.get("conv") and prov.get("resume_args")):
-                saved = None
-            while True:
-                card, text, snap = self._talk_brief(message, saved)
-                conv = saved["conv"] if saved else None
-                sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="running",
-                                        worktree=self.repo, started=time.time(), reason="chat with you",
-                                        conversation_id=conv,
-                                        effort=o["effort"] if providers.effort_args(prov) else None)
-                brief = os.path.join(self.cfg.dir, f"talk-brief-{sid}.md")
-                with open(brief, "w", encoding="utf-8") as f:
-                    f.write(text)
-                self._guard_session(sid, "orchestrator", self.repo, card)
-                before = self._checkout_snapshot()
-                log_path = os.path.join(self.logs, f"talk-{sid}.log")
-                self.store.update("sessions", sid, log_path=log_path)
-                cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o["effort"],
-                                              max_turns=o["max_turns"])
-                proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True),
-                                   self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
-                code = proc.wait()
-                self.procs.pop(sid, None)
-                self._guard_cleanup(sid, self.repo)
-                self._check_checkout(before, sid)
-                out = open(log_path, encoding="utf-8", errors="replace").read()
-                if self._auth_after(sid, pname, out):
-                    msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
-                           "text": f"(I could not answer: {pname} is signed out. Sign in from Needs you, then send "
-                                   "your message again.)"}
-                    return
-                self._record_usage(sid, out)
-                result, new_conv = providers.parse_output(out)
-                data = providers.extract_json(result or "")
-                if not (isinstance(data, dict) and "reply" in data):
-                    data = providers.extract_json(out)           # a CLI that prints the JSON as plain output
-                capped = providers.hit_turn_cap(out)
-                replied = isinstance(data, dict) and "reply" in data
-                if saved and not replied and not capped and providers.conversation_lost(out):
-                    # The CLI could not find the saved conversation (it expired or was deleted): ask once
-                    # more in a fresh conversation with the whole brief. A run that stopped at the turn cap
-                    # or failed otherwise is not asked again: that would pay for the whole brief twice.
-                    self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
-                                      summary="The saved chat conversation was not found; asked again in a fresh one.")
-                    self.log("orchestrator", "chat: the saved conversation was not found; starting a fresh one")
-                    saved = None
-                    continue
-                break
+            with self.orch_lock:
+                self.orch_busy = "your message"
+                try:
+                    ch = self.chapter()
+                    tag = f"ch{ch['id']}"
+                    max_turns = self.cfg["orchestrator"].get("max_turns", 15)
+                    r = self._orch_call(
+                        "talk", lambda resumed, seen: self._talk_brief(
+                            message, (ch["state"].get("talk_seen") or {}) if seen else None, tag),
+                        "chat with you", max_turns=max_turns, log_name="talk")
+                finally:
+                    self.orch_busy = ""
+            sid, out, code, result = r["sid"], r["out"], r["code"], r["result"]
+            if r["killed"]:
+                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid, "text": "(Stopped.)"}
+                return
+            data = providers.extract_json(result or "")
+            if not (isinstance(data, dict) and "reply" in data):
+                data = providers.extract_json(out)           # a CLI that prints the JSON as plain output
+            capped = providers.hit_turn_cap(out)
             data = data if isinstance(data, dict) else {}
             reply = str(data.get("reply") or "").strip() or (result or "").strip() or f"(no reply; exit {code})"
             if capped:
-                reply += (f"\n\n(I stopped at the cap of {o['max_turns']} turns for one answer, so this may be "
+                reply += (f"\n\n(I stopped at the cap of {max_turns} turns for one answer, so this may be "
                           "incomplete. Ask again to continue, or raise the cap in Settings.)")
-            keep = new_conv or conv
-            # Keep the conversation for the next message when it answered, or only ran out of turns.
-            tag = (saved or {}).get("tag") or f"{sid}"
-            self.store.kv_set(key, json.dumps({"conv": keep, "seen": snap, "tag": tag})
-                              if keep and prov.get("resume_args") and (replied or capped) else "")
             actions = []
             for a in data.get("actions") or []:
                 if isinstance(a, dict) and a.get("type") in self.TALK_ACTIONS:
@@ -4166,6 +4219,10 @@ class Engine:
             msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid, "chat": tag}
             if actions:
                 msg["actions"] = actions[:5]
+        except _SignedOut as e:
+            msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
+                   "text": f"(I could not answer: {e.args[0]} is signed out. Sign in from Needs you, then send "
+                           "your message again.)"}
         except Exception as e:
             self.log("error", f"orchestrator chat: {e}")
             if sid:
@@ -4429,9 +4486,6 @@ class Engine:
         uses = {}
         o, rv = self.cfg["orchestrator"], self.cfg["review"]
         uses.setdefault(o["provider"], []).append("the orchestrator")
-        c = self.consult_cfg()["provider"]
-        if c != o["provider"]:
-            uses.setdefault(c, []).append("consults and chat")
         if rv.get("enabled"):
             uses.setdefault(rv["provider"], []).append("the reviewer")
         waiting = {}
@@ -4444,19 +4498,12 @@ class Engine:
         return uses
 
     def reset_orchestrator(self):
-        """Forget the orchestrator's saved conversations and the chat, so the next plan and the next chat
-        start fresh."""
+        """New orchestrator: end the chapter and clear the chat, so the next plan, consult and chat start a
+        fresh conversation. Open questions keep their place; answering them then plans in the new one."""
         if self.talking:
             raise ValueError("the orchestrator is answering a message; try again when it has replied")
-        for row in self.store.query("SELECT k FROM kv WHERE k LIKE 'orch_conv:%'"):
-            self.store.kv_set(row["k"], "")
-        q = self.orchestrator_questions()
-        if q and q.get("conv"):
-            # Open questions keep their place, but answering them now starts a fresh plan conversation.
-            q["conv"] = ""
-            self.store.kv_set("orch_questions", json.dumps(q))
+        self.new_chapter()
         self.store.kv_set("orch_chat", "[]")
-        self.log("orchestrator", "conversation reset; the next plan and chat start fresh")
 
     def diff(self, iid):
         item = self.store.get("work_items", iid)
@@ -4608,9 +4655,21 @@ class Engine:
         return out
 
     def _plan_brief(self, goal):
-        """(card, text) for a fresh plan: the rules, task types, guidance, training document and reply
-        format first (the same for every plan of this project, so the prompt cache can share them), then
-        the repository overview, what was dropped, the reports, the work in flight and the goal."""
+        """(card, text) for a fresh plan: the role card, then _plan_body."""
+        card = self._role_card("orchestrator")
+        return card, card + "\n\n" + self._plan_body(goal)
+
+    def _plan_existing(self):
+        """Work still going (or waiting to go): only that can be duplicated or collide on files."""
+        existing = self.store.query(f"SELECT id,title,status,files FROM work_items WHERE archived=0 AND status IN "
+                                    f"{IN_FLIGHT} ORDER BY id")
+        return "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
+                         for i in existing) or "(none)"
+
+    def _plan_body(self, goal):
+        """A whole plan request: the rules, task types, guidance, training document and reply format first
+        (the same for every plan of this project, so the prompt cache can share them), then the
+        repository overview, what was dropped, the reports, the work in flight and the goal."""
         use = [k for k, v in self.plan_types().items() if v["in"]]
         types = {k: self.cfg["task_types"][k] for k in use}
         tts = "\n".join(
@@ -4621,21 +4680,15 @@ class Engine:
                  for k, v in types.items() if str(v.get("plan_notes") or "").strip()]
         type_notes = ("\n## Notes on these task types\nPick a type by what the item delivers, not by what it is "
                       "about.\n" + "\n".join(notes) + "\n") if notes else ""
-        # Only work that is still going (or waiting to go) can be duplicated or collide on files.
-        existing = self.store.query(f"SELECT id,title,status,files FROM work_items WHERE archived=0 AND status IN "
-                                    f"{IN_FLIGHT} ORDER BY id")
-        ex = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
-                       for i in existing) or "(none)"
+        ex = self._plan_existing()
         flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
-        card = self._role_card("orchestrator")
-        text = card + "\n\n" + providers.PLAN_BRIEF.format(
+        return providers.PLAN_BRIEF.format(
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=self.policy.training() or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal, existing=ex, files=flist or "(empty)",
             dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
             reports=self.reports_index() or "(none)")
-        return card, text
 
     def _plan(self, goal, followup=None):
         orch = self.cfg["orchestrator"]
@@ -4643,58 +4696,45 @@ class Engine:
         sid = None
         try:
             prov = self.cfg["providers"][pname]
-            snap = self._plan_snapshot()
-            card, text = self._plan_brief(goal)
-            # A new goal starts a fresh conversation: its brief's long static start is then the same as
-            # every other plan's, and nothing from earlier plans rides along. Only an answer to the
-            # questions a plan asked resumes the conversation that asked them, with a short follow-up.
-            # The conversation is the one that asked these questions (saved with them), never whatever plan
-            # ran last: a new goal may have been planned while the questions were open.
-            conv = None
-            if followup and prov.get("resume_args") and (followup.get("provider"), followup.get("model")) == (pname, model):
-                conv = followup.get("conv") or None
-            brief = os.path.join(self.cfg.dir, "orchestrator-brief.md")
-            if conv:
-                with open(brief, "w", encoding="utf-8") as f:
-                    f.write(text)                     # the whole request, for the guard's "read the brief"
-                text = providers.PLAN_FOLLOWUP.format(
-                    goal=followup.get("goal") or goal, questions=followup["questions"], answers=followup["answers"],
-                    changes=self._plan_changes(followup.get("seen")))
-                brief = os.path.join(self.cfg.dir, "orchestrator-followup.md")
-            sid = self.store.insert("sessions", role="orchestrator", provider=pname, model=model, status="starting",
-                                    worktree=self.repo, started=time.time(), conversation_id=conv,
-                                    effort=orch.get("effort") if providers.effort_args(prov) else None)
-            with open(brief, "w", encoding="utf-8") as f:
-                f.write(text)
-            self._guard_session(sid, "orchestrator", self.repo, card)
-            before = self._checkout_snapshot()
-            log_path = os.path.join(self.logs, f"orchestrator-{sid}.log")
-            self.store.update("sessions", sid, log_path=log_path)
+            taken = {}
+
+            def make_text(resumed, seen):
+                # The chapter's conversation goes on from plan to plan. One that has planned before holds the
+                # rules and reply format: an answer to its questions sends the answers and what changed, a
+                # new goal sends what changed, the lists and the goal. Otherwise the whole request.
+                snap = taken["snap"] = self._plan_snapshot()
+                ch = self.chapter()
+                last = ch["state"].get("plan_seen")
+                if seen and followup and followup.get("chapter") == ch["id"]:
+                    return providers.PLAN_FOLLOWUP.format(
+                        goal=followup.get("goal") or goal, questions=followup["questions"],
+                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))), snap
+                if seen:
+                    return providers.PLAN_NEXT.format(
+                        changes=self._plan_changes(last) if last else "(not recorded)",
+                        dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
+                        reports=self.reports_index() or "(none)", existing=self._plan_existing(), goal=goal), snap
+                return self._plan_body(goal), snap
+
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
-            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort")),
-                             prov, sid, READ_TOOLS, skills_off=True)
-            proc = self._spawn(sid, cmd, self.repo, log_path,
-                               text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
-            code = proc.wait()
-            self.procs.pop(sid, None)
-            self._guard_cleanup(sid, self.repo)
-            self._check_checkout(before, sid)
-            if sid in self.killed:
-                self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
+            with self.orch_lock:
+                self.orch_busy = "planning"
+                try:
+                    r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator")
+                except _SignedOut:
+                    raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
+                finally:
+                    self.orch_busy = ""
+            sid, code, out, result = r["sid"], r["code"], r["out"], r["result"]
+            if r["killed"]:
                 self.log("orchestrator", "plan stopped")
                 return
-            out = open(log_path, encoding="utf-8", errors="replace").read()
-            if self._auth_after(sid, pname, out):
-                raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
-            self._record_usage(sid, out)
-            result, new_conv = providers.parse_output(out)
-            if new_conv:
-                self.store.kv_set(f"orch_conv:{pname}:{model}", new_conv)
+            log_path = self.store.get("sessions", sid)["log_path"]
+            chapter_id = self.store.get("sessions", sid)["chapter_id"]
+            snap = taken.get("snap") or self._plan_snapshot()
             data = providers.extract_json(result or "") or providers.extract_json(out)
             if not data or not isinstance(data.get("work_items"), list):
-                # Whatever went wrong, the next plan should not resume this conversation.
-                self.store.kv_set(f"orch_conv:{pname}:{model}", "")
                 why = [f"AOS's guard refused: {d['reason']}" for d in self.guard_denials(sid)][:3]
                 denied = providers.extract_json(out.splitlines()[-1] if out.strip() else "") or {}
                 why += [f"{prov.get('cmd', ['the CLI'])[0]} refused a {d.get('display_name') or d.get('action')} call "
@@ -4703,12 +4743,11 @@ class Engine:
                                  + (": " + "; ".join(why) if why else f" (exit {code})") + f". Log: {log_path}")
             qs = [str(q).strip() for q in (data.get("questions") or []) if str(q).strip()][:3]
             if qs:
-                # The asking conversation and its goal go with the questions, so the answers resume exactly
-                # that conversation and the follow-up can name the goal it continues.
+                # The asking chapter and its goal go with the questions: answered in the same chapter, the
+                # answers go on in its conversation, and the follow-up names the goal it continues.
                 self.store.kv_set("orch_questions", json.dumps({
                     "goal": goal, "questions": qs, "sid": sid, "ts": time.time(), "seen": snap,
-                    "base_goal": (followup or {}).get("goal") or goal, "conv": new_conv or conv or "",
-                    "provider": pname, "model": model}))
+                    "base_goal": (followup or {}).get("goal") or goal, "chapter": chapter_id}))
                 self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             # Titles may name items later in the list or work already in flight, so create every item
@@ -5457,6 +5496,8 @@ class Engine:
             "needs_you": self.needs_you(),
             "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
             "orch_talking": self.talking,
+            "orch_busy": self.orch_busy,
+            "chapter": self.chapter_info(),
             "optimizing": self.optimizing,
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
                                  for s in skills.discover(self.repo).values()],

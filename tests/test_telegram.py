@@ -130,7 +130,7 @@ c["providers"]["fake"] = {"kind": "text", "cmd": [sys.executable, os.path.join(H
 c["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
                          "tiers": {"cheap": f, "mid": f, "top": f}}}
 c["orchestrator"] = f
-c["consult"] = {"same_as_orchestrator": True}         # consults and chat on the fake too
+# consults and chat run on the orchestrator (the fake)
 c["review"]["enabled"] = False
 c["routing_log"] = ""
 c["batch"]["auto"] = False
@@ -240,7 +240,7 @@ with LOCK:
     assert any(mth == "answerCallbackQuery" and "Only the paired account" in b.get("text", "") for mth, b in CALLS)
 # /new clears the conversation.
 incoming("/new")
-wait(lambda: sent_like("Started a fresh conversation"))
+wait(lambda: sent_like("Started a new orchestrator"))
 assert e.state()["orch_chat"] == [], e.state()["orch_chat"]
 
 # 5. Unpair: nothing more is heard or sent.

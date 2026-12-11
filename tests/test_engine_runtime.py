@@ -235,23 +235,21 @@ assert rc == 2 and "AOS guard" in err and "guard error" not in err, (rc, err)
 rc, err = hook_says({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push"}})
 assert rc == 2 and "guard error" not in err, (rc, err)
 
-# 7. The consult settings save, read back, and the revision check still guards them.
+# 7. The orchestrator's turn cap (consults and chat) saves, reads back, and the revision check still
+# guards it; an old consult block is dropped on save.
 d, rev = copy.deepcopy(e.cfg.data), e.cfg.rev
-d["consult"] = {"same_as_orchestrator": False, "provider": "claude", "model": "claude-haiku-5-5",
-                "effort": "high", "max_turns": 0}
+d["orchestrator"]["max_turns"] = 0
+d["consult"] = {"same_as_orchestrator": False, "provider": "claude", "model": "claude-haiku-5-5"}
 e.cfg.update(d, base_rev=rev)
-assert e.cfg["consult"]["model"] == "claude-haiku-5-5" and e.cfg["consult"]["max_turns"] == 0, e.cfg["consult"]
-c = e.consult_cfg()
-assert c == {"provider": "claude", "model": "claude-haiku-5-5", "effort": "high", "max_turns": 0}, c
+assert e.cfg["orchestrator"]["max_turns"] == 0 and "consult" not in e.cfg.data, e.cfg.data.get("consult")
 try:
     e.cfg.update(d, base_rev=rev)
-    raise AssertionError("a stale consult save was accepted")
+    raise AssertionError("a stale save was accepted")
 except StaleConfig:
     pass
 d2 = copy.deepcopy(e.cfg.data)
-d2["consult"].update(same_as_orchestrator=True, max_turns=-5)
+d2["orchestrator"]["max_turns"] = -5
 e.cfg.update(d2, base_rev=e.cfg.rev)
-assert e.cfg["consult"]["max_turns"] == 15, e.cfg["consult"]          # out of range: the default
-assert e.consult_cfg()["model"] == e.cfg["orchestrator"]["model"]
+assert e.cfg["orchestrator"]["max_turns"] == 15, e.cfg["orchestrator"]          # out of range: the default
 
 print("engine runtime OK")

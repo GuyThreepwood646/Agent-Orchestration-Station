@@ -382,7 +382,7 @@ class Telegram:
                 eng.reset_orchestrator()
             except ValueError as e:
                 return f"Could not do that: {e}"
-            return "Started a fresh conversation with the orchestrator. Send your message."
+            return "Started a new orchestrator (a fresh conversation). Send your message."
         ref = (msg.get("reply_to_message") or {}).get("message_id")
         target = self.cfg.get("msgs", {}).get(str(ref)) if ref else None
         if not target:

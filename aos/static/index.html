@@ -240,7 +240,7 @@
         <div class="form">
           <div class="muted" id="orchInfo"></div>
           <textarea id="goal" rows="4" placeholder="Describe the goal. The orchestrator breaks it into work items, each with its own session and worktree."></textarea>
-          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Ask the orchestrator what is happening, or what to do next, at any time">Chat</button> <button class="b shrink" id="orchResetBtn" title="The orchestrator resumes its last conversation; this makes the next plan and the chat start fresh">New conversation</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
+          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Ask the orchestrator what is happening, or what to do next, at any time">Chat</button> <button class="b shrink" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This ends the chapter: the next plan, consult or chat starts a fresh orchestrator.">New orchestrator</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
         </div>
       </section>
       <section>
@@ -372,6 +372,8 @@
           <select id="orchProv" class="shrink provSel" style="width:150px"></select>
           <select id="orchModel" class="modelSel"></select>
           <select id="orchEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
+          <label class="shrink muted" title="The orchestrator plans, answers consults and answers the chat, in one conversation per chapter. This is the most agent turns one consult or chat answer may take, for CLIs that take a cap (Claude Code). 0 means no cap. Plans have no cap.">Max turns</label>
+          <input id="orchTurns" class="shrink" type="number" min="0" max="500" style="width:70px">
           <button class="b shrink" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button>
         </div>
         <div class="row pm" id="optRow">
@@ -382,15 +384,6 @@
           <select id="optEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
           <label class="shrink muted" title="How far back the data it reads goes">Reads</label>
           <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option></select>
-        </div>
-        <div class="row pm" id="conRow">
-          <label class="shrink muted" style="width:110px" title="The agent asked when an item stops with a question, uses up its tiers or a review gets stuck, and the one that answers in the chat">Consults and chat</label>
-          <label class="shrink" title="Use the orchestrator's provider, model and effort"><input type="checkbox" id="conSame" style="width:auto"> Same as orchestrator</label>
-          <select id="conProv" class="shrink provSel" style="width:150px"></select>
-          <select id="conModel" class="modelSel"></select>
-          <select id="conEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
-          <label class="shrink muted" title="The most agent turns one consult or chat answer may take, for CLIs that take a cap (Claude Code). 0 means no cap.">Max turns</label>
-          <input id="conTurns" class="shrink" type="number" min="0" max="500" style="width:70px">
         </div>
         <div class="row pm">
           <label class="shrink" style="width:110px"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
@@ -831,7 +824,8 @@ function renderChat(scroll) {
     if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
     // The orchestrator can be asked anything at any time; only one message is answered at a time.
     waiting = !S.orch_talking;
-    status = S.orch_talking || chatSending ? "The orchestrator is thinking about your message..." + (chatQueue.length ? " Your next one goes when it answers." : "")
+    const busy = S.orch_busy && S.orch_busy !== "your message" ? S.orch_busy : "";
+    status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
       : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
       : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
   }
@@ -1733,13 +1727,7 @@ function loadCfgForms() {
   if (![...$("#optHours").options].some(o => o.value === oh)) $("#optHours").insertAdjacentHTML("beforeend", `<option value="${esc(oh)}">Last ${esc(oh)} hours</option>`);
   $("#optHours").value = oh;
   optSameView();
-  const cc = c.consult || {}, cp = cc.provider || c.orchestrator.provider, cm = cc.model || c.orchestrator.model;
-  $("#conSame").checked = !!cc.same_as_orchestrator;
-  $("#conProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === cp ? "selected" : ""}>${esc(p)}</option>`).join("");
-  $("#conModel").innerHTML = modelOptions(cp, cm);
-  setEffort($("#conEff"), cp, cc.effort, cm);
-  $("#conTurns").value = cc.max_turns ?? 15;
-  conSameView();
+  $("#orchTurns").value = c.orchestrator.max_turns ?? 15;
   $("#revOn").checked = c.review.enabled; $("#revRounds").value = c.review.max_rounds_per_tier;
   $("#revSlots").value = c.review.max_concurrent || 2;
   $("#maxSess").value = c.limits.max_sessions;
@@ -2180,7 +2168,7 @@ $("#awayBtn").onclick = async () => {
 };
 $("#pauseBtn").onclick = async () => { await post("/api/pause", {on: !S.paused}); refresh(); };
 $("#approveAllBtn").onclick = async () => { const j = await post("/api/items/approve_all"); toast(`Approved ${j.ids.length} item(s).`); };
-$("#orchResetBtn").onclick = async () => { await post("/api/orchestrator/reset"); toast("The next plan starts a fresh orchestrator conversation."); };
+$("#orchResetBtn").onclick = async () => { await post("/api/orchestrator/reset"); toast("New orchestrator: the next plan, consult or chat starts a fresh conversation."); };
 // The goal box empties once the orchestrator has taken the goal (it stays if the request failed, so
 // nothing is lost); the goal being planned shows under the box until the plan is done.
 let lastGoal = "";
@@ -2208,21 +2196,15 @@ function optSameView() {
   ["#optProv", "#optModel", "#optEff"].forEach(id => { $(id).disabled = same; $(id).style.opacity = same ? .5 : 1; });
 }
 $("#optSame").onchange = optSameView;
-function conSameView() {
-  const same = $("#conSame").checked;
-  ["#conProv", "#conModel", "#conEff"].forEach(id => { $(id).disabled = same; $(id).style.opacity = same ? .5 : 1; });
-}
-$("#conSame").onchange = conSameView;
 $("#saveSimple").onclick = async () => {
   const c = structuredClone(S.config);
   const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.disabled && (!s.value || s.value === "__other"));
   if (badModel) return toast("Pick a model for the orchestrator and every task type first.");
-  c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim(), effort: effortOf($("#orchProv").closest(".pm"))};
+  c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim(), effort: effortOf($("#orchProv").closest(".pm")),
+                    max_turns: Math.max(0, Math.round(+$("#orchTurns").value || 0))};
   c.optimizer = {...(c.optimizer || {}), same_as_orchestrator: $("#optSame").checked, provider: $("#optProv").value,
                  model: $("#optModel").value.trim(), effort: effortOf($("#optRow")), hours: +$("#optHours").value || 720};
-  c.consult = {...(c.consult || {}), same_as_orchestrator: $("#conSame").checked, provider: $("#conProv").value,
-               model: $("#conModel").value.trim(), effort: effortOf($("#conRow")) || "",
-               max_turns: Math.max(0, Math.round(+$("#conTurns").value || 0))};
+  delete c.consult;
   c.task_types = {};
   for (const tr of $("#ttBody").children) {
     const g = f => tr.querySelector(`[data-f="${f}"]`).value;

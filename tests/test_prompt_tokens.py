@@ -1,6 +1,6 @@
-"""Prompt size and prompt caching: the repository overview, the review diff cap, the turn cap, the
-consult and chat model, briefs that start with the same static text, plans that start fresh and
-resume only to continue a question round, and a chat that resumes its conversation. Fake agents only."""
+"""Prompt size and prompt caching: the repository overview, the review diff cap, the turn cap, briefs
+that start with the same static text, and the chapter conversation: plans, consults and the chat all
+resume one orchestrator conversation, send only what it has not seen, and take turns. Fake agents only."""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
@@ -86,18 +86,21 @@ codex = DEFAULTS["providers"]["chatgpt"]
 cx = providers.build_command(codex, "m", "b", plan=True, max_turns=5)
 assert "--max-turns" not in cx and cx[-1] == "-", cx
 
-# 4. Consults and chat have their own model entry, Sonnet by default, merged into saved configs.
+# 4. Consults and chat run on the orchestrator; a saved consult turn cap moves to it, and the consult
+# block is dropped.
 if os.path.exists(WORK):
     shutil.rmtree(WORK, onexc=force)
 repo = os.path.join(WORK, "repo")
 os.makedirs(os.path.join(repo, ".aos"))
-json.dump({"orchestrator": {"provider": "claude", "model": "claude-opus-5-5"}},
+json.dump({"orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+           "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-5",
+                       "max_turns": 9}},
           open(os.path.join(repo, ".aos", "config.json"), "w"))
 run = lambda *c: subprocess.run(c, cwd=repo, check=True, capture_output=True)
 run("git", "init", "-q", "-b", "main")
 cfg = Config(repo)
-assert cfg["consult"]["provider"] == "claude" and cfg["consult"]["model"] == "claude-sonnet-5-5", cfg["consult"]
-assert cfg["consult"]["max_turns"] > 0 and not cfg["consult"]["same_as_orchestrator"]
+assert "consult" not in cfg.data and cfg["orchestrator"]["max_turns"] == 9, cfg.data.get("consult")
+assert DEFAULTS["orchestrator"]["max_turns"] == 15 and "consult" not in DEFAULTS
 
 for n in ("a", "b", "c", "d"):
     open(os.path.join(repo, f"{n}.py"), "w").write(f"# module {n}\n")
@@ -121,14 +124,12 @@ c["task_types"] = {k: {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram
 c["task_types"]["r"]["produces"] = "report"
 c["review"] = {"enabled": True, "provider": "rec", "model": "rev", "max_rounds_per_tier": 2,
                "skip_small": {"task_types": []}}
-c["orchestrator"] = {"provider": "rec", "model": "orch"}
-c["consult"] = {"same_as_orchestrator": False, "provider": "rec", "model": "chat", "max_turns": 7}
+c["orchestrator"] = {"provider": "rec", "model": "orch", "max_turns": 7}
 c["batch"]["auto"] = False
 c["autonomy"]["retry_failures"] = False          # a failed item stays failed, so no implementer runs meanwhile
 c["auto_approve_plans"] = False
 c["routing_log"] = ""
 e.cfg.update(c)
-assert e.consult_cfg() == {"provider": "rec", "model": "chat", "effort": None, "max_turns": 7}
 
 
 def calls():
@@ -185,7 +186,7 @@ e.cfg.data["providers"]["lean"] = dict(DEFAULTS["providers"]["claude"])
 lc = e._lean(["claude", "-p"], e.cfg.data["providers"]["lean"], 991, "Read,Glob,Grep", skills_off=True)
 assert "--disable-slash-commands" in lc and "Skill" not in lc[lc.index("--tools") + 1], lc
 
-# 6. A plan lists only work still in flight, and a new goal starts a fresh conversation.
+# 6. The first plan of a chapter gets the whole request, and lists only work still in flight.
 e.store.update("work_items", i1, status="failed")
 gone = e.create_item("old archived thing", "", "t", ["d.py"])
 e.store.update("work_items", gone, archived=1)
@@ -203,49 +204,56 @@ assert f"#{rep} " not in inflight, inflight                    # a finished repo
 assert pb.index("## Routing rules") < pb.index("## Project training document") < pb.index("## The repository") \
     < pb.index("## Goal"), "static text must come first"
 q = e.orchestrator_questions()
-assert q and q["questions"] == ["A or B?"] and q["seen"]["max_id"] >= i2, q
+ch1 = e.chapter()
+assert q and q["questions"] == ["A or B?"] and q["seen"]["max_id"] >= i2 and q["chapter"] == ch1["id"], q
 n_ask = [i + 1 for i, x in enumerate(calls()) if x["brief"] == pb][0]     # call numbers count from 1
-assert q["conv"] == f"p{n_ask}", (q["conv"], n_ask)
+assert ch1["conv"] == f"p{n_ask}" and ch1["state"]["kinds"] == ["plan"], ch1
 print(f"plan brief on the test repo: {len(pb)} chars")
 
-# 7. Answering its questions resumes that conversation with only the answers and what changed, even
-# when a new goal was planned (in a conversation of its own) while the questions were open.
+
+def resumed(call):
+    return call["argv"][call["argv"].index("--resume") + 1] if "--resume" in call["argv"] else None
+
+
+# 7. A new goal in the same chapter goes on in its conversation with only what changed and the goal.
+start = len(calls())
 e.plan("an unrelated goal planned meanwhile")
 wait(e, lambda: not e.planning)
-assert e.orchestrator_questions()["conv"] == f"p{n_ask}"
+nxt = new_calls(start, "## A new goal")
+assert len(nxt) == 1 and resumed(nxt[0]) == f"p{n_ask}", [x["argv"] for x in calls()[start:]]
+nb = nxt[0]["brief"]
+assert "## Routing rules" not in nb and "## Your role" not in nb and "unrelated goal" in nb, nb[:400]
+assert "new: #" in nb and "first part" in nb and not PLACEHOLDER.search(nb), nb      # the first plan's item
+assert len(nb) < len(pb) / 3, (len(nb), len(pb))
+n_next = [i + 1 for i, x in enumerate(calls()) if x["brief"] == nb][0]
+
+# Answering the questions goes on in the chapter's conversation with only the answers and what changed,
+# naming the goal it continues, not the one planned meanwhile.
 start = len(calls())
 e.answer_orchestrator("B, please.")
 wait(e, lambda: not e.planning)
 follow = new_calls(start, "## Your questions are answered")
-assert len(follow) == 1, follow
-argv, fb = follow[0]["argv"], follow[0]["brief"]
-assert argv[argv.index("--resume") + 1] == f"p{n_ask}", argv
-assert "## Your questions are answered" in fb and "B, please." in fb and "A or B?" in fb, fb
-assert "ask first: split the work" in fb and "unrelated goal" not in fb, fb      # the goal it continues
-assert "## Routing rules" not in fb and "## Your role" not in fb and len(fb) < 1500, len(fb)
-assert "new: #" in fb and "first part" in fb, fb                      # the item the first plan made
-assert not PLACEHOLDER.search(fb)
-assert len(fb) < len(pb) / 3, (len(fb), len(pb))
+assert len(follow) == 1 and resumed(follow[0]) == f"p{n_next}", follow
+fb = follow[0]["brief"]
+assert "B, please." in fb and "A or B?" in fb and "ask first: split the work" in fb and "unrelated goal" not in fb, fb
+assert "## Routing rules" not in fb and "## Your role" not in fb and len(fb) < 1500 and not PLACEHOLDER.search(fb)
+plan_sessions = e.store.query("SELECT DISTINCT chapter_id FROM sessions WHERE reason LIKE 'plan:%'")
+assert [r["chapter_id"] for r in plan_sessions] == [ch1["id"]], plan_sessions
 
-# A new goal after that starts fresh again, with the whole brief.
-start = len(calls())
-e.plan("another goal")
-wait(e, lambda: not e.planning)
-again = new_calls(start)[0]
-assert "--resume" not in again["argv"] and "## Routing rules" in again["brief"], again["argv"]
-
-# 8. The chat runs on its own model with a turn cap, resumes its conversation with only what changed,
-# and starts fresh after "New conversation".
+# 8. The chat is the same orchestrator: its first message in the chapter resumes the conversation with
+# the chat's rules and the state (no role card again), on the orchestrator's model and turn cap.
 start = len(calls())
 e.talk("What is going on?")
 wait(e, lambda: not e.talking)
 t1 = new_calls(start, "chat")
-assert len(t1) == 1 and "--resume" not in t1[0]["argv"], t1[0]["argv"]
-assert t1[0]["argv"][t1[0]["argv"].index("--max-turns") + 1] == "7", t1[0]["argv"]
-chat_sess = e.store.query("SELECT model FROM sessions WHERE reason='chat with you' ORDER BY id DESC LIMIT 1")[0]
-assert chat_sess["model"] == "chat", chat_sess
+assert len(t1) == 1 and resumed(t1[0]) == e.store.query(
+    "SELECT conversation_id c FROM sessions WHERE reason='chat with you'")[0]["c"], t1[0]["argv"]
+assert resumed(t1[0]) and t1[0]["argv"][t1[0]["argv"].index("--max-turns") + 1] == "7", t1[0]["argv"]
+chat_sess = e.store.query("SELECT model, chapter_id FROM sessions WHERE reason='chat with you' ORDER BY id DESC LIMIT 1")[0]
+assert chat_sess["model"] == "orch" and chat_sess["chapter_id"] == ch1["id"], chat_sess
 b1 = t1[0]["brief"]
 assert "### Work items (newest first)" in b1 and "You cannot change anything yourself" in b1 and not PLACEHOLDER.search(b1)
+assert "## Your role" not in b1
 assert b1.index("Reply with ONLY a JSON object") < b1.index("## Now (") < b1.index("## Their latest message")
 assert '{"type": "pause"}' in b1 and "{{" not in b1, "the action examples must read as single-brace JSON"
 e.create_item("brand new item", "", "t", ["d.py"], status="proposed")
@@ -254,42 +262,56 @@ e.talk("And now?")
 wait(e, lambda: not e.talking)
 t2 = new_calls(start, "chat")[0]
 n1 = int(re.search(r"Reply (\d+)", e._orch_chat()[-3]["text"]).group(1))
-assert t2["argv"][t2["argv"].index("--resume") + 1] == f"t{n1}", (t2["argv"], n1)
+assert resumed(t2) == f"t{n1}", (t2["argv"], n1)
 b2 = t2["brief"]
 assert "## What changed since their last message" in b2 and "brand new item" in b2 and "And now?" in b2, b2
 assert "You cannot change anything yourself" not in b2 and "change module c" not in b2, b2   # unchanged items stay out
 assert len(b2) < len(b1), (len(b2), len(b1))
 assert not PLACEHOLDER.search(b2)
 assert e._orch_chat()[-1]["text"].startswith("Reply"), e._orch_chat()[-1]
-e.reset_orchestrator()
-start = len(calls())
-e.talk("Fresh start?")
-wait(e, lambda: not e.talking)
-t3 = new_calls(start, "chat")[0]
-assert "--resume" not in t3["argv"] and "### Work items (newest first)" in t3["brief"], t3["argv"]
 
-# A changed chat model starts fresh too (the saved conversation is kept per provider and model).
-e.cfg.data["consult"]["model"] = "chat2"
+# 9. Consults are the same orchestrator too: the first one in the chapter brings the consult rules, a
+# later one only the options and the item; both on the orchestrator's model and turn cap.
+item = e.store.get("work_items", i2)
 start = len(calls())
-e.talk("Other model?")
-wait(e, lambda: not e.talking)
-t4 = new_calls(start, "chat")[0]
-assert "--resume" not in t4["argv"]
-n3 = int(re.search(r"Reply (\d+)", e._orch_chat()[-3]["text"]).group(1))          # the "Fresh start?" reply
-n4 = int(re.search(r"Reply (\d+)", e._orch_chat()[-1]["text"]).group(1))
-
-# Back on the first model, the chat resumes its own conversation and is told what was said meanwhile,
-# the other model's replies included.
-e.cfg.data["consult"]["model"] = "chat"
+e._consult_run(i2, "question", "Should it return 1 or 2?", item)
+cb = new_calls(start, "## Situation")
+assert len(cb) == 1 and resumed(cb[0]), cb[0]["argv"]          # the chapter's conversation goes on
+cb = cb[0]
+assert cb["argv"][cb["argv"].index("--max-turns") + 1] == "7" and not PLACEHOLDER.search(cb["brief"])
+assert "## Project background" in cb["brief"] and "## Your role" not in cb["brief"]
+assert cb["brief"].index("## Your options") < cb["brief"].index("## Situation") < cb["brief"].index("## Work item #")
+consult_sess = e.store.query("SELECT model, chapter_id, about_item FROM sessions WHERE reason LIKE 'consult on%' "
+                             "ORDER BY id DESC LIMIT 1")[0]
+assert consult_sess == {"model": "orch", "chapter_id": ch1["id"], "about_item": i2}, consult_sess
 start = len(calls())
-e.talk("Back again?")
-wait(e, lambda: not e.talking)
-t5 = new_calls(start, "chat")
-assert len(t5) == 1 and t5[0]["argv"][t5[0]["argv"].index("--resume") + 1] == f"t{n3}", t5[0]["argv"]
-b5 = t5[0]["brief"]
-assert "Other model?" in b5 and f"Reply {n4}." in b5 and f"Reply {n3}." not in b5, b5
+e._consult_run(i2, "question", "And 3 or 4?", item)
+cb2 = new_calls(start, "## Situation")[0]
+assert resumed(cb2) == resumed(cb), (cb2["argv"], cb["argv"])          # the consult kept the conversation
+assert "## Project background" not in cb2["brief"] and "same rules and reply format" in cb2["brief"]
+assert "## Your options" in cb2["brief"] and "And 3 or 4?" in cb2["brief"] and len(cb2["brief"]) < len(cb["brief"])
 
-# A resumed answer that stops at the turn cap is not asked again fresh: one call, and the reply says so.
+# 10. One call at a time: while a plan or consult holds the conversation, a chat message is taken and
+# waits (it is not refused), and runs when the conversation is free.
+e.orch_lock.acquire()
+e.orch_busy = "planning"
+start = len(calls())
+assert e.talk("Are you there?") == "asked"
+time.sleep(1.5)
+assert e.talking and not new_calls(start, "chat"), ("the chat must wait for the conversation", e.talking,
+                                                    e._orch_chat()[-1])
+assert e.state()["orch_busy"] == "planning"
+try:
+    e.talk("And again?")
+    raise AssertionError("a second chat message while one waits must be refused")
+except ValueError:
+    pass
+e.orch_busy = ""
+e.orch_lock.release()
+wait(e, lambda: not e.talking)
+assert len(new_calls(start, "chat")) == 1 and e._orch_chat()[-1]["text"].startswith("Reply"), e._orch_chat()[-1]
+
+# 11. A resumed answer that stops at the turn cap is not asked again fresh: one call, and the reply says so.
 start = len(calls())
 e.talk("cap me if you can")
 wait(e, lambda: not e.talking)
@@ -297,25 +319,35 @@ capped = new_calls(start, "chat")
 assert len(capped) == 1 and "--resume" in capped[0]["argv"], [x["argv"] for x in capped]
 assert "cap of 7 turns" in e._orch_chat()[-1]["text"], e._orch_chat()[-1]
 
-# A saved conversation the CLI no longer has is asked again once, fresh.
-e.store.kv_set("orch_conv:talk:rec:chat", json.dumps({"conv": "gone", "seen": {}, "tag": "x"}))
+# A conversation the CLI no longer has is asked again once, fresh, with the whole request.
+e._chapter_save(e.chapter(), conv="gone")
 start = len(calls())
 e.talk("Still there?")
 wait(e, lambda: not e.talking)
 lost = new_calls(start, "chat")
-assert len(lost) == 2 and "gone" in lost[0]["argv"] and "--resume" not in lost[1]["argv"], [x["argv"] for x in lost]
-assert e._orch_chat()[-1]["text"].startswith("Reply"), e._orch_chat()[-1]
+assert len(lost) == 2 and resumed(lost[0]) == "gone" and "--resume" not in lost[1]["argv"], [x["argv"] for x in lost]
+assert "## Your role" in lost[1]["brief"] and e._orch_chat()[-1]["text"].startswith("Reply"), e._orch_chat()[-1]
 
-# 9. Consults run on the consult model with the static text first.
-e.cfg.data["consult"]["model"] = "chat"
-item = e.store.get("work_items", i2)
+# 12. New orchestrator ends the chapter: the next chat starts fresh in chapter 2 with the role card.
+e.reset_orchestrator()
+ch2 = e.chapter()
+assert ch2["id"] != ch1["id"] and not ch2["conv"] and ch2["title"] == "Chapter 2", ch2
+assert e.store.get("chapters", ch1["id"])["ended"], "the first chapter must be ended"
 start = len(calls())
-e._consult_run(i2, "question", "Should it return 1 or 2?", item)
-cb = new_calls(start, "## Situation")[0]
-assert cb["argv"][cb["argv"].index("--max-turns") + 1] == "7" and not PLACEHOLDER.search(cb["brief"])
-assert cb["brief"].index("## Your options") < cb["brief"].index("## Situation") < cb["brief"].index("## Work item #")
-consult_sess = e.store.query("SELECT model FROM sessions WHERE reason LIKE 'consult on%' ORDER BY id DESC LIMIT 1")[0]
-assert consult_sess["model"] == "chat", consult_sess
+e.talk("Fresh start?")
+wait(e, lambda: not e.talking)
+t3 = new_calls(start, "chat")[0]
+assert "--resume" not in t3["argv"] and "## Your role" in t3["brief"] and "### Work items (newest first)" in t3["brief"]
+assert e.state()["chapter"]["id"] == ch2["id"] and e.state()["chapter"]["resumes"]
+
+# A changed orchestrator model starts the chapter's conversation fresh.
+e.cfg.data["orchestrator"]["model"] = "orch2"
+start = len(calls())
+e.talk("Other model?")
+wait(e, lambda: not e.talking)
+t4 = new_calls(start, "chat")[0]
+assert "--resume" not in t4["argv"] and e.chapter()["model"] == "orch2"
+e.cfg.data["orchestrator"]["model"] = "orch"
 
 print("OK")
 sys.stdout.flush()

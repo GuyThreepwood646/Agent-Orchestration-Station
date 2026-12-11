@@ -1,6 +1,7 @@
 """Stand-in agent CLI that records every call (its arguments and the brief on stdin) as call-<n>.json in
 the folder named by AOS_TEST_CALLS, then answers by the kind of brief:
   plan       a goal with "ask first" asks a question; each plan has session id p<n>
+  consult    asks the user, keeping the conversation it resumed (c<n> when fresh)
   chat       a reply, with session id t<n> so the next message can resume it; a resumed "cap me"
              stops at the turn cap; resuming the conversation "gone" fails as not found
   implement  appends a line to each claimed file
@@ -32,6 +33,8 @@ if "## Their latest message" in brief:
         print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": resume}))
     else:
         result({"reply": f"Reply {n}.", "actions": []}, f"t{n}")
+elif "## Situation" in brief:
+    result({"action": "ask_user", "reason": "the user decides"}, resume or f"c{n}")
 elif "## Your questions are answered" in brief:
     result({"work_items": [{"title": "second part", "description": "d", "task_type": "t", "files": ["b.py"]}],
             "questions": []}, resume)

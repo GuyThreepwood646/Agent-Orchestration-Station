@@ -55,14 +55,17 @@ to the repo, in `<repo>.worktrees\`.
 
 The Chat button in the Orchestrator panel opens a conversation with the orchestrator at any time,
 also while sessions, a plan or a batch are running. Ask what is happening, why an item failed, or
-what to do next. Each message runs a short read-only orchestrator session that is given the work
-items, what waits on you, recent activity and the last 24 hours' spend, plus the conversation so far.
+what to do next. You are talking to the orchestrator itself: plans, consults and the chat all go on
+in one orchestrator conversation, a chapter, so it remembers what it planned and decided. Each message
+gives it the work items, what waits on you, recent activity and the last 24 hours' spend (after the
+first message, only what changed). While it is planning or consulted, your message waits its turn.
 
 It cannot change anything itself. When something should be done it adds buttons under its reply
 (plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or
 resume), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
 once. While the orchestrator has open questions about a plan, your message answers them instead.
-"New conversation" clears the chat. Chat sessions are listed as "Chat with you" in Reports.
+"New orchestrator" ends the chapter and clears the chat: the next plan, consult or chat starts a
+fresh conversation. Chat sessions are listed as "Chat with you" in Reports.
 
 ## Reading a session's log
 
@@ -494,7 +497,7 @@ item that touches the same files, and writes complete descriptions so implemente
   cannot change settings or start batches.
 - **Pause** (top bar) lets running sessions finish but starts no new session, review or automatic
   batch. **Approve all proposed**, **Edit** (proposed or queued items), **Diff** and **Review again**
-  (items in review) and **New conversation** (the orchestrator forgets its previous plans) are on the
+  (items in review) and **New orchestrator** (a fresh orchestrator conversation) are on the
   Work tab.
 - A batch will not start while the main checkout has uncommitted changes to tracked files on the base
   branch; after a failed batch, automatic batches wait 10 minutes or until you run one yourself.

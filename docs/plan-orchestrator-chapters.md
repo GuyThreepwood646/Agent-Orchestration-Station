@@ -22,7 +22,8 @@ Each phase ends with tests passing and can ship alone.
 - The first call of a chapter gets the full brief (`_plan_brief`). Later calls get a delta: what changed since that conversation last saw the board, built from `_plan_snapshot` and `_plan_changes`.
 - A provider without `resume_args` falls back to a full brief on every call. It still works, only without conversation memory.
 - Remove the `consult` settings block, `consult_cfg` and the Settings field "model for consults and chat". `max_turns` moves to the orchestrator settings as the turn cap for consults and chat.
-- `config.py` migration: an old `consult` block is dropped and logged once. Old `orch_conv:*` keys become chapter 1's conversation.
+- `config.py` migration: an old `consult` block is dropped, and its turn cap moves to the orchestrator when the orchestrator has none. Old `orch_conv:*` keys are cleared, not carried over: they were one conversation per plan goal plus the chat's on another model, so chapter 1 starts fresh.
+- Done 2026-12-11. The chapter is a `chapters` table row; sessions carry `chapter_id`. "New conversation" is now "New orchestrator" (still in the Orchestrator panel; it moves to the top bar in phase 5). The dashboard state has `chapter` and `orch_busy`.
 - Metrics: the "Consults" group stays, counted from the `consults` table, now on the orchestrator's model.
 
 ### Phase 2: the records store

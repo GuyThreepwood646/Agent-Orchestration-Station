@@ -60,7 +60,7 @@ c["providers"]["fake-orch"] = {"kind": "agent", "cmd": [PY, os.path.join(HERE, "
                                "plan_cmd": [PY, os.path.join(HERE, "fake_orchestrator.py")],
                                "prompt_via": "stdin", "local": False, "max_concurrent": 10}
 c["orchestrator"] = {"provider": "fake-orch", "model": "orch"}
-c["consult"] = {"same_as_orchestrator": True}         # consults and chat on the fake too
+# consults and chat run on the orchestrator (the fake)
 c["batch"]["auto"] = False
 c["test_command"] = f'"{PY}" -c "pass"'
 c["allowed_test_prefixes"] = ["python"]

@@ -245,6 +245,31 @@ in flight); do not repeat them. Follow the same rules and reply in the same JSON
 {{"work_items": [...], "questions": []}}
 """
 
+# A new goal in a chapter conversation that has planned before: it already holds the rules, the task
+# types and the reply format, so this sends only what changed and the new goal.
+PLAN_NEXT = """## A new goal
+You planned earlier in this conversation. The same rules, task types and reply format apply.
+
+## What changed since you last planned
+{changes}
+
+## Tried and dropped (do not propose these again unless the goal says why it will work now)
+{dropped}
+
+## Reports from earlier work items
+Read the ones the goal concerns with your file tools. Implementer sessions cannot see these files, so
+copy into each item's description the findings that item must act on.
+{reports}
+
+## Work already in flight or queued (do not duplicate it, and keep new items off its files)
+{existing}
+
+## Goal
+{goal}
+
+Reply with ONLY the JSON object, as before: {{"work_items": [...], "questions": []}}
+"""
+
 # The review brief in two parts: the rules and the reply format, the same for every review, first;
 # the item, its report and its diff last.
 REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change given at
@@ -343,6 +368,16 @@ Type: {task_type}. Files: {files}
 {grants}
 
 Reply with ONLY the JSON object described above.
+"""
+
+# A consult in a chapter conversation that has been consulted before: the rules and reply format are
+# already in it, so this sends only the options for this situation and the item.
+CONSULT_NEXT = """## You are consulted about a work item
+The same rules and reply format as your earlier consults in this conversation apply.
+
+## Your options
+{options}
+
 """
 
 # Chat with the orchestrator: what it may do and the reply format first; the state of the work and
