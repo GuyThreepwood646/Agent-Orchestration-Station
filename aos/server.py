@@ -336,6 +336,8 @@ def make_handler(app, port):
                     return self._send(200, {"result": eng.talk(b.get("text", ""))})
                 if p == "/api/orchestrator/action":
                     return self._send(200, eng.talk_action(b.get("ts"), b.get("id"), bool(b.get("do", True))))
+                if p == "/api/vgac/project":
+                    return self._send(200, {"project": eng.set_vgac_project(b.get("id", ""))})
                 if p == "/api/orchestrator/dismiss":
                     eng.dismiss_orchestrator_questions()
                     return self._send(200, {"ok": True})

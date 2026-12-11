@@ -57,6 +57,15 @@ VGAC_ABOUT = ("New textured, rigged or animated 3D assets (creatures, characters
 VGAC_PLAN_NOTES = """a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
 weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One asset
 list per item; it changes no repo files itself and reports what it made.
+Chain 3D work: a vgac item makes a creature, then a unity-editor item wires its prefab into the game and
+tests it (copy the asset names and what uses them into its description). When a plan has no such item, AOS
+adds one after the vgac item reports. All of a game's assets go in its one VGAC project, sorted into the
+game's own art folders: say in the vgac item what each asset is in the game, not where to put files.
+While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
+once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time)."""
+VGAC_PLAN_NOTES_V9 = """a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
+weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One asset
+list per item; it changes no repo files itself and reports what it made.
 Chain 3D work: a vgac item makes a creature, then a unity-scene or unity-editor item wires its prefab
 into the game (copy the asset names and prefab paths into its description).
 While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
@@ -76,7 +85,9 @@ anything with Unity-made ids (NetworkObject hashes, guids), importing models, ed
 tests. One runs at a time in a persistent copy of the project. Its files list must
 cover what the generators write (for example Assets/Game/Art/Fauna/**)."""
 
-VGAC_BRIEF = """## How VGAC work runs here
+# The vgac brief before task_types_version 10, when a session chose or made the VGAC project itself and
+# AOS watched only Assets/VGAC. A saved brief that still is this text moves to VGAC_BRIEF.
+VGAC_BRIEF_V9 = """## How VGAC work runs here
 - Use VGAC only through the vgac-unity-assets skill's helper (`python -X utf8 <skill dir>/scripts/vgac.py ...`).
   It is the one command you may run besides reading. You change no files in your worktree yourself.
 - This item's description is the approved asset list: make exactly those assets, at the sizes, looks and
@@ -89,6 +100,22 @@ VGAC_BRIEF = """## How VGAC work runs here
   parameters and sockets it has, every check that failed and what you did, and what you did not verify.
   End with the list of new files under Assets that the user must commit (VGAC writes them into the main
   project directly).
+"""
+VGAC_BRIEF = """## How VGAC work runs here
+- Use VGAC only through the vgac-unity-assets skill's helper (`python -X utf8 <skill dir>/scripts/vgac.py ...`).
+  It is the one command you may run besides reading. You change no files in your worktree yourself.
+- This item's description is the approved asset list: make exactly those assets, at the sizes, looks and
+  moves it gives. Anything it leaves open, decide from the game's existing art and say what you chose.
+- The game has one VGAC project, linked to the main project folder {repo} (never to your worktree), and
+  every asset goes in it, in the folder for its kind: this session's part of the brief names the project
+  and its folders, or asks you to set them up first. Hand off then imports each asset straight into the
+  game's art folder; when the Unity Editor has the project open, the import waits in
+  Assets/VGAC/<Name>/_incoming/ until the Editor takes it.
+- Do not wire assets into scenes, prefabs or code: AOS adds an item that wires and tests them after you,
+  unless the plan already has one.
+""" + VGAC_QUEUE + """- Report, per asset: what was made, its VGAC asset id (the full id), its folder, the prefab path under
+  Assets, the Animator parameters and sockets it has, every check that failed and what you did, and what
+  you did not verify. AOS checks in the files VGAC wrote for these assets by itself.
 """
 
 def helper_pattern(script):
@@ -362,7 +389,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 9,
+    "task_types_version": 10,
     # Which task types plans offer. A type is in use unless its plan_needs (or, without them, its
     # needs_tool) names something this project lacks: "unity_project" (a Unity project found or set),
     # "tool:<name>" (a tool under "tools" that is enabled and found), "skill:<name>" (that skill is on
@@ -371,7 +398,7 @@ DEFAULTS = {
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
-    # "anywhere" also allows it in item checks. exclusive: one run at a time across all repos.
+    # "anywhere" also allows it in item checks. exclusive: one run at a time per project folder.
     "tools": {
         "unity": {"enabled": True, "exe": "", "project_path": "", "exclusive": True, "where": "batch",
                   "cpu": 4, "ram_gb": 8.0, "vram_gb": 2.0, "timeout_minutes": 45,
@@ -474,6 +501,9 @@ DEFAULTS = {
     },
     # Plans from the orchestrator land as "proposed" until approved, unless this is on.
     "auto_approve_plans": False,
+    # VGAC work: check in the files each vgac item made by itself, and add an item that wires and tests
+    # them in the game when the plan has none. The game's VGAC project itself is AOS state, not a setting.
+    "vgac": {"auto_commit": True, "auto_wire": True},
     # Refuse to start an item whose claimed files overlap a running item's claims.
     "enforce_file_locks": True,
     # Claude Code sessions start with only the tools their role needs, no MCP servers or claude.ai
@@ -481,6 +511,10 @@ DEFAULTS = {
     # sessions, the task type's own skills written into the brief instead of every installed skill listed.
     # A task type can set "tools" (a comma list of Claude Code tools) for its work sessions.
     "lean_sessions": True,
+    # Which Claude Code settings a lean session loads. "project,local" leaves out your own user settings:
+    # the plugins, hooks and personal CLAUDE.md you set up for yourself. Add "user" to keep them, or set
+    # null to let Claude Code decide.
+    "session_setting_sources": "project,local",
 }
 
 
@@ -532,7 +566,7 @@ class StaleConfig(ValueError):
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "batch_checks", "allowed_test_prefixes", "guard", "tools",
-         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans")
+         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
 GATED_PARTS = {"batch": ("auto",), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
@@ -728,6 +762,11 @@ class Config:
                         for k in ("plan_notes", "plan_needs"):
                             if k in base:
                                 tt.setdefault(k, copy.deepcopy(base[k]))
+            if loaded_version < 10 and vg is not None:  # one VGAC project per game, sorted into its folders
+                if vg.get("brief") == VGAC_BRIEF_V9:
+                    vg["brief"] = VGAC_BRIEF
+                if vg.get("plan_notes") == VGAC_PLAN_NOTES_V9:
+                    vg["plan_notes"] = VGAC_PLAN_NOTES
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

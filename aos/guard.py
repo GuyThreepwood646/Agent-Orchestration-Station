@@ -12,7 +12,7 @@ registers this script with the CLI:
                 check_write() rules.
 
 Usage: python guard.py <claude|agy> <session-file>. Standalone on purpose (no AOS imports),
-quick, and it never blocks on its own fault: an error allows the call and is logged.
+quick, and safe on its own fault: an error refuses the call and says why.
 """
 import json
 import os

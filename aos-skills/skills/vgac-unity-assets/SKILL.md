@@ -35,7 +35,7 @@ Each asset costs real GPU minutes, and the cards run one job at a time. A plan t
 1. **Read the game.** Genre, camera (first or third person, top-down; when the docs and the code disagree, ask), how many characters are on screen at once, target devices, existing art. A top-down mobile game or a crowd of 30 or more characters needs Mobile low budgets; a third-person PC game with a few characters can take PC mid; High is for close-up heroes.
 2. **Look for what already exists** before spending GPU time: `vgac.py find-in-unity <game folder>` shows the linked VGAC projects, what the game already holds and where it is used; `vgac.py assets <project id>` lists what was made, and the game's own model folders may hold a usable bin or crate. Reuse first.
 3. **Write the list** as a table: asset name, what the game uses it for, category, size in metres, moves it needs, items it holds, where it lands in Unity. Map gameplay roles to categories with the table in `references/prompting-and-categories.md`.
-4. **One VGAC project per game (or per art style inside it).** The project fixes the look and platform for every asset in it, which is what makes a set match. Never mix looks inside one game unless the design asks for it.
+4. **One VGAC project per game.** The project fixes the look and platform for every asset in it, which is what makes a set match, and its Unity settings fix where every asset lands. Reuse the game's project every time; never make a second one for a batch, a category or a test. Under AOS the project is pinned for you (`AOS_VGAC_PROJECT`), and the helper refuses any other.
 5. **Order:** make one representative asset first (the hero or the most common enemy), check it in Unity with the user, then queue the rest. Problems with look, scale or animation show on the first one.
 6. **Show the plan to the user** and get a yes before queueing more than two or three builds. A request that names the assets is a yes for those assets, but still show the table (category, size, items) before building, because those choices are yours. Count builds, not assets: every carried item is its own build. Say the time: about 15 to 30 minutes per build, one after another.
 7. **Replacing an existing character or prop**: VGAC makes a new prefab beside the old one; it never touches the game's own prefabs. Swap it in by hand (keep the old prefab's gameplay components, replace the model child and Animator) and tell the user what you changed.
@@ -46,13 +46,17 @@ Each asset costs real GPU minutes, and the cards run one job at a time. A plan t
 vgac.py looks                                   # look ids, platforms, categories
 vgac.py projects                                # reuse the game's project if it exists
 vgac.py project-create --name "<Game name>" --look painted --platform pc_mid \
-    --unity "D:/Games/MyGame" --unity-folder "Art/VGAC" --by-type
+    --unity "D:/Games/MyGame" --unity-folder "Game/Art" --by-folder --no-by-type
+vgac.py folders <project id> --add Characters Creatures Props Items Buildings
 ```
+
+**Land assets where the game keeps its art, sorted into folders, once.** Point `--unity-folder` at the game's own art folder (read `Assets` first: `Game/Art` with `Characters/`, `Props/` and so on) and turn on `--by-folder`. Then make one project folder per category folder the game already has, named exactly like it, and give every asset its folder with `make --folder <name>`. The asset lands at `Assets/<unity folder>/<folder>/<Name>_<id8>/`, ready for the game to use: nothing is moved or copied afterwards, which is what makes duplicates. Choose the folder by what the asset is in the game (a creature in `Fauna`, a pickup in `Items`), not by its VGAC category. Add a folder (`--new-folder`) only when none fits, and say so.
 
 - **Look** (`painted`, `cel`, `retro64`, `lowpoly_flat`, `realistic_pbr`, `clay`): pick from the game's existing art or the user's words. Ask when there is no art and no hint; it cannot be changed per asset without breaking the set.
 - **Platform** (`mobile_low` 5k triangles a character and 1k a prop at 1024 px textures; `pc_mid` 20k and 5k at 2048; `high` 60k and 20k at 4096).
 - **`--unity`** associates the Unity project (the folder holding `Assets` and `ProjectSettings`). Every finished asset is then imported into it. `--unity-folder` is the folder under `Assets` (default `VGAC`; never `Editor` or `Resources`), `--by-type` adds `Characters/`, `Creatures/`, `Props/`, `Vehicles/`, `Environment/`.
 - `--rule "<words>"` adds words to every picture prompt (a recurring palette or motif). Use sparingly.
+- An asset made without a folder, or in the wrong one: `vgac.py asset-folder <asset> --folder <name>`, then move its Unity folder (with the `.meta`) to the place it prints, in Unity or with `git mv`, so the next import overwrites it rather than making a copy.
 - For an existing project: `vgac.py project-unity <project id> [--unity <path> | --unlink] [--unity-folder <folder>] [--[no-]by-type] [--[no-]by-folder] [--[no-]showcase]`. Settings change only future imports, and moving the folder duplicates assets the game already has.
 
 Changing an asset that is already in a game, or joining a game to assets made earlier: follow `references/existing-projects.md`, not sections 4 to 6 alone. Do not rename such an asset, and run `vgac.py resend <asset> --dry-run` before anything lands.
@@ -62,7 +66,7 @@ The association writes into the Unity project: `Assets/Editor/VgacImport.cs` (th
 ## 4. Make each asset
 
 ```
-vgac.py make --project <id> --name "Goblin Raider" --category humanoid \
+vgac.py make --project <id> --folder Characters --name "Goblin Raider" --category humanoid \
     --prompt "A wiry green goblin raider in patched brown leather armour with a bone necklace and a red headband"
 vgac.py wait <asset id>                 # prints progress; returns when done, paused or failed
 vgac.py result <asset id>               # files, delivered folder, Unity prefab, how-to lines, failed checks

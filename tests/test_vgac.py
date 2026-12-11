@@ -90,6 +90,7 @@ c["review"]["enabled"] = False
 c["routing_log"] = ""
 c["batch"]["auto"] = False
 c["autonomy"]["consult_orchestrator"] = False
+c["vgac"] = {"auto_commit": False, "auto_wire": False}     # the one-click commit; test_vgac_project covers the rest
 e.cfg.update(c)
 assert e._vgac_dir() == "Assets/VGAC", e._vgac_dir()
 
