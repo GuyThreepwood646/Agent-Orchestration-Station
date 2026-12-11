@@ -177,6 +177,7 @@ def helper_scripts(patterns):
 # of these files: a file of the same name anywhere else is just another program.
 AOS_DIR = os.path.dirname(os.path.abspath(__file__))
 HELPER_SKILLS = {"vgac.py": "vgac-unity-assets"}       # helper scripts that ship inside a skill
+AOS_HELPERS = ("look.py", "unity_cmd.py", "browse.py")   # helper scripts that live in AOS's own aos/ folder
 
 
 def _skill_homes(worktree=""):
@@ -192,7 +193,7 @@ def _skill_homes(worktree=""):
 
 def helper_paths(script, worktree="", existing=True):
     """The files `script` may be run from (existing ones only, unless existing is False)."""
-    if script in ("look.py", "unity_cmd.py"):
+    if script in AOS_HELPERS:
         paths = [os.path.join(AOS_DIR, script)]
     elif script in HELPER_SKILLS:
         paths = [os.path.join(h, HELPER_SKILLS[script], "scripts", script) for h in _skill_homes(worktree)]
@@ -267,16 +268,16 @@ def _helper_ok(run, script, worktree):
 
 def _allowed_run(sess, run):
     """The segment is one of the commands this task type allows (allow_run): an AOS helper (vgac.py,
-    look.py, unity_cmd.py) checked against its real files, or another pattern matched as written.
+    look.py, unity_cmd.py, browse.py) checked against its real files, or another pattern matched as written.
     A stored helper pattern only names its script: older configs hold looser patterns."""
     pats = sess.get("allow_run") or []
     run = _HARMLESS_REDIRECT.sub(" ", run)
     for name in helper_scripts(pats):
-        if name in HELPER_SKILLS or name in ("look.py", "unity_cmd.py"):
+        if name in HELPER_SKILLS or name in AOS_HELPERS:
             if _helper_ok(run, name, sess.get("worktree") or ""):
                 return True
     return any(re.match(p, run, re.I) for p in pats
-               if not any(n in HELPER_SKILLS or n in ("look.py", "unity_cmd.py") for n in helper_scripts([p])))
+               if not any(n in HELPER_SKILLS or n in AOS_HELPERS for n in helper_scripts([p])))
 
 
 def _resolve(seg, names, cwd):

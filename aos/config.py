@@ -139,6 +139,8 @@ UNITY_HELPER = helper_pattern("unity_cmd.py")
 # AOS's look command: hands an image to a cheap vision model so it never enters the session's context.
 # Report types that judge images may run it although they otherwise only read.
 LOOK_HELPER = helper_pattern("look.py")
+# AOS's browse command: drives a headless browser against the session's own local app only (aos/browse.py).
+BROWSE_HELPER = helper_pattern("browse.py")
 UNITY_EDITOR_PICTURES = """- Unity runs with a graphics device here (no window opens), so an Editor method can take a picture:
   render a Camera into a RenderTexture, read it into a Texture2D and save it with EncodeToPNG under
   .aos-scratch, then check it with AOS's look command. ScreenCapture and the Game view need play mode,
