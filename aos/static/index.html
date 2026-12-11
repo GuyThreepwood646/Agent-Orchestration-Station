@@ -100,6 +100,10 @@
   .row > .shrink { flex: 0 0 auto; }
   .warn { color: var(--warn); }
   .ok { color: var(--ok); }
+  /* Requirements rows: long paths, reasons and commands wrap instead of widening the page. */
+  #reqList { min-width: 0; max-width: 100%; }
+  #reqList .req { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+  #reqList .req .mono { white-space: pre-wrap; overflow-wrap: anywhere; }
   .bad { color: var(--bad); }
   .files { max-width: 280px; }
   .notes { max-width: 340px; color: var(--muted); font-size: 12px; }
