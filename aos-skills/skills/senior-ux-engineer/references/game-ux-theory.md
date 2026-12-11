@@ -123,3 +123,22 @@ How to spec feedback (because these rules keep juice from fighting accessibility
 | Many options | Progressive disclosure; minimum workload | Essential vs advanced split |
 | Celebration or failure moments | Engage-ability (emotion); juice hierarchy | Motion rows with Reduce Motion alternative |
 | Repeated content | Skippable repeated content (Pinelle delta) | Skip/fast-forward control and its state |
+
+## 7. Game hand-offs (moved from SKILL.md)
+
+Hand these off by role, with a one-line note in the deliverable. Game projects name the roles as follows:
+
+| Area | Role in a game project |
+|---|---|
+| Visual identity, palette, illustration, whole-system contrast, style-guide audits | `art-director` (you consume its tokens; propose tokens only for new roles) |
+| Copy, tone, names, tutorial lines, store text | `narrative-designer` (you define slots, lengths and timing) |
+| What the rules are and what the tutorial must teach | `game-mechanics-designer` |
+| Difficulty, economy and price numbers | `systems-balance-analyst` |
+| Whether it is fun or holds attention | `game-playtester` (you give it the engage-ability questions) |
+| Functional bug hunting and regression passes | `qa-engineer` |
+| Backend, analytics pipeline, purchases and receipts, architecture beyond the UI layer | `senior-fullstack-engineer` |
+| Unity versions, packages, CLI, performance profiling | `unity-engineer` |
+| Launching builds, screenshots at sizes, writing the profile | `game-playtest-harness` |
+| Merging findings into a go/no-go | `release-triage` |
+
+Acknowledgement and juice rules that used to sit in SKILL.md ("acknowledge first, celebrate second") are in section 5 above.

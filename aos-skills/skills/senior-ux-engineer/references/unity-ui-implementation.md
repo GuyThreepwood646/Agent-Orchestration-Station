@@ -189,3 +189,24 @@ Route every UI animation through a small motion service that reads duration and 
 # Part 3: other engines
 
 The same decisions apply everywhere: one token source with engine-native encodings; a safe-area root container; a scaling rule tied to physical size; text sizing with a floor; a motion layer with a reduce-motion switch; a screen-reader node model; analytics behind a port. This skill has no sourced API facts for Godot, Unreal or web engines beyond the web's `prefers-reduced-motion` preference named in WCAG 2.3.3 [S20]. Look up the engine's current equivalents, cite them in the spec, and keep the Part 1 structure.
+
+# Part 4: Unity project conventions and worked examples (moved from SKILL.md)
+
+## 13. Choosing a UI system: defaults
+
+Unity's own guidance defaults to uGUI for new mobile runtime UI with no framework preference, and recommends UI Toolkit for Unity 6.0+ projects, projects already on UXML/USS, or when CSS-like styling is wanted [S31][S36]. Use the UI system the surface already uses. Details are in section 3.
+
+## 14. Builder-generated scenes and prefabs
+
+If scenes or prefabs are generated or restyled by builder code, change the builder and re-run it (per the profile's do-not-run list), not the generated scene by hand.
+
+## 15. Worked examples (Entry B, Unity)
+
+**Weak:** "Built the reward panel; tests pass."
+
+**Good:**
+- Built in uGUI (this surface's existing stack) under the existing safe-area component; every colour, size and duration bound to tokens (grep for literals: none).
+- Auto Size off on the count-up; title floor set to `type.min`.
+- Verification matrix 12/12 cells captured (paths listed); the reduced-motion path matches the spec; screen-reader pass not run on a device, recorded in the known-gaps file.
+- New Editor check fails if the Claim hit area falls below the target token or any text pair drops under its ratio.
+- Panel wired into the scene by the project's layout builder (commit listed).
