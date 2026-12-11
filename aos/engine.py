@@ -27,7 +27,7 @@ import urllib.request
 
 import psutil
 
-from . import git_ops, guard, logview, providers, shards, skills, testing
+from . import git_ops, guard, logview, packs, providers, shards, skills, testing
 from .chapters import ChapterMixin
 from .config import TIERS, UNTRUSTED, Config
 from .hardware import Hardware
@@ -2361,7 +2361,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         writing = ""
         if self._writes_tests(item):
             inv = testing.inventory(self.repo, item["files"])
-            writing = "\n## Writing tests\n" + testing.rules(self.cfg, self.repo) + "\n"
+            writing = "\n## Writing tests\n" + testing.rules(self.cfg, self.repo, self.packs_active()) + "\n"
             tests += ("\n\n### Existing tests that already touch these files\n"
                       + (inv or "(none found by name; search the test folders before adding one)"))
         bg = self.policy.brief_background() + self.worker_records_note()
@@ -4873,6 +4873,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out = []
         if not self.cfg.trusted:
             out.append(self.trust_needed())
+        pk = self.packs_needed()
+        if pk:
+            out.append(pk)
         q = self.orchestrator_questions()
         if q:
             out.append({"key": f"oq{q['sid']}", "kind": "orchestrator_questions", "ts": q["ts"],
@@ -5137,12 +5140,40 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 found = ((status or {}).get(name) or {}).get("exe") if status else self.tools.exe(name)
                 if not spec.get("enabled", True) or not found:
                     missing.append(f"{name} is not installed, or its path is not set in Settings")
+            elif n.startswith("pack:"):
+                if n[5:] not in self.packs_active():
+                    missing.append(f"the {n[5:]} pack is off")
             elif n.startswith("skill:"):
                 if n[6:] not in (tt.get("skills") or []):
                     missing.append(f"the {n[6:]} skill is not on this type")
             else:
                 missing.append(f"unknown need '{n}'")
         return missing
+
+    def packs_active(self):
+        """The packs in use now (see Config.packs_active); a VGAC project pinned to the game counts."""
+        return self.cfg.packs_active(vgac=bool(self.vgac_project().get("id")))
+
+    def packs_needed(self):
+        """The Needs you card that asks once which packs to turn on, while none were chosen."""
+        if self.cfg.data.get("packs") is not None:
+            return None
+        found = packs.detect(self.repo, vgac=bool(self.vgac_project().get("id")))
+        sug = packs.normalize(self.cfg.data.get("packs_suggested") or found)
+        return {"who": "project packs", "key": "packs", "kind": "packs", "ts": 0,
+                "text": f"This looks like {packs.kind(sug)}: turn on these packs? Until you choose, AOS uses "
+                        "what it found in the files.",
+                "packs": [{"name": p["name"], "label": p["label"], "about": p["about"], "on": p["name"] in sug,
+                           "always": p["always"]} for p in packs.describe(None, sug, sug)["packs"]]}
+
+    def set_packs(self, names):
+        """Save which packs are on. Software stays on; suggested skills fill only empty skill lists."""
+        names = packs.normalize(names)
+        d = json.loads(json.dumps(self.cfg.data))
+        d["packs"] = names
+        self.cfg.update(d)
+        self.log("config", "project packs: " + ", ".join(names))
+        return names
 
     def plan_types(self, status=None):
         """{task type: {"in": bool, "why": str}} in config order: the types plans offer. A type is in use
@@ -5151,13 +5182,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         pt = self.cfg.data.get("plan_types") or {}
         inc, exc = set(pt.get("include") or []), set(pt.get("exclude") or [])
         out = {}
+        active = self.packs_active()
         for k, v in self.cfg["task_types"].items():
             if k in exc:
                 out[k] = {"in": False, "why": "excluded in plan_types"}
             elif k in inc:
                 out[k] = {"in": True, "why": "included in plan_types"}
             else:
-                missing = self._plan_missing(v, status)
+                missing = [w for w in [packs.gate(k, active)] if w] + self._plan_missing(v, status)
                 out[k] = {"in": not missing, "why": "; ".join(missing)}
         if not any(v["in"] for v in out.values()):
             out = {k: {"in": True, "why": "no type would be left, so all are in"} for k in out}
@@ -6016,6 +6048,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "tools": self.tools.status(),
             # Which task types plans offer, from the cached tool status (no disk search per poll).
             "plan_types": self.plan_types(self.tools.status()),
+            "packs": packs.describe(self.cfg.data.get("packs"), self.packs_active(),
+                                    self.cfg.data.get("packs_suggested") or packs.detect(self.repo)),
             "tool_runs": active_reservations(),
             "policy": {"skill_found": self.policy.skill_found(), "skill_dir": self.policy.skill_dir,
                        "training_path": self.policy.training_path(),

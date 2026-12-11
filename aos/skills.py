@@ -17,16 +17,6 @@ import re
 import shutil
 import time
 
-# Skills AOS suggests per task type, filled in once for the skills that are installed.
-SUGGESTED = {
-    "feature": ["senior-fullstack-engineer"], "bugfix": ["senior-fullstack-engineer"],
-    "refactor": ["senior-fullstack-engineer"], "debugging": ["senior-fullstack-engineer"],
-    "tests": ["senior-fullstack-engineer"], "code-review": ["senior-fullstack-engineer"],
-    "ui": ["senior-ux-engineer"], "unity-scene": ["unity-engineer"], "build-config": ["unity-engineer"],
-    "balance": ["systems-balance-analyst"], "creative-writing": ["narrative-designer"],
-    "copy": ["narrative-designer"], "storyboard": ["story-architect"], "design": ["game-mechanics-designer"],
-    "visual-check": ["art-director"], "vgac": ["vgac-unity-assets"], "feature-review": ["game-playtester"],
-}
 COPY_DIR = ".agents/plugins/aos-guard/skills"      # inside a worktree; git-ignored
 BUNDLED_PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aos-skills")
 BUNDLED = os.path.join(BUNDLED_PLUGIN, "skills")
@@ -69,8 +59,12 @@ def discover(repo, max_age=60):
     return found
 
 
-def suggested_for(task_type, installed):
-    return [s for s in SUGGESTED.get(task_type, []) if s in installed]
+def suggested_for(task_type, installed, packs=None):
+    """The installed skills the packs that are on suggest for a task type (aos/packs.py holds the lists).
+    packs None: every pack counts."""
+    from . import packs as packs_mod
+    return [s for s in packs_mod.suggested(task_type, packs_mod.ORDER if packs is None else packs)
+            if s in installed]
 
 
 def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):

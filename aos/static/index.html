@@ -427,8 +427,14 @@
           <span id="provCaps" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 0"></span>
         </div>
         <div class="muted" id="modelsNote" style="font-size:12px"></div>
+        <div class="row" id="packsRow" style="flex-wrap:wrap">
+          <label class="shrink muted" style="width:110px" title="The kinds of work this project does. They decide which task types plans offer, which skills each type is suggested, and which settings show here. Software is always on.">Packs</label>
+          <span id="packsBoxes" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 14px"></span>
+        </div>
+        <div class="muted" id="packsNote" style="font-size:12px"></div>
         <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide" style="margin:12px 0 6px"><span class="arrow"></span> Task types <span id="ttCount" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
         <div id="taskTypesBody">
+        <label class="muted" style="font-size:12px;display:block"><input type="checkbox" id="ttShowAll" style="width:auto"> Show all task types (those of packs that are off are hidden)</label>
         <div class="muted" style="font-size:12px">Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier.</div>
         <div class="ttwrap"><table class="tt">
           <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th title="Whether plans offer this type. A type is left out when it needs something this project lacks (a Unity project, Blender, the VGAC skill); plan_types in config.json forces types in or out">In plans</th><th></th></tr></thead>
@@ -442,7 +448,7 @@
           <input id="trainingDoc" placeholder="Path to the project's orchestrator training document (empty = .aos\TRAINING.md)">
         </div>
         <div class="muted" id="policyNote" style="font-size:12px"></div>
-        <div class="row">
+        <div class="row" data-section="unity">
           <label class="shrink muted" style="width:110px">Unity</label>
           <input id="unityExe" placeholder="Unity.exe path (empty = find the editor matching the project)">
           <input id="unityProj" class="shrink" style="width:180px" placeholder="Project folder in repo (auto)">
@@ -451,19 +457,19 @@
           <label class="shrink muted" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label>
           <input id="unityShards" type="number" min="1" max="16" class="shrink" style="width:60px">
         </div>
-        <div class="row">
+        <div class="row" data-section="vgac">
           <label class="shrink muted" style="width:110px" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label>
           <input id="vgacProject" placeholder="Project id (empty = the next vgac item sets one up)">
           <button class="b shrink" onclick="setVgacProject()">Use this project</button>
           <label class="shrink" title="Check in the files a vgac item made as soon as it reports"><input type="checkbox" id="vgacCommit" style="width:auto"> Check in by itself</label>
           <label class="shrink" title="After a vgac item, add an item that wires its assets into the game and tests them, unless the plan has one"><input type="checkbox" id="vgacWire" style="width:auto"> Add a wire-and-test item</label>
         </div>
-        <div class="muted" id="vgacNote" style="font-size:12px"></div>
-        <div class="row">
+        <div class="muted" id="vgacNote" data-section="vgac" style="font-size:12px"></div>
+        <div class="row" data-section="blender">
           <label class="shrink muted" style="width:110px">Blender</label>
           <input id="blenderExe" placeholder="blender.exe path (empty = find it)">
         </div>
-        <div class="muted" id="toolsNote" style="font-size:12px"></div>
+        <div class="muted" id="toolsNote" data-section="unity blender" style="font-size:12px"></div>
         <div class="row">
           <label class="shrink muted" style="width:110px">Batch checks</label>
           <textarea id="batchChecks" rows="2" class="mono" placeholder="Extra checks run once per batch after the test command, one per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea>
@@ -680,6 +686,10 @@ function needCard(e) {
     }
     if (e.kind === "vgac_unclaimed") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px;max-height:200px;overflow:auto">${e.paths.map(esc).join("\n")}</div>`;
+    }
+    if (e.kind === "packs") {
+      body = `<div style="margin-top:6px">${e.packs.map(p => `<label style="display:block;margin:3px 0"><input type="checkbox" class="packCard" value="${esc(p.name)}" style="width:auto" ${p.on || p.always ? "checked" : ""} ${p.always ? "disabled" : ""}> <b>${esc(p.label)}</b> <span class="muted">${esc(p.about)}</span></label>`).join("")}</div>`;
+      btns = `<button class="b primary" onclick="applyPackCard()">Apply</button>`;
     }
     if (e.kind === "chapter_mode") {
       btns = e.options.map((o, n) => `<button class="b${o.mode === "auto" ? " primary" : ""}" onclick="chapterMode('${o.mode}')">${esc(o.label)}</button>`).join(" ");
@@ -1838,7 +1848,7 @@ function loadCfgForms() {
   $("#policyNote").textContent = (pol.skill_found ? `Rules come from the model-router skill in ${pol.skill_dir}.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
     + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
   $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs)).join("");
-  $("#ttCount").textContent = `(${Object.keys(c.task_types).length})`;
+  packsView();
   $("#skillList").innerHTML = ((S && S.skills_available) || []).map(s => `<option value="${esc(s.name)}">${esc(s.description.slice(0, 90))}</option>`).join("");
   $("#testCmd").value = c.test_command; $("#baseBranch").value = c.base_branch;
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
@@ -2299,6 +2309,39 @@ function renderChapterBar() {
   $("#chapterBar").title = `Orchestrator chapter ${ch.id}, on ${ch.model || "?"}; ${ch.calls} call(s)` + (ch.last_input ? `, last read ${ch.last_input.toLocaleString()} input tokens` : "")
     + `. A new orchestrator takes over ${mode}` + (v.due ? `. Due now: ${v.due}` : "") + (v.records && v.records.fold ? `. ${v.records.fold} finished item(s) wait to be folded into the records` : "") + ".";
 }
+async function applyPackCard() {
+  const names = [...document.querySelectorAll("#needsList .packCard")].filter(c => c.checked).map(c => c.value);
+  await post("/api/packs", {packs: names}); cfgLoaded = false; toast("Packs saved."); refresh();
+}
+// The Packs row in Settings, and what the packs that are off hide: their task types (unless "Show all")
+// and their settings sections.
+let packsTouched = false;
+function packsView() {
+  const pk = S.packs || {};
+  const on = new Set(pk.active || []);
+  $("#packsBoxes").innerHTML = (pk.packs || []).map(p => `<label title="${esc(p.about)}" style="white-space:nowrap"><input type="checkbox" class="packSet" value="${esc(p.name)}" style="width:auto" ${on.has(p.name) ? "checked" : ""} ${p.always ? "disabled" : ""}> ${esc(p.label)}</label>`).join("");
+  $("#packsNote").textContent = pk.chosen === null || pk.chosen === undefined
+    ? "Not chosen yet: AOS uses what it found in the files (" + (pk.active || []).join(", ") + "). Needs you asks once; saving here chooses too."
+    : "Hover a pack for what it adds. Task types and settings of packs that are off are hidden.";
+  packsTouched = false;
+  const hidden = new Set(pk.hidden_sections || []), showAll = $("#ttShowAll").checked;
+  document.querySelectorAll("[data-section]").forEach(el => {
+    el.style.display = el.dataset.section.split(" ").every(x => hidden.has(x)) ? "none" : "";
+  });
+  const owners = pk.type_packs || {};
+  let hid = 0;
+  for (const tr of $("#ttBody").children) {
+    const own = owners[tr.dataset.orig] || [];
+    const off = own.length > 0 && !own.some(x => on.has(x));
+    tr.style.display = off && !showAll ? "none" : "";
+    if (off && !showAll) hid++;
+  }
+  $("#ttCount").textContent = `(${$("#ttBody").children.length}${hid ? `, ${hid} hidden` : ""})`;
+}
+document.addEventListener("change", e => {
+  if (e.target.matches && e.target.matches(".packSet")) packsTouched = true;
+  if (e.target.id === "ttShowAll") packsView();
+});
 async function chapterMode(mode) {
   let epic = "";
   if (mode === "epics") { epic = prompt("Which epic are you working on now?") || ""; if (!epic.trim()) return; }
@@ -2397,6 +2440,7 @@ $("#saveSimple").onclick = async () => {
   c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
   c.providers = structuredClone(c.providers);
   document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
+  if (packsTouched) c.packs = [...document.querySelectorAll(".packSet")].filter(b => b.checked).map(b => b.value);
   c.training_doc = $("#trainingDoc").value.trim();
   c.tools = structuredClone(c.tools || {});
   c.vgac = {...(c.vgac || {}), auto_commit: $("#vgacCommit").checked, auto_wire: $("#vgacWire").checked};

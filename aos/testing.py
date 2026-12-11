@@ -13,7 +13,7 @@ RULES = """\
 Tests cost time on every batch, forever. Write the fewest tests that would catch a real break.
 
 What earns a test
-1. Behaviour another module or a player relies on: a public method's result, a rule of the game, a
+1. Behaviour a user or another module relies on: a public method's result, a business rule, a
    state change, a saved file's format.
 2. A bug that happened: one regression test, named for the bug, that fails on the old code.
 3. Logic that branches or computes: boundaries (empty, one, many, max, invalid), rounding, ordering.
@@ -22,7 +22,7 @@ What earns a test
 
 What does not
 - Getters, setters, constructors that only assign, constants and config values restated in a test.
-- The engine's, framework's or a library's own behaviour (Unity, .NET, the standard library).
+- The framework's, engine's or a library's own behaviour (the standard library included).
 - Private helpers on their own: test them through the public behaviour that uses them.
 - Exact log, UI or error text, unless that text is the contract.
 - The same path again through a different entry point, or a mock checked for what it was told.
@@ -41,9 +41,9 @@ No duplicates
   and say so.
 
 Fast by default
-- Test at the lowest level that reaches the behaviour: plain unit tests over integration tests, and
-  (Unity) EditMode over PlayMode unless frames, physics or scene loading are the point.
-- No sleeps, real clocks, network or real disk unless that is the subject: inject the clock, use fakes
+- Test at the lowest level that reaches the behaviour: plain unit tests over integration tests over
+  end-to-end tests.
+{levels}- No sleeps, real clocks, network or real disk unless that is the subject: inject the clock, use fakes
   and in-memory data. Keep fixtures small.
 - A test that needs more than about a second gets the project's slow category or marker.
 
@@ -54,6 +54,15 @@ Prove it
   needs a sentence in your report saying why each extra one is needed.
 - In your report, list each new or changed test on one line: the behaviour it guards and the bug it
   would catch."""
+
+# Test levels by pack, added to the rules as bullets under "Fast by default".
+LEVELS = {
+    "software": "  Services and libraries: unit tests for logic, and integration tests only where modules meet\n"
+                "  (a database, a queue, an HTTP call).\n",
+    "web": "  Web: component tests for screens and widgets, and only a few end-to-end tests for the main\n"
+           "  user flows.\n",
+    "game-unity": "  Unity: EditMode over PlayMode unless frames, physics or scene loading are the point.\n",
+}
 
 PLAN_RULES = """\
 - Ask for tests only where they guard behaviour someone relies on or a bug that happened. Do not plan
@@ -85,14 +94,23 @@ TEST_DEF = re.compile(
     re.M)
 
 
-def rules(cfg, repo):
-    """The test-writing rules for briefs: the project's TESTING.md if it has one, else the built-in rules."""
+def levels(packs):
+    """The test-level bullets for the packs that are on (software always)."""
+    on = set(packs or []) | {"software"}
+    return "".join(LEVELS[p] for p in LEVELS if p in on)
+
+
+def rules(cfg, repo, packs=None):
+    """The test-writing rules for briefs: the project's TESTING.md if it has one, else the built-in rules
+    with test levels for the packs that are on (packs None: the config's own)."""
+    if packs is None:
+        packs = cfg.packs_active() if hasattr(cfg, "packs_active") else ["software"]
     t = cfg["testing"]
     path = t.get("policy_doc") or os.path.join(repo, ".aos", "TESTING.md")
     path = path if os.path.isabs(path) else os.path.join(repo, path)
     if os.path.isfile(path):
         return open(path, encoding="utf-8", errors="replace").read().strip()
-    return RULES.format(budget=t.get("max_new_tests_per_item", 6))
+    return RULES.format(budget=t.get("max_new_tests_per_item", 6), levels=levels(packs))
 
 
 def is_test_file(path):
