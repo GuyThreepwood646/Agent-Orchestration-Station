@@ -455,6 +455,9 @@ DEFAULTS = {
         "min_items": 3,          # start a batch once this many items are ready...
         "max_wait_minutes": 20,  # ...or once the oldest ready item has waited this long
         "max_items": 8,
+        # When untracked files in the main checkout are in the way of a batch's merge, clear them and go on
+        # instead of waiting for you: files the merge brings unchanged are deleted, others are stashed.
+        "clear_untracked": False,
     },
     # Plans from the orchestrator land as "proposed" until approved, unless this is on.
     "auto_approve_plans": False,

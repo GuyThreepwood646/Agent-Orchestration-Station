@@ -10,9 +10,9 @@ class GitError(RuntimeError):
     pass
 
 
-def git(cwd, *args, check=True, ident=False):
+def git(cwd, *args, check=True, ident=False, input=None):
     cmd = ["git", *(IDENT if ident else []), *args]
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", input=input,
                        errors="replace", creationflags=NO_WINDOW)
     if check and p.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed in {cwd}:\n{p.stderr.strip() or p.stdout.strip()}")

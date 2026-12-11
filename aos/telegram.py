@@ -144,6 +144,7 @@ class Telegram:
                 "vgac_commit": [("Commit them", "commit")],
                 "signed_out": [("I've signed in", "check")],
                 "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
+                "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
                 }.get(k, [])
 
     # ------------------------------------------------------------------ outgoing
@@ -185,6 +186,9 @@ class Telegram:
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
+        if k == "batch_untracked":
+            return (f"{tag}{n['text']}\nReply clear to clear them now, or always to also clear such files by "
+                    "themselves from now on.")
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
         return f"{tag}{n['text']}"
@@ -506,6 +510,12 @@ class Telegram:
                 if low in ("commit", "stash"):
                     return f"Done: changes {eng.settle_checkout(low)}. Automatic batches carry on."
                 return "Reply commit or stash."
+            if k == "batch_untracked":
+                if low == "always":
+                    return f"Done: {eng.set_clear_untracked(True) or 'nothing was in the way'}. From now on batches clear such files by themselves."
+                if low in ("clear", "clear and merge") or low in YES:
+                    return f"Done: {eng.settle_checkout('clear')}. Automatic batches carry on."
+                return "Reply clear, or always."
             if k == "vgac_commit":
                 if low in ("commit", "commit them") or low in YES:
                     return f"Done: {eng.item_action(iid, 'commit_vgac')}. The items waiting for them can start."

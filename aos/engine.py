@@ -589,6 +589,11 @@ class Engine:
         self.consulting = set()    # item ids the orchestrator is being consulted on
         self.consult_lock = threading.Lock()
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
+        # {"target", "same", "differ"}: the last batch could not fast-forward the main checkout because
+        # untracked files there are in the way. Batches wait until they are cleared (by you, or by
+        # themselves with batch.clear_untracked on).
+        self.held_untracked = None
+        self._untracked_check = 0.0
         self._usage = {}           # sid -> {"key", "n", "cpu", "ram"} while a session runs
         # sid -> the last reading _sample_usage took. The dashboard shows these instead of measuring
         # itself: a second measurer would reset the CPU baselines the learned averages rely on.
@@ -4220,7 +4225,15 @@ class Engine:
         return " ".join(x for x in (f"s{sid}" if sid else "", role or "", "-", words) if x).replace(" - ", ": ", 1)
 
     def settle_checkout(self, action):
-        """Commit or stash the tracked changes in the main checkout that hold automatic batches."""
+        """Commit or stash the tracked changes in the main checkout that hold automatic batches, or clear
+        the untracked files that were in the way of the last batch's merge."""
+        if action == "clear":
+            if not self.held_untracked:
+                return "nothing to do: no untracked files are in the way"
+            done, _, _ = self._clear_untracked(self.held_untracked["target"])
+            self.held_untracked = None
+            self.batch_hold = None
+            return done
         if not self._main_checkout_blocker():
             self.batch_hold = None
             return "nothing to do: the main checkout is clean"
@@ -4232,10 +4245,21 @@ class Engine:
             git_ops.git(self.repo, "stash", "push", "-m", "AOS: local changes before a batch")
             done = "stashed (git stash pop brings them back)"
         else:
-            raise ValueError("commit or stash")
+            raise ValueError("commit, stash or clear")
         self.batch_hold = None
         self.log("batch", f"main checkout changes {done}")
         return done
+
+    def set_clear_untracked(self, on):
+        """batch.clear_untracked: batches clear untracked files in the way of their merge by themselves."""
+        data = copy.deepcopy(self.cfg.data)
+        data["batch"]["clear_untracked"] = bool(on)
+        self.cfg.update(data)
+        self.log("batch", "batches clear untracked files in the way of their merge by themselves" if on
+                 else "batches wait for you when untracked files are in the way of their merge")
+        if on and self.held_untracked:
+            return self.settle_checkout("clear")
+        return ""
 
     def needs_you(self):
         """Everything waiting on the user, newest first, for the alert list."""
@@ -4314,7 +4338,18 @@ class Engine:
                                 f"that are not on {self.cfg['base_branch']} yet. "
                                 + ", ".join(f"#{d}" for d in deps) + " wait for them. Commit them to "
                                 f"{self.cfg['base_branch']}?"})
-        if self.batch_hold and time.time() < self.batch_hold[0]:
+        if self.held_untracked:
+            h = self.held_untracked
+            n = len(h["same"]) + len(h["differ"])
+            out.append({"who": "batch: automatic merge and test", "key": f"u{h['target'][:10]}", "kind": "batch_untracked",
+                        "ts": time.time(), "same": h["same"][:300], "differ": h["differ"][:300],
+                        "n_same": len(h["same"]), "n_differ": len(h["differ"]),
+                        "auto": bool(self.cfg["batch"].get("clear_untracked")),
+                        "text": f"Automatic batches are waiting: {n} untracked file(s) in the main checkout are in "
+                                f"the way of the merge. {len(h['same'])} are exactly what the merge brings"
+                                + (f"; {len(h['differ'])} differ and would be stashed" if h["differ"] else "")
+                                + ". Clear them and the next batch carries on."})
+        elif self.batch_hold and time.time() < self.batch_hold[0]:
             out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
@@ -4759,6 +4794,22 @@ class Engine:
             return
         if self.batch_hold and time.time() < self.batch_hold[0]:
             return                       # a batch just failed for a reason retrying will not fix
+        if self.held_untracked:
+            # Rerunning the batch would only fail at the same step after its tests: look again at
+            # most once a minute, and go on once the files are gone (or clear them, if allowed).
+            if time.time() - self._untracked_check < 60:
+                return
+            self._untracked_check = time.time()
+            try:
+                if b.get("clear_untracked"):
+                    self.settle_checkout("clear")
+                elif self._untracked_in_the_way(self.held_untracked["target"]) != ([], []):
+                    return
+                else:
+                    self.held_untracked = None
+            except Exception as e:                                  # noqa: BLE001
+                self.log("batch", f"could not look at the untracked files in the way: {e}")
+                return
         ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at")
         if not ready:
             return
@@ -4850,6 +4901,48 @@ class Engine:
             return (f"the main checkout has uncommitted changes on {self.cfg['base_branch']} "
                     f"({', '.join(dirty[:3])}{'...' if len(dirty) > 3 else ''}); commit or stash them first")
         return ""
+
+    def _untracked_in_the_way(self, target):
+        """Untracked files in the main checkout that a fast-forward to target would add, so git refuses
+        to merge: (same, differ). same are byte for byte what target brings (VGAC often writes its
+        output there and into an item's branch both); differ are not, so removing them would lose work."""
+        if git_ops.current_branch(self.repo) != self.cfg["base_branch"]:
+            return [], []
+        raw = git_ops.git(self.repo, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
+                          "--diff-filter=A", "HEAD", target)
+        added, parts = {}, raw.split("\0")
+        for meta, path in zip(parts[0::2], parts[1::2]):
+            if meta.startswith(":"):
+                added[path] = meta.split()[3]
+        if not added:
+            return [], []
+        loose = git_ops.git(self.repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        hit = sorted(p for p in loose if p in added)
+        if not hit:
+            return [], []
+        have = git_ops.git(self.repo, "hash-object", "--stdin-paths", input="\n".join(hit) + "\n").split()
+        same = [p for p, h in zip(hit, have) if h == added[p]]
+        return same, [p for p in hit if p not in same]
+
+    def _clear_untracked(self, target):
+        """Clear the untracked files in the way of a fast-forward to target: delete the ones target brings
+        unchanged, stash the ones that differ (git stash pop brings them back). Returns what it did."""
+        same, differ = self._untracked_in_the_way(target)
+        for p in same:
+            try:
+                os.remove(os.path.join(self.repo, p))
+            except FileNotFoundError:
+                pass
+        if differ:
+            git_ops.git(self.repo, "stash", "push", "--include-untracked", "-m",
+                        "AOS: untracked files in the way of a batch", "--pathspec-from-file=-",
+                        "--pathspec-file-nul", input="\0".join(differ) + "\0")
+        done = f"removed {len(same)} file(s) the merge brings unchanged"
+        if differ:
+            done += f" and stashed {len(differ)} that differ (git stash pop brings them back)"
+        if same or differ:
+            self.log("batch", f"untracked files in the way of the merge: {done}")
+        return done, same, differ
 
     def run_batch(self):
         with self._critical():          # drained() must not see a gap before batch_lock is taken
@@ -4991,6 +5084,15 @@ class Engine:
                 if git_ops.rev(self.repo, base) != base_head:
                     raise RuntimeError(f"{base} moved while the batch ran; items go back to ready")
                 if git_ops.current_branch(self.repo) == base:
+                    same, differ = self._untracked_in_the_way(new_head)
+                    if (same or differ) and self.cfg["batch"].get("clear_untracked"):
+                        note(f"\n{self._clear_untracked(new_head)[0]}")
+                    elif same or differ:
+                        self.held_untracked = {"target": new_head, "same": same, "differ": differ}
+                        self._untracked_check = time.time()
+                        raise RuntimeError(f"{len(same) + len(differ)} untracked file(s) in the main checkout "
+                                           f"are in the way of the merge ({len(same)} match what it brings, "
+                                           f"{len(differ)} differ); items go back to ready")
                     git_ops.git(self.repo, "merge", "-q", "--ff-only", new_head)
                 else:
                     git_ops.git(self.repo, "branch", "-f", base, new_head)

@@ -626,6 +626,11 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="commitVgac(${e.item}, ${e.paths.length})">Commit them</button> <button class="b" onclick="showItems(${e.item})">Report</button>`;
     }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
+    if (e.kind === "batch_untracked") {
+      const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
+      body = list("Same as what the merge brings: deleted", e.same, e.n_same) + list("Different: stashed", e.differ, e.n_differ);
+      btns = `<button class="b primary" onclick="settle('clear')">Clear and merge</button> <label class="muted" style="margin-left:8px" title="Batches clear such files by themselves and carry on, so they can run unattended"><input type="checkbox" style="width:auto;vertical-align:middle" ${e.auto ? "checked" : ""} onchange="setClearUntracked(this.checked)"> Clear by itself from now on</label>`;
+    }
     if (e.kind === "batch_held" && e.dirty) btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
     if (e.kind === "signed_out") {
       body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`
@@ -876,7 +881,17 @@ async function signInCheck(provider) {
   const j = await post("/api/providers/signin_check", {provider});
   toast(j.signed_in ? `${provider} is signed in. Its work carries on.` : `${provider} still says it is signed out.`);
 }
+async function setClearUntracked(on) {
+  const j = await post("/api/checkout/clear_untracked", {on});
+  toast(on ? "Batches now clear untracked files in their way by themselves." + (j.result ? " Now: " + j.result + "." : "")
+           : "Batches wait for you when untracked files are in their way.");
+}
 async function settle(action) {
+  if (action === "clear") {
+    if (!confirm("Delete the untracked files the merge brings unchanged, and stash any that differ (git stash pop brings them back)?")) return;
+    const j = await post("/api/checkout/settle", {action}); toast("Done: " + j.result + ".");
+    return;
+  }
   if (!confirm(action === "commit" ? "Commit the changed tracked files on the main branch?" : "Stash the changed tracked files (git stash pop brings them back)?")) return;
   const j = await post("/api/checkout/settle", {action}); toast("Changes " + j.result + ".");
 }

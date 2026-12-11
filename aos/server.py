@@ -310,6 +310,8 @@ def make_handler(app, port):
                     return self._send(200, {"result": eng.open_signin(b.get("provider", ""))})
                 if p == "/api/providers/signin_check":
                     return self._send(200, {"signed_in": eng.check_signin(b.get("provider", ""), force=True)})
+                if p == "/api/checkout/clear_untracked":
+                    return self._send(200, {"result": eng.set_clear_untracked(b.get("on"))})
                 if p == "/api/checkout/settle":
                     return self._send(200, {"result": eng.settle_checkout(b.get("action", ""))})
                 if p == "/api/items/retry_all":
