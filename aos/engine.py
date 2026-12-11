@@ -27,7 +27,7 @@ import urllib.request
 
 import psutil
 
-from . import git_ops, guard, providers, shards, skills, testing
+from . import git_ops, guard, logview, providers, shards, skills, testing
 from .config import TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
@@ -603,6 +603,8 @@ class Engine:
         self.killed = set()
         self.batch_lock = threading.Lock()
         self.planning = False
+        self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
+        self._action_lock = threading.Lock() # a chat suggestion is carried out once, however often it is pressed
         self.talking = False       # the orchestrator is answering a chat message
         self.optimizing = False    # the optimization analyst is reading the reports
         self._last_touch_scan = 0
@@ -1878,7 +1880,7 @@ class Engine:
         extra_env = self._unity_lane_env(wt, tt) if tt.get("needs_tool") == "unity" else {}
         extra_env.update(self._scratch_env(sid, scratch))
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
-                           extra_env)
+                           extra_env, prompt=text)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
                             f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
         threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
@@ -2302,8 +2304,27 @@ class Engine:
                 "AOS_UNITY_LOG_DIR": self.logs,
                 "AOS_UNITY_GRAPHICS": "1" if (tt or {}).get("graphics") is True else "0"}
 
-    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None):
+    @staticmethod
+    def _save_prompt(log_path, prompt):
+        """Keep the prompt a session was started with beside its log (logview.prompt_path), so the log
+        window can show it. Not in the log itself: the log is parsed as the CLI's output, and a brief file
+        such as orchestrator-brief.md is overwritten by the next session. A later start of the same session
+        (a fix-up round) is added below the first."""
+        if not prompt:
+            return
+        path = logview.prompt_path(log_path)
+        try:
+            again = os.path.exists(path)
+            with open(path, "a", encoding="utf-8") as f:
+                if again:
+                    f.write(f"\n\n----- started again {time.strftime('%Y-%m-%d %H:%M:%S')} -----\n\n")
+                f.write(prompt)
+        except OSError:
+            pass
+
+    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None, prompt=None):
         self._need_trust()
+        self._save_prompt(log_path, prompt if prompt is not None else stdin_text)
         cmd = self._guard_hooks(sid, cmd, cwd, prov)
         env = dict(os.environ)
         env.update(extra_env or {})
@@ -2912,7 +2933,7 @@ class Engine:
                 self.store.update("sessions", sid, effort=rv["effort"])
             proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid, READ_TOOLS,
                                                  skills_off=True), wt, log_path,
-                               text if prov.get("prompt_via") == "stdin" else None, None, prov)
+                               text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
             code = proc.wait()
             self.procs.pop(sid, None)
             try:
@@ -3216,7 +3237,7 @@ class Engine:
                 cmd = providers.build_command(prov, model, brief, plan=True, effort=orch["effort"],
                                               max_turns=orch["max_turns"])
                 proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
-                                   text if prov.get("prompt_via") == "stdin" else None, None, prov)
+                                   text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
                 code = proc.wait()
                 self.procs.pop(sid, None)
                 self._guard_cleanup(sid, self.repo)
@@ -3556,7 +3577,7 @@ class Engine:
             if use_plugin:
                 cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]
             proc = self._spawn(sid, cmd, self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None,
-                               None, prov)
+                               None, prov, prompt=text)
             code = proc.wait()
             self.procs.pop(sid, None)
             self._guard_cleanup(sid, self.repo)
@@ -3950,22 +3971,27 @@ class Engine:
         if self.orchestrator_questions():
             self.answer_orchestrator(text)
             return "answered"
-        if self.talking:
-            raise ValueError("the orchestrator is still answering your last message")
-        o = self.consult_cfg()
-        miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
-        if miss:
-            raise ValueError(f"the chat runs on {o['provider']}, which is not installed ('{miss}' is "
-                             "not on PATH). Install it, or pick another model for consults and chat in Settings")
-        if self.auth_blocked(o["provider"]):
-            raise ValueError(f"the chat's provider ({o['provider']}) is signed out. Sign in from Needs you, "
-                             "then send your message again")
-        self._need_open()
-        self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
-        with self._critical():
+        with self._plan_lock:
+            if self.talking:
+                raise ValueError("the orchestrator is still answering your last message")
+            self.talking = True      # claimed now, so a second message sent during the checks is refused
+        try:
+            o = self.consult_cfg()
+            miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
+            if miss:
+                raise ValueError(f"the chat runs on {o['provider']}, which is not installed ('{miss}' is "
+                                 "not on PATH). Install it, or pick another model for consults and chat in Settings")
+            if self.auth_blocked(o["provider"]):
+                raise ValueError(f"the chat's provider ({o['provider']}) is signed out. Sign in from Needs you, "
+                                 "then send your message again")
             self._need_open()
-            self.talking = True
-            threading.Thread(target=self._talk, args=(text,), daemon=True).start()
+            self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
+            with self._critical():
+                self._need_open()
+                threading.Thread(target=self._talk, args=(text,), daemon=True).start()
+        except BaseException:
+            self.talking = False
+            raise
         return "asked"
 
     def _talk_context(self, seen=None):
@@ -4073,7 +4099,7 @@ class Engine:
                 cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o["effort"],
                                               max_turns=o["max_turns"])
                 proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True),
-                                   self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov)
+                                   self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
                 code = proc.wait()
                 self.procs.pop(sid, None)
                 self._guard_cleanup(sid, self.repo)
@@ -4141,6 +4167,10 @@ class Engine:
 
     def talk_action(self, ts, aid, do=True):
         """Carry out (or decline) an action the orchestrator suggested in its chat message at ts."""
+        with self._action_lock:
+            return self._talk_action(ts, aid, do)
+
+    def _talk_action(self, ts, aid, do):
         thread = self._orch_chat()
         msg = next((m for m in thread if m.get("who") == "orchestrator" and abs(m.get("ts", 0) - float(ts)) < 1e-3), None)
         a = next((x for x in (msg or {}).get("actions", []) if x.get("id") == int(aid)), None)
@@ -4379,8 +4409,17 @@ class Engine:
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal, followup=None):
         self._need_trust()
-        if self.planning:
-            raise ValueError("the orchestrator is already planning")
+        with self._plan_lock:
+            if self.planning:
+                raise ValueError("the orchestrator is already planning")
+            self.planning = True     # claimed now: a second request arriving during the checks below is refused
+        try:
+            self._start_plan(goal, followup)
+        except BaseException:
+            self.planning = False
+            raise
+
+    def _start_plan(self, goal, followup):
         o = self.cfg["orchestrator"]
         miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
         if miss:
@@ -4390,7 +4429,6 @@ class Engine:
             raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, then plan again")
         with self._critical():
             self._need_open()
-            self.planning = True
             threading.Thread(target=self._plan, args=(goal, followup), daemon=True).start()
 
     def _plan_snapshot(self):
@@ -4539,7 +4577,7 @@ class Engine:
             cmd = self._lean(providers.build_command(prov, model, brief, plan=True, conv=conv, effort=orch.get("effort")),
                              prov, sid, READ_TOOLS, skills_off=True)
             proc = self._spawn(sid, cmd, self.repo, log_path,
-                               text if prov.get("prompt_via") == "stdin" else None, None, prov)
+                               text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
             code = proc.wait()
             self.procs.pop(sid, None)
             self._guard_cleanup(sid, self.repo)

@@ -202,7 +202,12 @@ def make_handler(app, port):
                             size = f.tell()
                             f.seek(max(0, size - 2_000_000))
                             text = f.read().decode("utf-8", "replace")
-                        return self._send(200, logview.parse(text, partial=size > 2_000_000), headers=hdr)
+                        out = logview.parse(text, partial=size > 2_000_000)
+                        prompt = logview.read_prompt(p)
+                        if prompt:
+                            out["steps"].insert(0, {"kind": "context", "title": "Initial prompt",
+                                                    "text": logview._cut(prompt)})
+                        return self._send(200, out, headers=hdr)
                     with open(p, "rb") as f:
                         f.seek(0, 2)
                         f.seek(max(0, f.tell() - 200_000))
