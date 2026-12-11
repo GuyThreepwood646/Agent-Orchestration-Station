@@ -136,6 +136,22 @@ ok, gpu, why = e.fits({"cpu": 1, "ram": 1, "vram": 8}, offload=False)
 assert not ok and gpu is None, (ok, gpu, why)
 assert e.fits({"cpu": 1, "ram": 1, "vram": 8})[0]                      # a local model may still offload
 
+# 8b. A granted GPU is used through a local service (ComfyUI) whose loaded models fill the card: that use
+#     is the item's own, so only other AOS reservations count, and a grant bigger than every card fits the
+#     largest one instead of waiting forever.
+snap["gpus"] = [{"index": 0, "vram_total_gb": 10, "vram_used_gb": 3.8},
+                {"index": 1, "vram_total_gb": 12, "vram_used_gb": 7.9}]
+ok, gpu, why = e.fits({"cpu": 1, "ram": 1, "vram": 10}, offload=False, granted=True)
+assert ok and gpu == 1, (ok, gpu, why)                                   # most free by reservations
+need = {"cpu": 1, "ram": 1, "vram": 12}
+ok, gpu, why = e.fits(need, offload=False, granted=True)
+assert ok and gpu == 1 and need["vram"] == 12 - e.cfg["limits"]["vram_headroom_gb"], (ok, gpu, why, need)
+need = {"cpu": 1, "ram": 1, "vram": 16}
+ok, gpu, why = e.fits(need, offload=False, granted=True)
+assert ok and gpu == 1 and need["vram"] == 12 - e.cfg["limits"]["vram_headroom_gb"], (ok, gpu, why, need)
+assert not e.fits({"cpu": 1, "ram": 1, "vram": 10}, offload=False)[0]  # without a grant, measured use counts
+snap["gpus"] = [{"index": 0, "vram_total_gb": 12, "vram_used_gb": 10}]
+
 # 9. You can grant it too, with the button or by answering yes.
 y = e.create_item("other sfx", "", "t", ["y.py"])
 e.store.update("work_items", y, status="needs_input", review="Needs a GPU", wants=json.dumps({"gpu_gb": 4}))

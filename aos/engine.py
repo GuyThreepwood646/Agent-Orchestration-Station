@@ -1209,9 +1209,14 @@ class Engine(ChapterMixin):
         """Room for a headless tool run: hardware only, not a session slot."""
         return self.fits(need, role="tool")
 
-    def fits(self, need, role="implementer", offload=True):
+    def fits(self, need, role="implementer", offload=True, granted=False):
         """Returns (ok, gpu_index or None, reason). max_sessions counts implementer sessions only
-        (reviews have their own slots); 0 means no fixed cap, so the hardware decides."""
+        (reviews have their own slots); 0 means no fixed cap, so the hardware decides.
+
+        granted: the VRAM is a GPU granted to the item, which uses it through a local service such as
+        ComfyUI. That service's loaded models are most of the card's measured use, and the item is the
+        one that will use them, so only what other AOS sessions reserved on the card counts against it.
+        A grant bigger than every card asks for the largest one, so it can never wait forever."""
         snap = self.hw.snapshot()
         lim = self.cfg["limits"]
         running = self.live_sessions() + self.peers()
@@ -1237,10 +1242,13 @@ class Engine(ChapterMixin):
             if need["ram"] + need["vram"] > snap["ram_avail_gb"] - lim["ram_headroom_gb"]:
                 return False, None, "no GPU and not enough RAM for the model"
             return True, None, ""
+        if granted:
+            need["vram"] = min(need["vram"], max(g["vram_total_gb"] for g in snap["gpus"]) - lim["vram_headroom_gb"])
         best, best_free = None, -1.0
         for g in snap["gpus"]:
             reserved = sum(s["res_vram"] for s in running if s["gpu_index"] == g["index"])
-            free = g["vram_total_gb"] - max(g["vram_used_gb"], reserved) - lim["vram_headroom_gb"]
+            used = reserved if granted else max(g["vram_used_gb"], reserved)
+            free = g["vram_total_gb"] - used - lim["vram_headroom_gb"]
             if free >= need["vram"] and free > best_free:
                 best, best_free = g["index"], free
         if best is None:
@@ -1282,7 +1290,7 @@ class Engine(ChapterMixin):
                     # A GPU granted to the item (for a local service such as ComfyUI): reserve a whole one,
                     # never system RAM in its place.
                     need["vram"] = granted
-                ok, gpu, reason = self.fits(need, offload=not granted)
+                ok, gpu, reason = self.fits(need, offload=not granted, granted=bool(granted))
                 if not ok:
                     self.store.update("work_items", item["id"], notes="Waiting: " + reason)
                     if reason.startswith("max sessions"):
