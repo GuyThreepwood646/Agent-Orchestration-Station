@@ -1096,6 +1096,52 @@ class Engine:
             iid = kids[0]["id"] if kids else None
         return False
 
+    def _latest_attempt(self, iid):
+        """The last attempt in iid's chain (iid itself when it was never retried), or None."""
+        seen, last = set(), None
+        while iid and iid not in seen:
+            seen.add(iid)
+            it = self.store.get("work_items", iid)
+            if not it:
+                return last
+            last = it
+            kids = self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id DESC LIMIT 1", (iid,))
+            iid = kids[0]["id"] if kids else None
+        return last
+
+    def _dep_wait(self, item, pending):
+        """The waiting reason for an item held by unfinished dependencies. A dependency that will never
+        finish (cancelled, or gone) is named first, so the item does not wait silently forever."""
+        for d in pending:
+            last = self._latest_attempt(d)
+            if last is None:
+                return f"waits for #{d}, which does not exist: remove the dependency"
+            if last["status"] == "cancelled":
+                via = f" (its latest attempt #{last['id']})" if last["id"] != d else ""
+                return f"waits for #{d}, which was cancelled{via}: remove the dependency or re-queue it"
+        why = "waits for " + ", ".join(f"#{d}" for d in pending)
+        inferred = json.loads(self.store.kv_get(f"deps_inferred:{item['id']}") or "{}")
+        guessed = [f"#{d} ({inferred[str(d)]})" for d in pending if str(d) in inferred]
+        if guessed:
+            why += "; inferred, not stated by the planner: " + ", ".join(guessed) + ". Edit the item to remove a wrong one"
+        return why
+
+    def _repoint_deps(self, old, new_ids):
+        """Items not yet finished that depend on old (or on an earlier attempt that led to it) depend
+        on new_ids instead: old was replaced, for example split into parts."""
+        for it in self.store.query("SELECT id, depends_on FROM work_items WHERE status NOT IN "
+                                   f"({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
+            if it["id"] in new_ids or not any(self._root_of(d, old) for d in it["depends_on"]):
+                continue
+            deps = []
+            for d in it["depends_on"]:
+                for n in (new_ids if self._root_of(d, old) else [d]):
+                    if n not in deps:
+                        deps.append(n)
+            self.store.update("work_items", it["id"], depends_on=deps)
+            self.log("item", f"#{it['id']} now waits for {', '.join('#' + str(n) for n in new_ids)} "
+                             f"in place of #{old}")
+
     def _why_waiting(self, item, merged, per_provider):
         if item["task_type"] not in self.cfg["task_types"]:
             return f"unknown task type {item['task_type']}"
@@ -1110,7 +1156,7 @@ class Engine:
         # A dependency counts as merged when it, or a later attempt at it, has merged.
         pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
         if pending:
-            return "depends on " + ", ".join(f"#{d}" for d in pending)
+            return self._dep_wait(item, pending)
         for d in item["depends_on"]:
             wait = self._vgac_wait(d)
             if wait:
@@ -2984,15 +3030,22 @@ class Engine:
                 return
         if action == "split" and situation == "exhausted" and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            # Parts run one after another in the order given (each after the previous), unless the
+            # orchestrator says they are independent; the split item's own dependencies hold the first
+            # part (or every part when parallel).
+            parallel = data.get("parallel") is True
             made = []
             for w in data["items"][:8]:
                 tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else item["task_type"]
+                deps = list(item["depends_on"]) if parallel or not made else [made[-1]]
                 made.append(self.create_item(str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
-                                             w.get("files") or item["files"], [], item["priority"], status,
+                                             w.get("files") or item["files"], deps, item["priority"], status,
                                              notes=f"Split from #{iid} by the orchestrator", pass_mark=str(w.get("pass_mark", "")),
                                              tests=str(w.get("tests", "")) if w.get("tests") else ""))
             self.store.update("work_items", iid, status="cancelled",
-                              notes=f"Split by the orchestrator into {', '.join('#' + str(m) for m in made)}: {reason}"[:500])
+                              notes=f"Split by the orchestrator into {', '.join('#' + str(m) for m in made)}"
+                                    f"{' (in parallel)' if parallel else ' (in order)'}: {reason}"[:500])
+            self._repoint_deps(iid, made if parallel else made[-1:])
             return
         if action == "drop" and situation == "exhausted":
             self.store.update("work_items", iid, status="cancelled", notes=f"Dropped by the orchestrator: {reason}"[:500])
@@ -4198,6 +4251,7 @@ class Engine:
                 by_title[title.strip().lower()] = iid
                 made.append(iid)
                 wanted.append(w.get("depends_on") or [])
+            stated, unknowns = {}, {}
             for iid, deps_in in zip(made, wanted):
                 deps, unknown = [], []
                 for d in deps_in:
@@ -4207,9 +4261,31 @@ class Engine:
                         deps.append(by_title[str(d).strip().lower()])
                     else:
                         unknown.append(str(d))
-                deps = [d for d in deps if d != iid]
+                stated[iid], unknowns[iid] = [d for d in deps if d != iid], unknown
+            plan = []
+            for iid, w in zip(made, data["work_items"]):
+                row = self.store.get("work_items", iid)
+                # Independence counts only with a reason; a bare claim still gets dependencies inferred.
+                reason = str(w.get("independent_reason") or "").strip()
+                plan.append({"id": iid, "title": row["title"], "task_type": row["task_type"], "files": row["files"],
+                             "description": row["description"] or "", "independent": w.get("independent") is True and bool(reason),
+                             "bare_claim": w.get("independent") is True and not reason, "independent_reason": reason})
+            inferred = self._infer_plan_deps(plan, stated)
+            for p in plan:
+                iid, unknown = p["id"], unknowns[p["id"]]
+                guessed = inferred.get(iid, {})
                 note = f"Planned by orchestrator s{sid}." + (f" Unknown dependency: {', '.join(unknown)}." if unknown else "")
-                self.store.update("work_items", iid, depends_on=deps, status=status, notes=note)
+                if p["bare_claim"]:
+                    note += " The planner claimed independence without a reason, so dependencies were inferred."
+                if guessed:
+                    note += (" Inferred dependency (the planner named none): "
+                             + "; ".join(f"#{d}: {why}" for d, why in guessed.items())
+                             + ". Edit the item to remove a wrong one.")
+                    self.store.kv_set(f"deps_inferred:{iid}", json.dumps({str(d): why for d, why in guessed.items()}))
+                elif p["independent"]:
+                    note += f" Independent: {p['independent_reason'][:200]}."
+                self.store.update("work_items", iid, depends_on=stated[iid] + list(guessed), status=status,
+                                  notes=note[:1000])
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
@@ -4219,6 +4295,64 @@ class Engine:
                 self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
         finally:
             self.planning = False
+
+    def _is_unity_type(self, task_type):
+        tt = self.cfg["task_types"].get(task_type) or {}
+        return task_type.startswith("unity") or tt.get("needs_tool") == "unity"
+
+    def _infer_plan_deps(self, plan, stated):
+        """Dependencies the planner left out, for items of one plan that state none and do not claim to be
+        independent: {item id: {dependency id: why}}. An item depends on an earlier item whose files
+        overlap its own or whose title its description names; a non-VGAC item depends on a VGAC item of
+        the plan whose output (its files or the Assets/VGAC paths its description names) or title it
+        refers to; and a Unity item depends on every VGAC item of the plan. Never makes a cycle."""
+        deps = {p["id"]: list(stated.get(p["id"], [])) for p in plan}
+
+        def reaches(a, b):                      # a already depends, directly or not, on b
+            todo, seen = [a], set()
+            while todo:
+                x = todo.pop()
+                if x == b:
+                    return True
+                if x not in seen:
+                    seen.add(x)
+                    todo += deps.get(x, [])
+            return False
+
+        def names(desc, title):
+            t = title.strip().casefold()
+            return len(t) >= 8 and re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", desc.casefold()) is not None
+
+        vgacs = [p for p in plan if p["task_type"] == VGAC_TYPE]
+        outputs = {v["id"]: list(v["files"]) + [m.rstrip(".,;:)`'\"/") for m in re.findall(
+            r"Assets[/\\]VGAC[/\\][^\s`'\"<>|,;()]+", v["description"])] for v in vgacs}
+        out = {}
+        for i, p in enumerate(plan):
+            if stated.get(p["id"]) or p["independent"]:
+                continue
+            found = {}
+            desc = p["description"]
+            for q in plan[:i]:
+                shared = [f for f in p["files"] if any(claims_overlap(f, g) for g in q["files"])]
+                if shared:
+                    found.setdefault(q["id"], f"shares files with it ({', '.join(shared[:3])})")
+                elif names(desc, q["title"]):
+                    found.setdefault(q["id"], f"its description names \"{q['title']}\"")
+            if p["task_type"] != VGAC_TYPE:
+                for v in vgacs:
+                    paths = [o for o in outputs[v["id"]] if len(_static_prefix(o)) > len("Assets/VGAC/")]
+                    if any(claims_overlap(f, o) for f in p["files"] for o in paths) or any(
+                            _static_prefix(o).casefold() in desc.replace("\\", "/").casefold() for o in paths):
+                        found.setdefault(v["id"], f"uses what VGAC item \"{v['title']}\" generates")
+                    elif names(desc, v["title"]):
+                        found.setdefault(v["id"], f"its description names VGAC item \"{v['title']}\"")
+                    elif self._is_unity_type(p["task_type"]):
+                        found.setdefault(v["id"], f"a Unity item in the same plan as VGAC item \"{v['title']}\"")
+            for d, why in found.items():
+                if d != p["id"] and not reaches(d, p["id"]):
+                    deps[p["id"]].append(d)
+                    out.setdefault(p["id"], {})[d] = why
+        return out
 
     def _planned_tier(self, task_type, w):
         """A tier above the task type's default needs a stated reason (skill section 5); without one

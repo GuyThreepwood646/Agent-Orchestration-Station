@@ -184,8 +184,10 @@ Guidance:
 5. tier: leave it out to use the task type's default tier. To start higher, set tier to "mid" or
    "top" and tier_reason to the specific way the default tier would fall short. A label such as
    "complex" or "debugging" is not a reason.
-6. depends_on: titles of other items in your list, or #ids of items already in flight, only where one
-   item needs another merged first.
+6. depends_on: titles of other items in your list, or #ids of items already in flight, that must be
+   done first. Every item gives either depends_on or "independent": true with a short
+   "independent_reason". An item that uses, imports, places or tests something another item
+   produces depends on that item.
 7. priority: 1 is most urgent, 9 least.
 8. Tests:
 {testing}
@@ -219,7 +221,8 @@ Guidance:
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],
-  "pass_mark": "...", "tests": "", "tier": "cheap", "tier_reason": "", "depends_on": [], "priority": 5}}],
+  "pass_mark": "...", "tests": "", "tier": "cheap", "tier_reason": "", "depends_on": [],
+  "independent": false, "independent_reason": "", "priority": 5}}],
  "questions": []}}
 """
 
@@ -499,7 +502,9 @@ CONSULT_OPTIONS = {
   complete new description in "description" (what to do, file by file, and what went wrong before),
   and "tier": "cheap", "mid" or "top" (default top). The last attempt's work is kept as its start.
 - split: the item is too big or mixes things; give the smaller items in "items", each
-  {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
+  {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. They run in the order given,
+  each after the previous, unless you add "parallel": true (only when no part needs another). Items
+  that waited for this one wait for the last part (all parts if parallel). This item is closed.
 - drop: the item is not worth doing or is already done; say why in "reason".
 - ask_user: only the user can unblock it; put the question in "question".""",
     "stuck_review": """- restore: the only objection is files that must go back to how they are on the base branch; list

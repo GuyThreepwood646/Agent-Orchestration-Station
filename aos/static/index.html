@@ -1515,6 +1515,11 @@ function renderWork(full, runningS) {
     if (i.description || i.review) acts.push(`<button class="b" onclick="showText(${i.id})">Full text</button>`);
     return acts.join(" ");
   };
+  // A queued item held by dependencies: the scheduler's waiting reason (in its notes) names them.
+  const depWait = i => {
+    const m = i.status === "queued" && /^Waiting: waits for (#\d+(?:, #\d+)*)(, which (?:was cancelled|does not exist))?/.exec(i.notes || "");
+    return m ? ` <span class="${m[2] ? "bad" : "warn"}" style="font-size:12px" title="${esc(i.notes)}">waits for ${m[1]}${m[2] ? (m[2].includes("cancelled") ? " (cancelled)" : " (missing)") : ""}</span>` : "";
+  };
   const itemDetail = listed => {
     // Opened rows show the whole text: the full row is fetched once, then the list redraws.
     const i = withText(listed, () => render()) || listed;
@@ -1541,7 +1546,7 @@ function renderWork(full, runningS) {
       {h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
       {h: "Tier", f: "select", v: i => routeOf(i).tier, td: i => esc(routeOf(i).tier) + (i.round > 1 ? ` <span class="muted">#${i.round}</span>` : "")},
       {h: "Model", f: "select", v: i => routeOf(i).model, td: i => `<span class="mono">${esc(routeOf(i).model)}</span>`},
-      {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>`, cls: "wide"},
+      {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>${depWait(i)}`, cls: "wide"},
       {h: "Files", f: "text", v: i => i.files.join(" "), td: i => `<span class="mono">${esc(i.files[0] || "")}</span>${i.files.length > 1 ? ` <span class="muted">+${i.files.length - 1}</span>` : ""}`, cls: "mid"},
       {h: "Branch", f: "text", v: i => i.branch || "", td: i => `<span class="mono muted">${esc(i.branch || "")}</span>`, cls: "mid"},
       {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "wide"},
