@@ -85,8 +85,10 @@ item, its pass mark, the files you are cleared to change and its checks are at t
    yours to do (commits and branches, installs, downloads, system changes).
 3. Do not commit, push, switch branches or create worktrees. The coordinator commits after review.
 4. Do not edit {brief}.
-5. If a tool or permission check refuses something, say so in your report and stop that line of
-   work. Do not find a way around it. If what you need is a file put back as it is on the base
+5. Errors are yours to work through: a failing test or build, a broken script, a wrong path, a
+   tool that errors. Read the message, find the cause and fix it or take another way, as many times
+   as it takes. Only a refusal is a stop: if a tool or permission check refuses something, say so in
+   your report and stop that line of work. Do not find a way around it. If what you need is a file put back as it is on the base
    branch (a tool changed it, or you cannot edit it back), add one line to your report:
    RESTORE: <path>. The coordinator restores it before it commits; do not ask the user. If what
    you need is a GPU or a service running on this PC (ComfyUI, a local model server), end your
@@ -95,10 +97,11 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 6. Find out what you can yourself: read the code, run the project's scripts, look in git history.
    Never ask the user to run a command, paste output or look something up for you. If you cannot
    finish without a decision only the user can make (the code, the pass mark and the training
-   document do not settle it), do not guess. Keep what you have done, and end your report
-   with one line: QUESTION: <the question, with the options you see and the one you recommend>.
-   A fresh session continues from your work with the answer. Never ask again something listed under
-   "Questions already answered": act on that answer.
+   document do not settle it), do not guess. An error is not such a decision (rule 5). Keep what
+   you have done, say in your report what you tried, and end it with one line:
+   QUESTION: <the question, with the options you see and the one you recommend>. Your work and
+   this conversation stay as they are: the answer comes back to you here. Never ask again something
+   listed under "Questions already answered": act on that answer.
 7. If the work is already done and nothing needs to change, change nothing and start your report
    with ALREADY DONE: and the evidence (file and line).
 
@@ -107,7 +110,20 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 - Tests or checks you ran and their result, or that you ran none.
 - What you did not verify.
 - Anything left undone and any risk.
+- Approaches you tried that did not work, and why, so a later attempt does not repeat them.
 {writing_tests}{background}"""
+
+# What a session that resumes its own conversation is sent instead of the whole brief again: the
+# conversation already holds the rules and the item, so only what happened since goes.
+RESUME_ITEM = """## Work item #{id}: {title} goes on
+You are back in your own conversation, in the same worktree and branch, with your earlier work in
+place. This is attempt {round} on the {tier} tier{renamed}. The rules and the item are as before;
+the whole brief, updated, is in {brief}.
+
+{latest}
+
+Carry on from where you stopped, using what you already learned and tried. End with the same report
+as before."""
 
 IMPLEMENTER_ITEM = """Model: {model} ({tier} tier), because {reason}.
 
@@ -812,6 +828,27 @@ def parse_usage(text):
                     "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
                     "cost_usd": obj.get("total_cost_usd", res.get("total_cost_usd"))}
     return best or codex
+
+
+def last_context(text):
+    """Input tokens the last model call of a run read (fresh, cached and cache-written): about what
+    resuming the conversation costs per call. From Claude Code's stream-json assistant events; 0 when
+    the CLI reports no per-call usage."""
+    last = 0
+    for line in strip_terminal_codes(text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{") or '"usage"' not in line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        msg = obj.get("message") if obj.get("type") == "assistant" else None
+        u = msg.get("usage") if isinstance(msg, dict) else None
+        if isinstance(u, dict):
+            last = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                     "cache_creation_input_tokens"))
+    return last
 
 
 def extract_json(text):

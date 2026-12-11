@@ -414,6 +414,12 @@
           <input id="revSlots" type="number" min="1" max="20" class="shrink" style="width:60px">
         </div>
         <div class="row">
+          <label class="shrink" style="width:auto" title="A retry on the same tier (sent back, tests failed, a crash with work done) carries on in the session's own conversation, so it keeps what it tried. It starts fresh after a round that changed nothing, on a move up a tier, or past the limit below"><input type="checkbox" id="revResume" style="width:auto"> Retries continue the session's conversation</label>
+          <label class="shrink muted" title="Start fresh instead once the conversation reads more than this many tokens a call. 0 = no limit">Up to</label>
+          <input id="revResumeLimit" type="number" min="0" step="10000" class="shrink" style="width:100px">
+          <span class="shrink muted">tokens a call</span>
+        </div>
+        <div class="row">
           <label class="shrink muted" style="width:110px" title="Implementer sessions at once across all open repos. 0 = no fixed cap: free CPU and RAM decide, within each provider's own limit">Max sessions</label>
           <input id="maxSess" type="number" min="0" max="64" class="shrink" style="width:70px">
           <span class="shrink muted">(0 = the hardware decides)</span>
@@ -1788,6 +1794,8 @@ function loadCfgForms() {
   $("#orchTurns").value = c.orchestrator.max_turns ?? 15;
   $("#revOn").checked = c.review.enabled; $("#revRounds").value = c.review.max_rounds_per_tier;
   $("#revSlots").value = c.review.max_concurrent || 2;
+  $("#revResume").checked = c.review.resume_retries !== false;
+  $("#revResumeLimit").value = c.review.resume_limit ?? 120000;
   $("#maxSess").value = c.limits.max_sessions;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
     `<label class="muted" style="margin-right:8px;white-space:nowrap">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
@@ -2354,7 +2362,8 @@ $("#saveSimple").onclick = async () => {
     c.task_types[name] = {...before, default_tier: g("default_tier"), tiers, cpu: +g("cpu"), ram_gb: +g("ram_gb"), vram_gb: +g("vram_gb"), about: g("about"), skills};
   }
   c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(), effort: effortOf($("#revProv").closest(".pm")),
-               max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2)};
+               max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2),
+               resume_retries: $("#revResume").checked, resume_limit: Math.max(0, +$("#revResumeLimit").value || 0)};
   c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
   c.providers = structuredClone(c.providers);
   document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });

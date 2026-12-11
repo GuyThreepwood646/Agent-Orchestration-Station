@@ -255,6 +255,11 @@ DEFAULTS = {
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
                # Attempts at one tier before the next attempt moves up a tier (skill section 9).
                "max_rounds_per_tier": 3,
+               # A retry on the same tier (send-back, failed tests, a crash with work done, no change)
+               # resumes the session's own conversation in its worktree, so it keeps what it tried and
+               # why. It starts fresh instead after a round that changed nothing, on a move up a tier,
+               # or once the conversation reads more than resume_limit tokens per call (0: no limit).
+               "resume_retries": True, "resume_limit": 120000,
                # Reviews run in their own slots, so a wave of reviews never holds back implementers.
                "max_concurrent": 2,
                # A review costs more than a small cheap-tier item. Skip it for these task types when the
@@ -632,6 +637,8 @@ def tidy(data):
     rv = data.get("review")
     if isinstance(rv, dict) and "max_concurrent" in rv:
         rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)
+    if isinstance(rv, dict) and "resume_limit" in rv:
+        rv["resume_limit"] = _number(rv["resume_limit"], DEFAULTS["review"]["resume_limit"], 0, 2000000, int)
     tts = data.get("task_types")
     for name, tt in (tts.items() if isinstance(tts, dict) else []):
         if not isinstance(tt, dict):

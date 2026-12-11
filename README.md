@@ -132,9 +132,14 @@ choice is remembered. Both follow the log live while a session runs.
    sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
    the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
    findings. You can also accept or send back by hand.
-7. **Send-backs and escalation.** A send-back becomes a new item and a new session that starts from
-   the previous attempt's branch, with the findings in its brief. After `review.max_rounds_per_tier`
-   attempts (3) on one tier, the next attempt moves up a tier; after the top tier it waits for you.
+7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
+   attempt's branch, with the findings in its brief. On the same tier it carries on in the previous
+   session's own conversation and worktree, and is sent only the findings, so it keeps what it
+   tried and why. It starts a fresh session instead after a round that changed nothing, on a move up
+   a tier, or once the conversation reads more than `review.resume_limit` (120,000) tokens a call; a
+   fresh session gets the last one's report. `review.resume_retries` turns this off. After
+   `review.max_rounds_per_tier` attempts (3) on one tier, the next attempt moves up a tier; after
+   the top tier it waits for you.
 8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
    branch and runs your test command **once**. If it passes, the base branch fast-forwards. If it
    fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
@@ -380,6 +385,10 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
 - A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
   saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
   `review.max_rounds_per_tier` tries, then the next tier up.
+  A crash with work done and a batch whose tests failed with the item merged resume the session's
+  conversation the same way.
+- Sessions are told to work through errors themselves (a failing test, a build error, a broken
+  script) and to ask only for a decision the user must make, saying what they tried.
 - The orchestrator is consulted, at most `consults_per_item` (2) times per item, when an agent asks
   a question (it answers if the code, training document or goal settle it), when the ladder is used
   up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps

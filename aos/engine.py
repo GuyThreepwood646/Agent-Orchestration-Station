@@ -225,6 +225,14 @@ def _vgac_base(task_type):
     return re.sub(r"/api/health/?$", "", url).rstrip("/")
 
 
+def _latest_section(description):
+    """The last '## ' section of an item's description: what was added for this attempt (the previous
+    attempt's findings, or a question and its answer). The whole description when it has none."""
+    text = (description or "").strip()
+    i = text.rfind("\n## ")
+    return text[i + 1:] if i >= 0 else text
+
+
 def _question(report):
     """The last 'QUESTION:' line of an agent's report, with anything after it, or ''."""
     m = list(re.finditer(r"(?im)^\W*QUESTION:[\s*_]*(.+)", report or ""))
@@ -985,7 +993,7 @@ class Engine(ChapterMixin):
     # ------------------------------------------------------------------ work items
     def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
                     priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
-                    round_=1, pass_mark="", tests="", start_from=None):
+                    round_=1, pass_mark="", tests="", start_from=None, resume=None):
         if task_type not in self.cfg["task_types"]:
             raise ValueError(f"unknown task type '{task_type}'")
         default = self.cfg["task_types"][task_type]["default_tier"]
@@ -996,7 +1004,7 @@ class Engine(ChapterMixin):
                                 priority=int(priority), status=status, parent_id=parent_id, notes=notes,
                                 created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
-                                start_from=start_from)
+                                start_from=start_from, resume=resume)
         self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
         return iid
 
@@ -1104,9 +1112,7 @@ class Engine(ChapterMixin):
         elif action == "cleanup":
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             if s and s["status"] not in ("running", "starting"):
-                needed = s["branch"] and self.store.query(
-                    "SELECT id FROM work_items WHERE start_from=? AND status NOT IN ('merged','cancelled')",
-                    (s["branch"],))
+                needed = s["branch"] and s["branch"] in self._branches_in_use(exclude=iid)
                 # A later attempt starts from this branch: remove the worktree but keep the branch.
                 git_ops.remove_worktree(self.repo, s["worktree"], None if needed else s["branch"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
@@ -1894,6 +1900,12 @@ class Engine(ChapterMixin):
             text += "\n\n" + tail
         with open(brief, "w", encoding="utf-8") as f:
             f.write(text)
+        if conv and not report:
+            # The conversation already holds the rules and the item: send only what happened since.
+            text = providers.RESUME_ITEM.format(
+                id=item["id"], title=item["title"], round=item["round"] or 1, tier=tier, brief=brief,
+                renamed=f" (it was #{res['item']})" if res.get("item") and res["item"] != item["id"] else "",
+                latest=_latest_section(item["description"]))
         self._guard_session(sid, role, wt, card,
                             allow_run=tt.get("report_commands") if report else tt.get("allow_commands"),
                             allow_urls=self._grants(item)["services"])
@@ -2567,10 +2579,10 @@ class Engine(ChapterMixin):
         if violations:
             note += " Outside its claim: " + ", ".join(violations[:5]) + "."
         if code:
-            self._free_worktree(s, keep_branch=True)
             self._failed(item, f"the CLI exited with code {code}", "attempt",
                          extra=f"The previous session ended with exit code {code}. Its work so far is in your "
-                               f"worktree. End of its report:\n{summary[-1500:]}", start_from=s["branch"])
+                               f"worktree. End of its report:\n{summary[-1500:]}", start_from=s["branch"],
+                         session=self.store.get("sessions", sid))
             return
         prot = self._protected_changes(all_changed)
         if prot:
@@ -3046,13 +3058,10 @@ class Engine(ChapterMixin):
         self.store.update("work_items", item["id"], status="sent_back", review=text[:4000],
                           notes=f"Sent back: {why}"[:500])
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
-        if s and s["worktree"]:
-            git_ops.remove_worktree(self.repo, s["worktree"], owner=s["branch"])
-            self.store.update("sessions", s["id"], worktree=None)
         self.log("review", f"#{item['id']} sent back: {why}"[:300])
         extra = ("A previous attempt is already in your worktree (it starts from that attempt's branch). "
                  "Keep what is right and fix these findings:\n" + text)
-        return self._next_attempt(item, why, extra, s["branch"] if s else None)
+        return self._next_attempt(item, why, extra, s["branch"] if s else None, session=s)
 
     def _root(self, item):
         while item["parent_id"]:
@@ -3091,7 +3100,7 @@ class Engine(ChapterMixin):
                     out.append((q, w, ans))
         return out
 
-    def _failed(self, item, why, kind, extra="", start_from=None):
+    def _failed(self, item, why, kind, extra="", start_from=None, session=None):
         """An attempt failed. kind "infra": not the agent's fault (restart, git lock, could not start),
         so it is retried on the same tier without using a round, up to autonomy.infra_retries times.
         kind "attempt": retried up the tier ladder like a send-back. With retry_failures off, or once
@@ -3113,13 +3122,16 @@ class Engine(ChapterMixin):
                 return None
             return self._next_attempt(item, f"infra retry: {why}", extra or f"The previous attempt stopped: {why}. "
                                       "Start the work again.", start_from, infra=True)
-        return self._next_attempt(item, why, extra or f"The previous attempt failed: {why}.", start_from)
+        return self._next_attempt(item, why, extra or f"The previous attempt failed: {why}.", start_from,
+                                  session=session)
 
     def _next_attempt(self, item, why, extra, start_from, force=False, infra=False, tier_override=None,
-                      description=None):
+                      description=None, session=None):
         """Same tier for up to max_rounds_per_tier attempts, then the next tier up; after the top tier
         has used its rounds the orchestrator is consulted, and only then does the item wait for you
-        (unless you asked for the retry yourself)."""
+        (unless you asked for the retry yourself). session: the attempt's session, whose worktree is
+        either handed on (the next attempt resumes its conversation, see _resume_retry) or removed
+        with its branch kept as the next attempt's starting point."""
         max_r = int(self.cfg["review"].get("max_rounds_per_tier", 3))
         tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
         rnd = item["round"] or 1
@@ -3139,9 +3151,26 @@ class Engine(ChapterMixin):
             self.log("review", f"#{item['id']} failed {max_r} rounds on the top tier")
             current = self.store.get("work_items", item["id"])["notes"] or ""
             self.store.update("work_items", item["id"], notes=current + f" Failed {max_r} rounds on the top tier.")
+            self._free_worktree(session, keep_branch=True)
             self._consult(self.store.get("work_items", item["id"]), "exhausted",
                           f"Every tier used its {max_r} attempts. The last one: {why}. {extra[:1500]}")
             return None
+        same_line = (new_tier == tier and not infra and tier_override not in TIERS
+                     and not why.startswith("redo after conflict"))
+        resume, fresh_why = self._resume_retry(item, session) if same_line else (None, "")
+        if resume:
+            # The branch moves on as the resumed session works, so the next attempt records where it
+            # started as a commit: _unchanged_attempt then still sees a round that changed nothing.
+            tip = git_ops.git(self.repo, "rev-parse", "-q", "--verify", session["branch"], check=False).stdout.strip()
+            start_from = tip or start_from
+            self.store.update("sessions", session["id"], worktree=None)          # handed on to the next session
+        else:
+            self._free_worktree(session, keep_branch=True)
+            if session and session["summary"] and session["summary"][-1500:] not in extra:
+                # A fresh session gets the last one's report: what it did and what it tried.
+                extra += f"\n\nThe previous session's report:\n{session['summary'][-1500:]}"
+            if fresh_why:
+                self.log("item", f"#{item['id']}: next attempt starts a fresh conversation: {fresh_why}")
         root = self._root(item)
         # Every answer given on any attempt goes on; each attempt otherwise starts from the root's text,
         # and answers given on a later attempt would be lost.
@@ -3157,10 +3186,35 @@ class Engine(ChapterMixin):
                                max(1, item["priority"] - 1), status, parent_id=item["id"],
                                notes=f"Attempt after #{item['id']}: {why}"[:300], tier=new_tier,
                                tier_reason=reason, round_=new_round, pass_mark=item["pass_mark"],
-                               tests=item["tests"], start_from=start_from)
+                               tests=item["tests"], start_from=start_from, resume=resume)
+        if resume:
+            self.log("item", f"#{new} resumes the conversation of s{session['id']} (#{item['id']})")
         if TIERS.index(new_tier) > TIERS.index(tier):
             self._record_escalation(item, root, tier, new_tier, why, new)
         return new
+
+    def _resume_retry(self, item, s):
+        """(resume record, "") when the next attempt at item should resume s's conversation in its
+        worktree, else (None, why it starts fresh; "" when resuming was never possible)."""
+        if not (s and self.cfg["review"].get("resume_retries", True)):
+            return None, ""
+        prov = self.cfg["providers"].get(s["provider"]) or {}
+        if not (prov.get("resume_args") and s["conversation_id"] and s["worktree"] and os.path.isdir(s["worktree"])):
+            return None, ""
+        if not s["touched"] or self._unchanged_attempt(item):
+            return None, "the last round changed nothing, so it gets fresh eyes"
+        limit = int(self.cfg["review"].get("resume_limit", 120000) or 0)
+        if limit:
+            try:
+                with open(s["log_path"], encoding="utf-8", errors="replace") as f:
+                    size = providers.last_context(f.read())
+            except (OSError, TypeError):
+                size = 0
+            if size > limit:
+                return None, f"its conversation reads {size:,} tokens a call (the limit is {limit:,})"
+        return json.dumps({"provider": s["provider"], "model": s["model"], "conv": s["conversation_id"],
+                           "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"],
+                           "item": item["id"]}), ""
 
     # ------------------------------------------------------------------ escalations and consults
     def _chain(self, root_id):
@@ -5266,11 +5320,10 @@ class Engine(ChapterMixin):
             for it in failing:
                 self.store.update("work_items", it["id"], status="test_failed", notes=f"Batch {bid}: tests failed.",
                                   review="The full test suite failed with this item merged.")
-                self._free_worktree(sessions[it["id"]], keep_branch=True)
                 self._next_attempt(it, "tests failed in batch",
                                    "A previous attempt is already in your worktree. With it merged, the test suite "
                                    "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
-                                   sessions[it["id"]]["branch"])
+                                   sessions[it["id"]]["branch"], session=sessions[it["id"]])
             self.store.update("batches", bid, status="done", merged=[i["id"] for i in good],
                               failed=[i["id"] for i in conflicted + failing], ended=time.time(), test_runs=runs)
             self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
@@ -5287,6 +5340,16 @@ class Engine(ChapterMixin):
         finally:
             logf.close()
             self.batch_lock.release()
+
+    def _branches_in_use(self, exclude=None):
+        """Branches a live item (other than exclude) still needs: the one it starts from, the one a
+        resumed attempt carries on in (several attempts share it), and its own session's."""
+        out = set()
+        for i in self.store.query("SELECT w.start_from, w.resume, s.branch FROM work_items w LEFT JOIN sessions s "
+                                  "ON s.id = w.session_id WHERE w.archived=0 AND w.id IS NOT ? "
+                                  "AND w.status NOT IN ('merged','cancelled')", (exclude,)):
+            out |= {i["start_from"], i["branch"], (json.loads(i["resume"] or "null") or {}).get("branch")}
+        return out - {None, ""}
 
     def _free_worktree(self, session, keep_branch):
         if session and session["worktree"]:
@@ -5322,7 +5385,7 @@ class Engine(ChapterMixin):
         cutoff = time.time() - older_than_days * 86400
         live = self.store.query("SELECT id, parent_id, depends_on, start_from FROM work_items WHERE archived=0")
         keep = {i["parent_id"] for i in live if i["parent_id"]} | {d for i in live for d in i["depends_on"]}
-        needed_branches = {i["start_from"] for i in live if i["start_from"]}
+        needed_branches = self._branches_in_use()
         items = [i for i in self.store.query(
             "SELECT id FROM work_items WHERE archived=1 AND COALESCE(ended, updated, created) < ?", (cutoff,))
             if i["id"] not in keep]
