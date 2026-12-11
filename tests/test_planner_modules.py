@@ -76,6 +76,7 @@ plain = engine(PLAIN)
 game = engine(GAME)
 c = game.cfg.data
 c["tools"]["unity"]["project_path"] = "Game"
+c["packs"] = ["software", "game-unity", "game-3d"]      # asset-3d belongs to the game-3d pack
 c["task_types"]["vgac"]["skills"] = ["vgac-unity-assets"]
 game.cfg.update(c)
 

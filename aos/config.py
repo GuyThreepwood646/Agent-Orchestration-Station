@@ -389,7 +389,13 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 10,
+    "task_types_version": 11,
+    # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
+    # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
+    # "software" is always on. A task type whose packs are all off is left out of plans.
+    "packs": None,
+    # What detection suggested when this repository was first opened (shown in the Needs you card).
+    "packs_suggested": None,
     # Which task types plans offer. A type is in use unless its plan_needs (or, without them, its
     # needs_tool) names something this project lacks: "unity_project" (a Unity project found or set),
     # "tool:<name>" (a tool under "tools" that is enabled and found), "skill:<name>" (that skill is on
@@ -519,6 +525,11 @@ DEFAULTS = {
 
 
 TIERS = ("cheap", "mid", "top")
+
+
+def packs_normalize(names):
+    from . import packs
+    return packs.normalize(names)
 
 
 def normalize_task_types(task_types):
@@ -714,6 +725,8 @@ class Config:
         if not os.path.exists(self.path):
             # AOS writes this config itself: trusted, unless .aos came with a clone (then it asks first).
             self.data = tidy(copy.deepcopy(DEFAULTS))
+            from . import packs
+            self.data["packs_suggested"] = packs.detect(self.repo, fresh=True)
             self._seed_skills()
             self._decide(None, tracked)
             self._write(record=self.trusted)
@@ -727,10 +740,13 @@ class Config:
         if loaded_version < DEFAULTS["task_types_version"]:
             from . import skills
             installed = skills.discover(self.repo)
+            moved = self._migrated_packs() if loaded_version < 11 and self.data.get("packs") is None else None
             for name, tt in DEFAULTS["task_types"].items():
                 if name not in self.data["task_types"]:
                     self.data["task_types"][name] = copy.deepcopy(tt)
                     if self.data.get("skills_seeded"):          # a type added later gets its skills now
+                        # A type added by an upgrade keeps getting its skills whatever the packs: the
+                        # packs decide whether plans offer it, not whether it is set up.
                         self.data["task_types"][name]["skills"] = skills.suggested_for(name, installed)
             a3 = self.data["task_types"].get("asset-3d") or {}
             if loaded_version < 3 and a3.get("skills") == ["vgac-unity-assets"]:
@@ -767,6 +783,9 @@ class Config:
                     vg["brief"] = VGAC_BRIEF
                 if vg.get("plan_notes") == VGAC_PLAN_NOTES_V9:
                     vg["plan_notes"] = VGAC_PLAN_NOTES
+            if moved is not None:
+                self.data["packs"] = moved
+                self.data["packs_suggested"] = moved
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)
@@ -774,6 +793,41 @@ class Config:
         self._decide(trust.digest(raw), tracked)
         if changed and self.trusted:
             self._write(record=True)
+
+    def _migrated_packs(self):
+        """The packs an existing project gets, so every task type it had stays in plans: software and
+        narrative, game-unity and game-3d when a Unity project is found or set, game-3d too when Blender
+        files or a pinned VGAC project show it, and web when detection says so."""
+        from . import packs, tools
+        unity = bool((self.data.get("tools", {}).get("unity") or {}).get("project_path")) or \
+            tools.find_unity_project(self.repo) is not None
+        seen = packs.detect(self.repo, fresh=True)
+        want = {"software", "narrative"}
+        if unity:
+            want |= {"game-unity", "game-3d"}
+        want |= {p for p in seen if p in ("web", "game-3d")}
+        return packs.normalize(want)
+
+    def packs_active(self, vgac=False):
+        """The packs in use: the chosen ones, or while none were chosen what detection finds (and a Unity
+        project set in Settings). Software is always in. vgac: a VGAC project is pinned to the game."""
+        from . import packs
+        chosen = self.data.get("packs")
+        if isinstance(chosen, list):
+            return packs.normalize(chosen)
+        found = packs.detect(self.repo, vgac=vgac)
+        if (self.data.get("tools", {}).get("unity") or {}).get("project_path"):
+            found = packs.normalize(found + ["game-unity"])
+        return found
+
+    def _fill_skills(self, active):
+        """After packs change: give a task type the skills the packs now suggest, only where its skills
+        list is empty. A list the user set is never touched."""
+        from . import skills
+        installed = skills.discover(self.repo)
+        for name, tt in self.data["task_types"].items():
+            if not tt.get("skills"):
+                tt["skills"] = skills.suggested_for(name, installed, active)
 
     def _decide(self, sha, tracked):
         """Trusted when the user trusted these exact bytes, when AOS is writing a new config, or when the
@@ -877,9 +931,10 @@ class Config:
             return False
         from . import skills
         installed = skills.discover(self.repo)
+        active = self.packs_active()
         for name, tt in self.data["task_types"].items():
             if "skills" not in tt:
-                tt["skills"] = skills.suggested_for(name, installed)
+                tt["skills"] = skills.suggested_for(name, installed, active)
         self.data["skills_seeded"] = True
         return True
 
@@ -904,7 +959,14 @@ class Config:
                 raise StaleConfig("The settings changed after this page loaded them (another tab, the optimizer "
                                   "or AOS saved since), so saving would undo that change. Press Reload, "
                                   "redo your edit and save again.")
+            before = self.packs_active()
             self.data = data
+            if isinstance(data.get("packs"), list):
+                data["packs"] = packs_normalize(data["packs"])
+            else:
+                data["packs"] = None
+            if self.packs_active() != before:
+                self._fill_skills(self.packs_active())
             self.save()
 
     def route(self, task_type, tier=None):

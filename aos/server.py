@@ -344,6 +344,11 @@ def make_handler(app, port):
                 if p == "/api/orchestrator/reset":
                     eng.reset_orchestrator()
                     return self._send(200, {"ok": True})
+                if p == "/api/packs":
+                    names = b.get("packs")
+                    if not isinstance(names, list):
+                        raise ValueError("send the packs as a list of names")
+                    return self._send(200, {"packs": eng.set_packs(names)})
                 if p == "/api/chapter/mode":
                     eng.set_chapter_mode(str(b.get("mode", "")), str(b.get("epic", "")))
                     return self._send(200, {"ok": True})
