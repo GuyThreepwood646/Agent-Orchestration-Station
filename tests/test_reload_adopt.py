@@ -1,0 +1,189 @@
+"""Hot reload: an engine that stops without killing its sessions is replaced by a new one that adopts them.
+Also: begin_drain/drained, and paused / deferred consults / killed surviving a restart."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import psutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from aos.engine import Engine  # noqa: E402
+
+WORK = os.path.join(os.path.dirname(HERE), ".tmp", "reload_adopt")
+
+
+def sh(cwd, *cmd):
+    subprocess.run(cmd, cwd=cwd, check=True, capture_output=True)
+
+
+def wait(cond, what, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return
+        time.sleep(0.3)
+    raise AssertionError("timed out: " + what)
+
+
+def make_repo(name, delay):
+    """A temp repo with a configured fake text-mode agent that sleeps `delay` seconds. Returns (repo, engine)."""
+    repo = os.path.join(WORK, name)
+    os.makedirs(repo)
+    sh(repo, "git", "init", "-q", "-b", "main")
+    for n in ("a", "b"):
+        with open(os.path.join(repo, f"{n}.py"), "w") as f:
+            f.write(f"# module {n}\n")
+    sh(repo, "git", "add", "-A")
+    sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    e = Engine(repo)
+    cfg = e.cfg.data
+    cfg["providers"]["fake"] = {"kind": "text", "cmd": [sys.executable, os.path.join(HERE, "fake_agent.py"), str(delay)],
+                                "prompt_via": "stdin", "local": False, "max_concurrent": 10}
+    fake = {"provider": "fake", "model": "fake"}
+    cfg["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
+                               "tiers": {"cheap": fake, "mid": fake, "top": fake}}}
+    cfg["review"]["enabled"] = False
+    cfg["routing_log"] = ""
+    cfg["autonomy"]["consult_orchestrator"] = False
+    cfg["batch"] = {"auto": False, "min_items": 99, "max_wait_minutes": 999, "max_items": 8}
+    e.cfg.update(cfg)
+    return repo, e
+
+
+def running_session(e, iid):
+    rows = e.store.query("SELECT * FROM sessions WHERE work_item_id=? AND status='running' AND pid IS NOT NULL", (iid,))
+    return rows[0] if rows else None
+
+
+def main():
+    def force(fn, path, _):
+        os.chmod(path, 0o700)
+        fn(path)
+    if os.path.exists(WORK):
+        shutil.rmtree(WORK, onexc=force)
+    os.makedirs(WORK)
+
+    # 1. A running session is adopted by the next engine and finishes normally.
+    repo, a = make_repo("adopt", 5)
+    iid = a.create_item("add fa", task_type="t", files=["a.py"])
+    wait(lambda: running_session(a, iid), "session running")
+    s = running_session(a, iid)
+    pid = s["pid"]
+    assert a.drained(), "a merely running session must not block drained()"
+    a.stop(kill_sessions=False)
+    assert psutil.pid_exists(pid), "stop(kill_sessions=False) killed the session"
+    assert a.store.get("sessions", s["id"])["status"] == "running"
+    b = Engine(repo)
+    ev = " ".join(x["message"] for x in b.state()["events"][:30])
+    assert "taken over" in ev, ev
+    assert s["id"] in b.procs
+    wait(lambda: b.store.get("work_items", iid)["status"] == "ready", "adopted item ready")
+    row = b.store.get("sessions", s["id"])
+    assert row["status"] == "done" and row["exit_code"] == 0, dict(row)
+    assert "def fa()" in open(os.path.join(row["worktree"], "a.py")).read()
+    assert b.drained() and s["id"] not in b.procs
+    b.stop(kill_sessions=True)
+
+    # 2. A session whose process ended while no engine ran is finished from its log.
+    repo, a = make_repo("dead", 1)
+    iid = a.create_item("add fa", task_type="t", files=["a.py"])
+    wait(lambda: running_session(a, iid), "session running")
+    s = running_session(a, iid)
+    a.stop(kill_sessions=False)
+    wait(lambda: not psutil.pid_exists(s["pid"]), "session process ended")
+    assert a.store.get("sessions", s["id"])["status"] == "running"
+    b = Engine(repo)
+    wait(lambda: b.store.get("work_items", iid)["status"] == "ready", "item finished from its log")
+    row = b.store.get("sessions", s["id"])
+    assert row["status"] == "done", dict(row)
+    ev = " ".join(x["message"] for x in b.state()["events"][:30])
+    assert "finished from its log" in ev, ev
+    b.stop(kill_sessions=True)
+
+    # 3. A row whose pid now belongs to another process is not adopted, and that process is left alone.
+    repo, a = make_repo("reused", 1)
+    a.set_paused(True)
+    a.stop()
+    iid = a.create_item("add fa", task_type="t", files=["a.py"], status="running")
+    log = os.path.join(a.logs, "session-x.log")
+    with open(log, "w") as f:
+        f.write("$ x\n\n")
+    sid = a.store.insert("sessions", role="implementer", work_item_id=iid, provider="fake", model="fake",
+                         status="running", pid=os.getpid(), started=time.time() - 86400, log_path=log)
+    a.store.update("work_items", iid, session_id=sid)
+    b = Engine(repo)
+    assert b.store.get("sessions", sid)["status"] == "lost"
+    assert b.store.get("work_items", iid)["status"] != "running" and "restarted" in b.store.get("work_items", iid)["notes"], dict(b.store.get("work_items", iid))
+    assert sid not in b.procs and psutil.pid_exists(os.getpid())
+    b.stop(kill_sessions=True)
+
+    # 4. begin_drain: nothing new starts, paused is untouched, begin_drain is not persisted.
+    repo, a = make_repo("drain", 1)
+    a.begin_drain()
+    assert a._draining and not a.paused and a.drained()
+    iid = a.create_item("add fa", task_type="t", files=["a.py"])
+    time.sleep(5)
+    assert a.store.get("work_items", iid)["status"] == "queued"
+    assert not a.store.query("SELECT id FROM sessions")
+    try:
+        a.run_batch()
+        raise AssertionError("run_batch started during a drain")
+    except ValueError as ex:
+        assert "restarting" in str(ex), ex
+    a.stop()
+    b = Engine(repo)
+    assert not b._draining
+    wait(lambda: b.store.get("work_items", iid)["status"] == "ready", "work starts again in the new engine")
+    b.stop(kill_sessions=True)
+
+    # 5. drained() is False while a session finish is in flight.
+    repo, a = make_repo("finish", 1)
+    inside, release = threading.Event(), threading.Event()
+    orig = a._finish_session
+
+    def slow(sid, code):
+        inside.set()
+        release.wait(30)
+        return orig(sid, code)
+    a._finish_session = slow
+    iid = a.create_item("add fa", task_type="t", files=["a.py"])
+    assert inside.wait(60), "finish never began"
+    a.begin_drain()
+    assert not a.drained(), "drained() True during a session finish"
+    release.set()
+    wait(a.drained, "drained after the finish")
+    assert a.store.get("work_items", iid)["status"] == "ready"
+    a.stop(kill_sessions=True)
+
+    # 6. paused, a parked consult and a killed id survive a restart.
+    repo, a = make_repo("state", 1)
+    iid = a.create_item("add fa", task_type="t", files=["a.py"], status="proposed")
+    a.set_paused(True)
+    root = a.store.get("work_items", iid)
+    a._deferred_consults.append((iid, "question", "which one?", root))
+    a.consulting.add(iid)
+    sid = a.store.insert("sessions", role="orchestrator", provider="fake", model="fake", status="running",
+                         started=time.time())
+    a.killed.add(sid)
+    a._save_state()
+    a.stop()
+    b = Engine(repo)
+    assert b.paused, "paused was forgotten"
+    assert [(d[0], d[1], d[2], d[3]["id"]) for d in b._deferred_consults] == [(iid, "question", "which one?", iid)]
+    assert iid in b.consulting
+    assert sid in b.killed
+    b.set_paused(False)
+    b.stop()
+    d = Engine(repo)
+    assert not d.paused
+    d.stop(kill_sessions=True)
+    print("OK")
+
+
+if __name__ == "__main__":
+    main()

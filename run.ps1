@@ -1,7 +1,9 @@
 param(
     # Optional. You can also open repositories from the dashboard; open ones are remembered.
     [string]$Repo = "",
-    [int]$Port = 8877
+    [int]$Port = 8877,
+    # Restart AOS when its code changes (aos/supervisor.py); running agent sessions carry on.
+    [switch]$Dev
 )
 $here = $PSScriptRoot
 # Keep temp files and caches inside this folder.
@@ -15,4 +17,6 @@ if (-not (Test-Path $py)) {
 # Every start, so a requirement added later (Pillow, for the look command) reaches existing installs.
 & $py -m pip install -q --disable-pip-version-check -r (Join-Path $PSScriptRoot "requirements.txt")
 Set-Location $here
-if ($Repo) { & $py -m aos $Repo --port $Port } else { & $py -m aos --port $Port }
+$devArgs = @()
+if ($Dev) { $devArgs = @("--dev") }
+if ($Repo) { & $py -m aos @devArgs $Repo --port $Port } else { & $py -m aos @devArgs --port $Port }
