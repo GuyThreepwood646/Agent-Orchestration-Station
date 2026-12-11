@@ -644,6 +644,9 @@ function showItems(id) {
 }
 // ---- Chat: the thread of questions and answers for one item, or for the orchestrator.
 let chatFor = null;          // {kind: "item", id} or {kind: "orch"}
+// Orchestrator messages written while it is still answering (or while the last one is on its way).
+const chatQueue = [];
+let chatSending = false, chatHtml = "";
 // Voice: questions are read aloud in one of the cloned voices from Settings (voice/server.py,
 // started by AOS on demand) or, when none is set up or it fails, by the browser's own speech
 // synthesis. The browser's speech recognition (Edge and Chrome) fills the answer box. All optional
@@ -799,6 +802,7 @@ function chatSize(large) {
 chatSize(localStorage.getItem("aos.chatLarge") === "1");
 $("#chatSize").onclick = () => chatSize(!$("#chat").classList.contains("large"));
 function renderChat(scroll) {
+  if (S && chatQueue.length && !S.orch_talking && !chatSending) flushChatQueue();
   if (!chatFor || !S) return;
   let thread = [], title = "", waiting = false, status = "", logSid = null;
   if (chatFor.kind === "item") {
@@ -821,7 +825,7 @@ function renderChat(scroll) {
     if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
     // The orchestrator can be asked anything at any time; only one message is answered at a time.
     waiting = !S.orch_talking;
-    status = S.orch_talking ? "The orchestrator is thinking about your message..."
+    status = S.orch_talking || chatSending ? "The orchestrator is thinking about your message..." + (chatQueue.length ? " Your next one goes when it answers." : "")
       : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
       : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
   }
@@ -830,11 +834,13 @@ function renderChat(scroll) {
   $("#chatLog").onclick = () => showLog("session", logSid);
   $("#chatCancel").style.display = chatFor.kind === "item" && waiting ? "" : "none";
   const acts = m => !(m.actions || []).length || chatFor.kind !== "orch" ? "" : `<div class="acts">${m.actions.some(a => a.status === "pending") ? `<div class="muted" style="font-size:12px">Not done yet. Press to do it:</div>` : ""}${m.actions.map(a => a.status === "pending"
-      ? `<div style="display:flex;gap:6px"><button class="b primary" style="flex:1" onclick="talkAction(${m.ts}, ${a.id}, true)">${esc(a.label)}</button><button class="b" title="Dismiss this suggestion" onclick="talkAction(${m.ts}, ${a.id}, false)">No</button></div>`
+      ? `<div style="display:flex;gap:6px"><button class="b primary" style="flex:1" onclick="talkAction(this, ${m.ts}, ${a.id}, true)">${esc(a.label)}</button><button class="b" title="Dismiss this suggestion" onclick="talkAction(this, ${m.ts}, ${a.id}, false)">No</button></div>`
       : `<div class="muted">${a.status === "done" ? "Done" : "Declined"}: ${esc(a.label)}${a.result ? ` (${esc(a.result)})` : ""}</div>`).join("")}</div>`;
+  // Messages typed while the orchestrator was still answering wait here and go as soon as it is free.
+  if (chatFor.kind === "orch") thread = thread.concat(chatQueue.map(text => ({who: "you", text, queued: true})));
   chatThreadNow = thread;
   const play = m => m.who === "you" || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
-  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${ago(m.ts)}${play(m)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
+  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${m.queued ? "queued, sent when the orchestrator is free" : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>`}${play(m)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
     : `<div class="empty">No messages yet.</div>`;
   // Follow new messages only while the reader is at the bottom (or just sent one); someone who
   // scrolled up keeps their place, and the arrow takes them to the latest.
@@ -842,16 +848,22 @@ function renderChat(scroll) {
   const atBottom = chatAtBottom(), saved = th.scrollTop;
   const last = thread[thread.length - 1];
   const grew = thread.length > chatSeen;
-  if (th.innerHTML !== html) th.innerHTML = html;
+  // The thread is rebuilt only when its content changed. The ages tick on every poll, so they are
+  // written into their own spans: rebuilding for them would replace a button under a click.
+  if (chatHtml !== html || !th.firstChild) { th.innerHTML = html; chatHtml = html; }
+  th.querySelectorAll(".ago").forEach(s => { const t = ago(+s.dataset.ts); if (s.textContent !== t) s.textContent = t; });
   if (grew && last && last.who === "you") scroll = true;
   if (grew && !scroll && !atBottom) $("#chatLatest").classList.add("new");
   chatSeen = thread.length;
   const lastKey = last ? `${chatFor.kind}${chatFor.id}:${last.ts}` : "";
   if (last && last.who !== "you" && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; if ($("#chatSpeak").checked) playMessage(last); }
   $("#chatStatus").textContent = status;
-  $("#chatSend").disabled = $("#chatText").disabled = $("#chatMic").disabled = !waiting;
-  $("#chatText").placeholder = chatFor.kind === "orch" ? "Message the orchestrator. Enter sends, Ctrl+Enter starts a new line." : "Your answer. Enter sends, Ctrl+Enter starts a new line.";
-  if (!waiting) stopMic();
+  // The text box stays usable throughout, so the next message can be written (and, to the
+  // orchestrator, sent: it is queued) while the last one is being answered.
+  const orch = chatFor.kind === "orch";
+  $("#chatSend").disabled = !orch && !waiting;
+  $("#chatText").placeholder = orch ? (waiting ? "Message the orchestrator. Enter sends, Ctrl+Enter starts a new line." : "Write your next message. Enter queues it until the orchestrator is free.")
+    : waiting ? "Your answer. Enter sends, Ctrl+Enter starts a new line." : "The session is not asking anything right now.";
   // Last, once the status line below the thread has its final height.
   th.scrollTop = scroll || atBottom ? th.scrollHeight : saved;
   chatArrow();
@@ -868,17 +880,44 @@ async function settle(action) {
   if (!confirm(action === "commit" ? "Commit the changed tracked files on the main branch?" : "Stash the changed tracked files (git stash pop brings them back)?")) return;
   const j = await post("/api/checkout/settle", {action}); toast("Changes " + j.result + ".");
 }
+async function talk(text) {
+  chatSending = true;
+  try {
+    const j = await post("/api/orchestrator/talk", {text});
+    // It is answering now; the poll that says so may not be back yet, and a queued message must wait for it.
+    if (j && j.result === "asked" && S) S.orch_talking = true;
+  } finally { chatSending = false; }
+}
+// Everything queued goes as one message, so the orchestrator reads it together.
+async function flushChatQueue() {
+  const text = chatQueue.splice(0).join("\n\n");
+  try { await talk(text); }
+  catch (e) { $("#chatText").value = text + ($("#chatText").value ? "\n\n" + $("#chatText").value : ""); toast("Your queued message was not sent; it is back in the box."); }
+  renderChat(false);
+}
 async function sendChat() {
-  const t = $("#chatText").value.trim();
+  const box = $("#chatText"), t = box.value.trim();
   if (!t) return toast("Write an answer first.");
   stopMic();
-  if (chatFor.kind === "item") await post(`/api/items/${chatFor.id}/answer`, {text: t});
-  else await post("/api/orchestrator/talk", {text: t});
-  $("#chatText").value = ""; toast("Sent.");
+  if (chatFor.kind === "item") {
+    if ($("#chatSend").disabled) return toast("The session is not asking anything right now; your text stays in the box.");
+    await post(`/api/items/${chatFor.id}/answer`, {text: t});
+    box.value = ""; toast("Sent.");
+    return;
+  }
+  box.value = "";
+  if (S.orch_talking || chatSending) { chatQueue.push(t); renderChat(true); return toast("Queued: it goes when the orchestrator answers."); }
+  try { await talk(t); toast("Sent."); }
+  catch (e) { if (!box.value) box.value = t; }               // the error is already shown; keep the words
 }
-async function talkAction(ts, id, doIt) {
-  const r = await post("/api/orchestrator/action", {ts, id, do: doIt});
-  if (r && r.status) toast(r.status === "done" ? "Done" + (r.result ? `: ${r.result}` : ".") : "Dismissed.");
+async function talkAction(btn, ts, id, doIt) {
+  // Both buttons of the suggestion stop at once, so a double click cannot send it twice.
+  const row = btn.parentElement;
+  row.querySelectorAll("button").forEach(b => b.disabled = true);
+  try {
+    const r = await post("/api/orchestrator/action", {ts, id, do: doIt});
+    if (r && r.status) toast(r.status === "done" ? "Done" + (r.result ? `: ${r.result}` : ".") : "Dismissed.");
+  } catch (e) { row.querySelectorAll("button").forEach(b => b.disabled = false); }
 }
 $("#orchChatBtn").onclick = () => openChat("orch");
 // ---- Phone (Telegram)
@@ -1919,7 +1958,7 @@ async function refresh() {
     else linkBar(false);                    // AOS answered, so it is up
   }
 }
-function switchRepo(p) { repo = p; cfgLoaded = false; panelForced = false; refresh(); }
+function switchRepo(p) { if (p !== repo) chatQueue.length = 0; repo = p; cfgLoaded = false; panelForced = false; refresh(); }
 async function openRepo(p) {
   p = (p || "").trim(); if (!p) return toast("Type or browse to a repository folder.");
   try { const j = await post("/api/repos/open", {path: p}); $("#repoPath").value = ""; switchRepo(j.path); toast("Opened " + j.path); } catch (e) {}
