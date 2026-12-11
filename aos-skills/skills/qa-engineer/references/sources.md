@@ -97,6 +97,16 @@ Evidence quality: labels are **Fetched** (origin page retrieved directly on 2026
 | S66 | testdino-hq/playwright-skill, canvas and WebGL | https://raw.githubusercontent.com/testdino-hq/playwright-skill/main/core/canvas-and-webgl.md | Click by canvas position; readiness waits; maxDiffPixelRatio ~0.01 (2D) / ~0.02 (WebGL) | fetched 2026-09-30 | Fetched (mirror) |
 | S67 | Applitools, top Playwright questions | https://applitools.com/blog/top-playwright-questions-answered/ | WebGL is just a canvas to Playwright | n.d. | Via search |
 
+## Web testing
+
+| # | Source | URL | Supports | Date | Label |
+|---|---|---|---|---|---|
+| S69 | W3C, Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation | https://www.w3.org/TR/WCAG22/ | Success criteria 1.4.3, 1.4.11, 2.1.1, 2.4.7, 2.4.11, 4.1.2, 4.1.3 cited in web-test-types.md | n.d. | Not fetched this session (URL from knowledge; check before quoting) |
+| S70 | Playwright, documentation (Best practices, Locators, Assertions, Trace viewer) | https://playwright.dev/docs/best-practices ; https://playwright.dev/docs/locators ; https://playwright.dev/docs/test-assertions | Stable locators, no fixed waits, web-first auto-waiting assertions, traces on failure | n.d. | Not fetched this session (URL from knowledge; check before quoting) |
+| S71 | Deque Systems, axe-core (GitHub) | https://github.com/dequelabs/axe-core | Automated accessibility rule engine; a scan finds only part of the issues | n.d. | Not fetched this session (URL from knowledge; check before quoting) |
+
+The 2-second progress threshold, the viewport set and the 1.5 Mbps throttling profile in web-test-types.md are this skill's working defaults, not sourced standards.
+
 ## Known gaps
 - HTSM 6.3's own text (especially the new state and boundary guidance), Bolton's FEW HICCUPPS post and the SBTM paper could not be fetched; the lists rely on mirrors.
 - No primary source exists for a canonical interruption list, a game bug-report standard, or a repro-rate threshold; the skill says so where it uses them.

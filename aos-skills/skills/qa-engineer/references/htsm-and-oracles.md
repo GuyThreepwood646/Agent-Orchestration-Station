@@ -1,16 +1,16 @@
-# HTSM, oracles and session-based testing for game QA
+# HTSM, oracles and session-based testing
 
-What this is: the coverage guidewords (HTSM 6.3: project environment, SFDIPOT product elements, quality criteria, technique families), the FEW HICCUPPS oracles that make an observation a bug, and the SBTM charter/session/debrief wrapper, each translated into game terms.
-When to read it: while building the coverage matrix and charters (workflow step 2), and whenever you are unsure whether something you saw is a bug.
+What this is: the coverage guidewords (HTSM 6.3: project environment, SFDIPOT product elements, quality criteria, technique families), the FEW HICCUPPS oracles that make an observation a bug, and the SBTM charter/session/debrief wrapper. Game prompts for each guideword are in game-test-types.md section 16.
+When to read it: while building the coverage matrix and charters (SKILL.md Plan), and whenever you are unsure whether something you saw is a bug.
 Evidence quality: Bach's HTSM 6.3 PDF, Bolton's post and the SBTM paper were not fetchable; the lists come from fetched GitHub mirrors [S2][S3][S7][S11] and search summaries [S1][S5][S9]. Sub-item wording may differ slightly from the originals; the structure is consistent across all copies.
 
 ## Contents
 1. HTSM in one paragraph
 2. Project environment: the recon questions
-3. Product elements (SFDIPOT) with game prompts
-4. Quality criteria with game prompts
-5. Technique families and where each pays off in games
-6. The ISTQB CT-GaMe taxonomy as a cross-check
+3. Product elements (SFDIPOT)
+4. Quality criteria
+5. Technique families
+6. Cross-checks for specific product types
 7. FEW HICCUPPS oracles
 8. Session-based test management: charters, sessions, debriefs
 9. Tester stances
@@ -19,100 +19,94 @@ Evidence quality: Bach's HTSM 6.3 PDF, Bolton's post and the SBTM paper were not
 
 ## 1. HTSM in one paragraph
 
-The Heuristic Test Strategy Model is "a set of guideword heuristics designed to help you think better about test strategy" with four areas: project environment, product elements, quality criteria and test techniques [S1]. The current version is 6.3 (2 December 2024), which the author says emphasises state-based testing and adds material on boundaries [S1]. The guidewords are prompts, not a checklist: each one should make you ask "what could go wrong here in this game?" and produce rows or columns for the matrix. SFDIPOT ("San Francisco Depot") grew from the older SFDPO list with Interfaces and Time added [S4].
+The Heuristic Test Strategy Model is "a set of guideword heuristics designed to help you think better about test strategy" with four areas: project environment, product elements, quality criteria and test techniques [S1]. The current version is 6.3 (2 December 2024), which the author says emphasises state-based testing and adds material on boundaries [S1]. The guidewords are prompts, not a checklist: each one should make you ask "what could go wrong here?" and produce rows or columns for the matrix. SFDIPOT ("San Francisco Depot") grew from the older SFDPO list with Interfaces and Time added [S4].
 
 ## 2. Project environment: the recon questions
 
-HTSM's project-environment factors are Mission, Information, Developer Relations, Test Team, Equipment & Tools, Schedule, Test Items and Deliverables [S2]. In a game QA pass, answer them from the playtest profile before planning:
+HTSM's project-environment factors are Mission, Information, Developer Relations, Test Team, Equipment & Tools, Schedule, Test Items and Deliverables [S2]. Answer them from the project's notes before planning:
 
 | Factor | Question to answer | Where the answer usually is |
 |---|---|---|
-| Mission | Why this pass? Release candidate, one feature, regression after a fix, cert dry run? | The request; profile "Source of truth" |
-| Information | Which specs, rules docs, tooltips and store copy make claims you can test? | Profile "Source of truth" (product docs, story bible, style guide) |
-| Developer relations | Who fixes, and what report shape do they read? | Profile "Report conventions" |
-| Test team | Which sibling audits run alongside (fun, narrative, art)? | Prior audits in the profile |
-| Equipment & tools | How the build is driven, which sizes/devices, network simulator, sandbox store | Profile "Engine and launch"; game-playtest-harness |
-| Schedule | Time-box for the pass; how many sessions fit | The request |
-| Test items | Which build/commit; which modes are in scope | Profile "Modes and surfaces" |
-| Deliverables | Report path and ID prefix | Profile "Report conventions" |
+| Mission | Why this pass? Release candidate, one feature, regression after a fix, pre-release check? | The request; project notes |
+| Information | Which specs, docs, help text, UI copy and store copy make claims you can test? | Project docs, specs, style guide |
+| Developer relations | Who fixes, and what report shape do they read? | Project notes (report conventions) |
+| Test team | Which sibling audits or reviews run alongside? | Prior reports in the project |
+| Equipment & tools | How the product is run, which browsers, devices or sizes, test environment, sandbox accounts or payment modes | README, run skill, test config; game projects: the playtest profile and game-playtest-harness |
+| Schedule | Time box for the pass; how many sessions fit | The request |
+| Test items | Which build or commit; which modes, routes or services are in scope | Routes, screens, modes from recon |
+| Deliverables | Report path and ID prefix | Project notes |
 
-## 3. Product elements (SFDIPOT) with game prompts
+## 3. Product elements (SFDIPOT)
 
-Sub-items from the HTSM mirror [S2]; game prompts are this skill's translation.
+Sub-items from the HTSM mirror [S2]; the prompts and examples are this skill's translation.
 
-| Element | HTSM sub-items [S2] | Game prompts |
-|---|---|---|
-| **S**tructure | code, hardware, non-executable files, collateral | Scenes/levels in the build list; asset references that can be missing; config and data tables; build size; dev-only menus or debug overlays leaking into release |
-| **F**unction | application functions, calculations, time-related, transformations, startup/shutdown, multimedia, error handling, interactions, testability | Every rule and score calculation; turn order; win/lose conditions; boot and quit; audio/video playback; error dialogs; what the game does when a service is down |
-| **D**ata | input, output, preset, persistent, sequences/combinations, cardinality, big/little, noise, lifecycle | Save files and player prefs; currency and inventory counts; names (empty, very long, unicode, markup); seeds; default settings; data created, migrated, deleted |
-| **I**nterfaces | user, system, API/SDK, import/export | Every screen and control; OS back button and gestures; platform SDKs (store, auth, analytics, ads); cloud save; share sheets |
-| **P**latform | external hardware, external software, internal components | Devices, aspect ratios, notches, controllers, GPU tiers; OS versions; engine version and packages; third-party services |
-| **O**perations | users, environment, common use, disfavored use, extreme use | First-time player vs veteran; offline; low storage; the "wrong" way to play (spam taps, quit mid-turn); speedrun and exploit paths; very long sessions |
-| **T**ime | input/output timing, fast/slow, changing rates, concurrency | Input during animations and transitions; frame-rate changes; timers and turn clocks expiring at the same moment as an action; network latency; two players acting at once |
+| Element | HTSM sub-items [S2] | Prompts for any product | Examples (web, service) |
+|---|---|---|---|
+| **S**tructure | code, hardware, non-executable files, collateral | Modules and files that can be missing or mismatched; config and data files; build size; debug or internal pages leaking into release | Web: an admin page reachable in the production build. Service: a config key set in one environment only. |
+| **F**unction | application functions, calculations, time-related, transformations, startup/shutdown, multimedia, error handling, interactions, testability | Every calculation and rule; time-dependent logic; startup and shutdown; error handling; behaviour when a dependency is down | Web: tax computed before or after a discount. Service: a retry on 503 that duplicates a write. |
+| **D**ata | input, output, preset, persistent, sequences/combinations, cardinality, big/little, noise, lifecycle | Input and output; saved data; empty, huge and unusual values; combinations; creation, migration and deletion | Web: names with apostrophes, unicode, very long text. Service: a schema migration on existing rows. |
+| **I**nterfaces | user, system, API/SDK, import/export | Every screen, control and endpoint; keyboard and touch; import and export formats; callbacks | Web: back and forward buttons, share links. Service: status codes and error bodies, webhooks. |
+| **P**latform | external hardware, external software, internal components | Browsers, devices, OS versions, third-party services, runtime and database versions | Web: browsers, viewports, zoom, OS fonts. Service: runtime version, cloud region. |
+| **O**perations | users, environment, common use, disfavored use, extreme use | First use versus regular use; offline; low storage; wrong use; very long sessions; extreme load | Web: a slow network, a double-clicked submit, a tab left open for a day. Service: traffic bursts, a client sending the same request twice. |
+| **T**ime | input/output timing, fast/slow, changing rates, concurrency | Input during transitions; timers and expiry at the same moment as an action; latency; two users acting at once | Web: two tabs editing one record; a session timing out during a form fill. Service: two requests racing on one row; clock skew between servers. |
 
-## 4. Quality criteria with game prompts
+## 4. Quality criteria
 
 HTSM 6.3 criteria as restated by a fetched secondary source [S3]; prompts are this skill's.
 
-| Criterion | Sub-criteria [S3] | Game prompts |
-|---|---|---|
-| Capability | Sufficiency, Correctness | Every rule implemented; every displayed number equals the applied number |
-| Reliability | Robustness, Error Handling, Data Integrity, Safety | Crashes, hangs, soft-locks, save corruption, recovery after interruption |
-| Usability | Learnability, Operability, Accessibility | Tutorial reaches every mechanic; controls reachable; GAG/XAG items (see game-test-types.md) |
-| Charisma | Aesthetics, Uniqueness, Entrancement, Image | Note and hand off: this is game-playtester and art-director territory |
-| Security | Authentication, Authorization, Privacy, Security Holes | Client-trusted currency, tampered saves, account switching, privacy disclosures |
-| Scalability | Load Handling, Resource Efficiency | Max players, max inventory, long sessions, memory growth |
-| Compatibility | Application, OS, Hardware, Backward, Product Footprint | Old saves on new builds; OS versions; controllers; install size |
-| Performance | Response Time, Throughput, Efficiency | Load times, frame pacing, input latency, battery and heat |
-| Installability | System Requirements, Configuration, Uninstallation, Upgrades/Patches, Administration | Fresh install, update over an old install, reinstall with cloud save |
-| Development | Supportability, Testability, Maintainability, Portability, Localizability | Can a bug be reproduced (seeds, logs, rigged states)? Are strings externalised? |
+| Criterion | Sub-criteria [S3] | Prompts for any product | Examples |
+|---|---|---|---|
+| Capability | Sufficiency, Correctness | Every requirement implemented; every displayed number equals the applied number | A displayed total equals the charged amount. |
+| Reliability | Robustness, Error Handling, Data Integrity, Safety | Crashes, hangs, dead ends, data loss, recovery after interruption | A failed upload leaves a half-written record. |
+| Usability | Learnability, Operability, Accessibility | Users can learn and operate every feature; keyboard and assistive-technology access (web-test-types.md sections 2–3) | A form that cannot be completed by keyboard alone. |
+| Charisma | Aesthetics, Uniqueness, Entrancement, Image | Note and hand off to design or UX reviewers | Inconsistent brand colours across pages. |
+| Security | Authentication, Authorization, Privacy, Security Holes | Other users' data visible; client-trusted values; account switching; privacy disclosures | A price sent from the browser and accepted by the server. |
+| Scalability | Load Handling, Resource Efficiency | Maximum sizes, long sessions, memory growth | A list page that slows past 5,000 rows. |
+| Compatibility | Application, OS, Hardware, Backward, Product Footprint | Old data on new versions; OS and browser versions; install size | Old saved data opened by the new version. |
+| Performance | Response Time, Throughput, Efficiency | Load times, responsiveness, input latency, resource use | A page that takes 8 seconds to become usable on a mid-range phone. |
+| Installability | System Requirements, Configuration, Uninstallation, Upgrades/Patches, Administration | Fresh install, update over an old install, uninstall | An upgrade that loses settings. |
+| Development | Supportability, Testability, Maintainability, Portability, Localizability | Can a bug be reproduced (seeds, logs, fixtures)? Are strings externalised? | Hard-coded English text in an error message. |
 
-## 5. Technique families and where each pays off in games
+## 5. Technique families
 
 HTSM names nine general techniques [S2]:
 
-| Technique | HTSM gloss [S2] | Best game use |
-|---|---|---|
-| Function testing | test what it can do | Each control and rule once, correct result |
-| Domain testing | "analyze and test data boundaries and combinations" | Score targets, resource 0/1/max, player counts, settings pairwise |
-| Stress testing | overwhelm the product | Tap spam, max entities, soak runs, low memory |
-| Flow testing | "connected sequences without system resets" | Play a whole run or match without restarting; mode A then mode B without relaunch |
-| Scenario testing | realistic stories | A returning player with an old save buys an item offline |
-| Claims testing | verify every claim | Tooltips, store description, patch notes, rules doc |
-| User testing | involve users | Hand off to game-playtester for feel; use for FTUE confusion |
-| Risk testing | imagine a problem, then hunt it | Soft-locks, double grants, desyncs |
-| Automatic checking | "employ tools for scaled validation and observation" | Rules vectors, save round-trips, pairwise settings (see game-test-types.md section 14) |
+| Technique | HTSM gloss [S2] | Best use (any product) | Example |
+|---|---|---|---|
+| Function testing | test what it can do | Each control and rule once, correct result | Each button on the settings page once |
+| Domain testing | "analyze and test data boundaries and combinations" | Limits, empty and full values, combinations | A quantity field at 0, 1 and the maximum |
+| Stress testing | overwhelm the product | Bursts, large inputs, long runs, low resources | 500 concurrent uploads |
+| Flow testing | "connected sequences without system resets" | A whole task without restarting; switching modes without reload | Sign up, verify, buy, log out, log in again |
+| Scenario testing | realistic stories | Realistic use from a user's point of view | A returning customer with an old cart redeems a code offline |
+| Claims testing | verify every claim | Help text, UI copy, store or marketing copy, release notes | The help page's stated refund period |
+| User testing | involve users | Hand off feel questions; use for confusing first-use paths | Users cannot find the export button |
+| Risk testing | imagine a problem, then hunt it | Data loss, duplicates, security exposure | Retry after a timeout creates a second order |
+| Automatic checking | "employ tools for scaled validation and observation" | Scripted checks for scale | API vectors, round-trip tests, pairwise combinations (SKILL.md Plan) |
 
-Because 6.3 emphasises state-based testing [S1], add an explicit state-transition pass for every state machine the game has (turn phases, match lifecycle, purchase flow, connection states). Method in game-test-types.md section 4.
+Because 6.3 emphasises state-based testing [S1], add an explicit state-transition pass for every state machine the product has (auth, checkout, forms, connection, workflow steps). Method: SKILL.md Plan step 3.
 
-## 6. The ISTQB CT-GaMe taxonomy as a cross-check
+## 6. Cross-checks for specific product types
 
-ISTQB's Certified Tester Game Testing syllabus v1.0.1 is the only formal game-testing syllabus found; its chapters are: specificity of game testing, game mechanics, graphics, sound, game levels, controllers, localisation [S15]. A fetched summary of the syllabus adds [S16]:
-- Game-specific risks: fraudulent in-game gains, dependence on subjective player reception, multiplatform issues, difficulty predicting mechanic complexity.
-- **Core mechanics** (the gameplay actions) versus **meta mechanics** (systems that encourage desired player behaviour: progression, rewards, economy). Scope charters by this split; meta mechanics are where double grants and dead-end progression hide.
-- Graphics defects range "from visual tearing to incorrect hitbox detection"; sound defects include misplaced audio sources and sync failures; level testing covers geometry, objects, lighting, progression logic and balance; controller testing covers compatibility, ergonomics and platform-standard button mapping; localisation covers translation accuracy, date/currency formats and cultural sensitivity.
-- Exhaustive combination testing is called impossible; the syllabus teaches prioritisation and defect grouping.
-
-Use the chapter list as a sanity check on the matrix columns: if the game has sound and no column or charter touches sound, the plan has a hole.
+Product-type syllabi and checklists are cross-checks on the matrix columns. Game projects: game-test-types.md section 16 (ISTQB CT-GaMe chapters). Web projects: web-test-types.md. If a chapter of the relevant syllabus has no column or charter, the plan has a hole.
 
 ## 7. FEW HICCUPPS oracles
 
 An oracle is "the mechanism by which you recognise a problem" [S7]. Bach created HICCUPPS; Bolton added FEW in July 2012 [S5]. Oracles are "particularly useful when a specification is missing or contains inadequate information", and all oracles are heuristics [S6], so use more than one: any single oracle is biased [S7]. Agent-QA frameworks already require every filed bug to cite the oracle that makes the behaviour a failure rather than a surprise [S8]; this skill does the same.
 
-| Letter | Oracle [S5][S7] | Ask | Game example |
+| Letter | Oracle [S5][S7] | Ask | Example (web or service) |
 |---|---|---|---|
-| F | Familiarity | Is this a known bug pattern? | Double-grant on a double-tapped confirm |
-| E | Explainability | Can I explain this behaviour to a player? | Score jumps with no visible reason |
-| W | World | Is it consistent with the real world and genre knowledge? | Published tabletop rules for the game's card or board game; physics that contradict the art |
-| H | History | Is it consistent with earlier builds? | Worked last build; prior audit marked it fixed |
-| I | Image | Does it hurt the brand or cultural appropriateness? | Placeholder text, offensive auto-generated names |
-| C | Comparable products | How do comparable games behave? | Every other game in the genre lets you pause here |
-| C | Claims | Does it match docs, tooltips, store copy, specs? | Tooltip says x1.5, damage is x1.25 |
-| U | User expectations | Would a reasonable player expect this? | Back button quits the whole match without a prompt |
-| P | Product | Is it consistent with itself? | One screen rounds down, another rounds up |
-| P | Purpose | Does it serve the product's goals? | A purchase flow that makes buying impossible |
-| S | Statutes | Does it break a law or store rule? | Loot box without odds disclosure (platform-compliance.md) |
-| S | Standards | Does it break a published standard? | Accessibility guideline, platform button mapping |
+| F | Familiarity | Is this a known bug pattern? | A double charge after a double-clicked confirm button |
+| E | Explainability | Can I explain this behaviour to a user? | A total changes with no visible reason |
+| W | World | Is it consistent with the real world and domain knowledge? | A delivery date earlier than the order date |
+| H | History | Is it consistent with earlier builds? | Worked last build; prior report marked fixed |
+| I | Image | Does it hurt the brand or cultural appropriateness? | Placeholder or offensive generated text on a public page |
+| C | Comparable products | How do comparable products behave? | Every other cart keeps items after a page reload |
+| C | Claims | Does it match docs, help text, UI copy, specs? | Help page says 10 percent; price is 12 percent |
+| U | User expectations | Would a reasonable user expect this? | The back button logs the user out with no prompt |
+| P | Product | Is it consistent with itself? | One page rounds down, another rounds up |
+| P | Purpose | Does it serve the product's goals? | A sign-up form that cannot be submitted on phones |
+| S | Statutes | Does it break a law or platform rule? | Marketing email sent after unsubscribe |
+| S | Standards | Does it break a published standard? | Form fields with no label (WCAG 4.1.2 [S69]) |
 
 Rule: a finding with no oracle is not a bug yet. Log it as a Question (KIIQ below) and keep going.
 
@@ -120,10 +114,12 @@ Rule: a finding with no oracle is not a bug yet. Log it as a Question (KIIQ belo
 
 SBTM was developed in 2000 by Jonathan and James Bach to combine accountability with exploratory testing; its four elements are Charter, Time Box, Reviewable Result and Debriefing [S9][S10]. Exploratory testing is "simultaneous learning, test design, and test execution" [S14].
 
-**Charter.** A one- to three-sentence mission that says what to test and what to look for without prescribing steps [S9]. Template, from Hendrickson's *Explore It!*: "Explore <target> with <resources> to discover <information>" [S12]. Game examples:
-- Explore the pause menu with input during every transition animation to discover states with no active control.
-- Explore save/resume with app kills at each turn phase to discover progress loss or duplicated rewards.
-- Explore the shop with zero, exact-price and maximum currency to discover boundary errors in debit and grant.
+**Charter.** A one- to three-sentence mission that says what to test and what to look for without prescribing steps [S9]. Template, from Hendrickson's *Explore It!*: "Explore <target> with <resources> to discover <information>" [S12]. Examples:
+- Explore checkout with an expired session at each step to discover lost input or double charges.
+- Explore import with files at, just under and just over the size limit to discover data loss or silent truncation.
+- Explore the API's retry behaviour under timeouts to discover duplicated writes.
+
+Game charters: game-test-types.md section 16.
 
 **Time box.** Sources disagree: 60–90 minutes [S9] versus 45–60 minutes recommended [S11]. For an agent, a time box is better expressed as a budget of actions or tool calls; pick one and record it on the session sheet so sessions are comparable.
 
@@ -139,7 +135,7 @@ SBTM was developed in 2000 by Jonathan and James Bach to combine accountability 
 
 ## 9. Tester stances
 
-A game-QA agent brief worth keeping: "Test like a player, an adversary, and a speedrunner: follow the intended path, then actively try to break sequence, economy, and physics", and cover platforms, input devices, save states, localisation and interrupted-flow cases (alt-tab, suspend, disconnect) deliberately [S20]. Run each important surface under all three stances:
-- **Player:** the intended path, reading every string and number.
+Run each important surface under three stances [S20]:
+- **User:** the intended path, reading every string and number.
 - **Adversary:** wrong inputs, wrong order, too fast, too many, at the worst moment.
-- **Speedrunner:** skip, sequence-break, exploit, repeat a reward loop.
+- **Power user:** skip steps, repeat an action that should happen once, use the product in ways the designers did not intend.

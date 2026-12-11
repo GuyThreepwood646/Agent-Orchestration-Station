@@ -202,3 +202,133 @@ To Playwright a WebGL game is just a canvas with no specific support [S67]. Clic
 
 ### Other engines
 Godot and Unreal automation entry points are in game-playtest-harness (engines reference). The proposal shape above is the same.
+
+---
+
+## 15. Game-only guidance moved from SKILL.md
+
+Read this section when the project is a game. It holds the parts of the QA role that only apply to games; SKILL.md keeps the general method.
+
+### Genre expertise
+Before you test, read the rules source the profile names until you can compute any score, damage or reward by hand. Most wrong-number bugs are visible only to someone who knows the right number.
+
+### Playtest profile and harness
+Read in this order when a game playtest profile exists:
+1. **game-playtest-harness** (SKILL.md, then its references as it directs). It tells you how to reach and drive the build, and how evidence is labelled.
+2. **The playtest profile** (`.claude/playtest-profile.md`). Sections this skill leans on:
+   - *Modes and surfaces*: the game map. These become the rows of your matrix.
+   - *Engine and launch*: driver, sizes, accounts and **money** (how purchases behave in the test build). If the money line is empty, do not touch any store flow until someone fills it in. A QA pass must never spend real money.
+   - *Rigging and state*: rigged scenarios, persistence keys and the reset recipe, needed for fresh-device versus veteran states and short repro paths.
+   - *Tests and gates*: the suites and frameworks that exist. Automation proposals must fit these.
+   - *Source of truth*: rules docs, specs, tooltips, style guide, known-gaps file and prior audits. These are your Claims and History oracles and the IDs you must re-verify.
+   - *Report conventions*: report folder and naming, ID prefix, severity vocabulary.
+   If a section is empty, discover it (the harness explains how) or ask. Never guess a project fact.
+Do not restate harness rules here; load the harness first.
+
+Report shell (header, evidence levels, verdicts on prior audits, coverage section) comes from game-playtest-harness. The report folder and naming come from the profile.
+
+### Game matrix columns
+Add sound, controllers, netcode or monetization columns when the game has them. Use the ISTQB CT-GaMe chapters (mechanics, graphics, sound, levels, controllers, localization) to check the matrix has no missing column. Split mechanics into core (actions) and meta (progression, rewards, economy), because meta mechanics hide the double grants and dead ends [S16].
+
+### Game risk classes
+- Soft-locks with no way out are blockers [S17].
+- Save integrity under unexpected exit and interruption-then-resume are standard game QA categories [S17][S18][S19].
+- Settings combinations call for pairwise rather than full-factorial coverage [S48].
+- Netcode needs latency, jitter and loss together [S49].
+- Purchases need sandbox scenarios such as the acknowledgement window and declined slow cards [S33][S29].
+- Store rules turn some defects into release blockers [S24][S36].
+
+### Game automation tools
+Engine-labelled facts: Unity Test Framework for Edit Mode and Play Mode tests [S60][S61][S62]; Unity Input System test fixtures [S63][S64]; GameCI test runner [S65]; Playwright for web builds of a game (see web-test-types.md section 12, and canvas or WebGL notes [S66][S67]). If none of these fits the project, say so and hand it to senior-fullstack-engineer or unity-engineer.
+
+### Game handoffs
+Log these in the "Handed off" appendix:
+- whether it is fun, well paced or satisfying: **game-playtester**;
+- whether numbers are balanced or an economy is exploitable by design: **systems-balance-analyst** (a displayed number that disagrees with the spec or the engine is still yours);
+- tone, voice and quality of writing: **narrative-designer** (missing, placeholder, truncated or untranslated text is still yours);
+- exact visual and contrast standards: **art-director**;
+- whether a mechanic is well designed: **game-mechanics-designer**;
+- engine configuration: **unity-engineer**.
+
+### Game compliance
+When a store or console release is in the mission, run the pre-submission dry run in `platform-compliance.md` section 5 and log each violation with its rule and a cert-blocker flag.
+
+### Game example of a good finding
+"QA-12 (S1) Pausing during the level-complete fanfare leaves no active control (soft-lock). Repro 5/5 on build 3f9c2a1, 390x844, guest account, from a fresh install: finish level 1, press Pause while the fanfare plays, press Resume. Expected: the results panel with Continue (flow doc). Actual: no panel, input and OS back do nothing. Oracle: Product (every other end-of-level path shows the panel) and Claims (flow doc). Evidence: two screenshots, console clean. Isolation: pausing before or after the fanfare works (0/5). Sibling: boss-defeat fanfare has the same bug (QA-13). Automation: play-mode test next to the results-flow tests, fail-first 'after pause and resume the results panel is active within 3 s'."
+
+## 16. Game prompts moved from htsm-and-oracles.md and bug-report-template.md
+
+Read this section when the project is a game. The general references now carry web and service examples; these are the game versions, kept so nothing is lost.
+
+### SFDIPOT game prompts (HTSM element to game prompt)
+- **Structure:** scenes and levels in the build list; asset references that can be missing; config and data tables; build size; dev-only menus or debug overlays leaking into release.
+- **Function:** every rule and score calculation; turn order; win and lose conditions; boot and quit; audio and video playback; error dialogs; what the game does when a service is down.
+- **Data:** save files and player prefs; currency and inventory counts; names (empty, very long, unicode, markup); seeds; default settings; data created, migrated and deleted.
+- **Interfaces:** every screen and control; OS back button and gestures; platform SDKs (store, auth, analytics, ads); cloud save; share sheets.
+- **Platform:** devices, aspect ratios, notches, controllers, GPU tiers; OS versions; engine version and packages; third-party services.
+- **Operations:** first-time player versus veteran; offline; low storage; the wrong way to play (spam taps, quit mid-turn); speedrun and exploit paths; very long sessions.
+- **Time:** input during animations and transitions; frame-rate changes; turn clocks expiring at the same moment as an action; network latency; two players acting at once.
+
+### Quality criteria game prompts
+- **Capability:** every rule implemented; every displayed number equals the applied number.
+- **Reliability:** crashes, hangs, soft-locks, save corruption, recovery after interruption.
+- **Usability:** tutorial reaches every mechanic; controls reachable; GAG/XAG items (sections 11 and this file's references).
+- **Charisma:** note and hand off to game-playtester and art-director.
+- **Security:** client-trusted currency, tampered saves, account switching, privacy disclosures.
+- **Scalability:** max players, max inventory, long sessions, memory growth.
+- **Compatibility:** old saves on new builds; OS versions; controllers; install size.
+- **Performance:** load times, frame pacing, input latency, battery and heat.
+- **Installability:** fresh install, update over an old install, reinstall with cloud save.
+- **Development:** can a bug be reproduced (seeds, logs, rigged states)? Are strings externalised?
+
+### Technique game uses
+- Function: each control and rule once, correct result.
+- Domain: score targets, resource 0/1/max, player counts, settings pairwise.
+- Stress: tap spam, max entities, soak runs, low memory.
+- Flow: play a whole run or match without restarting; mode A then mode B without relaunch.
+- Scenario: a returning player with an old save buys an item offline.
+- Claims: tooltips, store description, patch notes, rules doc.
+- User: hand off to game-playtester for feel; use for FTUE confusion.
+- Risk: soft-locks, double grants, desyncs.
+- Automatic checking: rules vectors, save round-trips, pairwise settings (section 14).
+- State-transition pass: turn phases, match lifecycle, purchase flow, connection states (section 4).
+
+### ISTQB CT-GaMe cross-check
+ISTQB's Certified Tester Game Testing syllabus v1.0.1 is the only formal game-testing syllabus found; its chapters are: specificity of game testing, game mechanics, graphics, sound, game levels, controllers, localisation [S15]. A fetched summary adds [S16]:
+- Game-specific risks: fraudulent in-game gains, dependence on subjective player reception, multiplatform issues, difficulty predicting mechanic complexity.
+- Core mechanics (the gameplay actions) versus meta mechanics (progression, rewards, economy). Scope charters by this split; meta mechanics are where double grants and dead-end progression hide.
+- Graphics defects range from visual tearing to incorrect hitbox detection; sound defects include misplaced audio sources and sync failures; level testing covers geometry, objects, lighting, progression logic and balance; controller testing covers compatibility, ergonomics and button mapping; localisation covers translation, date and currency formats and cultural sensitivity.
+- Exhaustive combination testing is impossible; the syllabus teaches prioritisation and defect grouping.
+If the game has sound and no column or charter touches sound, the plan has a hole.
+
+### FEW HICCUPPS game examples
+- Familiarity: double-grant on a double-tapped confirm.
+- Explainability: score jumps with no visible reason.
+- World: published tabletop rules for the game's card or board game; physics that contradict the art.
+- History: worked last build; prior audit marked it fixed.
+- Image: placeholder text, offensive auto-generated names.
+- Comparable products: every other game in the genre lets you pause here.
+- Claims: tooltip says x1.5, damage is x1.25.
+- User expectations: back button quits the whole match without a prompt.
+- Product: one screen rounds down, another rounds up.
+- Purpose: a purchase flow that makes buying impossible.
+- Statutes: loot box without odds disclosure (platform-compliance.md).
+- Standards: accessibility guideline, platform button mapping.
+
+### Game charters
+- Explore the pause menu with input during every transition animation to discover states with no active control.
+- Explore save/resume with app kills at each turn phase to discover progress loss or duplicated rewards.
+- Explore the shop with zero, exact-price and maximum currency to discover boundary errors in debit and grant.
+
+### Tester stance brief (game)
+"Test like a player, an adversary, and a speedrunner: follow the intended path, then actively try to break sequence, economy, and physics", and cover platforms, input devices, save states, localisation and interrupted-flow cases (alt-tab, suspend, disconnect) deliberately [S20].
+- Speedrunner: skip, sequence-break, exploit, repeat a reward loop.
+
+### Game bug-report anchors and fields
+- Rubric anchors (S1 Blocker): crash; hang; soft-lock; save loss or corruption; purchase charged but not granted, or granted twice; security hole in currency or accounts; store-policy violation.
+- Rubric anchors (S2 Major): wrong score, damage, rule or winner; reward not given; mode unreachable; desync in multiplayer.
+- Title example: "Build 4471, PS5: crash when dodging during the boss intro cutscene, 10/10, dump and video attached" [S19].
+- Preconditions: save, seed, rigged scenario from the profile, settings, network preset. Reset recipe from the profile.
+- Evidence level: as defined by game-playtest-harness; in-game reporters that capture build, log, screenshot and save [S19].
+- Cert blocker: see platform-compliance.md.
+- Game example finding: the QA-12 fanfare example in section 15.
