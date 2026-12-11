@@ -298,6 +298,7 @@
     <div class="grid2">
       <section><h2>Files held by agents</h2><div id="locks"></div></section>
       <section><h2>Hardware reserved by sessions</h2><div id="reserv"></div></section>
+      <section><h2>Prepared worktrees</h2><div id="wtPrep"></div></section>
       <section><h2>Token use</h2><div id="tokenUse"></div></section>
     </div>
   </div>
@@ -504,6 +505,54 @@
           <label class="shrink muted" style="width:110px">Test command</label>
           <input id="testCmd" placeholder="e.g. python -m pytest -q   (empty = merge without testing)">
         </div>
+        <h2 style="margin:12px 0 6px">Preparing worktrees <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(off while empty; AOS does this before a session or the batch tests start, never the agent)</span></h2>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Copied from the main checkout into each new worktree. Each must be git-ignored there; one that is not is refused, so a copy can never be committed.">Copy files</label>
+          <textarea id="wsCopy" rows="2" class="mono" placeholder="Git-ignored files or globs, one per line, e.g.&#10;.env.local&#10;config/dev.json"></textarea>
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Git-ignored files or globs copied from the main checkout into each new worktree, such as .env.local. A path that is not git-ignored is skipped with a warning, so a copy can never be committed.</div>
+        <div id="wsProblems" class="warn" style="font-size:12px;overflow-wrap:anywhere;min-width:0"></div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Run once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent. Replaces the old setup command.">Install command</label>
+          <input id="wsInstall" placeholder="e.g. npm ci --prefer-offline   (empty = no install)">
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent.</div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Which worktrees get the install. A setup command moved here from an older config runs in the integration worktree only, as before.">Install in</label>
+          <label class="shrink"><input type="checkbox" id="wsInWork" style="width:auto"> item worktrees</label>
+          <label class="shrink"><input type="checkbox" id="wsInLane" style="width:auto"> lanes (Unity)</label>
+          <label class="shrink"><input type="checkbox" id="wsInInteg" style="width:auto"> integration (batch tests)</label>
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Which worktrees get the install. An old setup command moved here runs in the integration worktree only, as before.</div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Where the install runs again in a worktree that stays (a lane, the integration worktree): when any of these files differs from the last install there.">Install again when</label>
+          <input id="wsWhen" placeholder="package-lock.json, pnpm-lock.yaml, yarn.lock, requirements*.txt, poetry.lock, uv.lock">
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">In a worktree that stays (a lane, the integration worktree) the install runs again when any of these files differs from the last install.</div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="One package cache shared by every worktree. Empty = the _cache folder beside the worktrees, on the project's drive.">Package cache</label>
+          <input id="wsCache" placeholder="Folder (empty = _cache beside the worktrees)">
+          <button class="b shrink" data-browse="wsCache" data-kind="folder">Browse</button>
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">One package cache for every worktree. Empty: the _cache folder beside the worktrees, on the project's drive.</div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Each worktree gets its own ports, never shared, given to the session as PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), and named in its brief. Also on while the environment below uses {port}.">Ports</label>
+          <label class="shrink"><input type="checkbox" id="wsPorts" style="width:auto"> hand out</label>
+          <span class="shrink muted">from</span><input id="wsStart" type="number" min="1024" max="65000" class="shrink" style="width:80px">
+          <span class="shrink muted">each worktree gets</span><input id="wsPer" type="number" min="1" max="50" class="shrink" style="width:60px">
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Each worktree gets its own ports, never shared: PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), named in its brief. Also on while the environment uses {port}.</div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="Extra environment for each worktree's session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.">Environment</label>
+          <textarea id="wsEnv" rows="2" class="mono" placeholder="NAME=value, one per line, e.g.&#10;DATABASE_URL=sqlite:///{worktree}/dev.db&#10;COMPOSE_PROJECT_NAME=aos{item}"></textarea>
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Extra environment for each worktree's session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.</div>
+        <div class="row">
+          <label class="shrink muted" style="width:110px" title="What the install reserves on this machine while it runs, like a test run.">Install reserves</label>
+          <input id="wsCpu" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">cores</span>
+          <input id="wsRam" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">GB RAM</span>
+        </div>
+        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">What the install reserves on this machine while it runs, like a test run does.</div>
         <div class="row">
           <label class="shrink muted" style="width:110px">Base branch</label>
           <input id="baseBranch" class="shrink" style="width:160px">
@@ -1725,6 +1774,18 @@ function renderWork(full, runningS) {
     const m = i.status === "queued" && /^Waiting: waits for (#\d+(?:, #\d+)*)(, which (?:was cancelled|does not exist))?/.exec(i.notes || "");
     return m ? ` <span class="${m[2] ? "bad" : "warn"}" style="font-size:12px" title="${esc(i.notes)}">waits for ${m[1]}${m[2] ? (m[2].includes("cancelled") ? " (cancelled)" : " (missing)") : ""}</span>` : "";
   };
+  // How preparing the worktree went (copied files, install, ports), and its install log.
+  const prepLine = i => {
+    let p = null; try { p = i.prep ? JSON.parse(i.prep) : null; } catch (e) {}
+    if (!p) return "";
+    const bits = [];
+    if (p.ran) bits.push(`install ${p.ok ? "passed" : "failed"} in ${p.secs} s`); else if (p.ok) bits.push("install not needed");
+    if (p.copied) bits.push(`${p.copied} file(s) copied`);
+    if (p.ports && p.ports.length) bits.push("port " + p.ports.join(", "));
+    return `<div><span class="muted">Worktree setup:</span> <span class="${p.ok ? "" : "bad"}">${esc(bits.join(", ") || (p.ok ? "done" : "failed"))}</span> <span class="muted">${esc(when(p.at))}</span>
+      ${(p.refused || []).map(r => `<div class="warn" style="overflow-wrap:anywhere">Not copied: ${esc(r)}</div>`).join("")}
+      ${p.log ? ` <button class="b" onclick="showLog('prep',${i.session_id})">Install log</button>` : ""}</div>`;
+  };
   const itemDetail = listed => {
     // Opened rows show the whole text: the full row is fetched once, then the list redraws.
     const i = withText(listed, () => render()) || listed;
@@ -1741,6 +1802,7 @@ function renderWork(full, runningS) {
         ${i.branch ? ` &middot; <span class="muted">branch</span> <span class="mono">${esc(i.branch)}</span>` : ""}
         ${i.worktree ? ` &middot; <span class="muted">worktree</span> <span class="mono">${esc(i.worktree)}</span>` : ""}</div>
       <div class="mono"><span class="muted">Files:</span> ${i.files.map(esc).join(", ") || "none declared"}</div>
+      ${prepLine(i)}
       ${i.notes ? `<div><span class="muted">Notes:</span> ${esc(i.notes)}</div>` : ""}
       ${i.review ? `<div style="white-space:pre-wrap;${long ? "max-height:320px;overflow:auto" : ""}">${esc(i.review.slice(0, long ? 8000 : 3000))}</div>` : ""}
     </div>`;
@@ -1820,6 +1882,11 @@ function renderFiles(full, runningS) {
       lu.map(r => `<tr><td class="mono">${esc(r.provider)}</td><td>${esc(r.kind)}</td><td>${r.sessions}</td><td class="mono">${r.cpu} cores</td><td class="mono">${r.ram} GB</td>
         <td class="mono">${r.cpu_res != null ? `${r.cpu_res} cores, ${r.ram_res} GB` : '<span class="muted">guess until 3 sessions</span>'}</td></tr>`).join("") + `</tbody></table>`
       : `<div class="empty">Nothing measured yet.</div>`));
+  const wv = S.worktree_setup || {worktrees: []};
+  setHTML("#wtPrep", wv.worktrees.length ? `<table><thead><tr><th>Worktree</th><th>Ports</th><th>Last install</th></tr></thead><tbody>` +
+    wv.worktrees.map(w => `<tr><td class="mono" style="word-break:break-all">${esc(w.path)}</td><td class="mono">${w.ports.join(", ")}</td>
+      <td class="mono">${w.installed ? `${when(w.installed)}, ${w.secs} s` : (w.ok === false ? '<span class="bad">failed</span>' : '<span class="muted">none</span>')}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">${wv.active ? "No prepared worktrees right now." : "Not used. Turn it on in Settings, Preparing worktrees."}</div>`);
   if (!full) return;
   setHTML("#locks", S.locks.length ? `<table><thead><tr><th>Path</th><th>Held by</th><th>Kind</th></tr></thead><tbody>` +
     S.locks.map(l => `<tr><td class="mono">${esc(l.path)}</td><td class="mono">#${l.item} / s${l.session}</td><td class="${l.kind === "claim" ? "" : "warn"}">${esc(l.kind)}</td></tr>`).join("") + `</tbody></table>`
@@ -1889,6 +1956,16 @@ function loadCfgForms() {
   packsView();
   $("#skillList").innerHTML = ((S && S.skills_available) || []).map(s => `<option value="${esc(s.name)}">${esc(s.description.slice(0, 90))}</option>`).join("");
   $("#testCmd").value = c.test_command; $("#baseBranch").value = c.base_branch;
+  const ws = c.worktree_setup || {}, wp = ws.ports || {};
+  $("#wsCopy").value = (ws.copy_files || []).join("\n"); $("#wsInstall").value = ws.install_command || "";
+  const wi = ws.install_in || ["work", "lane", "integration"];
+  $("#wsInWork").checked = wi.includes("work"); $("#wsInLane").checked = wi.includes("lane"); $("#wsInInteg").checked = wi.includes("integration");
+  $("#wsWhen").value = (ws.install_when_changed || []).join(", "); $("#wsCache").value = ws.cache_dir || "";
+  $("#wsPorts").checked = !!wp.enabled; $("#wsStart").value = wp.start || 41000; $("#wsPer").value = wp.per_worktree || 1;
+  $("#wsEnv").value = Object.entries(ws.env || {}).map(([k, v]) => k + "=" + v).join("\n");
+  $("#wsCpu").value = ws.install_cpu ?? 1; $("#wsRam").value = ws.install_ram_gb ?? 1;
+  const wprob = (S.worktree_setup || {}).problems || [];
+    $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
   const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
@@ -2233,7 +2310,7 @@ async function showLog(kind, id) {
   $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
   $("#modalSteps").innerHTML = ""; $("#modalSteps").dataset.html = "";
   modalSrc = [kind, id];
-  $("#modalTitle").textContent = kind === "install" ? "Install log" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
+  $("#modalTitle").textContent = kind === "install" || kind === "prep" ? "Install log" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
   $("#modal").style.display = "flex"; await loadLog(true);
 }
 // The log view follows the log live: it reloads every 2 seconds while open, keeps to the bottom unless
@@ -2241,8 +2318,8 @@ async function showLog(kind, id) {
 async function loadLog(first) {
   if (!modalSrc) return;
   const [k, id] = modalSrc;
-  const rawView = logRaw || k === "install";           // an install log is plain text, with no steps to parse
-  $("#modalView").style.display = k === "install" ? "none" : "";
+  const rawView = logRaw || k === "install" || k === "prep";           // an install log is plain text, with no steps to parse
+  $("#modalView").style.display = k === "install" || k === "prep" ? "none" : "";
   $("#modalView").textContent = logRaw ? "Readable" : "Raw log";
   $("#modalSteps").style.display = rawView ? "none" : "block";
   $("#modalBody").style.display = rawView ? "" : "none";
@@ -2553,6 +2630,15 @@ $("#saveSimple").onclick = async () => {
   c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
   c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
   c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
+  c.worktree_setup = {...(c.worktree_setup || {}),
+    copy_files: $("#wsCopy").value.split("\n").map(x => x.trim()).filter(Boolean),
+    install_command: $("#wsInstall").value.trim(),
+    install_in: [["work", "#wsInWork"], ["lane", "#wsInLane"], ["integration", "#wsInInteg"]].filter(([k, id]) => $(id).checked).map(([k]) => k),
+    install_when_changed: $("#wsWhen").value.split(",").map(x => x.trim()).filter(Boolean),
+    cache_dir: $("#wsCache").value.trim(),
+    ports: {enabled: $("#wsPorts").checked, start: +$("#wsStart").value || 41000, per_worktree: Math.max(1, +$("#wsPer").value || 1)},
+    env: Object.fromEntries($("#wsEnv").value.split("\n").map(x => x.trim()).filter(x => x.includes("=")).map(x => [x.slice(0, x.indexOf("=")).trim(), x.slice(x.indexOf("=") + 1)])),
+    install_cpu: +$("#wsCpu").value || 0, install_ram_gb: +$("#wsRam").value || 0};
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;

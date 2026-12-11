@@ -142,7 +142,9 @@ class Store:
                      # item's own sessions: clearing follows the item, cost and attempt counts do not.
                      ("about_item", "INTEGER"),
                      # The chapter an orchestrator session (plan, consult or chat) ran in.
-                     ("chapter_id", "INTEGER")],
+                     ("chapter_id", "INTEGER"),
+                     # How preparing the worktree went (aos/wtsetup.py), as JSON text: ok, time, ports, install log.
+                     ("prep", "TEXT NOT NULL DEFAULT ''")],
     }
 
     def _migrate(self):

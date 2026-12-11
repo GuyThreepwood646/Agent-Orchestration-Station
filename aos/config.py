@@ -176,8 +176,33 @@ DEFAULTS = {
     "worktree_root": "",
     # Run once per batch in the integration worktree. Empty means "no tests, merge directly".
     "test_command": "",
-    # Optional, run in the integration worktree before tests (for example "npm ci").
+    # The old name of worktree_setup.install_command. Still read, so an older saved config works; a
+    # config older than version 12 has it moved over once.
     "setup_command": "",
+    # Preparing each new worktree (implementer, lane, integration) before its session or tests start.
+    # All off by default. These are commands and paths, so the trust rule covers them (GATED).
+    #   copy_files: git-ignored files or globs (repo-relative) copied from the main checkout, such as .env.local
+    #   install_in: where the install runs: work (implementer worktrees), lane, integration. A setup_command
+    #     moved here by the migration runs in the integration worktree only, as it always did
+    #   install_command: AOS runs it (no shell) once per new worktree, and again when an install_when_changed
+    #     file differs from the last install there; the session starts only after it succeeds
+    #   cache_dir: shared package cache; empty = <worktree root>\_cache (on the project's drive)
+    #   ports: a block AOS hands out from, per_worktree each, never shared; enabled turns it on (it is also on
+    #     while env uses {port})
+    #   env: extra environment per worktree; values may use {port} {port1}.. {worktree} {item} {repo}
+    #   install_cpu, install_ram_gb: what the install reserves while it runs
+    "worktree_setup": {
+        "copy_files": [],
+        "install_command": "",
+        "install_in": ["work", "lane", "integration"],
+        "install_when_changed": ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements*.txt",
+                                 "poetry.lock", "uv.lock"],
+        "cache_dir": "",
+        "ports": {"enabled": False, "start": 41000, "per_worktree": 1},
+        "env": {},
+        "install_cpu": 1,
+        "install_ram_gb": 1.0,
+    },
     "test_timeout_minutes": 30,
     "providers": {
         "claude": {
@@ -392,7 +417,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 11,
+    "task_types_version": 12,
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -587,7 +612,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "batch_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "batch_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
@@ -670,6 +695,25 @@ def tidy(data):
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
             s.pop("effort")
     data.pop("consult", None)            # see _consult_to_orchestrator
+    ws = data.get("worktree_setup")
+    if isinstance(ws, dict):
+        base = DEFAULTS["worktree_setup"]
+        for k in ("copy_files", "install_when_changed"):
+            v = ws.get(k)
+            ws[k] = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else list(base[k])
+        v = ws.get("install_in")
+        ws["install_in"] = [x for x in base["install_in"] if x in v] if isinstance(v, list) else list(base["install_in"])
+        for k in ("install_command", "cache_dir"):
+            ws[k] = ws[k].strip() if isinstance(ws.get(k), str) else base[k]
+        if not isinstance(ws.get("env"), dict):
+            ws["env"] = {}
+        ws["env"] = {str(k): str(v) for k, v in ws["env"].items() if str(k).strip()}
+        pt = ws.get("ports") if isinstance(ws.get("ports"), dict) else {}
+        ws["ports"] = {"enabled": bool(pt.get("enabled", False)),
+                       "start": _number(pt.get("start"), 41000, 1024, 65000, int),
+                       "per_worktree": _number(pt.get("per_worktree"), 1, 1, 50, int)}
+        ws["install_cpu"] = _number(ws.get("install_cpu"), 1, 0, 1024)
+        ws["install_ram_gb"] = _number(ws.get("install_ram_gb"), 1.0, 0, 1024)
     chs = data.get("chapters")
     if isinstance(chs, dict):
         if chs.get("mode") not in ("", "epics", "goals", "auto"):
@@ -794,6 +838,15 @@ class Config:
                     vg["brief"] = VGAC_BRIEF
                 if vg.get("plan_notes") == VGAC_PLAN_NOTES_V9:
                     vg["plan_notes"] = VGAC_PLAN_NOTES
+            ws = self.data.get("worktree_setup")
+            if loaded_version < 12 and isinstance(ws, dict) and (self.data.get("setup_command") or "").strip() \
+                    and not str(ws.get("install_command") or "").strip():
+                from . import wtsetup
+                # setup_command became install_command. One that needs a shell (&&, |) stays as it is: the
+                # install runs without a shell, so the batch keeps running that one as before.
+                if not wtsetup.command_needs_shell(self.data["setup_command"]):
+                    ws["install_command"] = self.data["setup_command"].strip()
+                    ws["install_in"] = ["integration"]            # where setup_command always ran
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
