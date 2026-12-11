@@ -4,6 +4,33 @@ Checking pictures cheaply, running Unity and Blender headless, and making 3D ass
 
 Back to the [README](../README.md).
 
+This guide covers the two game packs, `game-unity` (Game (Unity) in Settings) and `game-3d` (3D art
+(Blender, VGAC)). Packs are explained in [Web apps and software projects](web-and-software.md#packs-and-detection).
+AOS turns them on when it finds a Unity project (`ProjectVersion.txt`), `.blend` files or a VGAC project
+linked to the game, and asks once in Needs you. You can change them any time in the **Packs** row of
+Settings. While a pack is off, its task types leave plans and its settings sections are hidden:
+Unity under Game (Unity); Blender and VGAC under 3D art. The look command below is not game-only: any
+project can use it, and [browse.py](web-and-software.md#screenshots-of-the-running-app-browsepy) makes pictures for it.
+
+## Where the programs live
+
+Each program is yours to install anywhere; AOS only needs to know where. Settings, Requirements shows each
+one as found or missing, with its download link and a Browse button.
+
+- **Unity.** `tools.unity.exe` is the `Unity.exe` to use (empty: find the editor matching the project's
+  `ProjectVersion.txt`). `tools.unity.editors_dir` is the folder holding one subfolder per editor version,
+  which is where Unity Hub installs editors; Hub's Preferences let you put it on any drive. AOS searches
+  that folder before Hub's default folders. Settings labels: **Editors folder** and **Unity.exe**.
+- **Blender.** `tools.blender.exe`, the `blender.exe` of an installation or an unpacked portable zip (empty:
+  find the newest).
+- **VGAC.** `vgac.url` is the address VGAC listens on, default `http://127.0.0.1:8765`; AOS checks
+  `<address>/api/health` and gives the address to vgac sessions as `VGAC_URL`. `vgac.exe` is optional: the
+  VGAC program, which makes an **Open VGAC** button appear when VGAC is not running. AOS starts it only when
+  you press the button. Settings labels: **VGAC address** and **VGAC program**.
+
+The `vgac` and `tools` settings are command settings, so a repository's own copy is ignored until you trust
+it ([Safety](safety.md#trusting-a-repositorys-config)).
+
 ## Screenshots and the look command
 
 An image a session opens stays in its conversation and is read again on every later step, so a long
@@ -57,7 +84,7 @@ settles.
 
 How a `vgac` item runs:
 
-- It waits until VGAC answers on `http://127.0.0.1:8765` ("VGAC is not running: open it"). Its time limit
+- It waits until VGAC answers at `vgac.url` (default `http://127.0.0.1:8765`; "VGAC is not running: open it"). Its time limit
   is 4 hours, not the usual hour.
 - The session uses the bundled `vgac-unity-assets` skill. It may run that skill's helper script and
   nothing else beyond reading; it changes no file in its worktree.

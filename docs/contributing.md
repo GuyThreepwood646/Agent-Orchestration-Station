@@ -40,6 +40,11 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_planner_modules.py` checks that plan briefs carry only the task types in use; `tests\test_telegram.py` the phone bridge against a fake Bot API.
 `tests\test_supervisor.py`, `tests\test_hot_reload_server.py` and `tests\test_reload_adopt.py` check dev mode and adopting running sessions.
 `tests\test_engine_runtime.py`, `tests\test_runtime_caches.py`, `tests\test_config_rev.py` and `tests\test_migrate.py` check runtime caches, stale Settings saves and the old-name migration.
+`tests\test_packs.py` checks detection per kind of repository, the migration that keeps an existing project's task types, plan types and skill suggestions per pack, and the Needs you card.
+`tests\test_requirements.py` checks found and missing for each kind of requirement, where programs live, the Install button (with a fake runner, so nothing is installed), and the Needs you and Telegram notices.
+`tests\test_worktree_setup.py` checks copied git-ignored files, the AOS-run install and its shared cache, ports and the per-worktree environment, a failed install as an infrastructure failure, and the `setup_command` migration.
+`tests\test_browse.py` checks browse.py's addresses, refusals, steps, guard entry and log; it needs no Playwright and no browser.
+`tests\live_browse.py` runs browse.py against a real headless browser and a small local page. It needs Playwright installed in `.venv` and a browsers folder: set `PLAYWRIGHT_BROWSERS_PATH` to the folder you chose in Settings. Without them it skips with a message.
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
 `tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
 `tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).

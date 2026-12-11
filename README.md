@@ -2,21 +2,23 @@
 
 **Give it a goal. It plans the work, runs a team of AI coding agents side by side, has a second model
 review every change, and merges only what passes your tests, on the cheapest model that can do each
-job.**
+job. For web apps, services and libraries as much as for games.**
 
 AOS runs on your own PC and drives the coding agents you already use: Claude Code, Antigravity, ChatGPT
 (through the Codex CLI) and local models through Ollama. You describe what you want; an orchestrator
 model splits it into work items, each agent works in its own git worktree, and finished work is merged
 and tested in batches. You approve plans and answer the few questions only you can answer, from the
-dashboard or your phone.
+dashboard or your phone. What a project needs on top of that, such as a web app's screenshots or a
+game's Unity checks, comes in project packs that AOS suggests when you open the repository.
 
 ![The Work tab: hardware, the orchestrator, and work items across models and tiers](docs/screenshots/work.jpg)
 
 ## Why use it
 
 - **Many agents at once, without stepping on each other.** Every item gets its own session, branch and
-  worktree. Each item claims the files it may change, an item never starts while another holds one of
-  them, and a guard keeps each agent to its role.
+  worktree, prepared with the files, install and ports it needs. Each item claims the files it may
+  change, an item never starts while another holds one of them, and a guard keeps each agent to its
+  role.
 - **The right model for each job.** Each kind of work has a cheap, mid and top model. Items start cheap
   and move up only when they keep failing, so you pay top-model prices only where they are needed.
 - **Nothing merges unchecked.** A reviewer model reads each change against a pass mark set before the
@@ -26,6 +28,9 @@ dashboard or your phone.
   you arrives as a button or a short reply, in the dashboard or on your phone.
 - **Every dollar is accounted for.** Spend and tokens per hour, per task type and per model, with
   success rates, so you can see which model earns its price.
+- **Fits the project.** Packs for software, web, Unity games, 3D art and story text decide which kinds
+  of work plans offer, which skills each gets and what AOS asks you to install. A game is one pack among
+  several, not the assumption.
 
 ## Highlights
 
@@ -40,13 +45,24 @@ dashboard or your phone.
 - **Agents that check their own screens.** Agents check screenshots with a cheap vision model through
   the look command instead of opening them, which keeps their conversations small.
   [The look command](docs/game-dev.md#screenshots-and-the-look-command)
+- **Project packs.** AOS looks at the repository and suggests packs (software, web, Unity game, 3D art,
+  story and text). Each pack brings its task types, skills and settings, and a Requirements section in
+  Settings lists the programs the packs need, with the link, the command and a Check again button.
+  [Web apps and software projects](docs/web-and-software.md#packs-and-detection)
+- **Web apps.** Each worktree is prepared before its session starts: git-ignored files such as
+  `.env.local` copied in, an install with a package cache shared by every worktree, and ports of its own.
+  `browse.py` takes screenshots, console errors and accessibility scans of the worktree's own running
+  app, and agents judge the pictures with the look command. Playwright is installed only when you press
+  Install, into a folder you choose.
+  [Web apps and software projects](docs/web-and-software.md)
 - **Game development built in.** Headless Unity and Blender checks, a dedicated Unity lane, Unity test
   runs split across copies of the project, and AI-made 3D assets through the Video Game Asset Creator.
   [Game development](docs/game-dev.md)
 - **A tuning advisor.** An optimizer reads your Reports data and suggests which model, tier and effort
   each task type should use, with the numbers behind it. [Reports and cost](docs/reports.md)
-- **Role skills included.** Engineering, UX, game design, balance, art direction, narrative, QA and
-  Unity practice, handed to each agent for its kind of work.
+- **Role skills included.** General engineering, UX, QA and product review for any project, plus game
+  design, balance, art direction, narrative and Unity practice, handed to each agent for its kind of
+  work.
   [Bundled skills](docs/configuration.md#bundled-skills)
 - **Questions read aloud.** Hear agents' questions, optionally in a cloned voice made on your PC, and
   dictate your answers. [Read aloud](docs/phone-and-voice.md#read-aloud-and-dictation)
@@ -71,10 +87,12 @@ flowchart LR
 1. **Plan.** You type a goal. The orchestrator reads the repository and returns work items, each with a
    task type, the files it may change, a pass mark and its dependencies. You approve them, or let plans
    queue by themselves.
-2. **Route.** Each of the 22 task types (feature, bugfix, tests, ui, docs, research, unity-editor and
-   more) has a cheap, mid and top model. Items start on the type's default tier.
-3. **Work.** Each item runs as its own agent session on a new branch in its own worktree, with a brief
-   that holds the pass mark, its files, the files to leave alone and the skills for its kind of work.
+2. **Route.** Each of the 22 task types (feature, bugfix, tests, refactor, ui, docs, research,
+   visual-check, unity-editor, asset-3d, copy and more; the packs that are on decide which plans offer)
+   has a cheap, mid and top model. Items start on the type's default tier.
+3. **Work.** Each item runs as its own agent session on a new branch in its own worktree, which AOS
+   prepares first if you set that up (copied files, an install, ports). Its brief holds the pass mark,
+   its files, the files to leave alone and the skills for its kind of work.
 4. **Review.** When the agent finishes, AOS runs the item's own check, then a reviewer model accepts the
    change or sends it back with numbered findings. A send-back carries on in the same conversation;
    repeated failures move the item up a tier.
@@ -85,7 +103,7 @@ The full story, with every rule and setting, is in [How AOS works](docs/how-it-w
 
 ## Quick start
 
-**You need:**
+**Every project needs:**
 
 1. Windows 10 or 11 with PowerShell (AOS is built and tested on Windows).
 2. Python 3 on your PATH (tested with 3.13) and Git.
@@ -94,6 +112,17 @@ The full story, with every rule and setting, is in [How AOS works](docs/how-it-w
    (`agy`), the Codex CLI (`codex`) and Ollama are optional.
 4. A git repository with at least one commit, and ideally a test command (for example
    `python -m pytest -q`).
+
+**Each pack adds its own needs.** AOS shows them in **Settings, Requirements** once the pack is on, as
+found or missing, with the download link, the command to run and a **Check again** button. It never
+installs a program on its own. Playwright for screenshots, the one exception, has an **Install** button
+that asks for a folder first.
+
+- Web: Node.js and npm if the project has a `package.json`; Playwright for AOS (optional, for
+  screenshots).
+- Game (Unity): the Unity Editor version in `ProjectVersion.txt`.
+- 3D art: Blender, and VGAC running.
+- Story and text: nothing.
 
 **Then:**
 
@@ -106,8 +135,9 @@ The full story, with every rule and setting, is in [How AOS works](docs/how-it-w
 
    Or double-click `AOS.cmd`, which also just opens the dashboard if AOS is already running.
 2. **Open your repository**: type its path or use Browse. Several can be open at once.
-3. **Check Settings**: the models for each task type, the orchestrator and the reviewer, your test
-   command, and how many sessions may run at once.
+3. **Check Settings**: the packs (accept or change what AOS suggests), the models for each task type, the
+   orchestrator and the reviewer, your test command, how many sessions may run at once, and the
+   Requirements section.
 4. **Type a goal** in the Orchestrator box, for example "Add a pause menu with resume and quit, and
    tests for it", and press **Plan work items**.
 5. **Approve** the proposed items. Watch them run on the Work tab, answer anything in **Needs you**,
@@ -169,7 +199,15 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
   another item holds, a provider limit, hardware, or a program such as Unity.
 - **A batch will not start.** The main checkout has uncommitted changes on the base branch, or a batch
   just failed (automatic batches then wait 10 minutes). Needs you offers to commit or stash.
-- **Unity or Blender is not found.** Set its path in Settings.
+- **A requirement is missing.** Settings, Requirements says what is missing, why a pack wants it, where
+  to get it and the command to run. Install it, then press **Check again**. Items that need it wait and
+  say so in their Notes column. For Unity, Blender, VGAC and the Playwright browsers, set where they live
+  in the same section.
+- **A worktree's install failed.** Open the item's **Install log**. A failed install is retried like any
+  hiccup that is not the agent's fault. Check that the install command runs without a shell (no `&&` or
+  `|`) and that its program is on PATH; see [Preparing each
+  worktree](docs/web-and-software.md#preparing-each-worktree).
+- **Unity or Blender is not found.** Set its path in Settings, Requirements.
 - **Anything else.** Open the session's **Log**: it shows each step the agent took and how it ended.
 
 ## Documentation
@@ -177,9 +215,10 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | Guide | What is in it |
 |---|---|
 | [How AOS works](docs/how-it-works.md) | The whole flow, orchestrator memory and chapters, review, working on its own, when it asks you, logs and tables |
-| [Configuration](docs/configuration.md) | Repositories, providers and models, reasoning effort, skills and what each session gets, sharing the machine |
+| [Configuration](docs/configuration.md) | Repositories, packs, requirements, preparing worktrees, providers and models, reasoning effort, skills and what each session gets, sharing the machine |
+| [Web apps and software projects](docs/web-and-software.md) | Packs and detection, requirements and install prompts, preparing worktrees, screenshots of the running app with browse.py |
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
-| [Game development](docs/game-dev.md) | The look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
+| [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
 | [Contributing](docs/contributing.md) | Dev mode and the test suite |

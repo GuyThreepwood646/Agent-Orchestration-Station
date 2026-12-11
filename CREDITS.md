@@ -44,5 +44,8 @@ Licences are the authors' own terms; read the linked ones if a lot depends on it
 | psutil | CPU, memory and process readings | BSD-3-Clause |
 | Pillow | image shrinking and pixel diffs for the look command | MIT-CMU (HPND) |
 | Chatterbox, PyTorch | the optional cloned Read aloud voice (downloaded on request) | MIT, BSD-3-Clause |
+| Playwright for Python | the optional headless browser behind browse.py's screenshots (installed only when you press Install in Settings) | Apache-2.0 |
 | Git | worktrees, branches and merges | GPL-2.0 (called, not bundled) |
 | Claude Code, Antigravity, Codex CLI, Ollama | the agents AOS runs | their makers' terms (called, not bundled) |
+
+AOS does not ship or install axe-core; browse.py's accessibility scan uses a copy that the project itself already has.
