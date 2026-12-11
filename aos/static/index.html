@@ -172,11 +172,10 @@
                  padding: 10px 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.5; }
   #pauseBanner b { color: var(--warn); }
   #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
-  #statusBars { position: fixed; top: 0; left: 0; right: 0; z-index: 7; }
   #statusBars > div { display: none; padding: 6px 20px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
   #linkBar { color: var(--warn); }
   #errBar { color: var(--bad); white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
-  #devBar { color: var(--muted); }
+  #devMsg { color: var(--muted); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -194,7 +193,9 @@
   <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
   <button class="b" id="pauseBtn" title="Running sessions finish; no new session, review or automatic batch starts">Pause</button>
   <button class="b" id="batchBtn">Merge and test ready work</button>
+  <span id="devMsg"></span><button class="b" id="devRestart" style="display:none" title="Restart AOS now (dev mode)">Restart AOS</button>
 </header>
+<div id="statusBars"><div id="linkBar">AOS is restarting... reconnecting</div><div id="errBar"></div></div>
 
 <main>
   <div id="pauseBanner" class="hidden" role="status"></div>
@@ -487,7 +488,7 @@
   <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Enter sends, Ctrl+Enter starts a new line."></textarea>
     <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
 </div></div>
-<div id="statusBars"><div id="linkBar">AOS is restarting... reconnecting</div><div id="errBar"></div><div id="devBar"><span id="devMsg"></span><span style="flex:1"></span><button class="b" id="devRestart" title="Restart AOS now (dev mode)">Restart AOS</button></div></div>
+
 <div id="toast"></div>
 
 <script>
@@ -1845,7 +1846,7 @@ function devCheck(j) {
   }
   $("#errBar").style.display = d && d.error ? "block" : "none";
   if (d && d.error) $("#errBar").textContent = "Code change not loaded: " + d.error.trim().split("\n").slice(0, 3).join("\n");
-  $("#devBar").style.display = d ? "flex" : "none";
+  $("#devRestart").style.display = d ? "" : "none";
   $("#devMsg").textContent = d && (d.pending || d.reload_state) ? "Reloading AOS..." : "";
 }
 function linkBar(down) { $("#linkBar").style.display = down ? "block" : "none"; }
@@ -1855,6 +1856,13 @@ async function refresh() {
   if (S && busy()) return;
   try {
     const ra = await fetch("/api/app");
+    // 403: this page carries the token of an AOS process that has gone (a restart outside dev mode, or
+    // the first start in dev mode). A fresh load gets the current one; at most once in 15 s, so a
+    // refusal for another reason cannot loop.
+    if (ra.status === 403) {
+      const last = +sessionStorage.getItem("aos.tokenReload") || 0;
+      if (Date.now() - last > 15000) { sessionStorage.setItem("aos.tokenReload", Date.now()); location.reload(); return; }
+    }
     if (!ra.ok) throw Object.assign(new Error("app " + ra.status), {status: ra.status});
     A = await ra.json();
     linkBar(false); devCheck(A);
@@ -1882,6 +1890,7 @@ async function refresh() {
     // No answer at all, or a server error: AOS is down or restarting. A 4xx (say, a repo that is not
     // open) is an ordinary answer, not a lost connection.
     if (!e.status || e.status >= 500) { $("#repo").textContent = "Disconnected from aos"; linkBar(true); }
+    else linkBar(false);                    // AOS answered, so it is up
   }
 }
 function switchRepo(p) { repo = p; cfgLoaded = false; panelForced = false; refresh(); }
