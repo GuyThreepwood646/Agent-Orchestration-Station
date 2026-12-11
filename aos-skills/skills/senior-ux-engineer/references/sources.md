@@ -66,6 +66,10 @@ Evidence labels: **Fetched** = primary page read directly on 2026-09-30; **Via s
 | S59 | Mobile FTUE practitioner writing: Udonis; Keewano; Mobile Game Doctor (2025-05-30) | https://www.blog.udonis.co/mobile-marketing/mobile-games/first-time-user-experience ; https://keewano.com/blog/first-time-user-experience-ftue-mobile-games/ ; https://mobilegamedoctor.com/2025/05/30/ftue-onboarding-whats-in-a-name/ | One mechanic at a time; visual cues; no forced account; onboarding cliff and Help | 2025 | Via search |
 | S60 | Chameleon, FTUE guide (2026) | https://www.chameleon.io/blog/first-time-user-experience | 2–3 minutes / 90 seconds to first value (vendor claim, methodology not shown) | 2026 | Via search |
 | S61 | Nielsen Norman Group, "Progressive Disclosure"; Carroll, "training wheels" | https://www.nngroup.com/articles/progressive-disclosure/ (URL not verified) | General definition and origin | n/a | Unverified |
+| S62 | W3C, Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation | https://www.w3.org/TR/WCAG22/ | Criteria used in web-ui-implementation.md: 1.3.5, 1.4.1, 1.4.3, 1.4.4, 1.4.10, 1.4.11, 2.3.1, 2.4.7, 2.4.11, 2.5.8, 3.3.3; large-text sizes (18 pt, 14 pt bold); 1 pt = 1.333 px as in S19 | 2023-10-05 | Recalled URL, not fetched this round |
+| S63 | MDN, Using CSS custom properties (CSS variables) | https://developer.mozilla.org/en-US/docs/Web/CSS/Using_CSS_custom_properties | Custom property declaration on :root and use in components | n/a | Recalled URL, not fetched this round |
+| S64 | MDN, prefers-reduced-motion media feature | https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion | Reduced-motion media query and its values | n/a | Recalled URL, not fetched this round |
+| S65 | W3C, WAI-ARIA Authoring Practices Guide (APG) | https://www.w3.org/WAI/ARIA/apg/ | Keyboard interaction patterns for menus, tabs, listboxes and dialogs | n/a | Recalled URL, not fetched this round |
 
 ## Conflicts noted
 - Bold text contrast: Apple applies 3:1 to bold text of any size [S11]; WCAG needs 14 pt bold [S19] and Android bold 14 sp [S15]. The skill uses the stricter rule.
