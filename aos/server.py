@@ -120,6 +120,9 @@ def make_handler(app, port):
                 if path == "/api/state":
                     st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
                     return self._send(200, state_reply(st, q.get("since", "")))
+                if path == "/api/row":
+                    # One item's or session's whole row: the state lists carry previews of long text.
+                    return self._send(200, app.get(q.get("repo")).full_row(q.get("kind", ""), int(q.get("id") or 0)))
                 if path == "/api/reports":
                     return self._send(200, app.get(q.get("repo")).reports())
                 if path == "/api/metrics":

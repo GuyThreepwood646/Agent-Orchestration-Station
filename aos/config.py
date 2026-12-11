@@ -551,6 +551,9 @@ def tidy(data):
         s = data.get(sect)
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
             s.pop("effort")
+    co = data.get("consult")
+    if isinstance(co, dict) and "max_turns" in co:
+        co["max_turns"] = _number(co["max_turns"], DEFAULTS["consult"]["max_turns"], 0, 500, int)
     rv = data.get("review")
     if isinstance(rv, dict) and "max_concurrent" in rv:
         rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)

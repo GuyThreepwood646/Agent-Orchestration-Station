@@ -373,6 +373,15 @@
           <label class="shrink muted" title="How far back the data it reads goes">Reads</label>
           <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option></select>
         </div>
+        <div class="row pm" id="conRow">
+          <label class="shrink muted" style="width:110px" title="The agent asked when an item stops with a question, uses up its tiers or a review gets stuck, and the one that answers in the chat">Consults and chat</label>
+          <label class="shrink" title="Use the orchestrator's provider, model and effort"><input type="checkbox" id="conSame" style="width:auto"> Same as orchestrator</label>
+          <select id="conProv" class="shrink provSel" style="width:150px"></select>
+          <select id="conModel" class="modelSel"></select>
+          <select id="conEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
+          <label class="shrink muted" title="The most agent turns one consult or chat answer may take, for CLIs that take a cap (Claude Code). 0 means no cap.">Max turns</label>
+          <input id="conTurns" class="shrink" type="number" min="0" max="500" style="width:70px">
+        </div>
         <div class="row pm">
           <label class="shrink" style="width:110px"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
           <select id="revProv" class="shrink provSel" style="width:150px"></select>
@@ -485,6 +494,35 @@ window.fetch = (url, opts = {}) => _fetch(url, {...opts, headers: {...(opts.head
 let S = null, A = null, cfgLoaded = false, cfgRev = null, modalSrc = null, panelForced = false;
 let repo = localStorage.getItem("aos.repo") || "";
 const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repo);
+// Full item rows. The state lists carry only a preview of long text (the fields cut short are named
+// in "cut") and the chat's length (chat_n). Where the page shows or edits the whole text it uses the
+// full row from /api/row, kept per item until the item's "updated" stamp changes.
+const FULL_TEXT = ["description", "review", "notes", "pass_mark", "tests", "resume", "tier_reason", "chat"];
+const fullRows = {}, fullPending = {};
+async function fullItem(id) {
+  const r = await fetch(q(`/api/row?kind=item&id=${id}`));
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "could not load the item");
+  fullRows[id] = j;
+  return j;
+}
+// The list row with its full text: the held full row when its stamp matches, else the row as listed
+// while the full one loads (then `then` runs, usually a redraw). An item with nothing cut and no
+// chat needs no fetch. A stale held row still serves until the new one arrives, so nothing flickers.
+function withText(i, then) {
+  const have = fullRows[i.id];
+  if (!(i.cut || []).length && !i.chat_n) return Object.assign({}, i, {chat: "[]"});
+  if (!have || have.updated < i.updated) {
+    if (!fullPending[i.id]) {
+      fullPending[i.id] = true;
+      fullItem(i.id).then(() => { if (then) then(); }).catch(() => {}).finally(() => delete fullPending[i.id]);
+    }
+    if (!have) return null;
+  }
+  const out = Object.assign({}, i);
+  FULL_TEXT.forEach(f => out[f] = have[f]);
+  return out;
+}
 
 // ---- Needs you: a count in the header and the tab title, a list with answer boxes, desktop alerts.
 const seenNeeds = new Set(JSON.parse(localStorage.getItem("aos.seenNeeds") || "[]"));
@@ -752,8 +790,10 @@ function renderChat(scroll) {
   if (!chatFor || !S) return;
   let thread = [], title = "", waiting = false, status = "", logSid = null;
   if (chatFor.kind === "item") {
-    const it = S.items.find(i => i.id === chatFor.id);
-    if (!it) { $("#chatStatus").textContent = "This item is no longer listed."; return; }
+    const listed = S.items.find(i => i.id === chatFor.id);
+    if (!listed) { $("#chatStatus").textContent = "This item is no longer listed."; return; }
+    const it = withText(listed, () => renderChat(chatSeen === 0));
+    if (!it) { $("#chatStatus").textContent = "Loading the conversation..."; return; }
     const ne = (S.needs_you || []).find(e => e.item === it.id);
     title = ne && ne.who ? ne.who : `#${it.id} ${it.title}`;
     thread = JSON.parse(it.chat || "[]");
@@ -1462,7 +1502,7 @@ function renderWork(full, runningS) {
       if (i.review) acts.push(`<button class="b" onclick="act(${i.id},'rereview')">Review again</button>`);
     }
     if (i.status === "needs_input") acts.push(`<button class="b primary" onclick="openChat('item', ${i.id})">Answer</button>`);
-    else if ((i.chat || "[]") !== "[]") acts.push(`<button class="b" onclick="openChat('item', ${i.id})">Chat</button>`);
+    else if (i.chat_n) acts.push(`<button class="b" onclick="openChat('item', ${i.id})">Chat</button>`);
     if (i.status === "proposed") acts.push(`<button class="b primary" onclick="act(${i.id},'approve')">Approve</button>`);
     if (["proposed","queued"].includes(i.status)) {
       acts.push(`<button class="b" onclick="editItem(${i.id})">Edit</button>`);
@@ -1475,10 +1515,14 @@ function renderWork(full, runningS) {
     if (i.description || i.review) acts.push(`<button class="b" onclick="showText(${i.id})">Full text</button>`);
     return acts.join(" ");
   };
-  const itemDetail = i => {
+  const itemDetail = listed => {
+    // Opened rows show the whole text: the full row is fetched once, then the list redraws.
+    const i = withText(listed, () => render()) || listed;
+    const loading = i === listed && (listed.cut || []).length;
     const {tier} = routeOf(i);
     const long = i.status === "reported";
     return `<div class="detail">
+      ${loading ? `<div class="muted">Loading the full text...</div>` : ""}
       ${i.description ? `<div style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc(i.description.slice(0, 3000))}${i.description.length > 3000 ? "..." : ""}</div>` : ""}
       ${i.pass_mark ? `<div><span class="muted">Pass mark:</span> ${esc(i.pass_mark)}</div>` : ""}
       ${i.tests ? `<div class="mono"><span class="muted">Check:</span> ${esc(i.tests)}</div>` : ""}
@@ -1595,6 +1639,13 @@ function loadCfgForms() {
   if (![...$("#optHours").options].some(o => o.value === oh)) $("#optHours").insertAdjacentHTML("beforeend", `<option value="${esc(oh)}">Last ${esc(oh)} hours</option>`);
   $("#optHours").value = oh;
   optSameView();
+  const cc = c.consult || {}, cp = cc.provider || c.orchestrator.provider, cm = cc.model || c.orchestrator.model;
+  $("#conSame").checked = !!cc.same_as_orchestrator;
+  $("#conProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === cp ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#conModel").innerHTML = modelOptions(cp, cm);
+  setEffort($("#conEff"), cp, cc.effort, cm);
+  $("#conTurns").value = cc.max_turns ?? 15;
+  conSameView();
   $("#revOn").checked = c.review.enabled; $("#revRounds").value = c.review.max_rounds_per_tier;
   $("#revSlots").value = c.review.max_concurrent || 2;
   $("#maxSess").value = c.limits.max_sessions;
@@ -1829,8 +1880,9 @@ function openModal(title, text, editable) {
   if (editable) $("#modalEdit").value = text; else $("#modalBody").textContent = text;
   $("#modal").style.display = "flex";
 }
-function showText(id) {
-  const i = S.items.find(x => x.id === id);
+async function showText(id) {
+  let i;
+  try { i = await fullItem(id); } catch (e) { return toast(e.message); }
   openModal(`#${id} ${i.title}`, `Description\n\n${i.description || "(none)"}\n\nReview / report\n\n${i.review || "(none)"}\n\nNotes\n\n${i.notes || ""}`);
 }
 async function showDiff(id) {
@@ -1838,8 +1890,10 @@ async function showDiff(id) {
   openModal(`#${id} changes against the base branch`, r.ok ? await r.text() : (await r.json()).error);
 }
 let editing = null;
-function editItem(id) {
-  const i = S.items.find(x => x.id === id);
+async function editItem(id) {
+  // The form must hold the whole description: saving a preview would cut the item's text short.
+  let i;
+  try { i = await fullItem(id); } catch (e) { return toast(e.message); }
   editing = id;
   const f = {title: i.title, task_type: i.task_type, priority: i.priority, files: i.files, depends_on: i.depends_on,
              pass_mark: i.pass_mark, tests: i.tests, description: i.description};
@@ -2009,6 +2063,11 @@ function optSameView() {
   ["#optProv", "#optModel", "#optEff"].forEach(id => { $(id).disabled = same; $(id).style.opacity = same ? .5 : 1; });
 }
 $("#optSame").onchange = optSameView;
+function conSameView() {
+  const same = $("#conSame").checked;
+  ["#conProv", "#conModel", "#conEff"].forEach(id => { $(id).disabled = same; $(id).style.opacity = same ? .5 : 1; });
+}
+$("#conSame").onchange = conSameView;
 $("#saveSimple").onclick = async () => {
   const c = structuredClone(S.config);
   const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.disabled && (!s.value || s.value === "__other"));
@@ -2016,6 +2075,9 @@ $("#saveSimple").onclick = async () => {
   c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim(), effort: effortOf($("#orchProv").closest(".pm"))};
   c.optimizer = {...(c.optimizer || {}), same_as_orchestrator: $("#optSame").checked, provider: $("#optProv").value,
                  model: $("#optModel").value.trim(), effort: effortOf($("#optRow")), hours: +$("#optHours").value || 720};
+  c.consult = {...(c.consult || {}), same_as_orchestrator: $("#conSame").checked, provider: $("#conProv").value,
+               model: $("#conModel").value.trim(), effort: effortOf($("#conRow")) || "",
+               max_turns: Math.max(0, Math.round(+$("#conTurns").value || 0))};
   c.task_types = {};
   for (const tr of $("#ttBody").children) {
     const g = f => tr.querySelector(`[data-f="${f}"]`).value;

@@ -43,6 +43,23 @@ IN_FLIGHT = ("queued", "proposed") + ACTIVE_ITEM + ("failed", "conflict", "test_
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
+# The dashboard's state carries a short preview of these long text columns; the page fetches the full
+# row (full_row) where it shows or edits the whole text. "cut" on a row names the fields cut short.
+PREVIEW_CHARS = 300
+ITEM_TEXT = ("description", "review", "notes", "pass_mark", "tests", "resume", "tier_reason")
+SESSION_TEXT = ("summary", "tests_output")
+
+
+def slim_row(row, fields):
+    """Cut the long text fields of a state row to a preview, in place, and list the cut ones."""
+    cut = []
+    for f in fields:
+        v = row.get(f)
+        if isinstance(v, str) and len(v) > PREVIEW_CHARS:
+            row[f] = v[:PREVIEW_CHARS]
+            cut.append(f)
+    row["cut"] = cut
+    return row
 # The task type whose app (VGAC) imports straight into the main checkout: its files must be committed
 # to the base branch before an item that depends on it can see them in a fresh worktree.
 VGAC_TYPE = "vgac"
@@ -532,6 +549,9 @@ class Engine:
         self.consult_lock = threading.Lock()
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
         self._usage = {}           # sid -> {"key", "n", "cpu", "ram"} while a session runs
+        # sid -> the last reading _sample_usage took. The dashboard shows these instead of measuring
+        # itself: a second measurer would reset the CPU baselines the learned averages rely on.
+        self._last_usage = {}
         self._last_sample = 0.0
         self._last_look_ingest = 0.0
         self._look_lock = threading.Lock()
@@ -1012,10 +1032,13 @@ class Engine:
         builds it runs. When a session ends, its average CPU and peak RAM update a running average
         for its provider and task type, which later reservations use instead of the configured guess."""
         live = {s["id"]: s for s in self.live_sessions() if s["pid"]}
+        for sid in [k for k in self._last_usage if k not in live]:
+            self._last_usage.pop(sid, None)
         for sid, s in live.items():
             u = Hardware.process_usage(s["pid"])
             if not u:
                 continue
+            self._last_usage[sid] = u
             rec = self._usage.setdefault(sid, {"key": self._usage_key(s), "n": 0, "cpu": 0.0, "ram": 0.0})
             rec["n"] += 1
             rec["cpu"] += u["cpu_pct"] / 100.0
@@ -1777,7 +1800,9 @@ class Engine:
             cmd = cmd[:1] + ["--settings", path] + cmd[1:]
         py, script = sys.executable.replace("\\", "/"), GUARD_SCRIPT.replace("\\", "/")
         kind = hook_kind(prov)
-        run = f'"{py}" "{script}" {kind} "{sess.replace(chr(92), "/")}"'
+        # -I -S: the guard needs only the standard library, so Python skips site-packages and the
+        # user's PYTHON* variables. It starts for every tool call, so the saving adds up.
+        run = f'"{py}" -I -S "{script}" {kind} "{sess.replace(chr(92), "/")}"'
         if kind == "claude":
             hook = [{"type": "command", "command": run, "timeout": 20}]
             settings = {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hook}],
@@ -3812,12 +3837,15 @@ class Engine:
         self.log("orchestrator", f"chat suggestion {'carried out' if do else 'declined'}: {a['label']}")
         return a
 
-    def _who(self, item=None, role=None, sid=None, about=None):
-        """A short header saying who is talking: session, role and about five words of what it is on."""
+    def _who(self, item=None, role=None, sid=None, about=None, roles=None):
+        """A short header saying who is talking: session, role and about five words of what it is on.
+        roles: session id -> role, already loaded by a caller that asks about many items."""
         if item:
             sid = sid or item["session_id"]
             chat = json.loads(item.get("chat") or "[]")
             role = role or ("orchestrator" if chat and chat[-1].get("who") == "orchestrator" else None)
+            if not role and roles is not None:
+                role = roles.get(sid) or "implementer"
             if not role:
                 s = self.store.get("sessions", sid) if sid else None
                 role = (s or {}).get("role") or "implementer"
@@ -3859,12 +3887,16 @@ class Engine:
             out.append({"key": f"of{last[0]['id']}", "kind": "plan_failed", "ts": last[0]["ended"] or 0,
                         "who": self._who(role="orchestrator", sid=last[0]["id"], about="planning"),
                         "text": "The last plan failed: " + (last[0]["summary"] or "")[:400]})
-        for it in self.store.query("SELECT * FROM work_items WHERE archived=0 AND status IN "
-                                   "('needs_input','review','failed','proposed') ORDER BY id DESC"):
+        waiting = self.store.query("SELECT * FROM work_items WHERE archived=0 AND status IN "
+                                   "('needs_input','review','failed','proposed') ORDER BY id DESC")
+        sids = sorted({it["session_id"] for it in waiting if it["session_id"]})
+        roles = {r["id"]: r["role"] for r in self.store.query(
+            f"SELECT id, role FROM sessions WHERE id IN ({','.join('?' * len(sids))})", sids)} if sids else {}
+        for it in waiting:
             st = it["status"]
             if it["id"] in self.consulting:
                 continue                                  # the orchestrator is on it
-            who = self._who(it)
+            who = self._who(it, roles=roles)
             if st == "needs_input" and json.loads(it.get("wants") or "{}"):
                 out.append({"who": who, "key": f"g{it['id']}-{it['updated']}", "kind": "command_blocked",
                             "item": it["id"], "ts": it["updated"],
@@ -4000,7 +4032,8 @@ class Engine:
             new = set(viol) - set(s["violations"])
             if new:
                 self.log("lock", f"s{s['id']} (#{item['id']}) is editing files it does not hold: {', '.join(sorted(new))}")
-            self.store.update("sessions", s["id"], touched=touched, violations=viol)
+            if touched != s["touched"] or viol != s["violations"]:     # most scans find nothing new
+                self.store.update("sessions", s["id"], touched=touched, violations=viol)
 
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal, followup=None):
@@ -4602,12 +4635,25 @@ class Engine:
                                + (f" older than {older_than_days} days" if older_than_days else ""))
         return {"items": n_items, "sessions": n_sess, "batches": n_batch}
 
+    def full_row(self, kind, id_):
+        """One work item's or session's whole row, for the dashboard where it shows or edits the full
+        text that state() sends cut short."""
+        table = {"item": "work_items", "session": "sessions"}.get(kind)
+        if not table:
+            raise ValueError("kind must be item or session")
+        row = self.store.get(table, int(id_))
+        if not row:
+            raise ValueError(f"no {kind} {id_}")
+        return row
+
     def state(self, show_cleared=False):
         self.recheck_config()
         hide = "" if show_cleared else "WHERE archived=0 "
         sessions = self.store.query(f"SELECT * FROM sessions {hide}ORDER BY id DESC LIMIT 300")
         for s in sessions:
-            s["usage"] = Hardware.process_usage(s["pid"]) if s["status"] == "running" and s["pid"] else None
+            # The last reading of the 5-second sampler; the dashboard never measures processes itself.
+            s["usage"] = self._last_usage.get(s["id"]) if s["status"] == "running" and s["pid"] else None
+            slim_row(s, SESSION_TEXT)
         items = self.store.query(f"SELECT * FROM work_items {hide}ORDER BY id DESC LIMIT 500")
         per_item = {r["work_item_id"]: r for r in self.store.query(
             "SELECT work_item_id, COUNT(*) AS n, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)"
@@ -4615,6 +4661,9 @@ class Engine:
             "FROM sessions WHERE work_item_id IS NOT NULL GROUP BY work_item_id")}
         look_item, look_sess = self._look_per("work_item_id"), self._look_per("session_id")
         for i in items:
+            slim_row(i, ITEM_TEXT)
+            # The chat thread comes with the full row (full_row); the list only needs its length.
+            i["chat_n"] = len(json.loads(i.pop("chat", None) or "[]"))
             r = per_item.get(i["id"]) or {}
             lk = look_item.get(i["id"]) or {}
             i["tokens"], i["cost"], i["n_sessions"] = r.get("tokens") or 0, r.get("cost"), r.get("n") or 0
