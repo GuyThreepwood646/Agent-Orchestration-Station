@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+import psutil
+
 from . import wtsetup
 from .hardware import Hardware
 
@@ -101,13 +103,27 @@ class DevServer:
         msg = f"{why}. End of its log:\n{wtsetup.log_tail(self.log_path, 600)}"
         raise DevServerError(msg, {"ok": False, "error": msg})
 
-    def stop(self):
+    def stop(self, stop_wait=10):
         """Stop the server and everything it started."""
         p, self.proc = self.proc, None
         if p is None:
             return
-        Hardware.kill_tree(p.pid)
         try:
-            p.wait(timeout=10)
+            tree = [psutil.Process(p.pid)]
+            tree += tree[0].children(recursive=True)
+        except psutil.Error:
+            tree = []
+        Hardware.kill_tree(p.pid)
+        # Stopped means gone: wait for the whole tree to exit, then kill what is left and wait again.
+        _, alive = psutil.wait_procs(tree, timeout=stop_wait)
+        for q in alive:
+            try:
+                q.kill()
+            except psutil.Error:
+                pass
+        if alive:
+            psutil.wait_procs(alive, timeout=stop_wait)
+        try:
+            p.wait(timeout=stop_wait)
         except subprocess.TimeoutExpired:
             pass
