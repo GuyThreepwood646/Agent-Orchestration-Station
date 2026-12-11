@@ -409,6 +409,22 @@ u = config.Config(sub)
 assert not u.trusted and u.data["dev_server"]["command"] == "", u.data["dev_server"]
 
 # 11. Nothing is left running.
-left = [p for s in jl(PIDS) for p in (s["pid"], s["child"]) if psutil.pid_exists(p)]
+allp = [p for s in jl(PIDS) for p in (s["pid"], s["child"])]
+# (the wait below is on the fake server's own processes: exits are not instant on Windows, so never race them)
+
+
+def ours(pid):
+    """Still one of the fake server's processes (a recycled pid is some other program, not a leak)."""
+    try:
+        line = " ".join(psutil.Process(pid).cmdline())
+    except psutil.Error:
+        return False
+    return "fake_devserver.py" in line or "time.sleep(600)" in line
+
+
+end = time.time() + 15
+while time.time() < end and any(ours(p) for p in allp):
+    time.sleep(0.2)
+left = [p for p in allp if ours(p)]
 assert not left, f"dev server processes still running: {left}"
 print("OK dev server")
