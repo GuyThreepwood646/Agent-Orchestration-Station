@@ -178,6 +178,11 @@ class Telegram:
             return f"{tag}{n['text']}\nReply retry or cancel."
         if k == "review_stuck":
             return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
+        if k == "requirement":
+            more = "".join(f"\n{lbl}: {n[key]}" for lbl, key in (("Get it", "link"), ("Command", "command")) if n.get(key))
+            after = f"\nThen: {n['after']}" if n.get("after") else ""
+            return (f"{tag}{n['text']}{more}{after}\n\nThis needs the computer: install it there, then press Check "
+                    "again under Requirements in Settings. AOS never installs programs by itself.")
         if k == "provider_missing":
             return f"{tag}{n['text']}\nThis needs the computer: install the tool there, or change the provider in Settings."
         if k == "signed_out":

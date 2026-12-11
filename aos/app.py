@@ -447,15 +447,29 @@ _PICKER = """
 import sys, tkinter
 from tkinter import filedialog
 root = tkinter.Tk(); root.withdraw(); root.attributes("-topmost", True)
-print(filedialog.askdirectory(title="Choose a git repository for AOS", initialdir=sys.argv[1], mustexist=True))
+if sys.argv[3] == "file":
+    print(filedialog.askopenfilename(title=sys.argv[2], initialdir=sys.argv[1]))
+else:
+    print(filedialog.askdirectory(title=sys.argv[2], initialdir=sys.argv[1], mustexist=True))
 """
 
 
-def browse_folder(initial=None):
-    """Native folder picker on this desktop. Tk runs in its own short-lived process: it must own its
-    main thread, and the server's request threads are not that."""
+def _pick(kind, initial, title):
+    """Native picker on this desktop. Tk runs in its own short-lived process: it must own its main thread,
+    and the server's request threads are not that."""
     import sys
-    start = initial if initial and os.path.isdir(initial) else os.path.expanduser("~")
-    p = subprocess.run([sys.executable, "-c", _PICKER, start], capture_output=True, text=True, timeout=600)
+    start = os.path.expanduser("~")
+    if initial:
+        initial = os.path.expanduser(str(initial))
+        start = initial if os.path.isdir(initial) else (os.path.dirname(initial) if os.path.isdir(os.path.dirname(initial)) else start)
+    p = subprocess.run([sys.executable, "-c", _PICKER, start, title, kind], capture_output=True, text=True, timeout=600)
     path = p.stdout.strip()
     return os.path.abspath(path) if path else None
+
+
+def browse_folder(initial=None, title="Choose a git repository for AOS"):
+    return _pick("folder", initial, title)
+
+
+def browse_file(initial=None, title="Choose the program"):
+    return _pick("file", initial, title)

@@ -356,7 +356,8 @@ DEFAULTS = {
         # reports what was made, and wiring it into the game is a separate unity-scene item.
         "vgac":             _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about=VGAC_ABOUT,
-                                needs_service={"name": "VGAC", "url": "http://127.0.0.1:8765/api/health"},
+                                # The health URL comes from vgac.url (Settings); a url here overrides it.
+                                needs_service={"name": "VGAC"},
                                 max_running=2, max_pending_builds=6, report_commands=[VGAC_HELPER],
                                 timeout_minutes=240,
                                 brief=VGAC_BRIEF,
@@ -406,7 +407,9 @@ DEFAULTS = {
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
     # "anywhere" also allows it in item checks. exclusive: one run at a time per project folder.
     "tools": {
-        "unity": {"enabled": True, "exe": "", "project_path": "", "exclusive": True, "where": "batch",
+        # editors_dir: the folder holding one subfolder per editor version (Unity Hub's install location),
+        # searched before the Hub's default folders. Empty = only the defaults.
+        "unity": {"enabled": True, "exe": "", "editors_dir": "", "project_path": "", "exclusive": True, "where": "batch",
                   "cpu": 4, "ram_gb": 8.0, "vram_gb": 2.0, "timeout_minutes": 45,
                   # Copy the main checkout's Library into the integration worktree once (can be many GB).
                   "seed_library": False,
@@ -415,6 +418,10 @@ DEFAULTS = {
                   "shards": 1},
         "blender": {"enabled": True, "exe": "", "exclusive": False, "where": "anywhere",
                     "cpu": 2, "ram_gb": 4.0, "vram_gb": 2.0, "timeout_minutes": 15},
+        # Not a program checks call. browsers_path: where AOS's own Playwright keeps its browsers, passed as
+        # PLAYWRIGHT_BROWSERS_PATH. Empty = not chosen: AOS never falls back to Playwright's own folder
+        # under %LOCALAPPDATA% (the C: drive).
+        "playwright": {"enabled": False, "browsers_path": ""},
     },
     # AOS's look command (aos/look.py), which sessions use instead of opening screenshots themselves:
     # the vision model it calls, the long edge images are shrunk to first (pixels), and the command
@@ -509,7 +516,9 @@ DEFAULTS = {
     "auto_approve_plans": False,
     # VGAC work: check in the files each vgac item made by itself, and add an item that wires and tests
     # them in the game when the plan has none. The game's VGAC project itself is AOS state, not a setting.
-    "vgac": {"auto_commit": True, "auto_wire": True},
+    # url: where VGAC listens (the health check, and VGAC_URL for vgac sessions). exe: optional, VGAC's program;
+    # when set, Settings offers Open VGAC, which starts it only when you press it.
+    "vgac": {"auto_commit": True, "auto_wire": True, "url": "http://127.0.0.1:8765", "exe": ""},
     # Refuse to start an item whose claimed files overlap a running item's claims.
     "enforce_file_locks": True,
     # Claude Code sessions start with only the tools their role needs, no MCP servers or claude.ai
@@ -578,7 +587,7 @@ class StaleConfig(ValueError):
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "batch_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
-GATED_PARTS = {"batch": ("auto",), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
+GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
 UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "

@@ -14,7 +14,61 @@ import time
 
 SOFTWARE = "software"
 
-# requirements: the programs a pack needs (phase 2 fills it in).
+# A requirement is a program a pack needs, with how AOS finds it and how the user gets it. Keys:
+#   name, label, why     what it is and why the pack wants it
+#   find                 {"kind": "provider", "provider": name}  the provider's own command on PATH
+#                        {"kind": "command", "cmd": "node", "version": ["--version"]}  a command on PATH
+#                        {"kind": "module", "module": "playwright"}  importable in AOS's own interpreter
+#                        {"kind": "browsers"}  a Chromium build under tools.playwright.browsers_path
+#                        {"kind": "service", "url_key": "vgac.url", "path": "/api/health"}  a URL that answers
+#                        {"kind": "tool", "tool": "unity"}  an existing tool of Settings, by its exe
+#   link, command, after the download page, text to copy, and the step after installing
+#   holds                task types (and checks) that wait without it; optional: work goes on without it
+#   install              "playwright" for AOS's own extras: an Install button that asks for the folder first
+#   locate               [{"key": "tools.unity.exe", "label": ..., "kind": "file"|"folder"}] the settings that
+#                        say where it lives, for the Change and Browse buttons
+#   when                 {"file": "package.json"}: only when the repo has that file (root or one level down)
+#   open                 {"key": "vgac.exe", "label": "Open VGAC"}: a program the user may start from here
+# Links are official download pages. A link left empty is shown without one rather than guessed.
+CLAUDE_DOCS = "https://docs.anthropic.com/en/docs/claude-code"
+PLAYWRIGHT_DOCS = "https://playwright.dev/python/docs/intro"
+
+
+def _req(name, label, why, find, link="", command="", after="", holds=(), optional=False, install="",
+         locate=(), when=None, open=None):
+    return {"name": name, "label": label, "why": why, "find": find, "link": link, "command": command,
+            "after": after, "holds": list(holds), "optional": optional, "install": install,
+            "locate": list(locate), "when": when, "open": open}
+
+
+# One per agent CLI: shown only while the configured orchestrator, reviewer or a tier of a task type in use
+# runs on that provider (requirements.status). The command checked is the provider's own cmd[0].
+PROVIDER_REQUIREMENTS = {
+    "claude": _req("claude-code", "Claude Code",
+                   "Runs the orchestrator, the reviewer and the work sessions that are set to the claude provider.",
+                   {"kind": "provider", "provider": "claude"}, link=CLAUDE_DOCS,
+                   command="npm install -g @anthropic-ai/claude-code",
+                   after="Open a terminal and run claude once to sign in, then press Check again.",
+                   holds=["every task type set to a claude tier"]),
+    "antigravity": _req("antigravity", "Antigravity",
+                        "Runs the roles and tiers that are set to the antigravity provider (the agy command).",
+                        {"kind": "provider", "provider": "antigravity"},
+                        link="https://antigravity.google/download/",
+                        after="Sign in with agy login, then press Check again.",
+                        holds=["every task type set to an antigravity tier"]),
+    "chatgpt": _req("codex-cli", "Codex CLI",
+                    "Runs the roles and tiers that are set to the chatgpt provider (the codex command).",
+                    {"kind": "provider", "provider": "chatgpt"}, link="https://github.com/openai/codex",
+                    command="npm i -g @openai/codex",
+                    after="Sign in with codex login, then press Check again.",
+                    holds=["every task type set to a chatgpt tier"]),
+    "ollama": _req("ollama", "Ollama",
+                   "Runs the local models that tiers set to the ollama provider use.",
+                   {"kind": "provider", "provider": "ollama"}, link="https://ollama.com/download",
+                   after="Start it from the Machine panel (AOS never starts it by itself), then press Check again.",
+                   holds=["every task type set to an ollama tier"]),
+}
+
 PACKS = {
     "software": {
         "label": "Software",
@@ -25,7 +79,7 @@ PACKS = {
                       ("feature", "bugfix", "refactor", "debugging", "tests", "code-review")},
                    "ui": ["senior-ux-engineer"]},
         "sections": [],
-        "requirements": [],
+        "requirements": list(PROVIDER_REQUIREMENTS.values()),
     },
     "web": {
         "label": "Web",
@@ -34,7 +88,27 @@ PACKS = {
         # product-reviewer does not exist yet; suggested_for skips skills that are not installed.
         "skills": {"visual-check": ["senior-ux-engineer"], "feature-review": ["product-reviewer"]},
         "sections": [],
-        "requirements": [],
+        "requirements": [
+            _req("node", "Node.js and npm",
+                 "Installs and runs this project's own packages, dev server and tests (it has a package.json).",
+                 {"kind": "command", "cmd": "node", "version": ["--version"]},
+                 link="https://nodejs.org/en/download", command="winget install OpenJS.NodeJS.LTS",
+                 after="Open a new terminal so PATH updates, then press Check again.",
+                 holds=["install and dev-server steps", "web checks"], when={"file": "package.json"}),
+            _req("playwright-python", "Playwright for AOS",
+                 "Lets AOS take screenshots of your app for visual checks. It lives in AOS's own Python, not your project.",
+                 {"kind": "module", "module": "playwright"}, link=PLAYWRIGHT_DOCS,
+                 command="python -m pip install playwright",
+                 after="Then install a browser (Playwright Chromium) and press Check again.",
+                 holds=["visual-check screenshots (the browser tool)"], optional=True, install="playwright"),
+            _req("playwright-chromium", "Playwright Chromium",
+                 "The browser AOS's Playwright drives. About 150 to 300 MB, kept in the folder you choose, never on C: unasked.",
+                 {"kind": "browsers"}, link=PLAYWRIGHT_DOCS,
+                 command="python -m playwright install chromium",
+                 after="Set PLAYWRIGHT_BROWSERS_PATH to your browsers folder first. Then press Check again.",
+                 holds=["visual-check screenshots (the browser tool)"], optional=True, install="playwright",
+                 locate=[{"key": "tools.playwright.browsers_path", "label": "Browsers folder", "kind": "folder"}]),
+        ],
     },
     "game-unity": {
         "label": "Game (Unity)",
@@ -45,7 +119,16 @@ PACKS = {
                    "ui": ["senior-ux-engineer"], "visual-check": ["art-director"],
                    "feature-review": ["game-playtester"]},
         "sections": ["unity"],
-        "requirements": [],
+        "requirements": [
+            _req("unity-editor", "Unity Editor",
+                 "Compiles and tests the game headless, and runs editor work. It must be the version in ProjectSettings/ProjectVersion.txt.",
+                 {"kind": "tool", "tool": "unity"}, link="https://unity.com/download",
+                 after="Install the project's version in Unity Hub (Hub's Preferences set which drive editors go on), "
+                       "then point AOS at the editors folder or the Unity.exe and press Check again.",
+                 holds=["unity-editor", "batch checks that start with unity"],
+                 locate=[{"key": "tools.unity.editors_dir", "label": "Editors folder", "kind": "folder"},
+                         {"key": "tools.unity.exe", "label": "Unity.exe", "kind": "file"}]),
+        ],
     },
     "game-3d": {
         "label": "3D art (Blender, VGAC)",
@@ -53,7 +136,22 @@ PACKS = {
         "types": ["asset-3d", "vgac"],
         "skills": {"vgac": ["vgac-unity-assets"]},
         "sections": ["blender", "vgac"],
-        "requirements": [],
+        "requirements": [
+            _req("blender", "Blender",
+                 "Builds and renders 3D geometry headless for asset-3d items.",
+                 {"kind": "tool", "tool": "blender"}, link="https://www.blender.org/download/",
+                 after="Install it anywhere (or unpack the portable zip), then choose blender.exe here and press Check again.",
+                 holds=["asset-3d"],
+                 locate=[{"key": "tools.blender.exe", "label": "blender.exe", "kind": "file"}]),
+            _req("vgac", "VGAC",
+                 "Makes the game's creatures and props. It runs on this PC and AOS talks to its health URL.",
+                 {"kind": "service", "url_key": "vgac.url", "path": "/api/health"},
+                 after="Start VGAC, or set its program here so AOS can open it for you, then press Check again.",
+                 holds=["vgac"],
+                 locate=[{"key": "vgac.url", "label": "VGAC address", "kind": "text"},
+                         {"key": "vgac.exe", "label": "VGAC program", "kind": "file"}],
+                 open={"key": "vgac.exe", "label": "Open VGAC"}),
+        ],
     },
     "narrative": {
         "label": "Story and text",

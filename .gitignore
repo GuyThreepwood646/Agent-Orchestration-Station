@@ -18,3 +18,6 @@ docs/security-audit-*.md
 # AOS data, if AOS is ever pointed at this repo itself
 .aos/
 .agentdeck/
+
+# AOS Playwright browsers (the folder the user picks may be here)
+.playwright-browsers/
