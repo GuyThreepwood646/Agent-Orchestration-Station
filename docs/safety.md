@@ -11,6 +11,38 @@ trusted: AOS uses its own defaults for every setting that runs commands or loose
 no work until you trust that file, or choose AOS's defaults, in Needs you. Your choice is kept in
 `.aos-trust.json` next to AOS. A `state.db` that came with a clone is moved aside as `.from-clone`.
 
+The settings that run commands or name programs are trusted settings, which come from AOS's own defaults
+until you trust the file: `providers`, `test_command`, `setup_command`, `worktree_setup` (the install
+command, copied files, ports and environment), `batch_checks`, `tools` (where Unity, Blender and
+Playwright's browsers are), `vgac.url` and `vgac.exe`, `guard`, and the others listed in
+`GATED` in `aos/config.py`. The `packs` setting is not one of them: a pack is only a list of names, and
+what a pack contains is built into AOS, so a repository's config cannot add a command by naming one.
+
+## Preparing worktrees and copied files
+
+`worktree_setup` makes AOS, not the agent, run the install in each new worktree (without a shell), so a
+session never needs to install anything itself. Files such as `.env.local` may hold secrets, so copying
+them is tightly limited:
+
+- Only files you list in `copy_files` are copied, from the main checkout, into worktrees.
+- Each must be git-ignored in the main checkout and hold no file git tracks, so a copy can never be
+  committed. One that is not is skipped with a warning. A copy that the worktree does not ignore is
+  removed again.
+- Nothing under `.git` or `.aos` is copied, and a path that leaves the repository is refused.
+- Copies live only in the worktree and are deleted with it.
+
+## Screenshots of your own app
+
+`aos/browse.py` drives a headless browser for a session, so it is limited to the session's own app: the
+page and every request it makes may reach only `localhost`, `127.0.0.1` or `[::1]` on the ports that
+worktree was given. Other addresses are blocked and listed. AOS's own dashboard port is never allowed,
+downloads are off, and a flow file accepts a fixed list of actions, not a script. Details:
+[browse.py](web-and-software.md#screenshots-of-the-running-app-browsepy).
+
+Agents cannot fetch browsers: the guard refuses `pip install`, global npm installs, `winget` and
+downloads, and only the Install button in Settings (you pressing it, with a folder you chose) installs
+Playwright and its browser.
+
 ## Safety and controls
 
 - The dashboard is served with a secret made at launch (dev mode keeps one in `.tmp\dev\token`, so

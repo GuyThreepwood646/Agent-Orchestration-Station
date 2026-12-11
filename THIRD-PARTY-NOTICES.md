@@ -25,6 +25,18 @@ Only if you install it (Settings, "Read aloud voice", or `voice\setup.ps1`), int
 | PyTorch and torchaudio | BSD-3-Clause |
 | Everything else, pinned in `voice\requirements-lock.txt` | each package's own (mostly MIT, BSD and Apache-2.0) |
 
+## Installed only when you press Install: Playwright for the web pack
+
+Only if you press **Install** on a Playwright row in Settings, Requirements. It is not in
+`requirements.txt` and nothing is installed or downloaded before then. AOS installs the `playwright`
+Python package into `.venv` and Chromium into the folder you choose. Neither is shipped with AOS; each
+keeps its own licence in that folder.
+
+| Package | Version tested | Licence |
+|---|---|---|
+| playwright (Playwright for Python) | 1.66.0 | Apache-2.0 |
+| Chromium, downloaded by Playwright when you press Install (not shipped with AOS) | not pinned | The Chromium project's BSD-style licence; third-party parts under their own terms |
+
 ## Not shipped: programs AOS starts
 
 AOS runs these command-line tools if you install them. It does not include or redistribute them;
@@ -39,5 +51,5 @@ each comes from its maker under its own terms, and you agree to those terms when
 | Unity | `Unity.exe` | Unity's licence (Personal or Pro) |
 | Blender | `blender` | GPL |
 | Git | `git` | GPL-2.0 |
-| Video Game Asset Creator (VGAC) | local app on port 8765 | its maker's terms |
+| Video Game Asset Creator (VGAC) | local app, by default on port 8765 (`vgac.url`) | its maker's terms |
 | uv (optional, for the voice setup) | `uv` | MIT or Apache-2.0 |

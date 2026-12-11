@@ -1,6 +1,6 @@
 # Configuration
 
-Repositories, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings; the same keys are in `<repo>\.aos\config.json`.
+Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings; the same keys are in `<repo>\.aos\config.json`.
 
 Back to the [README](../README.md).
 
@@ -18,6 +18,58 @@ the branch it is on when first opened. A repo with running sessions, a batch or 
 cannot be closed. Everything the app stores for a repo is in `<repo>\.aos\`
 (config, SQLite state, logs), which it adds to the repo's local git exclude list. Worktrees go next
 to the repo, in `<repo>.worktrees\`.
+
+## Packs
+
+A project turns on packs for the kinds of work it does: `software` (always on), `web`, `game-unity`,
+`game-3d` and `narrative`. `"packs"` in config is a list of names, or `null` while you have not chosen:
+AOS then uses what it detects from the files and asks once in Needs you. Settings has a **Packs** row. A
+pack decides which task types plans offer, which skills each type is suggested, and which Settings sections
+show (Unity, Blender and VGAC hide while their pack is off). `plan_types.include` and `plan_types.exclude`
+still win. Packs are built into AOS, so a repository's config cannot define one. What each pack adds and
+how detection works: [Web apps and software projects](web-and-software.md#packs-and-detection).
+
+## Requirements
+
+Settings, **Requirements** lists the programs the packs that are on need, found or missing, with the
+download link, the command and a **Check again** button, and **Browse** or **Change** buttons for where a
+program lives. These settings hold the locations:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `tools.playwright.browsers_path` | empty (not chosen) | Folder for AOS's own Playwright browsers, passed to every Playwright run as `PLAYWRIGHT_BROWSERS_PATH`. AOS never uses Playwright's own folder on C: |
+| `tools.unity.exe` | empty (find it) | `Unity.exe` to use |
+| `tools.unity.editors_dir` | empty | Folder with one subfolder per Unity editor version, searched before Unity Hub's default folders |
+| `tools.blender.exe` | empty (find it) | `blender.exe` to use |
+| `vgac.url` | `http://127.0.0.1:8765` | Where VGAC listens; its health check and the `VGAC_URL` given to vgac sessions |
+| `vgac.exe` | empty | VGAC's program, so Settings can offer **Open VGAC** |
+
+Each requirement shows once in Needs you (and on Telegram) when its pack is turned on, and again only if
+an item is held by it. The provider rows (Claude Code, Antigravity, Codex CLI, Ollama) appear only while
+the orchestrator, the reviewer or a task type in use runs on that provider. The details, including the
+Playwright **Install** button, are in
+[Requirements and install prompts](web-and-software.md#requirements-and-install-prompts).
+
+## Preparing worktrees
+
+`worktree_setup` prepares each new worktree before its session or the batch tests start: files copied
+from the main checkout, an install run by AOS with a shared package cache, ports of its own and extra
+environment. It is all off until you fill it in. Settings, **Preparing worktrees** has a field for each:
+
+| Config key | Default |
+|---|---|
+| `worktree_setup.copy_files` | `[]` |
+| `worktree_setup.install_command` | `""` |
+| `worktree_setup.install_in` | `["work", "lane", "integration"]` |
+| `worktree_setup.install_when_changed` | `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `requirements*.txt`, `poetry.lock`, `uv.lock` |
+| `worktree_setup.cache_dir` | `""` (a `_cache` folder next to the worktrees) |
+| `worktree_setup.ports` | `{"enabled": false, "start": 41000, "per_worktree": 1}` |
+| `worktree_setup.env` | `{}` |
+| `worktree_setup.install_cpu`, `install_ram_gb` | `1`, `1.0` |
+
+The older `setup_command` is migrated into `install_command` (for the integration worktree) when it needs
+no shell. What each field does, and the git-ignored rule for copied files, is in
+[Preparing each worktree](web-and-software.md#preparing-each-worktree).
 
 ## Providers
 
@@ -90,9 +142,10 @@ offered as you type). AOS finds skills in `~/.claude/skills`, its bundled `aos-s
 project's `.claude/skills` and `.agents/skills`. Every session of that type is told to use them, in the
 way its CLI can: Claude Code gets them in its brief (below); Antigravity and Codex get a copy in the
 worktree (git-ignored) and read it; Ollama gets the skill's text in its brief. The first time a repo opens, the types get the
-suggested skills you have installed (for example `senior-fullstack-engineer` for feature, bugfix and
-tests, `unity-engineer` for unity-scene and build-config, `narrative-designer` for copy); after that
-the column is yours.
+suggested skills you have installed, from the packs that are on (for example `senior-fullstack-engineer`
+for feature, bugfix and tests, `product-reviewer` for feature-review on a web project, `unity-engineer` for
+unity-scene and build-config when the Unity pack is on, `narrative-designer` for copy); after that the
+column is yours. The suggestions per pack are in the table below.
 
 ### What each session gets
 
@@ -115,23 +168,32 @@ above.
 
 ## Bundled skills
 
-`aos-skills/` is a Claude Code plugin with the skills AOS uses out of the box:
+`aos-skills/` is a Claude Code plugin with the skills AOS uses out of the box. The engineering, UX and
+QA skills are general: they work for any stack, and keep the game parts (C# and Unity, game UX, game test
+types and store checks) as references they read only when the project is a game. The suggestion for a task
+type follows the packs that are on:
+
+| Skill | Pack | Suggested for |
+|---|---|---|
+| senior-fullstack-engineer | software | feature, bugfix, refactor, tests, debugging, code-review |
+| senior-ux-engineer | software, web | ui (software); visual-check (web) |
+| product-reviewer | web | feature-review: whether a finished feature does what its intent and the user need, judged from evidence such as screenshots |
+| unity-engineer | game-unity | unity-scene, build-config |
+| game-mechanics-designer | game-unity | design |
+| systems-balance-analyst | game-unity | balance |
+| art-director | game-unity | visual-check (with Game (Unity) on) |
+| game-playtester | game-unity | feature-review |
+| narrative-designer | narrative | creative-writing, copy |
+| story-architect | narrative | storyboard |
+| vgac-unity-assets | game-3d | vgac (needs the Video Game Asset Creator app running locally) |
+
+These also ship, for other uses:
 
 | Skill | Used for |
 |---|---|
 | model-router | The orchestrator's planning, routing, briefing and review rules |
 | model-router-media | Add-on rules for image, video, audio and 3D pipelines, read when the training document names it |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
-| senior-fullstack-engineer | feature, bugfix, refactor, tests, debugging, code-review |
-| senior-ux-engineer | ui |
-| unity-engineer | unity-scene, build-config |
-| game-mechanics-designer | design |
-| systems-balance-analyst | balance |
-| art-director | visual-check |
-| game-playtester | feature-review |
-| narrative-designer | creative-writing, copy |
-| story-architect | storyboard |
-| vgac-unity-assets | vgac (needs the Video Game Asset Creator app running locally) |
 | qa-engineer, release-triage, game-playtest-harness | Hand-offs the skills above point to |
 
 Claude Code sessions get each skill's text in their brief (with `lean_sessions` off, they get the

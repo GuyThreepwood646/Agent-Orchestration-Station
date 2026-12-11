@@ -23,7 +23,12 @@ Back to the [README](../README.md).
    - the CPU cores, RAM and VRAM the task type reserves are free (live readings plus reservations,
      with the headroom in settings).
 4. **One item, one session, one worktree.** Each item gets a fresh session on a new branch
-   `agent/<item>-s<session>-<slug>` in its own worktree. Its brief follows the skill's standard:
+   `agent/<item>-s<session>-<slug>` in its own worktree. If you set up `worktree_setup`, AOS first
+   prepares that worktree: it copies the listed git-ignored files from the main checkout, runs your
+   install command with a package cache shared by every worktree, and hands out the worktree's own
+   ports and environment. The session starts only once that succeeded; a failed install is retried as a
+   hiccup that is not the agent's fault ([Preparing each worktree](web-and-software.md#preparing-each-worktree)).
+   Its brief follows the skill's standard:
    pass mark, files to change, files to keep off (those other items hold), shared resources, the
    targeted check, report format and the training document's Briefs section.
 5. **Watch.** Every 10 seconds the app reads each running worktree's changed files and flags edits to
@@ -87,6 +92,23 @@ and the notes and says what it understood, and AOS flags any item it names that 
 longer in flight. With "Queue orchestrator plans without my approval" or "Work without me" on, that
 read-back is shown and work goes on; otherwise consults wait, and new plans are refused, until you
 approve or correct it in Needs you.
+
+## Task types and packs
+
+There are 22 built-in task types. Which of them plans offer depends on the packs that are on
+([Web apps and software projects](web-and-software.md#packs-and-detection)); a type no pack lists, such as one
+you added, is always offered.
+
+| Pack | Task types |
+|---|---|
+| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review` |
+| Web | none of its own yet; web skills for `visual-check` and `feature-review` |
+| Game (Unity) | `unity-scene`, `unity-editor`, `balance` |
+| 3D art | `asset-3d`, `vgac` |
+| Story and text | `creative-writing`, `storyboard`, `copy` |
+
+Types for end-to-end tests, migrations and dependency upgrades are planned for the web and software
+packs and are not built yet.
 
 ## Chat with the orchestrator
 

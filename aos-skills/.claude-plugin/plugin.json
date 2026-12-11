@@ -1,7 +1,7 @@
 {
   "name": "aos-skills",
   "version": "1.0.0",
-  "description": "Role skills bundled with Agent Orchestration Station: model routing for the orchestrator, and engineering, game design, art, narrative, QA and Unity practice for the agents it starts.",
+  "description": "Role skills bundled with Agent Orchestration Station: model routing for the orchestrator; general engineering, UX, QA and product review for any project; and game design, art, narrative, balance and Unity practice for the agents it starts.",
   "license": "GPL-3.0-or-later",
   "author": {
     "name": "Runtime Forge LLC"
