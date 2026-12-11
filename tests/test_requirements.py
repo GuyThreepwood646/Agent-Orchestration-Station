@@ -6,6 +6,8 @@ installed), Needs you cards once and again only when an item is held, dismissing
 No agents run and nothing is installed.
 Run: python tests/test_requirements.py"""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
+import importlib
+import importlib.util
 import json
 import os
 import shutil
@@ -163,22 +165,28 @@ def test_agent_clis_follow_the_tiers_and_roles_in_use():
 
 
 def test_module_found_and_missing_in_aos_own_python():
+    """A fake package name, so the answer does not depend on what is installed in AOS's .venv."""
     e = engine(R_WEB, ["software", "web"])
+    name = "aos_fake_requirement_pkg"
     fake = os.path.join(WORK, "site")
-    os.makedirs(os.path.join(fake, "playwright"))
-    open(os.path.join(fake, "playwright", "__init__.py"), "w").write("")
+    os.makedirs(os.path.join(fake, name))
+    open(os.path.join(fake, name, "__init__.py"), "w").write("")
+    find = {"kind": "module", "module": name, "python": sys.executable}
     before = list(sys.path)
     try:
-        assert not look(e)["playwright-python"]["found"]
-        assert "AOS's own Python" in look(e)["playwright-python"]["reason"]
+        r = requirements.check(find, e.cfg)
+        assert not r["found"] and "AOS's own Python" in r["reason"] and name in r["reason"], r
         sys.path.insert(0, fake)
         import importlib
         importlib.invalidate_caches()
-        r = look(e)["playwright-python"]
-        assert r["found"] and r["path"].endswith("playwright"), r
-        assert r["optional"] and r["install"] == "playwright" and r["link"] == "https://playwright.dev/python/docs/intro"
+        r = requirements.check(find, e.cfg)
+        assert r["found"] and r["path"].endswith(name), r
     finally:
         sys.path[:] = before
+    # the real requirement is a module find with the optional extra's install button, whatever is installed
+    pw = look(e)["playwright-python"]
+    assert pw["optional"] and pw["install"] == "playwright" and pw["link"] == "https://playwright.dev/python/docs/intro"
+    assert pw["found"] == (importlib.util.find_spec("playwright") is not None)
 
 
 def test_browsers_folder_found_and_missing_and_never_defaults_to_c():
