@@ -2,12 +2,12 @@
 """Emit a QA coverage-matrix skeleton (markdown) from surfaces and check types.
 
 Usage:
-  python3 matrix_template.py --surfaces "Main menu,Settings,Match: deal,Match: turn" [--checks "Function,Boundary,..."]
+  python3 matrix_template.py --surfaces "Sign in,Checkout,Settings,Admin: users" [--checks "Function,Boundary,..."]
   python3 matrix_template.py --json plan.json [--charters] [--out qa-plan.md]
   python3 matrix_template.py --list-presets
 
-Rows are surfaces (every screen, mode, overlay, dialog and game phase).
-Columns are check types. With no --checks, the "qa" preset is used.
+Rows are surfaces (every screen, route, feature, mode, overlay, dialog and state).
+Columns are check types. With no --checks, the "qa" preset is used; --preset game adds game columns.
 JSON shape: {"title": "...", "surfaces": ["A", {"name": "B", "note": "..."}],
              "checks": ["..."] or "preset": "qa", "min_rows": 20, "min_cols": 8}
 Pass --json - to read the JSON from stdin.
@@ -20,8 +20,23 @@ import sys
 PRESETS = {
     # SFDIPOT product elements (HTSM) as columns.
     "sfdipot": ["Structure", "Function", "Data", "Interfaces", "Platform", "Operations", "Time"],
-    # Default game-QA columns: SFDIPOT-derived plus game test types.
+    # Default QA columns for any product: function, boundary, state, timing, persistence, UI, compliance.
     "qa": [
+        "Function/rules",
+        "Boundary",
+        "State/flow",
+        "Timing/input",
+        "Interruption",
+        "Persistence",
+        "Layout/sizes",
+        "Console/errors",
+        "Claims",
+        "Accessibility",
+        "Localization",
+        "Compliance",
+    ],
+    # Game projects: the qa columns plus game test types (see references/game-test-types.md).
+    "game": [
         "Function/rules",
         "Boundary",
         "State/flow",
@@ -34,6 +49,10 @@ PRESETS = {
         "Accessibility",
         "Localization",
         "Compliance",
+        "Sound",
+        "Controllers",
+        "Netcode",
+        "Monetization",
     ],
     # A narrower set for a single-feature or regression pass.
     "scoped": ["Function/rules", "Boundary", "State/flow", "Interruption", "Persistence", "Console/errors"],
@@ -105,7 +124,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--surfaces", help="comma-separated surfaces (rows)")
     parser.add_argument("--checks", help="comma-separated check types (columns)")
-    parser.add_argument("--preset", choices=sorted(PRESETS), help="column preset when --checks is not given (default: qa)")
+    parser.add_argument("--preset", choices=sorted(PRESETS), help="column preset when --checks is not given (default: qa; game adds game columns)")
     parser.add_argument("--json", help="JSON file (or - for stdin) with title, surfaces, checks or preset, min_rows, min_cols")
     parser.add_argument("--title", help="matrix title")
     parser.add_argument("--charters", action="store_true", help="append one charter stub per surface")
@@ -141,9 +160,9 @@ def main(argv=None):
         sys.exit("no surfaces given")
     below = []
     if len(surfaces) < min_rows:
-        below.append("%d surfaces < minimum %d; add rows from the profile's Modes and surfaces" % (len(surfaces), min_rows))
+        below.append("%d surfaces < minimum %d; add rows for every screen, route, mode or state from recon" % (len(surfaces), min_rows))
     if len(checks) < min_cols:
-        below.append("%d check types < minimum %d; add columns from references/game-test-types.md" % (len(checks), min_cols))
+        below.append("%d check types < minimum %d; add columns (see the reference for your project type)" % (len(checks), min_cols))
     for message in below:
         print("warning: %s, or state in the plan why the pass is scoped." % message, file=sys.stderr)
 
