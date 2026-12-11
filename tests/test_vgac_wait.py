@@ -1,6 +1,7 @@
 """AOS waits on VGAC for a vgac session: the session starts its builds and ends its turn with
 "VGAC_WAIT: <ids>", the item waits without holding a session, a second item waits while VGAC already holds
-max_pending_builds, AOS resumes the item when a build stops on a problem and again when all finish, keeps
+max_pending_builds, AOS resumes the item when a build stops on a problem (once per stop, not every poll) and
+again when all finish, keeps
 one build-state section in the brief, keeps waiting (and says why) while VGAC does not answer, and the final
 turn reports as usual. A stand-in VGAC answers /api/health and /api/assets/<id>."""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
@@ -24,6 +25,8 @@ STATES = {A1: "running", A2: "running"}
 
 
 class Fake(BaseHTTPRequestHandler):
+    stage = "mesh"
+
     def log_message(self, *a):
         pass
 
@@ -33,7 +36,7 @@ class Fake(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/assets/") and self.path.rsplit("/", 1)[-1] in STATES:
             aid = self.path.rsplit("/", 1)[-1]
             body = {"id": aid, "name": "fox" if aid == A1 else "owl",
-                    "autopilot": {"status": STATES[aid], "stage": "mesh",
+                    "autopilot": {"status": STATES[aid], "stage": Fake.stage,
                                   "reason": "a check failed" if STATES[aid] == "paused" else None}}
         else:
             self.send_response(404)
@@ -141,6 +144,25 @@ wait(e, lambda: e.store.get("work_items", fox)["status"] == "waiting_vgac"
      and (json.loads(e.store.kv_get(f"vgac_wait:{fox}") or "null") or {}).get("assets") == [A2])
 assert json.loads(e.store.kv_get(f"vgac_wait:{fox}"))["assets"] == [A2]
 
+# 5b. The build is still stopped as the session was told: no new run (that looped every poll before), the
+# item waits and asks the user, in its note and on the needs-you list.
+e.poll_vgac_waits()
+e.poll_vgac_waits()
+it = e.store.get("work_items", fox)
+assert it["status"] == "waiting_vgac" and it["notes"].startswith("Needs you in VGAC: owl is paused at mesh"), it["notes"]
+assert [n for n in e.needs_you() if n["kind"] == "vgac_held" and n["item"] == fox], e.needs_you()
+assert open(runs).read().split().count("fox") == 2, open(runs).read()
+
+# 5c. It stops somewhere else: that is news, and the session is told.
+Fake.stage = "rig"
+e.poll_vgac_waits()
+it = e.store.get("work_items", fox)
+assert it["status"] == "queued" and f"- owl ({A2}): paused at rig" in it["description"], it["description"]
+wait(e, lambda: e.store.get("work_items", fox)["status"] == "waiting_vgac")
+e.poll_vgac_waits()
+assert e.store.get("work_items", fox)["status"] == "waiting_vgac"
+assert open(runs).read().split().count("fox") == 3, open(runs).read()
+
 # 6. All finished: it continues once more and reports; the brief holds one build-state section, not two.
 STATES[A2] = "done"
 e.poll_vgac_waits()
@@ -148,7 +170,7 @@ desc = e.store.get("work_items", fox)["description"]
 assert desc.count("## VGAC builds (from AOS)") == 1 and "Every build finished." in desc, desc
 wait(e, lambda: e.store.get("work_items", fox)["status"] == "reported")
 assert "fox and owl are built" in e.store.get("work_items", fox)["review"]
-assert open(runs).read().split().count("fox") == 3, open(runs).read()
+assert open(runs).read().split().count("fox") == 4, open(runs).read()
 
 # 7. Cancelling a waiting item takes its worktree away.
 STATES[A1] = STATES[A2] = "running"
