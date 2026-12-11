@@ -21,7 +21,8 @@ PKG = os.path.join(HERE, "aos")
 CONTROL = os.path.join(HERE, ".tmp", "dev")
 GATE_IMPORTS = "import aos.app, aos.server, aos.engine, aos.supervisor"
 POLL = 1.0            # seconds between checks of the files
-QUIET = 0.5           # a change is gated only after this long with no further change
+QUIET = 3             # a change is gated only after this long with no further change: an agent
+#                       editing several files in a row causes one reload, not one per save
 GATE_TIMEOUT = 60
 RESTART_CODE = 3
 FAST_CRASH = 10       # seconds: a worker that dies this soon after a reload is not the end of the session

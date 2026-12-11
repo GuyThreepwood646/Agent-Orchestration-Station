@@ -1305,12 +1305,31 @@ $("#chatText").onkeydown = e => {
 $("#chatClose").onclick = () => { $("#chat").style.display = "none"; chatFor = null; stopMic(); stopSpeech(); };
 $("#chatCancel").onclick = async () => { if (confirm("Cancel this item?")) { await act(chatFor.id, "cancel"); $("#chatClose").click(); } };
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
+// Dev mode: while AOS restarts it refuses new work ("AOS is restarting"), then goes away for a moment.
+// A request refused that way is held and sent again until the new process takes it (up to 3 minutes),
+// and the page does not reload itself while one is held (devCheck), so nothing typed is lost.
+let holding = 0;
 async function post(url, body) {
   if (!url.startsWith("/api/repos") && !url.startsWith("/api/telegram") && !url.startsWith("/api/voice") && url !== "/api/browse") url = q(url);
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { toast(j.error || ("Error " + r.status)); throw new Error(j.error); }
-  refresh(); return j;
+  const t0 = Date.now();
+  let held = false;
+  const release = () => { if (held) { held = false; holding--; } };
+  for (;;) {
+    let r, j;
+    try {
+      r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+      j = await r.json().catch(() => ({}));
+    } catch (e) {
+      if (!held || Date.now() - t0 > 180000) { release(); throw e; }
+      await new Promise(res => setTimeout(res, 2000)); continue;     // the old process is gone, the new one not up yet
+    }
+    if (r.ok) { if (held) toast("Sent"); release(); refresh(); return j; }
+    if (/AOS is restarting/.test(j.error || "") && Date.now() - t0 < 180000) {
+      if (!held) { held = true; holding++; toast("AOS is restarting; this is sent as soon as it is back"); }
+      await new Promise(res => setTimeout(res, 2000)); continue;
+    }
+    release(); toast(j.error || ("Error " + r.status)); throw new Error(j.error);
+  }
 }
 const ago = t => { if (!t) return ""; const s = Math.round(Date.now()/1000 - t); return s < 60 ? s + "s" : s < 3600 ? Math.round(s/60) + "m" : Math.round(s/3600) + "h"; };
 const dur = (a, b) => { if (!a) return ""; const s = Math.round((b || Date.now()/1000) - a); return s < 60 ? s + "s" : Math.floor(s/60) + "m " + (s%60) + "s"; };
@@ -1837,6 +1856,7 @@ document.querySelectorAll("h2[data-fold]").forEach(h => {
 let bootId = null, staticRev0 = undefined;
 function devCheck(j) {
   if (j.boot_id === undefined) return;
+  if (holding) return;                      // a held request is waiting to be sent: reload after it
   if (bootId !== null && j.boot_id !== bootId) { location.reload(); return; }
   bootId = j.boot_id;
   const d = j.dev;
