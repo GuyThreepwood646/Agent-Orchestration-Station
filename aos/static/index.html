@@ -94,7 +94,9 @@
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   input, select, textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
   textarea { font-family: inherit; resize: vertical; }
-  .form { display: grid; gap: 8px; }
+  /* One column that may shrink below its content, so a long path or error text wraps and never widens the page. */
+  .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .form > * { min-width: 0; overflow-wrap: anywhere; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .row > .shrink { flex: 0 0 auto; }
