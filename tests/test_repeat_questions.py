@@ -1,6 +1,7 @@
 """A question already answered does not come back to the user: answers given on any attempt go on to
 every later one, a repeat goes to the orchestrator with those answers first, and a GPU or a local
 service (ComfyUI) is a grant on the item that the coordinator acts on, not a question."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

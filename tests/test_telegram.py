@@ -1,5 +1,6 @@
 """The phone bridge against a fake Telegram Bot API: pairing, only the paired chat is heard, a question
 goes to the phone, a reply answers it and the item carries on, /status, /plan and approvals."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

@@ -3,6 +3,7 @@ main checkout (as VGAC does), the item that depends on it waits until exactly th
 to the base branch, the one-click commit refuses another branch or other staged changes, commits only
 those files, and the dependent item then starts with the files in its worktree. Also the Telegram notice,
 the report-text fallback and an _incoming import the Editor has since moved."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

@@ -1,6 +1,7 @@
 """Checks the coordinator's file restores: tool-generated files (guard.revert_generated) put back before a
 session's work is committed, RESTORE: lines in an agent's report, and the orchestrator's "restore" answer
 for an item waiting in its worktree."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

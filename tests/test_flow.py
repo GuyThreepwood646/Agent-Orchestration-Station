@@ -1,4 +1,5 @@
 """End-to-end check with a fake text-mode agent: locks, parallel sessions, worktrees, batch bisect."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import shutil
 import subprocess

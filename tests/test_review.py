@@ -1,4 +1,5 @@
 """Review step, send-backs, tier escalation, targeted checks and the routing log, with fake agents."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

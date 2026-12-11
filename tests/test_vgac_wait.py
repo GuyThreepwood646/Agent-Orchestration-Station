@@ -3,6 +3,7 @@
 max_pending_builds, AOS resumes the item when a build stops on a problem and again when all finish, keeps
 one build-state section in the brief, keeps waiting (and says why) while VGAC does not answer, and the final
 turn reports as usual. A stand-in VGAC answers /api/health and /api/assets/<id>."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

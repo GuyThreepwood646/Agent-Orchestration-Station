@@ -1,6 +1,7 @@
 """Signed-out providers: each CLI's sign-out message is recognised, a session that hits one is stopped
 at once and its item waits (no attempt counted), Needs you asks for a sign-in, and the work carries on
 in the same worktree once the CLI's status check passes."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

@@ -3,6 +3,7 @@ clickjacking headers. Run: python tests/test_trust.py
 
 Each case is a function; every case runs and the script lists which failed, so a run on code without
 the fixes shows every case that catches a problem."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

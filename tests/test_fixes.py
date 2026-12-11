@@ -1,6 +1,7 @@
 """Checks for the adversarial-review fixes that need a real repo: plan dependencies by title (forward
 references too), a dirty main checkout holding batches, follow-ups keeping dependencies, cleanup
 keeping a branch a follow-up needs, pause, and edit."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

@@ -1,4 +1,5 @@
 """Fast checks of the pure helpers and the HTTP guard. No agents, no git. Run: python tests/test_units.py"""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import sys

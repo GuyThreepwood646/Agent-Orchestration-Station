@@ -1,6 +1,7 @@
 """Prompt size and prompt caching: the repository overview, the review diff cap, the turn cap, the
 consult and chat model, briefs that start with the same static text, plans that start fresh and
 resume only to continue a question round, and a chat that resumes its conversation. Fake agents only."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import re

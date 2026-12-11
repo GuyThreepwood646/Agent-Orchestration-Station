@@ -1,5 +1,6 @@
 """Checks the runtime caches and the SQLite settings: WAL, indexes, the which cache, the tools status
 cache, and that an old-format database still opens. Run: python tests/test_runtime_caches.py"""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import shutil
 import sqlite3

@@ -1,6 +1,7 @@
 """The guard's shell-command decisions: every bypass from the 2026-12-10 security audit (Vuln 1 and 2) is
 refused for every read-only role, ordinary read-only commands and the helper forms sessions use still pass,
 and implementers keep what they may run. No agents, no git. Run: python tests/test_guard.py"""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import sys
 

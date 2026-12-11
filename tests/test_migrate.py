@@ -1,5 +1,6 @@
 """Data from before the rename (agentdeck) moves to the new names: the project folder, the log paths in
 its database, its config, a batch worktree on the old integration branch, and the app settings file."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

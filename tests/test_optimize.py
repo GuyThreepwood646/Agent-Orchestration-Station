@@ -1,5 +1,6 @@
 """Inferences and optimizations: the analyst runs on its own model (or the orchestrator's), reads the data
 file, and its suggestions can be applied to the settings; the reports carry cost per token."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
 import shutil

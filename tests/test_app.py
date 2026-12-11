@@ -1,4 +1,5 @@
 """Two repos open in one App share the machine: max_sessions counts sessions across both."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import aos.app as appmod  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "app-test")
-appmod.SETTINGS = os.path.join(WORK, "app.json")      # keep the real settings file untouched
+os.environ["AOS_SETTINGS"] = os.path.join(WORK, "app.json")      # keep the real settings file untouched
 
 
 def force(fn, path, _):

@@ -16,7 +16,13 @@ from .models import ModelCatalog
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # AOS_SETTINGS lets tests (or a second setup) use their own list of open repos.
-SETTINGS = os.environ.get("AOS_SETTINGS") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".aos-app.json")
+SETTINGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".aos-app.json")
+
+
+def settings_path():
+    """AOS_SETTINGS as it is now, else SETTINGS. Read when used, not at import, so a test that sets
+    AOS_SETTINGS after importing aos still keeps its open repos out of the real file."""
+    return os.environ.get("AOS_SETTINGS") or SETTINGS
 
 
 def _key(path):
@@ -52,20 +58,22 @@ class App:
         self._save_lock = threading.Lock()
         self.settings = {"open": [], "recent": []}
         from . import migrate
-        migrate.app_settings(SETTINGS)
-        if os.path.exists(SETTINGS):
+        self.settings_file = settings_path()
+        migrate.app_settings(self.settings_file)
+        if os.path.exists(self.settings_file):
             try:
-                with open(SETTINGS, encoding="utf-8") as f:
+                with open(self.settings_file, encoding="utf-8") as f:
                     self.settings.update(json.load(f))
             except ValueError:
                 pass
 
     def _save(self):
         with self._save_lock:
-            tmp = SETTINGS + ".tmp"
+            path = getattr(self, "settings_file", None) or settings_path()
+            tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.settings, f, indent=2)
-            os.replace(tmp, SETTINGS)
+            os.replace(tmp, path)
 
     def start_phone(self):
         """Start the Telegram bridge (idle until a bot token is saved in Settings)."""

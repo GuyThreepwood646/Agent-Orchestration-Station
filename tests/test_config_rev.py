@@ -1,5 +1,6 @@
 """A Settings save from a page loaded before the settings last changed is refused, so it cannot quietly
 undo that change (it once dropped two task types added from another tab)."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import copy
 import os
 import shutil

@@ -1,4 +1,5 @@
 """Headless tools and report items: real Blender, a stand-in Unity (lock and reservation), report flow."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import shutil
 import subprocess

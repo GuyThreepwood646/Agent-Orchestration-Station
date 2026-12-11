@@ -2,6 +2,7 @@
 instead of measured by state(), scan_touches writing only on change, the cli_missing cache, needs_you
 loading sessions in one query, the guard hook under python -I -S, and the consult settings round trip.
 No agents run. Run: python tests/test_engine_runtime.py"""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import copy
 import json
 import os
