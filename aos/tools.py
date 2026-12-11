@@ -66,6 +66,26 @@ def active_reservations():
         return [dict(r) for r in _ACTIVE.values()]
 
 
+class reservation:
+    """Reserve CPU and RAM while a block runs (an install, say), the way a tool run does, so the scheduler
+    counts it. It never waits: the caller already holds a place on the machine."""
+
+    def __init__(self, label, cpu, ram, cwd=""):
+        self.rec = {"role": "tool", "provider": "tool", "model": label, "res_cpu": float(cpu),
+                    "res_ram": float(ram), "res_vram": 0.0, "gpu_index": None, "status": "running", "cwd": cwd}
+
+    def __enter__(self):
+        with _ACTIVE_GUARD:
+            _NEXT[0] += 1
+            self.rid = _NEXT[0]
+            _ACTIVE[self.rid] = dict(self.rec, id=f"tool{self.rid}", started=time.time())
+        return self
+
+    def __exit__(self, *exc):
+        with _ACTIVE_GUARD:
+            _ACTIVE.pop(self.rid, None)
+
+
 def _unity_version(project):
     try:
         text = open(os.path.join(project, "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8").read()

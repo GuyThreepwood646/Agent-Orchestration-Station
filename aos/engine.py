@@ -27,7 +27,7 @@ import urllib.request
 
 import psutil
 
-from . import git_ops, guard, logview, packs, providers, requirements, shards, skills, testing
+from . import git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .config import TIERS, UNTRUSTED, Config
 from .hardware import Hardware
@@ -656,6 +656,7 @@ class Engine(ChapterMixin):
         self.policy = Policy(self.cfg)
         self.tools = Tools(self.cfg, self.log)
         self.installs = {}                       # id -> the Install button's runs (log path, status)
+        self.wt_registry = wtsetup.Registry(self.store)    # ports and last install per prepared worktree
         self._install_guard = threading.Lock()
         self.install_runner = self._run_install_step
         self.services = services     # None (tests, embedding): treat every provider as available
@@ -2255,6 +2256,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               if self.cfg["task_types"][item["task_type"]].get("lane") else f"s{sid}-item{item['id']}")
             git_ops.add_worktree(self.repo, wt, branch, base_commit)
         scratch = self._open_scratch(wt, fresh=not res)
+        prep_env, prep_line = {}, ""
+        if self._ws_active(self._wt_kind(wt)):
+            try:
+                prep = self._prepare_worktree(wt, str(item["id"]), os.path.join(self.logs, f"prep-s{sid}.log"))
+            except wtsetup.SetupError as e:
+                # Not the agent's fault: the session never starts, the worktree goes, and the item is retried
+                # as an infrastructure failure (the caller does that from this error).
+                self.store.update("sessions", sid, status="failed", ended=time.time(),
+                                  prep=json.dumps(dict(e.info, ok=False, error=str(e))))
+                self.store.update("work_items", item["id"], session_id=sid)
+                if not res:
+                    git_ops.remove_worktree(self.repo, wt, branch, branch)
+                    self.wt_registry.forget(wt)
+                raise RuntimeError(str(e)) from e
+            self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
+            prep_env, prep_line = prep["env"], prep["line"]
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
         report = self.is_report(item)
@@ -2293,6 +2310,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if tt.get("brief"):
             shared.append(tt["brief"].replace("{repo}", self.repo).replace(
                 "{unity_cmd}", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unity_cmd.py")))
+        if prep_line:
+            session += "\n" + prep_line
         if prov.get("kind") != "text":
             shared.append(providers.SCRATCH_BRIEF.format(look=LOOK_SCRIPT))
             session += "\n" + self._scratch_where(item, scratch, report)
@@ -2337,6 +2356,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         elif hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
         extra_env = self._unity_lane_env(wt, tt) if tt.get("needs_tool") == "unity" else {}
+        extra_env.update(prep_env)
         extra_env.update(self._scratch_env(sid, scratch))
         if item["task_type"] == VGAC_TYPE:
             # The helper pins the game's project, and allows setting one up only to the session asked to.
@@ -2758,6 +2778,121 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if kept:
             self.log("session", f"s{sid}: kept {len(kept)} evidence file(s) in .aos/evidence/item{item['id']}")
         return text
+
+    # ------------------------------------------------------------------ preparing worktrees
+    def _ws_install(self):
+        """(command, legacy). The install command: worktree_setup.install_command, else the old setup_command.
+        legacy: it came from setup_command and needs a shell (&&, |), so only the batch runs it, through a
+        shell, before each test run, as before."""
+        cmd = (self.cfg["worktree_setup"].get("install_command") or "").strip()
+        if cmd:
+            return cmd, False
+        old = (self.cfg["setup_command"] or "").strip()
+        return old, bool(old) and wtsetup.has_shell_words(split_command(old))
+
+    def _ws_install_in(self):
+        """Where the install runs. An old setup_command read as the fallback runs in the integration worktree only."""
+        ws = self.cfg["worktree_setup"]
+        return ws["install_in"] if (ws.get("install_command") or "").strip() else ["integration"]
+
+    @staticmethod
+    def _wt_kind(wt):
+        return "lane" if git_ops.is_lane(wt) else "work"
+
+    def _ws_active(self, kind=None):
+        """Whether a worktree of this kind (work, lane, integration; None: any) is prepared at all. With
+        worktree_setup left at its defaults nothing is."""
+        ws = self.cfg["worktree_setup"]
+        cmd, legacy = self._ws_install()
+        installs = bool(cmd) and not legacy and (kind is None or kind in self._ws_install_in())
+        return bool(ws["copy_files"] or ws["env"] or wtsetup.ports_on(ws) or installs)
+
+    def _ws_env(self, wt, ident, ports):
+        """The environment a prepared worktree's processes get: package caches on the project's drive, its
+        ports, and the env entries with their placeholders filled."""
+        ws = self.cfg["worktree_setup"]
+        cache = wtsetup.cache_root(self.cfg, ws)
+        env = wtsetup.cache_env(cache)
+        env.update(wtsetup.port_env(ports))
+        ctx = wtsetup.context(ports, wt, ident, self.repo)
+        env.update({k: wtsetup.fill(v, ctx) for k, v in ws["env"].items()})
+        return env
+
+    def _prepare_worktree(self, wt, ident, log_path, kind="work"):
+        """Before a session (or the batch tests) starts in wt: copy the listed git-ignored files, give it its
+        ports, and run the install when it is new or an install_when_changed file differs from the last
+        install there. Returns {"env", "line", "info"}; raises wtsetup.SetupError (an infrastructure
+        failure) when the install fails. ident names the worktree in {item}."""
+        ws = self.cfg["worktree_setup"]
+        reg = self.wt_registry
+        info = {"at": time.time(), "ok": True, "ran": False, "ports": [], "copied": 0, "refused": []}
+        if ws["copy_files"]:
+            items, bad = wtsetup.vet_copy_files(self.repo, ws["copy_files"])
+            copied, bad2 = wtsetup.copy_in(self.repo, wt, items)
+            info["copied"], info["refused"] = len(copied), bad + bad2
+            for b in info["refused"]:
+                self.log("session", f"worktree setup: not copied: {b}")
+        ports = []
+        if wtsetup.ports_on(ws):
+            pt = ws["ports"]
+            ports = reg.ports_for(wt, pt["start"], pt["per_worktree"])
+            if len(ports) < pt["per_worktree"]:
+                raise wtsetup.SetupError(f"no free port from {pt['start']} upwards", dict(info, error="no free port"))
+        info["ports"] = ports
+        env = self._ws_env(wt, ident, ports)
+        cmd, legacy = self._ws_install()
+        if cmd and not legacy and kind in self._ws_install_in():
+            argv = split_command(cmd)
+            if wtsetup.has_shell_words(argv) or _prog(argv[0]) in wtsetup.SHELLS:
+                raise wtsetup.SetupError(
+                    "install_command is run without a shell, so it cannot use &&, | or a shell program. "
+                    "Put the steps in one script and run that", dict(info, error="install_command needs a shell"))
+            sig = wtsetup.signature(wt, ws["install_when_changed"])
+            last = reg.get(wt)
+            if last.get("sig") != sig or last.get("cmd") != cmd or not last.get("installed_ok"):
+                run_env = dict(os.environ)
+                run_env.update(env)
+                tmp = wtsetup.scratch_tmp(wt)
+                run_env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
+                os.makedirs(wtsetup.cache_root(self.cfg, ws), exist_ok=True)
+                self.log("session", f"worktree setup: installing in {wt}: {cmd}")
+                code, secs = wtsetup.run_install(argv, wt, run_env, log_path, self.cfg["test_timeout_minutes"] * 60,
+                                                 ws["install_cpu"], ws["install_ram_gb"])
+                info.update(ran=True, secs=round(secs, 1), log=True, at=time.time())
+                if code != 0:
+                    reg.update(wt, installed_ok=False)
+                    tail = wtsetup.log_tail(log_path)
+                    msg = f"install failed (exit {code}). End of its log:\n{tail}"
+                    raise wtsetup.SetupError(msg, dict(info, ok=False, error=msg))
+                reg.update(wt, sig=sig, cmd=cmd, installed_ok=True, installed=time.time(), secs=round(secs, 1))
+        if ports:
+            reg.update(wt, ports=ports)
+        line = ""
+        if ports:
+            names = ", ".join(f"{p}" + (" (PORT and AOS_PORT)" if i == 0 else f" (AOS_PORT_{i})")
+                              for i, p in enumerate(ports))
+            line = (f"Your own local port{'s' if len(ports) > 1 else ''}: {names}. Start any dev server or "
+                    "service on these, never on a usual port: other worktrees run beside yours.")
+        return {"env": env, "line": line, "info": info}
+
+    def prep_log(self, sid):
+        """The install log of a session (id > 0) or of the integration worktree (0)."""
+        p = os.path.join(self.logs, "prep-integration.log" if not sid else f"prep-s{sid}.log")
+        return p if os.path.exists(p) else None
+
+    def wt_setup_view(self):
+        """For the dashboard: whether preparing is on, what copy_files refuses, each live worktree's ports and
+        last install. The refusals are checked at most every 30 s."""
+        ws = self.cfg["worktree_setup"]
+        key = json.dumps(ws["copy_files"])
+        hit = self.__dict__.get("_wt_bad")
+        if not hit or hit[0] != key or time.time() - hit[1] > 30:
+            bad = wtsetup.vet_copy_files(self.repo, ws["copy_files"])[1] if ws["copy_files"] else []
+            hit = self._wt_bad = (key, time.time(), bad)
+        live = self.wt_registry.load()
+        return {"active": self._ws_active(), "problems": hit[2],
+                "worktrees": [{"path": e["path"], "ports": e.get("ports") or [], "installed": e.get("installed"),
+                               "secs": e.get("secs"), "ok": e.get("installed_ok")} for e in live.values()]}
 
     def _unity_lane_env(self, wt, tt=None):
         """What AOS's Unity wrapper needs: the editor, this lane's project, where to seed its Library from,
@@ -5854,7 +5989,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 ids = ", ".join(f"#{i['id']}" for i in subset)
                 note(f"\n=== test run {runs}: base + {ids or 'nothing'} ===")
                 timeout = self.cfg["test_timeout_minutes"] * 60
-                for c in [self.cfg["setup_command"].strip(), *checks]:
+                cmd, legacy = self._ws_install()
+                run_env = None
+                if self._ws_active("integration"):
+                    # The install rule: once per new integration worktree, and again when a lockfile changed.
+                    try:
+                        prep = self._prepare_worktree(wt, "integration", os.path.join(self.logs, "prep-integration.log"),
+                                                      "integration")
+                    except wtsetup.SetupError as e:
+                        note(f"preparing the integration worktree failed: {e}")
+                        raise RuntimeError(f"preparing the integration worktree failed: {e}") from e
+                    if prep["info"]["ran"]:
+                        note(f"installed in {prep['info']['secs']} s ({cmd})")
+                    run_env = {**os.environ, **prep["env"]}
+                for c in [cmd if legacy else "", *checks]:
                     if not c:
                         continue
                     note(f"$ {c}")
@@ -5878,7 +6026,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         try:
                             p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
                                                encoding="utf-8", errors="replace", timeout=timeout,
-                                               creationflags=NO_WINDOW)
+                                               creationflags=NO_WINDOW, env=run_env)
                         except subprocess.TimeoutExpired:
                             note("timed out")
                             return False
@@ -5984,6 +6132,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             git_ops.remove_worktree(self.repo, session["worktree"], None if keep_branch else session["branch"],
                                     session["branch"])
             self.store.update("sessions", session["id"], worktree=None)
+            self.wt_registry.forget(session["worktree"])
 
     def _drop_ancestor_branches(self, item):
         """Once an attempt merges, the branches of the attempts it grew from are no longer needed."""
@@ -6141,6 +6290,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        if os.path.normcase(os.path.normpath(r["worktree"])) == same]
                 for x in ids:
                     self.store.update("sessions", x, worktree=None)
+                self.wt_registry.forget(path)
                 removed += not os.path.isdir(path)
             if removed:
                 self.log("engine", f"removed {removed} worktree(s) of cleared or abandoned work")
@@ -6202,10 +6352,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         sids = [i["session_id"] for i in items if i["session_id"]]
         if sids:                 # each item's branch and worktree, from its latest session
             where = {r["id"]: r for r in self.store.query(
-                f"SELECT id, branch, worktree FROM sessions WHERE id IN ({','.join('?' * len(sids))})", sids)}
+                f"SELECT id, branch, worktree, prep FROM sessions WHERE id IN ({','.join('?' * len(sids))})", sids)}
             for i in items:
                 s = where.get(i["session_id"]) or {}
                 i["branch"], i["worktree"] = s.get("branch"), s.get("worktree")
+                i["prep"] = s.get("prep") or ""
         locks = []
         for it in items:
             if it["status"] in ACTIVE_ITEM:
@@ -6236,6 +6387,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "packs": packs.describe(self.cfg.data.get("packs"), self.packs_active(),
                                     self.cfg.data.get("packs_suggested") or packs.detect(self.repo)),
             "tool_runs": active_reservations(),
+            "worktree_setup": self.wt_setup_view(),
             "policy": {"skill_found": self.policy.skill_found(), "skill_dir": self.policy.skill_dir,
                        "training_path": self.policy.training_path(),
                        "training_found": os.path.isfile(self.policy.training_path())},

@@ -194,6 +194,9 @@ def make_handler(app, port):
                     if q.get("kind") == "install":          # the Install button's log, plain text
                         p = eng.install_log(int(q.get("id", 0)))
                         q["view"] = "raw"
+                    elif q.get("kind") == "prep":           # a worktree's install log (0: the integration one)
+                        p = eng.prep_log(int(q.get("id", 0)))
+                        q["view"] = "raw"
                     else:
                         row = eng.store.get("batches" if q.get("kind") == "batch" else "sessions", int(q.get("id", 0)))
                         p = row and row.get("log_path")
