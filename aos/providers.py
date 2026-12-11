@@ -162,7 +162,7 @@ do not edit files.
 
 ## Task types and their model tiers
 {task_types}
-
+{type_notes}
 ## Project training document
 {training}
 
@@ -195,29 +195,6 @@ Guidance:
 9. Questions: if the goal leaves open a choice that changes the plan, and the code, training document
    and reports do not settle it, ask instead of guessing: add "questions" (at most 3, short, each with
    the options you see). Plan the items that do not depend on the answers; leave the rest out.
-
-10. 3D work, when those task types exist: decide by what the item delivers, not by what it is about.
-   - vgac: a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
-     weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One
-     asset list per item; it changes no repo files itself and reports what it made.
-   - asset-3d (Blender): geometry where the numbers are the spec (modular kit pieces on a grid,
-     greybox blockouts, collision meshes, simple geometric props) and edits to a mesh that exists
-     (pivot, scale, decimate, UVs), plus preview renders and icons.
-   - unity-scene: Unity work an agent can do by editing text: C# (game code and editor scripts),
-     and small edits to scenes or assets in their text form. It cannot run Unity, so its pass_mark
-     must not need Unity to have run (no "the generator created X", no "the audit prints 0 problems").
-   - unity-editor: anything that needs Unity itself to run: running editor generators and menus,
-     creating prefabs, ScriptableObject assets, Animator controllers, Addressables entries and
-     anything with Unity-made ids (NetworkObject hashes, guids), importing models, editor audits and
-     EditMode tests. One runs at a time in a persistent copy of the project. Its files list must
-     cover what the generators write (for example Assets/Game/Art/Fauna/**).
-   - So a story that adds an editor generator is two items: a unity-scene item that writes the
-     code and the generator, then a unity-editor item (depends_on it) that runs the generator and the
-     audit and commits what they make. Never ask a unity-scene item to run Unity.
-   - Chain 3D work the same way: a vgac item makes a creature, then a unity-scene or unity-editor
-     item wires its prefab into the game (copy the asset names and prefab paths into its description).
-   - While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work
-     only once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time).
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],

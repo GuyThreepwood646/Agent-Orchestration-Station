@@ -50,6 +50,32 @@ VGAC_ABOUT_OLD = ("New textured, rigged or animated 3D assets (creatures, charac
 VGAC_ABOUT = ("New textured, rigged or animated 3D assets (creatures, characters, props, items, vehicles, "
               "buildings, plants, textures) made with VGAC; each item queues all its assets at once")
 
+# Planner notes: what the orchestrator should know to choose a task type and plan its items. A plan
+# includes a type's notes only when the type is in use for the project (see plan_needs), so a project
+# without Unity, Blender or VGAC pays nothing for them. Before task_types_version 9 this was guidance
+# 10 of the plan brief.
+VGAC_PLAN_NOTES = """a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
+weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One asset
+list per item; it changes no repo files itself and reports what it made.
+Chain 3D work: a vgac item makes a creature, then a unity-scene or unity-editor item wires its prefab
+into the game (copy the asset names and prefab paths into its description).
+While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
+once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time)."""
+ASSET_3D_PLAN_NOTES = """Blender: geometry where the numbers are the spec (modular kit pieces on a
+grid, greybox blockouts, collision meshes, simple geometric props) and edits to a mesh that exists
+(pivot, scale, decimate, UVs), plus preview renders and icons."""
+UNITY_SCENE_PLAN_NOTES = """Unity work an agent can do by editing text: C# (game code and editor
+scripts), and small edits to scenes or assets in their text form. It cannot run Unity, so its pass_mark
+must not need Unity to have run (no "the generator created X", no "the audit prints 0 problems").
+So a story that adds an editor generator is two items: a unity-scene item that writes the code and the
+generator, then a unity-editor item (depends_on it) that runs the generator and the audit and commits
+what they make. Never ask a unity-scene item to run Unity."""
+UNITY_EDITOR_PLAN_NOTES = """anything that needs Unity itself to run: running editor generators and
+menus, creating prefabs, ScriptableObject assets, Animator controllers, Addressables entries and
+anything with Unity-made ids (NetworkObject hashes, guids), importing models, editor audits and EditMode
+tests. One runs at a time in a persistent copy of the project. Its files list must
+cover what the generators write (for example Assets/Game/Art/Fauna/**)."""
+
 VGAC_BRIEF = """## How VGAC work runs here
 - Use VGAC only through the vgac-unity-assets skill's helper (`python -X utf8 <skill dir>/scripts/vgac.py ...`).
   It is the one command you may run besides reading. You change no files in your worktree yourself.
@@ -283,7 +309,8 @@ DEFAULTS = {
                                 about="Shot lists and boards; the mid tier can generate frame images"),
         "asset-3d":         _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=2, ram=4,
                                 about="Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, "
-                                      "collision meshes, mesh fixes, renders), checked by a headless Blender render"),
+                                      "collision meshes, mesh fixes, renders), checked by a headless Blender render",
+                                plan_notes=ASSET_3D_PLAN_NOTES, plan_needs=["tool:blender"]),
         # VGAC (Video Game Asset Creator) runs on this PC and imports what it makes into the Unity project
         # its game project is linked to, not into a worktree: so a vgac item changes no files itself and
         # reports what was made, and wiring it into the game is a separate unity-scene item.
@@ -292,14 +319,17 @@ DEFAULTS = {
                                 needs_service={"name": "VGAC", "url": "http://127.0.0.1:8765/api/health"},
                                 max_running=2, max_pending_builds=6, report_commands=[VGAC_HELPER],
                                 timeout_minutes=240,
-                                brief=VGAC_BRIEF),
+                                brief=VGAC_BRIEF,
+                                # VGAC imports into the Unity project, through the VGAC skill.
+                                plan_notes=VGAC_PLAN_NOTES, plan_needs=["unity_project", "skill:vgac-unity-assets"]),
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Find and fix the cause of a failure that is not yet understood"),
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Screens and flows; follow with a visual-check item"),
         "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
-                                      "compiled and checked later by the batch's headless Unity"),
+                                      "compiled and checked later by the batch's headless Unity",
+                                plan_notes=UNITY_SCENE_PLAN_NOTES, plan_needs=["unity_project"]),
         # Work that only Unity itself can do runs in one persistent copy of the project (the lane), so it
         # does not import the whole project from scratch for every item.
         "unity-editor":     _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=4, ram=8,
@@ -309,7 +339,8 @@ DEFAULTS = {
                                 timeout_minutes=180, brief=UNITY_EDITOR_BRIEF,
                                 # Unity starts with a graphics device (still -batchmode, no window), so
                                 # Editor code can render a camera to a picture. False: -nographics.
-                                graphics=True),
+                                graphics=True,
+                                plan_notes=UNITY_EDITOR_PLAN_NOTES, plan_needs=["unity_project"]),
         "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Build scripts, CI, packages and project settings"),
         "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
@@ -318,7 +349,12 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 8,
+    "task_types_version": 9,
+    # Which task types plans offer. A type is in use unless its plan_needs (or, without them, its
+    # needs_tool) names something this project lacks: "unity_project" (a Unity project found or set),
+    # "tool:<name>" (a tool under "tools" that is enabled and found), "skill:<name>" (that skill is on
+    # the type). include forces types in, exclude forces them out (exclude wins).
+    "plan_types": {"include": [], "exclude": []},
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -639,6 +675,13 @@ class Config:
                 ue.setdefault("graphics", True)
                 if ue.get("brief") == UNITY_EDITOR_BRIEF_OLD:
                     ue["brief"] = UNITY_EDITOR_BRIEF
+            if loaded_version < 9:          # the plan brief's 3D guidance moved onto the types it is about
+                for name, base in DEFAULTS["task_types"].items():
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None:
+                        for k in ("plan_notes", "plan_needs"):
+                            if k in base:
+                                tt.setdefault(k, copy.deepcopy(base[k]))
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

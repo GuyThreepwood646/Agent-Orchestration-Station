@@ -402,7 +402,7 @@
         <div class="muted" id="modelsNote" style="font-size:12px"></div>
         <div class="muted" style="font-size:12px">Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier.</div>
         <div class="ttwrap"><table class="tt">
-          <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th></th></tr></thead>
+          <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th title="Whether plans offer this type. A type is left out when it needs something this project lacks (a Unity project, Blender, the VGAC skill); plan_types in config.json forces types in or out">In plans</th><th></th></tr></thead>
           <tbody id="ttBody"></tbody>
         </table>
         <datalist id="skillList"></datalist></div>
@@ -1758,6 +1758,12 @@ function tierCell(tier, r, provs) {
     <select class="modelSel">${modelOptions(r.provider, r.model)}</select>
     <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></td>`;
 }
+// Whether the planner offers this type now, and why not (from the state poll; a new row shows nothing).
+function planCell(k) {
+  const p = ((S && S.plan_types) || {})[k];
+  if (!p) return `<td class="muted">-</td>`;
+  return `<td class="${p.in ? "" : "muted"}" title="${esc(p.why || (p.in ? "Everything it needs is here" : ""))}">${p.in ? "yes" : "no"}</td>`;
+}
 function ttRow(k, t, provs) {
   const tiers = t.tiers || {};
   return `<tr data-orig="${esc(k)}"><td><input data-f="name" value="${esc(k)}"></td>
@@ -1766,7 +1772,7 @@ function ttRow(k, t, provs) {
     <td><input data-f="cpu" type="number" step="0.5" value="${esc(t.cpu)}" style="width:60px"></td>
     <td><input data-f="ram_gb" type="number" step="0.5" value="${esc(t.ram_gb)}" style="width:60px"></td><td><input data-f="vram_gb" type="number" step="0.5" value="${esc(t.vram_gb)}" style="width:60px"></td>
     <td><input data-f="skills" list="skillList" value="${esc((t.skills || []).join(", "))}" placeholder="none" style="min-width:170px" title="${esc((t.skills || []).map(n => { const s = ((S && S.skills_available) || []).find(x => x.name === n); return n + ": " + (s ? s.description : "not installed"); }).join("\n"))}"></td>
-    <td><input data-f="about" value="${esc(t.about || "")}"></td><td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
+    <td><input data-f="about" value="${esc(t.about || "")}"></td>${planCell(k)}<td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
 }
 
 let curTab = "work";
