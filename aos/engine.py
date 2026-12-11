@@ -11,6 +11,7 @@ send-back or a fix after a failed batch is a NEW item with a NEW session. Follow
 same model tier for up to review.max_rounds_per_tier attempts, then move up a tier (model-router
 skill, section 9).
 """
+import contextlib
 import copy
 import json
 import os
@@ -23,6 +24,8 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+
+import psutil
 
 from . import git_ops, guard, providers, shards, skills, testing
 from .config import TIERS, UNTRUSTED, Config
@@ -199,6 +202,12 @@ VGAC_FINISHED = ("done", "paused", "error", "idle", "missing")
 VGAC_PROBLEM = ("paused", "error", "missing")
 VGAC_SECTION = "## VGAC builds (from AOS)"
 VGAC_SECTION_END = "(End of the VGAC build state.)"
+VGAC_HELD_NOTE = "Needs you in VGAC: "      # an item waiting on a build the user must fix or continue
+
+
+def _vgac_sig(state):
+    """What makes a stopped build the same stop: its id, status and stage (the reason text may vary)."""
+    return f"{state['id']}|{state['status']}|{state['stage']}"
 
 
 def _vgac_wait_ids(report):
@@ -511,6 +520,37 @@ def _resolve_exe(cmd):
     return [exe, *cmd[1:]]
 
 
+class _Adopted:
+    """A session process that an earlier AOS process started: psutil stands in for the Popen the new
+    process never had. wait() returns the exit code (psutil gets it on Windows), or None when it cannot
+    be known (the process was gone before we looked, or the OS keeps no code for a non-child)."""
+
+    def __init__(self, pid, alive=True):
+        self.pid = pid
+        self._p = None
+        if alive:
+            try:
+                self._p = psutil.Process(pid)
+            except psutil.Error:
+                pass
+
+    def poll(self):
+        if self._p is None:
+            return 0
+        try:
+            return None if self._p.is_running() and self._p.status() != psutil.STATUS_ZOMBIE else 0
+        except psutil.Error:
+            return 0
+
+    def wait(self):
+        if self._p is None:
+            return None
+        try:
+            return self._p.wait()
+        except psutil.Error:
+            return None
+
+
 class Engine:
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
@@ -571,8 +611,21 @@ class Engine:
         self._deferred_consults = []   # (iid, situation, detail, root) waiting for the orchestrator's sign-in
         self._last_auth_poll = 0.0
         self._last_vgac_poll = 0.0
+        # Hot reload (see begin_drain). _draining: nothing new starts. _handover: stop() left live sessions
+        # running for the next process, so their wait threads must not finish them. _crit_n counts the
+        # critical sections in flight (starting a session or run, finishing a session).
+        self._draining = False
+        self._handover = False
+        self._crit_n = 0
+        self._crit_lock = threading.Lock()
+        self._load_state()
         if moved:
             self.log("engine", f"renamed app: {moved}")
+        # Before any session's usage is recorded: the correction cannot tell a corrected row from a running total.
+        try:
+            self._fix_resumed_costs()
+        except Exception as e:
+            self.log("error", f"could not correct resumed session costs: {e}")
         self._recovered = False
         if self.cfg.trusted:
             self._recover()
@@ -583,10 +636,85 @@ class Engine:
         threading.Thread(target=self._loop, daemon=True, name="scheduler").start()
 
     # ------------------------------------------------------------------ housekeeping
+    # What a restart must not forget, kept in one kv row (caches such as _auth_ok, _last_usage and the
+    # timers are rebuilt on their own). killed and auth_stopped only matter for sessions that are still live.
+    def _save_state(self):
+        try:
+            self.store.kv_set("runtime_state", json.dumps({
+                "paused": self.paused, "killed": sorted(self.killed), "auth_stopped": sorted(self.auth_stopped),
+                "deferred": [[i, sit, det, root["id"]] for i, sit, det, root in list(self._deferred_consults)]}))
+        except Exception:
+            pass
+
+    def _load_state(self):
+        try:
+            st = json.loads(self.store.kv_get("runtime_state") or "{}")
+        except ValueError:
+            st = {}
+        self.paused = bool(st.get("paused"))
+        live = {r["id"] for r in self.live_sessions()}
+        self.killed = {i for i in st.get("killed") or [] if i in live}
+        self.auth_stopped = {i for i in st.get("auth_stopped") or [] if i in live}
+        for iid, situation, detail, rid in st.get("deferred") or []:
+            root = self.store.get("work_items", rid)
+            if root and self.store.get("work_items", iid):
+                self._deferred_consults.append((iid, situation, detail, root))
+                self.consulting.add(iid)          # hidden from Needs you until the consult has run
+
+    # ------------------------------------------------------------------ hot reload
+    # begin_drain() / drained(): AOS restarts itself when its code changes (dev mode). Running implementer
+    # and report sessions are ADOPTED by the next process (_recover), so they never block. Everything else
+    # keeps its state in a thread of this process and cannot be taken over, so it blocks drained():
+    #   plan, talk (chat), optimize, review: the thread holds the brief, the item and the result handling,
+    #       and writes its answer into the db when the run ends. They last minutes, so waiting is cheaper
+    #       than persisting that context. A forced restart loses them as it always did (a reviewed item
+    #       is reviewed again, a plan or chat message has to be sent again).
+    #   consult: blocks while running; one waiting for a sign-in is parked in _deferred_consults (kept in
+    #       kv) and does not block. A consult asked for during a drain is parked the same way.
+    #   batch merge and test: blocks (batch_lock); a half-run batch cannot be resumed without risking a
+    #       double merge, so a forced restart still aborts it (see _recover).
+    #   session finish and starting a session/run: counted by _critical().
+    def begin_drain(self):
+        """From now on nothing new starts here. Not the user's pause: self.paused is untouched, nothing
+        is persisted, and a new process starts open for work."""
+        self._draining = True
+        self.log("engine", "restarting: nothing new starts until the new process is up")
+
+    def drained(self):
+        """True when nothing is in flight that a new process could not take over."""
+        with self._crit_lock:
+            if self._crit_n:
+                return False
+        if self.batch_lock.locked() or self.planning or self.talking or self.optimizing or self.reviewing:
+            return False
+        if self.consulting - {d[0] for d in self._deferred_consults}:
+            return False
+        # A session whose process ended but whose finish has not begun is still in procs.
+        return not any(p.poll() is not None for p in list(self.procs.values()))
+
+    @contextlib.contextmanager
+    def _critical(self):
+        with self._crit_lock:
+            self._crit_n += 1
+        try:
+            yield
+        finally:
+            with self._crit_lock:
+                self._crit_n -= 1
+
+    def _need_open(self):
+        if self._draining:
+            raise ValueError("AOS is restarting; try again in a moment")
+
     def _recover(self):
-        """Sessions or batches that were live when the app stopped cannot be reattached."""
+        """Startup: sessions that were live when the app stopped. An implementer or report session whose
+        process still runs (or ended while no AOS ran, which its log shows) is adopted and finished the
+        normal way. The rest cannot be reattached: they are marked lost, and a process left running
+        is killed."""
         self._recovered = True
         for s in self.store.query("SELECT * FROM sessions WHERE status IN ('starting','running')"):
+            if self._adopt(s):
+                continue
             self.store.update("sessions", s["id"], status="lost", ended=time.time())
             if s["pid"] and Hardware.started_near(s["pid"], s["started"]):
                 Hardware.kill_tree(s["pid"])
@@ -595,11 +723,50 @@ class Engine:
                 it = self.store.get("work_items", s["work_item_id"])
                 if it and it["status"] == "running":
                     self._failed(it, "the app restarted while its session was running", "infra")
+        # A batch is a thread of the old process with a half-built integration branch and a test run in
+        # flight. Resuming could merge twice, so it is aborted and its items go back to ready. A normal
+        # hot reload never gets here: begin_drain waits for the batch to end first.
         for b in self.store.query("SELECT * FROM batches WHERE status='running'"):
             self.store.update("batches", b["id"], status="aborted", ended=time.time())
         with self.store.lock:
             self.store.db.execute("UPDATE work_items SET status='ready' WHERE status='merging'")
             self.store.db.commit()
+
+    def _adopt(self, s):
+        """Take over a live implementer/report session row. False when it cannot be (pid reused, no pid,
+        no log, no item): the caller then treats it as lost."""
+        if (s["role"] not in ("implementer", "report") or not s["work_item_id"] or not s["pid"]
+                or not s["log_path"] or not os.path.isfile(s["log_path"])
+                or not self.store.get("work_items", s["work_item_id"])):
+            return False
+        if Hardware.started_near(s["pid"], s["started"]):
+            alive = True
+        elif not psutil.pid_exists(s["pid"]):
+            alive = False                  # ended while no AOS ran: finished from its log
+        else:
+            return False                   # the pid now belongs to something else
+        proc = _Adopted(s["pid"], alive)
+        self.procs[s["id"]] = proc
+        self.log("session", f"s{s['id']} " + ("is still running: taken over" if alive else
+                                              "ended while AOS was not running: finished from its log"))
+        threading.Thread(target=self._wait_session, args=(s["id"], proc), daemon=True).start()
+        prov = self.cfg["providers"].get(s["provider"]) or {}
+        if alive and providers.auth_spec(prov).get("signed_out"):
+            threading.Thread(target=self._watch_signin, args=(s["id"], proc, s["log_path"], prov), daemon=True).start()
+        return True
+
+    @staticmethod
+    def _judge_exit(out):
+        """An exit code from a log, for a process whose code nobody saw: 0 when the CLI got as far as a
+        result (or, for a plain-text CLI, printed anything), else 1."""
+        body = out.split("\n\n", 1)[1] if out.startswith("$ ") and "\n\n" in out else out
+        if not body.strip():
+            return 1
+        lines = [l.strip() for l in body.splitlines()]
+        for line in lines:
+            if line.startswith("{") and any(k in line for k in ('"result"', '"agent_message"', '"response"')):
+                return 1 if re.search(r'"is_error"\s*:\s*true', line) else 0
+        return 0 if not any(l.startswith("{") for l in lines) else 1
 
     def log(self, kind, msg):
         self.store.event(kind, msg)
@@ -708,6 +875,20 @@ class Engine:
             for sid, proc in list(self.procs.items()):
                 self.killed.add(sid)
                 Hardware.kill_tree(proc.pid)
+        elif self.procs:
+            # Live sessions stay as they are (process and 'running' row): the next process adopts them, so
+            # the wait threads here must not finish them if they end before this process exits. A finish
+            # that began before the flag was set (a session that ended after drained() said yes) is left
+            # to complete, since the process exiting would cut a merge short.
+            with self._crit_lock:
+                self._handover = True
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                with self._crit_lock:
+                    if not self._crit_n:
+                        break
+                time.sleep(0.2)
+        self._save_state()
         try:
             self._lockf.close()        # closing the file releases the lock
         except Exception:
@@ -786,6 +967,7 @@ class Engine:
                 if r.get("worktree"):
                     git_ops.remove_worktree(self.repo, r["worktree"], r.get("branch"))
                 self.store.kv_set(f"vgac_wait:{iid}", "")
+            self.store.kv_set(f"vgac_told:{iid}", "")
             if item["status"] == "running" and item["session_id"]:
                 self.kill_session(item["session_id"])
             if item["status"] in ("merging",):
@@ -978,7 +1160,7 @@ class Engine:
 
     # ------------------------------------------------------------------ scheduling
     def schedule(self):
-        if self.paused or not self.cfg.trusted:
+        if self.paused or self._draining or not self.cfg.trusted:
             return
         with SCHED_LOCK:
             queued = self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY priority, created")
@@ -1010,7 +1192,10 @@ class Engine:
                         break
                     continue
                 try:
-                    self.start_session(item, (pname, model, tier), need, gpu)
+                    with self._critical():
+                        if self._draining:
+                            return
+                        self.start_session(item, (pname, model, tier), need, gpu)
                     per_provider[pname] = per_provider.get(pname, 0) + 1
                 except Exception as e:
                     self.log("error", f"#{item['id']} could not start: {e}")
@@ -1256,7 +1441,9 @@ class Engine:
         """After a run: True if the CLI said it was signed out. Marks the provider held and the session
         failed; the caller puts its work back to wait."""
         line = providers.signed_out(self.cfg["providers"].get(pname) or {}, out)
-        self.auth_stopped.discard(sid)
+        if sid in self.auth_stopped:
+            self.auth_stopped.discard(sid)
+            self._save_state()
         if not line:
             return False
         self._mark_signed_out(pname, line, sid)
@@ -1284,6 +1471,7 @@ class Engine:
             lines, tail = text[:cut], text[cut:][-200_000:]
             if lines and providers.signed_out(prov, lines):
                 self.auth_stopped.add(sid)
+                self._save_state()
                 Hardware.kill_tree(proc.pid)
                 return
 
@@ -1331,9 +1519,10 @@ class Engine:
 
     def _run_deferred(self):
         """Consults held back while their provider was signed out run once it is signed in."""
-        if not self._deferred_consults or self.auth_blocked(self.consult_cfg()["provider"]):
+        if not self._deferred_consults or self._draining or self.auth_blocked(self.consult_cfg()["provider"]):
             return
         todo, self._deferred_consults = self._deferred_consults, []
+        self._save_state()
         for iid, situation, detail, root in todo:
             threading.Thread(target=self._consult_run, args=(iid, situation, detail, root), daemon=True).start()
 
@@ -1906,7 +2095,9 @@ class Engine:
         if not u:
             return
         cost = u["cost_usd"]
-        if cost is None:
+        if cost is not None:
+            cost = self._run_cost(sid, providers.parse_output(out)[1] or s["conversation_id"], cost)
+        else:
             p = (self.cfg["providers"].get(s["provider"], {}).get("prices") or {}).get(s["model"])
             if p:
                 cost = (u["input"] * p.get("input", 0) + u["cache_read"] * p.get("cache_read", 0)
@@ -1915,6 +2106,39 @@ class Engine:
         self.store.update("sessions", sid, tok_in=u["input"], tok_cache_read=u["cache_read"],
                           tok_cache_write=u["cache_write"], tok_out=u["output"],
                           cost_usd=round(cost, 5) if cost is not None else None)
+
+    def _run_cost(self, sid, conv, cost):
+        """The cost of this run alone. On a resumed conversation the Claude CLI's total_cost_usd is the
+        conversation's running total, so the earlier runs' share (the sum of their stored costs) is taken
+        off. A figure below that sum was not a running total and is kept as it is."""
+        if not conv:
+            return cost
+        r = self.store.query("SELECT SUM(cost_usd) c FROM sessions WHERE conversation_id=? AND id<? "
+                             "AND cost_usd IS NOT NULL", (conv, sid))
+        before = (r[0]["c"] if r else None) or 0.0
+        return cost - before if cost >= before else cost
+
+    def _fix_resumed_costs(self):
+        """Once: sessions stored before _run_cost kept the running total of their conversation, which
+        counted every earlier run of it again. Store each run's own share instead."""
+        if self.store.kv_get("resumed_costs_fixed"):
+            return
+        convs = {}
+        for s in self.store.query("SELECT id, conversation_id, cost_usd FROM sessions WHERE conversation_id "
+                                  "IS NOT NULL AND conversation_id != '' AND cost_usd IS NOT NULL ORDER BY id"):
+            convs.setdefault(s["conversation_id"], []).append(s)
+        fixed = 0
+        for runs in convs.values():
+            before = 0.0
+            for s in runs:
+                own = s["cost_usd"] - before if s["cost_usd"] >= before else s["cost_usd"]
+                if abs(own - s["cost_usd"]) > 1e-9:
+                    self.store.update("sessions", s["id"], cost_usd=round(own, 5))
+                    fixed += 1
+                before += own
+        self.store.kv_set("resumed_costs_fixed", "1")
+        if fixed:
+            self.log("engine", f"Corrected the cost of {fixed} resumed session(s) that counted earlier runs again")
 
     def _backfill_usage(self):
         """Once, for sessions that finished before AOS recorded tokens."""
@@ -2106,8 +2330,29 @@ class Engine:
         return proc
 
     def _wait_session(self, sid, proc):
+        """proc is a Popen, or an _Adopted for a session an earlier process started."""
         code = proc.wait()
-        self.procs.pop(sid, None)
+        if code is None:                       # an adopted process whose code nobody saw
+            try:
+                with open(self.store.get("sessions", sid)["log_path"], encoding="utf-8", errors="replace") as f:
+                    code = self._judge_exit(f.read())
+            except OSError:
+                code = 1
+        # The handover check and entering the critical section happen under one lock, so stop() either
+        # sees this finish counted (and waits for it) or this thread sees the handover (and leaves it).
+        with self._crit_lock:
+            if self._handover:
+                return                         # the next AOS process finishes it, from the log
+            self._crit_n += 1
+        try:
+            # procs keeps the entry until the critical section has begun, so drained() cannot see a gap.
+            self.procs.pop(sid, None)
+            self._finish_guarded(sid, code)
+        finally:
+            with self._crit_lock:
+                self._crit_n -= 1
+
+    def _finish_guarded(self, sid, code):
         for attempt in range(3):
             try:
                 self._finish_session(sid, code)
@@ -2360,6 +2605,7 @@ class Engine:
         if waits:
             self._park_for_vgac(item, s, code, report, conv, waits)
             return
+        self.store.kv_set(f"vgac_told:{item['id']}", "")
         git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])      # nothing to merge
         # Before the item counts as reported: an item that depends on it must not start in between.
         if item["task_type"] == VGAC_TYPE:
@@ -2381,8 +2627,11 @@ class Engine:
         conversation, until poll_vgac_waits resumes it."""
         resume = json.dumps({"provider": s["provider"], "model": s["model"], "conv": conv, "worktree": s["worktree"],
                              "branch": s["branch"], "base_commit": s["base_commit"]})
+        # The stopped builds the session was last told about: they wake it again only once they change.
+        told = json.loads(self.store.kv_get(f"vgac_told:{item['id']}") or "[]")
+        self.store.kv_set(f"vgac_told:{item['id']}", "")
         self.store.kv_set(f"vgac_wait:{item['id']}", json.dumps({"assets": assets, "since": time.time(),
-                                                                 "sid": s["id"], "resume": resume}))
+                                                                 "sid": s["id"], "resume": resume, "told": told}))
         # The worktree is handed on to the resumed session, as answer_item does.
         self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
                           exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
@@ -2438,16 +2687,29 @@ class Engine:
                 continue
             problems = [x for x in states if x["status"] in VGAC_PROBLEM]
             finished = [x for x in states if x["status"] in VGAC_FINISHED]
-            if problems:
-                why = f"{len(problems)} build(s) stopped and need you; the others may still be running."
-            elif len(finished) == len(states):
+            # A build still stopped as it was when the session last heard of it is waiting on the user in
+            # VGAC: resuming for it again only has the session say so again (and costs a run each poll).
+            told = set(w.get("told") or [])
+            held = [x for x in problems if _vgac_sig(x) in told]
+            new = [x for x in problems if _vgac_sig(x) not in told]
+            if new:
+                why = f"{len(new)} build(s) stopped and need you; the others may still be running."
+            elif len(finished) == len(states) and not held:
                 why = "Every build finished."
             elif time.time() - w["since"] > VGAC_WAIT_HOURS * 3600:
                 why = f"The builds have run for more than {VGAC_WAIT_HOURS} hours; this is where they are."
             else:
-                note = f"Waiting for VGAC: {len(finished)} of {len(states)} build(s) finished"
+                if held:
+                    note = (VGAC_HELD_NOTE + "; ".join(
+                        f"{x['name'] or x['id']} is {x['status']}" + (f" at {x['stage']}" if x["stage"] else "")
+                        + (f" ({x['reason']})" if x["reason"] else "") for x in held)
+                        + ". Fix it there (or cancel this item) and AOS goes on by itself.")[:500]
+                else:
+                    note = f"Waiting for VGAC: {len(finished)} of {len(states)} build(s) finished"
                 if it["notes"] != note:
                     self.store.update("work_items", it["id"], notes=note)
+                    if held:
+                        self.log("item", f"#{it['id']} waits for you in VGAC")
                 continue
             self._resume_from_vgac(it, w, states, why)
 
@@ -2466,6 +2728,8 @@ class Engine:
         if resume and not os.path.isdir(json.loads(resume).get("worktree") or ""):
             resume = None
         self.store.kv_set(f"vgac_wait:{item['id']}", "")
+        self.store.kv_set(f"vgac_told:{item['id']}",
+                          json.dumps([_vgac_sig(x) for x in states if x["status"] in VGAC_PROBLEM]))
         self.store.update("work_items", item["id"], status="queued", description=desc.rstrip() + "\n\n" + section,
                           resume=resume, notes=f"VGAC: {why}"[:500])
         self.log("item", f"#{item['id']} resumes: {why}")
@@ -2576,7 +2840,7 @@ class Engine:
 
     # ------------------------------------------------------------------ review
     def schedule_reviews(self):
-        if not self.cfg["review"]["enabled"] or self.paused or not self.cfg.trusted:
+        if not self.cfg["review"]["enabled"] or self.paused or self._draining or not self.cfg.trusted:
             return
         rv = self.cfg["review"]
         prov = self.cfg["providers"].get(rv["provider"])
@@ -2600,12 +2864,15 @@ class Engine:
                 if not ok:
                     return
                 # The session row exists before the thread starts, so the next check counts it.
-                sid = self.store.insert("sessions", role="reviewer", work_item_id=item["id"], provider=rv["provider"],
-                                        model=rv["model"], status="starting", started=time.time(),
-                                        res_cpu=need["cpu"], res_ram=need["ram"], res_vram=need["vram"],
-                                        gpu_index=gpu, tier="review", reason="review before merge")
-                self.reviewing.add(item["id"])
-                threading.Thread(target=self._review, args=(item, sid), daemon=True).start()
+                with self._critical():
+                    if self._draining:
+                        return
+                    sid = self.store.insert("sessions", role="reviewer", work_item_id=item["id"], provider=rv["provider"],
+                                            model=rv["model"], status="starting", started=time.time(),
+                                            res_cpu=need["cpu"], res_ram=need["ram"], res_vram=need["vram"],
+                                            gpu_index=gpu, tier="review", reason="review before merge")
+                    self.reviewing.add(item["id"])
+                    threading.Thread(target=self._review, args=(item, sid), daemon=True).start()
 
     def _review(self, item, sid):
         rv = self.cfg["review"]
@@ -2883,6 +3150,11 @@ class Engine:
                           if done else "")
             return
         self.consulting.add(item["id"])
+        if self._draining:
+            # Parked like a consult waiting for a sign-in: kept in kv, run by the next process.
+            self._deferred_consults.append((item["id"], situation, detail, root))
+            self._save_state()
+            return
         threading.Thread(target=self._consult_run, args=(item["id"], situation, detail, root), daemon=True).start()
 
     def _to_user(self, item, situation, detail, why=""):
@@ -2965,6 +3237,7 @@ class Engine:
                 # The item stays with the orchestrator (hidden from Needs you) and the consult runs again
                 # once it is signed in. Needs you asks for the sign-in meanwhile.
                 self._deferred_consults.append((iid, situation, detail, root))
+                self._save_state()
                 self.log("orchestrator", f"consult on #{iid} waits: {e.args[0]} is signed out")
                 return
             except Exception as e:
@@ -3167,8 +3440,10 @@ class Engine:
             hours = int(hours or (self.cfg.data.get("optimizer") or {}).get("hours") or 720)
         except (TypeError, ValueError):
             hours = 720
-        self.optimizing = True
-        threading.Thread(target=self._optimize, args=(max(1, min(hours, 24 * 90)), o), daemon=True).start()
+        with self._critical():
+            self._need_open()
+            self.optimizing = True
+            threading.Thread(target=self._optimize, args=(max(1, min(hours, 24 * 90)), o), daemon=True).start()
         return "started"
 
     def optimize_data(self, hours):
@@ -3381,7 +3656,7 @@ class Engine:
         return what
 
     # Groups for the hourly charts, in a fixed order so each keeps its colour.
-    METRIC_GROUPS = ("Planning", "Consults", "Implementers", "Reviewers", "Reports", "Vision")
+    METRIC_GROUPS = ("Planning", "Consults", "Implementers", "Reviewers", "Report-only types", "Asset builds", "Vision")
 
     def metrics(self, hours=24, now=None):
         """Spend and tokens per hour and by session type, plus a tuning table (task type x model) and how
@@ -3413,7 +3688,10 @@ class Engine:
             elif s["role"] == "optimizer":
                 group, kind = "Planning", "Optimization analysis"
             else:
-                group = "Reports" if (s["role"] == "report" or s["task_type"] in report_types) else "Implementers"
+                # VGAC sessions report rather than merge, but they drive asset builds: a group of their own,
+                # so it is not mistaken for the Reports tab.
+                group = ("Asset builds" if s["task_type"] == VGAC_TYPE else "Report-only types"
+                         if (s["role"] == "report" or s["task_type"] in report_types) else "Implementers")
                 kind = s["task_type"] or "?"
             t0 = s["started"] or s["ended"] or 0
             t1 = max(s["ended"] or t0, t0)
@@ -3593,6 +3871,7 @@ class Engine:
     def set_paused(self, on):
         """Paused: running sessions finish, but no new session, review or automatic batch starts."""
         self.paused = bool(on)
+        self._save_state()
         self.log("engine", "paused: running work finishes, nothing new starts" if on else "resumed")
 
     def answer_item(self, item, answer, who="you"):
@@ -3680,9 +3959,12 @@ class Engine:
         if self.auth_blocked(o["provider"]):
             raise ValueError(f"the chat's provider ({o['provider']}) is signed out. Sign in from Needs you, "
                              "then send your message again")
+        self._need_open()
         self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
-        self.talking = True
-        threading.Thread(target=self._talk, args=(text,), daemon=True).start()
+        with self._critical():
+            self._need_open()
+            self.talking = True
+            threading.Thread(target=self._talk, args=(text,), daemon=True).start()
         return "asked"
 
     def _talk_context(self, seen=None):
@@ -3940,8 +4222,9 @@ class Engine:
             out.append({"key": f"of{last[0]['id']}", "kind": "plan_failed", "ts": last[0]["ended"] or 0,
                         "who": self._who(role="orchestrator", sid=last[0]["id"], about="planning"),
                         "text": "The last plan failed: " + (last[0]["summary"] or "")[:400]})
-        waiting = self.store.query("SELECT * FROM work_items WHERE archived=0 AND status IN "
-                                   "('needs_input','review','failed','proposed') ORDER BY id DESC")
+        waiting = self.store.query("SELECT * FROM work_items WHERE archived=0 AND (status IN "
+                                   "('needs_input','review','failed','proposed') OR (status='waiting_vgac' "
+                                   "AND notes LIKE ?)) ORDER BY id DESC", (VGAC_HELD_NOTE + "%",))
         sids = sorted({it["session_id"] for it in waiting if it["session_id"]})
         roles = {r["id"]: r["role"] for r in self.store.query(
             f"SELECT id, role FROM sessions WHERE id IN ({','.join('?' * len(sids))})", sids)} if sids else {}
@@ -3969,6 +4252,9 @@ class Engine:
             elif st == "review" and it["review"] and it["id"] not in self.reviewing and not (it["notes"] or "").startswith("Waiting for review"):
                 out.append({"who": who, "key": f"r{it['id']}", "kind": "review_stuck", "item": it["id"], "ts": it["updated"],
                             "text": f"#{it['id']} {it['title']}: {it['review'][:200]} Accept or send it back."})
+            elif st == "waiting_vgac":
+                out.append({"who": who, "key": f"v{it['id']}-{it['updated']}", "kind": "vgac_held", "item": it["id"],
+                            "ts": it["updated"], "text": f"#{it['id']} {it['title']}: {it['notes'][len(VGAC_HELD_NOTE):]}"})
             elif st == "failed":
                 out.append({"who": who, "key": f"f{it['id']}", "kind": "item_failed", "item": it["id"], "ts": it["updated"],
                             "text": f"#{it['id']} {it['title']} failed: {(it['notes'] or '')[:200]}"})
@@ -4058,6 +4344,7 @@ class Engine:
         if not s or s["status"] not in ("starting", "running"):
             return
         self.killed.add(sid)
+        self._save_state()
         if s["pid"]:
             Hardware.kill_tree(s["pid"])
 
@@ -4100,8 +4387,10 @@ class Engine:
                              "PATH). Install it, or pick another orchestrator in Settings")
         if self.auth_blocked(o["provider"]):
             raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, then plan again")
-        self.planning = True
-        threading.Thread(target=self._plan, args=(goal, followup), daemon=True).start()
+        with self._critical():
+            self._need_open()
+            self.planning = True
+            threading.Thread(target=self._plan, args=(goal, followup), daemon=True).start()
 
     def _plan_snapshot(self):
         """What a plan saw, so a follow-up can say what changed: the items in flight with their status,
@@ -4427,7 +4716,7 @@ class Engine:
     # ------------------------------------------------------------------ batch merge and test
     def maybe_auto_batch(self):
         b = self.cfg["batch"]
-        if not b["auto"] or self.batch_lock.locked() or self.paused or not self.cfg.trusted:
+        if not b["auto"] or self.batch_lock.locked() or self.paused or self._draining or not self.cfg.trusted:
             return
         if self.batch_hold and time.time() < self.batch_hold[0]:
             return                       # a batch just failed for a reason retrying will not fix
@@ -4524,6 +4813,11 @@ class Engine:
         return ""
 
     def run_batch(self):
+        with self._critical():          # drained() must not see a gap before batch_lock is taken
+            self._need_open()
+            return self._run_batch()
+
+    def _run_batch(self):
         self._need_trust()
         blocker = self._main_checkout_blocker()
         if blocker:

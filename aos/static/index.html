@@ -131,8 +131,8 @@
   .hidden { display: none; }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
   /* Metrics charts: series colours in a fixed order (validated categorical palette), stepped for dark mode. */
-  :root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; --c6: #7c5cd6; }
-  @media (prefers-color-scheme: dark) { :root { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; --c6: #9478e8; } }
+  :root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; --c6: #7c5cd6; --c7: #5f7d8c; }
+  @media (prefers-color-scheme: dark) { :root { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; --c6: #9478e8; --c7: #86a3b3; } }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
   .tile .k { font-size: 12px; color: var(--muted); }
@@ -172,6 +172,11 @@
                  padding: 10px 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.5; }
   #pauseBanner b { color: var(--warn); }
   #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
+  #statusBars { position: fixed; top: 0; left: 0; right: 0; z-index: 7; }
+  #statusBars > div { display: none; padding: 6px 20px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
+  #linkBar { color: var(--warn); }
+  #errBar { color: var(--bad); white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
+  #devBar { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -482,6 +487,7 @@
   <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Enter sends, Ctrl+Enter starts a new line."></textarea>
     <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
 </div></div>
+<div id="statusBars"><div id="linkBar">AOS is restarting... reconnecting</div><div id="errBar"></div><div id="devBar"><span id="devMsg"></span><span style="flex:1"></span><button class="b" id="devRestart" title="Restart AOS now (dev mode)">Restart AOS</button></div></div>
 <div id="toast"></div>
 
 <script>
@@ -593,6 +599,8 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="post('/api/items/approve_all')">Approve all</button> <button class="b" onclick="showItems()">Look at them first</button>`;
     } else if (e.kind === "review_stuck") {
       btns = `<button class="b primary" onclick="act(${e.item},'accept')">Accept</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="act(${e.item},'rereview')">Review again</button>`;
+    } else if (e.kind === "vgac_held") {
+      btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
       btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
     }
@@ -1185,7 +1193,7 @@ async function loadReports() {
   rtable("#repCons");
 }
 // ---- Metrics: spend and tokens per hour, by session type, tuning, reviewers
-const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"];
+const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)", "var(--c7)"];
 const rate = x => x == null ? "" : Math.round(100 * x) + "%";
 function niceMax(v) {
   if (!(v > 0)) return 1;
@@ -1823,11 +1831,33 @@ document.querySelectorAll("h2[data-fold]").forEach(h => {
   setFold(h, h.dataset.open === "1");                       // Work items starts folded, the rest open
   h.onclick = () => setFold(h, $(`#${h.dataset.fold}Body`).style.display === "none");
 });
+// Dev mode (aos --dev): the server restarts itself when its code changes and the page follows it.
+// A new boot_id means a new server process: reload. A new static_rev means the page files changed.
+let bootId = null, staticRev0 = undefined;
+function devCheck(j) {
+  if (j.boot_id === undefined) return;
+  if (bootId !== null && j.boot_id !== bootId) { location.reload(); return; }
+  bootId = j.boot_id;
+  const d = j.dev;
+  if (d && d.static_rev !== undefined) {
+    if (staticRev0 === undefined) staticRev0 = d.static_rev;
+    else if (d.static_rev !== staticRev0) { location.reload(); return; }
+  }
+  $("#errBar").style.display = d && d.error ? "block" : "none";
+  if (d && d.error) $("#errBar").textContent = "Code change not loaded: " + d.error.trim().split("\n").slice(0, 3).join("\n");
+  $("#devBar").style.display = d ? "flex" : "none";
+  $("#devMsg").textContent = d && (d.pending || d.reload_state) ? "Reloading AOS..." : "";
+}
+function linkBar(down) { $("#linkBar").style.display = down ? "block" : "none"; }
+$("#devRestart").onclick = () => post("/api/reload", {force: true}).catch(() => {});
 async function refresh() {
   if (document.hidden) return;              // a background tab does not poll; it catches up when shown
   if (S && busy()) return;
   try {
-    A = await (await fetch("/api/app")).json();
+    const ra = await fetch("/api/app");
+    if (!ra.ok) throw Object.assign(new Error("app " + ra.status), {status: ra.status});
+    A = await ra.json();
+    linkBar(false); devCheck(A);
     if (!A.repos.some(r => r.path === repo)) { repo = A.repos.length ? A.repos[0].path : ""; cfgLoaded = false; }
     localStorage.setItem("aos.repo", repo);
     renderRepos(); showPanes();
@@ -1836,8 +1866,9 @@ async function refresh() {
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
     const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : "") + (S && S.hash ? "&since=" + S.hash : ""));
-    if (!r.ok) return;
+    if (!r.ok) throw Object.assign(new Error("state " + r.status), {status: r.status});
     const j = await r.json();
+    devCheck(j);
     if (j.same) {
       if (!S || S.hash !== j.hash) return;    // another reply replaced S meanwhile; the next poll catches up
       const {usage, same, ...live} = j;
@@ -1847,7 +1878,11 @@ async function refresh() {
     render(false);
     if (reportsPending && curTab === "reports") { reportsPending = false; loadReports(); loadMetrics(); }
     if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
-  } catch (e) { $("#repo").textContent = "Disconnected from aos"; }
+  } catch (e) {
+    // No answer at all, or a server error: AOS is down or restarting. A 4xx (say, a repo that is not
+    // open) is an ordinary answer, not a lost connection.
+    if (!e.status || e.status >= 500) { $("#repo").textContent = "Disconnected from aos"; linkBar(true); }
+  }
 }
 function switchRepo(p) { repo = p; cfgLoaded = false; panelForced = false; refresh(); }
 async function openRepo(p) {

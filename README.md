@@ -311,6 +311,13 @@ still runs in batches. See "Running commands" below.
 
 The orchestrator remembers its conversation between plans (Claude `--resume`, agy `--conversation`).
 
+### Dev mode
+
+`.\run.ps1 -Dev` (or `python -m aos --dev`) restarts AOS when a file under `aos/` changes. A change
+runs only after it compiles and AOS imports; otherwise the dashboard shows the error and the old
+AOS keeps running. Agent sessions keep running across the restart, and the page reconnects by itself.
+Ctrl+C stops AOS and the sessions it runs, as without dev mode.
+
 ## Tests
 
 ```powershell

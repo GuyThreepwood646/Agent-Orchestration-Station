@@ -5,8 +5,11 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
+
+import psutil
 
 from .engine import Engine
 from .config import DEFAULTS
@@ -14,6 +17,10 @@ from .hardware import Hardware
 from .models import ModelCatalog
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Set by the dev supervisor (aos/supervisor.py) for the worker it starts. Read once, then removed from
+# the environment: agent sessions inherit os.environ and must not see it.
+CONTROL_DIR = os.environ.pop("AOS_CONTROL_DIR", "") or None
+DRAIN_WAIT = 120           # seconds a reload waits for in-flight work to finish before it goes anyway
 
 # AOS_SETTINGS lets tests (or a second setup) use their own list of open repos.
 SETTINGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".aos-app.json")
@@ -47,7 +54,13 @@ def _which(program):
 class App:
     def __init__(self):
         self.hw = Hardware()
-        self.services = Services()
+        self.request_stop = None   # set by __main__: shuts the HTTP server down (called from a thread)
+        self.reload_state = ""     # "", "draining" or "restarting" (dev reload)
+        self._force = False
+        self._reload_lock = threading.Lock()
+        # Services the previous worker handed over (dev mode); the voice server is always stopped.
+        handed = read_handover(handover_path()) if self.supervised else {}
+        self.services = Services(handed)
         from .voice import Voice
         self.voice = Voice()
         self.models = ModelCatalog(service_running=self.services.running)
@@ -112,6 +125,8 @@ class App:
         with self.lock:
             if key not in self.engines:
                 self.engines[key] = Engine(path, hw=self.hw, peers=self._peers_of(key), services=self.services)
+                if getattr(self, "reload_state", ""):
+                    self.engines[key].begin_drain()     # opened during a reload: it starts no work either
             eng = self.engines[key]
             eng.recheck_config()           # opened again: a change to its config since asks for trust again
             for lst in ("open", "recent"):
@@ -134,17 +149,105 @@ class App:
             self.settings["open"] = [p for p in self.settings["open"] if _key(p) != key]
             self._save()
 
-    def shutdown(self):
-        """Stop every repo's sessions and the services AOS started, so nothing is left running."""
+    def shutdown(self, handover=False):
+        """Stop every repo's sessions and the services AOS started, so nothing is left running.
+        handover=True (a dev reload): sessions and services keep running for the next worker to take
+        over; the services are written to services.json for it."""
         for eng in list(self.engines.values()):
             try:
-                eng.stop(kill_sessions=True)
+                eng.stop(kill_sessions=not handover)
             except Exception:
                 pass
-        self.services.stop_all_ours()
-        self.voice.stop()
+        if handover:
+            write_handover(handover_path(), self.services.handover_records())
+        else:
+            self.services.stop_all_ours()
+        self.voice.stop()       # its server exits with this process (voice/server.py --parent), so it is stopped
         if getattr(self, "telegram", None):
             self.telegram.stop()
+
+    # ---- dev mode (see aos/supervisor.py)
+    @property
+    def supervised(self):
+        return CONTROL_DIR is not None
+
+    def start_dev(self):
+        """Dev mode: watch for the supervisor's reload.request and reload when it appears."""
+        if not self.supervised:
+            return
+        path = os.path.join(CONTROL_DIR, "reload.request")
+
+        def watch():
+            while True:
+                time.sleep(0.5)
+                if not os.path.exists(path):
+                    continue
+                force = False
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        force = bool(json.load(f).get("force"))
+                except (OSError, ValueError, AttributeError):
+                    pass
+                try:
+                    os.remove(path)            # the worker acts on it once
+                except OSError:
+                    pass
+                try:
+                    self.begin_reload(force=force)
+                except ValueError:
+                    pass
+
+        threading.Thread(target=watch, daemon=True, name="dev-reload-watch").start()
+
+    def begin_reload(self, force=False):
+        """Restart this worker so the supervisor starts it again on the new code. Agent sessions keep
+        running and the next worker takes them over. Nothing new starts while in-flight work finishes
+        (Engine.drained). Calling it again while a reload runs only adds force."""
+        if not self.supervised:
+            raise ValueError("AOS is not running under the dev supervisor")
+        with self._reload_lock:
+            if self.reload_state:
+                self._force = self._force or force
+                return
+            with self.lock:
+                self.reload_state = "draining"
+                self._force = force
+                engines = list(self.engines.values())
+        for eng in engines:
+            try:
+                eng.begin_drain()
+            except Exception as e:
+                print(f"AOS dev: could not drain {eng.repo}: {e}", file=sys.stderr, flush=True)
+        print("AOS dev: reloading; letting running work reach a safe point", file=sys.stderr, flush=True)
+        threading.Thread(target=self._finish_reload, daemon=True, name="dev-reload").start()
+
+    def _finish_reload(self):
+        deadline = time.time() + DRAIN_WAIT
+        while not self._force:
+            with self.lock:
+                engines = list(self.engines.values())
+            if all(_drained(eng) for eng in engines):
+                break
+            if time.time() > deadline:
+                print("AOS dev: work did not finish in time; reloading anyway", file=sys.stderr, flush=True)
+                break
+            time.sleep(0.5)
+        self.reload_state = "restarting"
+        if self.request_stop:
+            self.request_stop()
+
+    def dev_status(self):
+        """None unless supervised; else the supervisor's status.json plus reload_state."""
+        if not self.supervised:
+            return None
+        try:
+            with open(os.path.join(CONTROL_DIR, "status.json"), encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        d = d if isinstance(d, dict) else {}
+        d["reload_state"] = self.reload_state
+        return d
 
     def get(self, path):
         eng = self.engines.get(_key(path or ""))
@@ -165,13 +268,89 @@ class App:
                 "hardware": self.hw.snapshot(), "services": self.services.status()}
 
 
+def _drained(eng):
+    try:
+        return eng.drained()
+    except Exception as e:
+        print(f"AOS dev: drain check failed for {eng.repo}: {e}", file=sys.stderr, flush=True)
+        return True
+
+
+def handover_path():
+    """services.json in the dev control folder, or None when AOS is not supervised."""
+    return os.path.join(CONTROL_DIR, "services.json") if CONTROL_DIR else None
+
+
+def read_handover(path):
+    """What the previous worker left running, read once: the file is deleted. Entries are checked
+    against the live process when they are adopted, since a pid can be reused."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return data if isinstance(data, dict) else {}
+
+
+def write_handover(path, records):
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2)
+    os.replace(tmp, path)
+
+
+def process_record(pid):
+    """What a later worker needs to find this process again and tell it is the same one."""
+    try:
+        return {"pid": pid, "create_time": psutil.Process(pid).create_time()}
+    except psutil.Error:
+        return None
+
+
 class Services:
     """Local services a provider needs (Ollama). Never started automatically. AOS stops only a
-    service it started itself; one started elsewhere is reported, never killed."""
+    service it started itself; one started elsewhere is reported, never killed. In dev mode a service
+    started by the previous worker is adopted (by pid) and counts as started here."""
 
-    def __init__(self):
+    def __init__(self, handed=None):
         self.procs = {}            # name -> Popen we started
+        self.adopted = {}          # name -> psutil.Process started by the previous worker
         self.cache = {}            # name -> (time, running)
+        for name, rec in (handed or {}).items():
+            if name == "voice" or not isinstance(rec, dict):
+                continue
+            try:
+                p = psutil.Process(int(rec["pid"]))
+                if abs(p.create_time() - float(rec["create_time"])) < 1.0:
+                    self.adopted[name] = p
+            except (psutil.Error, KeyError, TypeError, ValueError):
+                pass
+
+    def _adopted_alive(self, name):
+        p = self.adopted.get(name)
+        return p is not None and p.is_running()
+
+    def handover_records(self):
+        """Services AOS started, for the next worker to adopt. Nothing is stopped here."""
+        out = {}
+        for name, p in self.procs.items():
+            rec = process_record(p.pid) if p.poll() is None else None
+            if rec:
+                out[name] = rec
+        for name, p in self.adopted.items():
+            rec = process_record(p.pid) if p.is_running() else None
+            if rec:
+                out[name] = rec
+        return out
 
     @staticmethod
     def _spec(name):
@@ -203,7 +382,7 @@ class Services:
         out = {}
         for name, prov in DEFAULTS["providers"].items():
             if prov.get("service"):
-                ours = name in self.procs and self.procs[name].poll() is None
+                ours = (name in self.procs and self.procs[name].poll() is None) or self._adopted_alive(name)
                 out[name] = {"running": self.running(name), "started_here": ours,
                              "installed": bool(_which(prov["service"]["start"][0]))}
         return out
@@ -227,17 +406,23 @@ class Services:
 
     def stop(self, name):
         p = self.procs.get(name)
-        if not p or p.poll() is not None:
+        if p and p.poll() is None:
+            pid = p.pid
+        elif self._adopted_alive(name):
+            pid = self.adopted[name].pid
+        else:
+            self.adopted.pop(name, None)
             if self.running(name, max_age=0):
                 raise ValueError(f"{name} is running but was not started by AOS; stop it where it was started")
             return "not running"
-        Hardware.kill_tree(p.pid)         # its model runners are child processes; this unloads them
+        Hardware.kill_tree(pid)           # its model runners are child processes; this unloads them
         self.procs.pop(name, None)
+        self.adopted.pop(name, None)
         self.cache.pop(name, None)
         return "stopped"
 
     def stop_all_ours(self):
-        for name in list(self.procs):
+        for name in list(self.procs) + list(self.adopted):
             try:
                 self.stop(name)
             except Exception:

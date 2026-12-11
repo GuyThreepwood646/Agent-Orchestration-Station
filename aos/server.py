@@ -12,11 +12,50 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .app import browse_folder
+try:
+    from .app import CONTROL_DIR
+except ImportError:
+    CONTROL_DIR = None
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-# A fresh secret each launch, written into the page the server hands out. Every API call must carry
-# it, so a web page from another site or local server cannot drive AOS (it cannot read the page).
-TOKEN = secrets.token_urlsafe(32)
+
+
+def load_token(control_dir):
+    """The secret every API call must carry. Dev mode (control_dir set) keeps one token in a file, so
+    a restarted server does not invalidate the page still open in the browser. Otherwise it is fresh
+    each launch."""
+    if not control_dir:
+        return secrets.token_urlsafe(32)
+    os.makedirs(control_dir, exist_ok=True)
+    path = os.path.join(control_dir, "token")
+    try:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if tok:
+            return tok
+    except FileNotFoundError:
+        pass
+    # Write the new token under a temporary name, then link it into place: the link fails if another
+    # process created the file first, and then that file's token is the one to use.
+    tok = secrets.token_urlsafe(32)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(tok)
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+    finally:
+        os.remove(tmp)
+    return tok
+
+
+# A secret written into the page the server hands out. Every API call must carry it, so a web page
+# from another site or local server cannot drive AOS (it cannot read the page).
+TOKEN = load_token(CONTROL_DIR)
+# Identifies this server process. A page that sees a new one after a dev restart reloads itself.
+BOOT_ID = secrets.token_hex(8)
 
 # Parts of /api/state that change from one poll to the next (live readings, flags and timers). They
 # go out on every poll. Everything else changes only when work, settings or history change, so it
@@ -24,7 +63,14 @@ TOKEN = secrets.token_urlsafe(32)
 # is volatile too; it is lifted out of the session rows into "usage". "needs_you" is short and some
 # of its entries are stamped with the current time on every call, so it always goes as well.
 VOLATILE = ("hardware", "reserved", "other_repo_sessions", "tool_runs", "planning", "batch_running",
-            "paused", "live_sessions", "orch_talking", "optimizing", "batch_hold", "needs_you")
+            "paused", "live_sessions", "orch_talking", "optimizing", "batch_hold", "needs_you",
+            "boot_id", "dev")
+
+
+def dev_status(app):
+    """The dev supervisor's status for the page (None when AOS runs unsupervised)."""
+    fn = getattr(app, "dev_status", None)
+    return fn() if fn else None
 
 
 def state_reply(st, since=""):
@@ -105,7 +151,8 @@ def make_handler(app, port):
                     tg = getattr(app, "telegram", None)
                     return self._send(200, tg.status() if tg else {"off": True})
                 if path == "/api/app":
-                    return self._send(200, app.summary())
+                    # The page polls this even with no repo open, so it carries the restart signals too.
+                    return self._send(200, dict(app.summary(), boot_id=BOOT_ID, dev=dev_status(app)))
                 if path == "/api/voice":
                     return self._send(200, app.voice.status())
                 if path == "/api/voice/recording":
@@ -119,6 +166,8 @@ def make_handler(app, port):
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
                 if path == "/api/state":
                     st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
+                    st["boot_id"] = BOOT_ID
+                    st["dev"] = dev_status(app)
                     return self._send(200, state_reply(st, q.get("since", "")))
                 if path == "/api/row":
                     # One item's or session's whole row: the state lists carry previews of long text.
@@ -196,6 +245,14 @@ def make_handler(app, port):
                     else:
                         raise ValueError("unknown phone action")
                     return self._send(200, tg.status())
+                if p == "/api/reload":
+                    # Dev mode: drain the engines and let the supervisor start a new process. 409 when
+                    # AOS is not supervised (or a reload is already under way and refuses).
+                    try:
+                        app.begin_reload(bool(b.get("force")))
+                    except ValueError as e:
+                        return self._send(409, {"error": str(e)})
+                    return self._send(200, {"ok": True})
                 if p == "/api/voice/start":
                     return self._send(200, {"result": app.voice.start()})
                 if p == "/api/voice/speak":
