@@ -85,6 +85,18 @@ anything with Unity-made ids (NetworkObject hashes, guids), importing models, ed
 tests. One runs at a time in a persistent copy of the project. Its files list must
 cover what the generators write (for example Assets/Game/Art/Fauna/**)."""
 
+E2E_PLAN_NOTES = """end-to-end tests that drive the running app in a browser: write or fix them. One user flow
+per item (sign in, add to cart, change a setting), with stable selectors (roles, labels, test ids) and no
+fixed sleeps (wait for the element or the response). It runs against the worktree's own dev server and may
+check a flow by hand with browse.py before it writes the test."""
+MIGRATION_PLAN_NOTES = """database schema and data migrations. One migration per item, and the item's files claim the
+migrations folder, because migration numbers and order collide when two are written at once (one runs at a
+time). A data migration says in its description how it is undone."""
+DEPENDENCY_PLAN_NOTES = """adding, upgrading or removing a package. One package, or one coordinated group (a framework
+and its plugins), per item, and the description says why. The item claims the manifest and lockfiles, so
+two never run at once. It may run only the package manager's lock-updating commands; the batch's tests
+are what prove the change works, so do not ask it to run a long test suite itself."""
+
 # The vgac brief before task_types_version 10, when a session chose or made the VGAC project itself and
 # AOS watched only Assets/VGAC. A saved brief that still is this text moves to VGAC_BRIEF.
 VGAC_BRIEF_V9 = """## How VGAC work runs here
@@ -144,6 +156,34 @@ BROWSE_HELPER = helper_pattern("browse.py")
 # Agents may not download browsers themselves: AOS installs Playwright's (Settings, Requirements).
 PLAYWRIGHT_INSTALL_DENY = [r"npx\s+(-y\s+)?playwright\s+install", r"playwright\s+install",
                            r"(py|python3?)(\.exe)?\s+(-X\s+\S+\s+)?-m\s+playwright\s+install"]
+# The dependency type may run only commands that change a package list and its lockfile, in the worktree.
+# One pattern per command, anchored at both ends: package names and plain flags, no global installs
+# (-g, --global, --location, --prefix), no URLs or paths as packages, no shell punctuation. Anything else
+# stays refused, and the guard's deny list still applies on top (it wins where both match).
+# This is not a sandbox: an implementer session is held back only by the deny list, like every implementer.
+# The list limits what read-only roles may run and documents what the type is for.
+_DEP_SEP = r"[ \t]+"
+_DEP_BAD = r"(?:-[A-Za-z]*g[A-Za-z]*|--global\S*|--location\S*|--prefix\S*)(?=[ \t]|$)"
+_DEP_WORD = r"[^\s\"'$`&|;<>(){}\\:]+"          # no shell punctuation, no colon (URLs, drive paths)
+_DEP_NAME = r"(?![-./~])" + _DEP_WORD                # a package name: not a flag, not a path
+_DEP_OPT = r"(?:" + _DEP_SEP + r"(?!" + _DEP_BAD + r")-" + _DEP_WORD + r")*"
+_DEP_REST = r"(?:" + _DEP_SEP + r"(?!" + _DEP_BAD + r")" + _DEP_WORD + r")*"
+
+
+def _dep(prog, verbs, packages=False):
+    """`prog verb [flags] [names]`; packages: at least one package name is required (npm install)."""
+    head = r"^[ \t]*" + prog + _DEP_SEP + r"(?:" + "|".join(verbs) + r")"
+    if packages:
+        return head + _DEP_OPT + _DEP_SEP + _DEP_NAME + _DEP_REST + r"[ \t]*$"
+    return head + _DEP_REST + r"[ \t]*$"
+
+
+DEPENDENCY_COMMANDS = [
+    _dep("npm", ["install", "i"], packages=True), _dep("npm", ["uninstall"]),
+    _dep("pnpm", ["add", "remove", "install"]), _dep("yarn", ["add", "remove", "install"]),
+    _dep("uv", ["lock", "add", "remove"]), _dep("poetry", ["lock", "add", "remove"]),
+    r"^[ \t]*pip-compile" + _DEP_REST + r"[ \t]*$",
+]
 UNITY_EDITOR_PICTURES = """- Unity runs with a graphics device here (no window opens), so an Editor method can take a picture:
   render a Camera into a RenderTexture, read it into a Texture2D and save it with EncodeToPNG under
   .aos-scratch, then check it with AOS's look command. ScreenCapture and the Game view need play mode,
@@ -212,7 +252,7 @@ DEFAULTS = {
     # worktree's own port (setting a command turns worktree ports on). url: {port} too; any HTTP status counts
     # as up. A command is a command, so the trust rule covers it (GATED).
     "dev_server": {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
-                   "for_types": ["ui", "visual-check", "feature-review"], "for_batch": False},
+                   "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False},
     "test_timeout_minutes": 30,
     "providers": {
         "claude": {
@@ -405,6 +445,17 @@ DEFAULTS = {
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Screens and flows; follow with a visual-check item",
                                 allow_commands=[BROWSE_HELPER]),
+        # Software and web types. A migration runs alone because numbers and order collide across worktrees.
+        "e2e":              _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+                                about="Write or fix end-to-end tests that drive the running app in a browser; "
+                                      "one user flow per item",
+                                allow_commands=[BROWSE_HELPER], plan_notes=E2E_PLAN_NOTES),
+        "migration":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+                                about="Database schema and data migrations; one migration per item",
+                                max_running=1, plan_notes=MIGRATION_PLAN_NOTES),
+        "dependency":       _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+                                about="Add, upgrade or remove a package; the item claims the lockfiles it changes",
+                                allow_commands=list(DEPENDENCY_COMMANDS), plan_notes=DEPENDENCY_PLAN_NOTES),
         "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
                                       "compiled and checked later by the batch's headless Unity",
@@ -428,7 +479,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 13,
+    "task_types_version": 14,
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -880,6 +931,10 @@ class Config:
                 g = self.data.get("guard")
                 if isinstance(g, dict) and isinstance(g.get("deny_commands"), list):
                     g["deny_commands"] += [d for d in PLAYWRIGHT_INSTALL_DENY if d not in g["deny_commands"]]
+            if loaded_version < 14:         # e2e joins the types that get the dev server
+                dv = self.data.get("dev_server")
+                if isinstance(dv, dict) and isinstance(dv.get("for_types"), list) and "e2e" not in dv["for_types"]:
+                    dv["for_types"].append("e2e")
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

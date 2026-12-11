@@ -88,7 +88,9 @@ def test_plain_project_has_no_game_engine_text():
     types = routed(text)
     assert {"feature", "bugfix", "docs"} <= types, types
     assert not types & {"vgac", "asset-3d", "unity-scene", "unity-editor"}, types
-    assert "## Notes on these task types" not in text
+    # The only notes a plain project gets are the software types' (migration, dependency), never a game type's.
+    noted = re.findall(r"(?m)^- ([\w-]+): ", text.split("## Notes on these task types")[1].split("##")[0])
+    assert noted == ["migration", "dependency"], noted
 
 
 def test_unity_and_vgac_project_without_blender():

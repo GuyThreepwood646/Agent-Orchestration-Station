@@ -68,6 +68,10 @@ def slim_row(row, fields):
 # The task type whose app (VGAC) imports straight into the main checkout: its files must be committed
 # to the base branch before an item that depends on it can see them in a fresh worktree.
 VGAC_TYPE = "vgac"
+DEPENDENCY_TYPE = "dependency"
+# Manifests and lockfiles a dependency item claims (see Engine._with_dependency_files).
+DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|"
+                              r"requirements[^/]*\.txt|package\.json|pyproject\.toml)$", re.I)
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
@@ -1040,6 +1044,23 @@ class Engine(ChapterMixin):
             time.sleep(2)
 
     # ------------------------------------------------------------------ work items
+    def _with_dependency_files(self, files):
+        """A dependency item claims the manifests and lockfiles the repository has (root or one folder
+        down), so file locks keep two package changes from running at once. Missing ones are added."""
+        have = {f.replace("\\", "/").lower() for f in files}
+        out = list(files)
+        try:
+            known = git_ops.git(self.repo, "ls-files").splitlines()
+        except Exception:                       # not a git repository yet: the top folder is all there is
+            known = os.listdir(self.repo)
+        for path in known:
+            path = path.strip().replace("\\", "/")
+            if path.count("/") <= 1 and DEPENDENCY_FILES.match(path.rsplit("/", 1)[-1]) \
+                    and path.lower() not in have:
+                out.append(path)
+                have.add(path.lower())
+        return out
+
     def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
                     priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
                     round_=1, pass_mark="", tests="", start_from=None, resume=None):
@@ -1048,8 +1069,11 @@ class Engine(ChapterMixin):
         default = self.cfg["task_types"][task_type]["default_tier"]
         tier = tier if tier in TIERS else default
         now = time.time()
+        files = [_clean(f) for f in files if f.strip()]
+        if task_type == DEPENDENCY_TYPE:
+            files = self._with_dependency_files(files)
         iid = self.store.insert("work_items", title=title, description=description, task_type=task_type,
-                                files=[_clean(f) for f in files if f.strip()], depends_on=list(depends_on),
+                                files=files, depends_on=list(depends_on),
                                 priority=int(priority), status=status, parent_id=parent_id, notes=notes,
                                 created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
@@ -5652,6 +5676,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                  for k, v in types.items() if str(v.get("plan_notes") or "").strip()]
         type_notes = ("\n## Notes on these task types\nPick a type by what the item delivers, not by what it is "
                       "about.\n" + "\n".join(notes) + "\n") if notes else ""
+        active = self.packs_active()
+        web = "\n".join(f"- {packs.PACKS[p]['plan_notes'].strip()}".replace("\n", "\n  ")
+                        for p in packs.ORDER if p in active and packs.PACKS[p].get("plan_notes"))
+        if web:
+            type_notes += "\n## Notes on web work\n" + web + "\n"
         ex = self._plan_existing()
         flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
         return providers.PLAN_BRIEF.format(

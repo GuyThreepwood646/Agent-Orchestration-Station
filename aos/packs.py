@@ -69,14 +69,21 @@ PROVIDER_REQUIREMENTS = {
                    holds=["every task type set to an ollama tier"]),
 }
 
+WEB_PLAN_NOTES = """Split a screen change into a ui item and a visual-check item that depends on it, so the
+screen is judged in a browser by another session than the one that built it. Put user-flow tests in e2e
+items, one flow each. Route a package change to a dependency item and a schema change to a migration item
+instead of folding them into a feature."""
+
 PACKS = {
     "software": {
         "label": "Software",
         "about": "Ordinary code: features, fixes, tests, refactors, screens, reviews and build files. Always on.",
         "types": ["feature", "bugfix", "tests", "refactor", "design", "docs", "trivial", "debugging",
-                  "code-review", "research", "build-config", "ui", "visual-check", "feature-review"],
+                  "code-review", "research", "build-config", "ui", "visual-check", "feature-review", "migration",
+                  "dependency"],
         "skills": {**{t: ["senior-fullstack-engineer"] for t in
-                      ("feature", "bugfix", "refactor", "debugging", "tests", "code-review")},
+                      ("feature", "bugfix", "refactor", "debugging", "tests", "code-review", "migration",
+                       "dependency")},
                    "ui": ["senior-ux-engineer"]},
         "sections": [],
         "requirements": list(PROVIDER_REQUIREMENTS.values()),
@@ -84,9 +91,11 @@ PACKS = {
     "web": {
         "label": "Web",
         "about": "Web apps and sites: web skills for screens, visual checks and feature reviews.",
-        "types": [],           # phase 5 adds e2e here
-        # product-reviewer does not exist yet; suggested_for skips skills that are not installed.
-        "skills": {"visual-check": ["senior-ux-engineer"], "feature-review": ["product-reviewer"]},
+        "types": ["e2e"],
+        "skills": {"visual-check": ["senior-ux-engineer"], "feature-review": ["product-reviewer"],
+                   "e2e": ["qa-engineer"]},
+        # Added to the orchestrator's brief while this pack is on (Engine._plan_body).
+        "plan_notes": WEB_PLAN_NOTES,
         "sections": ["web"],
         "requirements": [
             _req("node", "Node.js and npm",

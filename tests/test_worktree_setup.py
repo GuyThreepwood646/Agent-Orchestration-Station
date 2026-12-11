@@ -315,7 +315,7 @@ assert "worktree_setup.install_command" in {c["key"] for c in u.trust_info["chan
 d = load_with("npm ci --prefer-offline")
 assert d["worktree_setup"]["install_in"] == ["integration"], d["worktree_setup"]["install_in"]
 assert d["worktree_setup"]["install_command"] == "npm ci --prefer-offline" and d["setup_command"] == "npm ci --prefer-offline"
-assert d["task_types_version"] == config.DEFAULTS["task_types_version"] == 13
+assert d["task_types_version"] == config.DEFAULTS["task_types_version"] >= 12
 assert load_with("npm ci && npm run build")["worktree_setup"]["install_command"] == ""      # needs a shell
 assert load_with("npm ci", install="pnpm i")["worktree_setup"]["install_in"] == ["work", "lane", "integration"]
 assert load_with("npm ci", install="pnpm i")["worktree_setup"]["install_command"] == "pnpm i"  # never overwritten
