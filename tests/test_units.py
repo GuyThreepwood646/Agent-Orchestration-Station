@@ -423,7 +423,8 @@ _e.store.update("work_items", _j, status="running")
 assert _e._why_waiting(_i, set(), {}) == "", _e._why_waiting(_i, set(), {})     # 2 at a time now
 _e.store.update("work_items", _e.create_item("make a lamp", task_type="vgac"), status="running")
 assert "2 at a time" in _e._why_waiting(_i, set(), {}), _e._why_waiting(_i, set(), {})
-assert "vgac" in providers.PLAN_BRIEF and "asset-3d (Blender)" in providers.PLAN_BRIEF
+assert "GPU time" in _e.cfg["task_types"]["vgac"]["plan_notes"] and "Blender" in _e.cfg["task_types"]["asset-3d"]["plan_notes"]
+assert "{type_notes}" in providers.PLAN_BRIEF and "vgac" not in providers.PLAN_BRIEF   # notes go on the types
 _srv.shutdown()
 _e.store.close() if hasattr(_e.store, "close") else None
 print("OK vgac task type")
@@ -493,5 +494,5 @@ assert "-nographics" in _args(_r), _r.stdout
 assert _e._unity_lane_env("F:/lane", _e.cfg["task_types"]["unity-editor"])["AOS_UNITY_GRAPHICS"] == "1"
 assert _e._unity_lane_env("F:/lane", dict(_e.cfg["task_types"]["unity-editor"], graphics="true"))["AOS_UNITY_GRAPHICS"] == "0"
 assert _e._unity_lane_env("F:/lane")["AOS_UNITY_GRAPHICS"] == "0"
-assert "unity-editor" in providers.PLAN_BRIEF
+assert "unity-editor" in _e.cfg["task_types"]["unity-scene"]["plan_notes"] and _e.cfg["task_types"]["unity-editor"]["plan_notes"]
 print("OK unity-editor lane")

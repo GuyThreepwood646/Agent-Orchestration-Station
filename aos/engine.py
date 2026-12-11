@@ -4135,14 +4135,66 @@ class Engine:
                 lines.append("- new report: " + l.lstrip("- "))
         return "\n".join(lines) or "(nothing)"
 
+    def _plan_missing(self, tt, status=None):
+        """What a task type needs for plans that this project lacks, as reasons ([] = nothing). Its needs
+        are plan_needs, or without them its needs_tool. status: Tools.status() (cached) instead of
+        looking for programs again, for the dashboard's poll."""
+        needs = tt.get("plan_needs")
+        if needs is None:
+            needs = [f"tool:{tt['needs_tool']}"] if tt.get("needs_tool") else []
+        missing = []
+        for n in needs:
+            n = str(n)
+            if n == "unity_project":
+                proj = (status or {}).get("unity", {}).get("project") if status else self.tools.unity_project()
+                if proj is None:
+                    missing.append("no Unity project found or set in Settings")
+            elif n.startswith("tool:"):
+                name = n[5:]
+                spec = self.tools.spec(name) or {}
+                found = ((status or {}).get(name) or {}).get("exe") if status else self.tools.exe(name)
+                if not spec.get("enabled", True) or not found:
+                    missing.append(f"{name} is not installed, or its path is not set in Settings")
+            elif n.startswith("skill:"):
+                if n[6:] not in (tt.get("skills") or []):
+                    missing.append(f"the {n[6:]} skill is not on this type")
+            else:
+                missing.append(f"unknown need '{n}'")
+        return missing
+
+    def plan_types(self, status=None):
+        """{task type: {"in": bool, "why": str}} in config order: the types plans offer. A type is in use
+        unless it needs something the project lacks (see _plan_missing); plan_types' include and exclude
+        lists force types in or out, exclude winning. If nothing would be left, every type is in."""
+        pt = self.cfg.data.get("plan_types") or {}
+        inc, exc = set(pt.get("include") or []), set(pt.get("exclude") or [])
+        out = {}
+        for k, v in self.cfg["task_types"].items():
+            if k in exc:
+                out[k] = {"in": False, "why": "excluded in plan_types"}
+            elif k in inc:
+                out[k] = {"in": True, "why": "included in plan_types"}
+            else:
+                missing = self._plan_missing(v, status)
+                out[k] = {"in": not missing, "why": "; ".join(missing)}
+        if not any(v["in"] for v in out.values()):
+            out = {k: {"in": True, "why": "no type would be left, so all are in"} for k in out}
+        return out
+
     def _plan_brief(self, goal):
         """(card, text) for a fresh plan: the rules, task types, guidance, training document and reply
         format first (the same for every plan of this project, so the prompt cache can share them), then
         the repository overview, what was dropped, the reports, the work in flight and the goal."""
+        use = [k for k, v in self.plan_types().items() if v["in"]]
+        types = {k: self.cfg["task_types"][k] for k in use}
         tts = "\n".join(
             f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
             + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
-            for k, v in self.cfg["task_types"].items())
+            for k, v in types.items())
+        notes = [f"- {k}: " + "\n  ".join(str(v["plan_notes"]).strip().splitlines())
+                 for k, v in types.items() if str(v.get("plan_notes") or "").strip()]
+        type_notes = ("\n## Notes on these task types\nPick a type by what the item delivers, not by what it is "
+                      "about.\n" + "\n".join(notes) + "\n") if notes else ""
         # Only work that is still going (or waiting to go) can be duplicated or collide on files.
         existing = self.store.query(f"SELECT id,title,status,files FROM work_items WHERE archived=0 AND status IN "
                                     f"{IN_FLIGHT} ORDER BY id")
@@ -4151,7 +4203,7 @@ class Engine:
         flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
         card = self._role_card("orchestrator")
         text = card + "\n\n" + providers.PLAN_BRIEF.format(
-            task_types=tts, rules=self.policy.plan_rules(),
+            task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=self.policy.training() or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal, existing=ex, files=flist or "(empty)",
@@ -4240,8 +4292,15 @@ class Engine:
             by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
                 "SELECT id, title FROM work_items WHERE status NOT IN ('merged','cancelled') ORDER BY id")}
             made, wanted = [], []
+            in_use = self.plan_types()
             for w in data["work_items"]:
                 tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
+                if tt != w.get("task_type"):
+                    self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': unknown task type "
+                                             f"'{str(w.get('task_type'))[:40]}', planned as {tt}")
+                elif not in_use[tt]["in"]:
+                    self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': task type {tt} is not in "
+                                             f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
                 tier, reason = self._planned_tier(tt, w)
                 title = str(w.get("title", "untitled"))[:200]
                 iid = self.create_item(title, str(w.get("description", "")), tt,
@@ -4837,6 +4896,8 @@ class Engine:
                                      "gpu_index": s["gpu_index"], "res_vram": s["res_vram"]} for s in self.peers()],
             "planning": self.planning,
             "tools": self.tools.status(),
+            # Which task types plans offer, from the cached tool status (no disk search per poll).
+            "plan_types": self.plan_types(self.tools.status()),
             "tool_runs": active_reservations(),
             "policy": {"skill_found": self.policy.skill_found(), "skill_dir": self.policy.skill_dir,
                        "training_path": self.policy.training_path(),
