@@ -115,7 +115,7 @@ sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i
 # 1. Pieces: the defaults, the url and port rules, and what is gated.
 dv = config.DEFAULTS["dev_server"]
 assert dv == {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
-              "for_types": ["ui", "visual-check", "feature-review"], "for_batch": False}, dv
+              "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False}, dv
 assert "dev_server" in config.GATED                                         # the trust rule covers the command
 argv = [PY, "x.py"]
 assert devserver.vet(argv, "http://127.0.0.1:41000/", 41000, 8877) == ""
@@ -386,7 +386,7 @@ assert BROWSE_HELPER in tts["feature-review"]["report_commands"] and BROWSE_HELP
 assert tts["visual-check"]["report_commands"].count(BROWSE_HELPER) == 1
 deny = old["guard"]["deny_commands"]
 assert all(p in deny for p in config.PLAYWRIGHT_INSTALL_DENY) and r"(gh|ssh|scp)\b" in deny and len(deny) == 5, deny
-assert old["task_types_version"] == config.DEFAULTS["task_types_version"] == 13
+assert old["task_types_version"] == config.DEFAULTS["task_types_version"] == 14
 assert load_old(13)["task_types"]["ui"].get("allow_commands") is None                  # only at the bump
 assert not any(p in load_old(13)["guard"]["deny_commands"] for p in config.PLAYWRIGHT_INSTALL_DENY)
 new = config.DEFAULTS["task_types"]

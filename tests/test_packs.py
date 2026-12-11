@@ -97,7 +97,8 @@ def test_migration_keeps_every_type_of_a_unity_project():
     assert e.cfg.data["task_types_version"] == DEFAULTS["task_types_version"]
     assert e.packs_needed() is None                                  # chosen by the migration: no card
     # Before packs, the plan offered everything except asset-3d (no Blender here).
-    assert in_plans(e) == set(DEFAULTS["task_types"]) - {"asset-3d"}, set(DEFAULTS["task_types"]) - in_plans(e)
+    # (e2e is new with the web pack, so a project without it never had it.)
+    assert in_plans(e) == set(DEFAULTS["task_types"]) - {"asset-3d", "e2e"}, set(DEFAULTS["task_types"]) - in_plans(e)
     # A Unity project set in Settings (not found in the files) counts as well.
     repo2 = make_repo("old-set", {"a.txt": "a\n"})
     os.makedirs(os.path.join(repo2, ".aos"))
