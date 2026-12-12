@@ -686,6 +686,25 @@ def chat_command(provider, model, brief_file, conv=None, effort=None, max_turns=
     return cmd
 
 
+# Windows caps a whole command line at 32,767 UTF-16 units; the rest of the command takes well under 4,000.
+INLINE_PROMPT_LIMIT = 28000
+
+
+def inline_prompt(provider, cmd, text):
+    """For a CLI that takes its prompt as an argument ("-p=Read the request in {brief_file}..."), put the
+    request itself in that argument when it fits, so the agent does not spend its first model call
+    reading the brief file. Returns cmd unchanged otherwise (stdin providers, or a request too long)."""
+    if provider.get("prompt_via") != "arg" or not provider.get("inline_prompt", True):
+        return cmd
+    if len(text.encode("utf-16-le")) // 2 > INLINE_PROMPT_LIMIT:
+        return cmd
+    for i, a in enumerate(cmd):
+        for flag in ("-p=", "--print="):
+            if a.startswith(flag):
+                return cmd[:i] + [flag + text] + cmd[i + 1:]
+    return cmd
+
+
 def _partial_json_string(s):
     """Decode the start of a JSON string body (after its opening quote), up to its closing quote or
     as far as it goes. An escape cut off at the end is left out until the rest of it arrives."""
@@ -930,8 +949,8 @@ def parse_usage(text):
 
 def last_context(text):
     """Input tokens the last model call of a run read (fresh, cached and cache-written): about what
-    resuming the conversation costs per call. From Claude Code's stream-json assistant events; 0 when
-    the CLI reports no per-call usage."""
+    resuming the conversation costs per call. From Claude Code's stream-json assistant events and
+    Antigravity's stream-json step usage; 0 when the CLI reports no per-call usage."""
     last = 0
     for line in strip_terminal_codes(text or "").splitlines():
         line = line.strip()
@@ -943,9 +962,12 @@ def last_context(text):
             continue
         msg = obj.get("message") if obj.get("type") == "assistant" else None
         u = msg.get("usage") if isinstance(msg, dict) else None
+        su = obj.get("step_update") if obj.get("event") == "step_update" else None
+        if isinstance(su, dict) and isinstance(su.get("usage"), dict):    # Antigravity, one model call
+            u = su["usage"]
         if isinstance(u, dict):
             last = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
-                                                     "cache_creation_input_tokens"))
+                                                     "cache_creation_input_tokens", "cache_read_tokens"))
     return last
 
 

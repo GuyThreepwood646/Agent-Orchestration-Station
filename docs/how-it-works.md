@@ -87,8 +87,9 @@ turns the folder off.
 A fresh orchestrator takes over at a break: per epic you name ("Next epic" in the top bar), per goal
 you plan, or, by default, when AOS decides (a merged-item weight of 15, where an item counts double
 when its type is listed as heavy or it took more than one round, or a change of subject). In every mode,
-a conversation whose last call read more than 150,000 input tokens (`chapters.cost_limit`) also hands
-over. AOS asks once which you want, and Settings has it on the "New orchestrator" row with the weight,
+a conversation whose last model call read more than 150,000 input tokens (`chapters.cost_limit`) also
+hands over. That is one model call, not the whole run: an answer that reads a few files makes several
+calls, and their total says nothing about the conversation's size. AOS asks once which you want, and Settings has it on the "New orchestrator" row with the weight,
 the token limit and the heavy types; "New orchestrator" in the top bar starts one now. The handover
 waits for a quiet point (no merge, test, review, plan, consult or chat reply half done). The outgoing
 orchestrator brings the records up to date and writes its notes; the new one reads the rules, the state

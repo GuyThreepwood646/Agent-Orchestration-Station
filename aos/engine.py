@@ -4286,12 +4286,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             before = self._checkout_snapshot()
             log_path = os.path.join(self.logs, f"{log_name}-{sid}.log")
             self.store.update("sessions", sid, log_path=log_path, status="running")
-            if on_text:
-                cmd = providers.chat_command(prov, model, brief, conv=conv, effort=o.get("effort"),
-                                             max_turns=max_turns)
-            else:
-                cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o.get("effort"),
-                                              max_turns=max_turns)
+            # Every orchestrator call prints events as they happen: the chat shows its reply as it is
+            # written, and each model call's own size is known (the chapter's cost limit reads it).
+            cmd = providers.chat_command(prov, model, brief, conv=conv, effort=o.get("effort"),
+                                         max_turns=max_turns)
+            cmd = providers.inline_prompt(prov, cmd, text)
             proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
             code = self._wait_watching(proc, log_path, on_text) if on_text else proc.wait()
@@ -4329,7 +4328,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if snap is not None:
                 st[f"{kind}_seen"] = snap
             u = self.store.get("sessions", sid)
-            st["last_input"] = sum(u.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write"))
+            # The size of the conversation is what its last model call read, not the whole run's total
+            # (a run of several tool turns re-reads it each turn). Totals only when the CLI gives no more.
+            st["last_input"] = providers.last_context(out) or sum(
+                u.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write"))
             self._chapter_save(ch, conv=keep, state=st)
         return {"sid": sid, "code": code, "out": out, "result": result, "killed": False}
 

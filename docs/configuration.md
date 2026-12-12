@@ -91,9 +91,13 @@ server does not start, is in [The dev server](web-and-software.md#the-dev-server
 ## Providers
 
 Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`; `effort_args` take
-`{effort}` and `max_turns_args` take `{turns}`. Chat answers run the `plan_cmd` with
-`--output-format stream-json` in place of `json` (Claude Code also gets `--verbose
---include-partial-messages`), so the reply shows while it is written. `"chat_stream": false` turns that off.
+`{effort}` and `max_turns_args` take `{turns}`. Orchestrator calls (plans, consults, chat) run the
+`plan_cmd` with `--output-format stream-json` in place of `json` (Claude Code also gets `--verbose
+--include-partial-messages`), so a chat reply shows while it is written and the chapter's cost limit can
+read the size of each model call rather than the whole run's total. `"chat_stream": false` turns that
+off. For a provider that takes its prompt as an argument (`prompt_via: "arg"`, such as Antigravity), the
+request itself replaces the `-p=Read the request in {brief_file}...` argument when it is under about 28,000
+characters, so the agent does not spend a model call reading the file. `"inline_prompt": false` turns that off.
 
 | Provider | Default command | Kind |
 |---|---|---|

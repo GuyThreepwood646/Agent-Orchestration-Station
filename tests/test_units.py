@@ -565,3 +565,17 @@ _acts, _more = Engine._talk_actions([{"type": "retry", "item": n} for n in range
 assert len(_acts) == Engine.TALK_ACTIONS_MAX == 20 and _more == 10, (len(_acts), _more)
 assert Engine._talk_actions(None) == ([], 0) and Engine._talk_actions("no") == ([], 0)
 print("OK chat actions are not cut to five")
+# Orchestrator calls on a CLI that takes its prompt as an argument carry the request itself when it fits,
+# and a conversation's size is what its last model call read (Antigravity's per-step usage), not the run total.
+_agy = _D["providers"]["antigravity"]
+_ic = providers.inline_prompt(_agy, providers.chat_command(_agy, "g", "brief.md"), 'line one\n"quoted" two')
+assert _ic[-1] == '-p=line one\n"quoted" two' and "brief.md" not in " ".join(_ic), _ic
+_long = "x" * (providers.INLINE_PROMPT_LIMIT + 1)
+assert providers.inline_prompt(_agy, ["agy", "-p=Read brief.md"], _long) == ["agy", "-p=Read brief.md"]
+assert providers.inline_prompt(_D["providers"]["claude"], ["claude", "-p"], "hi") == ["claude", "-p"]   # stdin
+assert providers.inline_prompt(dict(_agy, inline_prompt=False), ["agy", "-p=Read b"], "hi") == ["agy", "-p=Read b"]
+_steps = "\n".join(json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE",
+                    "usage": {"input_tokens": i, "cache_read_tokens": c}}}) for i, c in ((4000, 20000), (5000, 60000)))
+_steps += "\n" + json.dumps({"event": "result", "result": {"usage": {"input_tokens": 70000, "cache_read_tokens": 200000}}})
+assert providers.last_context(_steps) == 65000, providers.last_context(_steps)
+print("OK inline prompt and per-call size")
