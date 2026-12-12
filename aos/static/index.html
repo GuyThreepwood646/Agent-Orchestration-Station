@@ -915,8 +915,16 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="commitVgac(${e.item}, ${e.paths.length})">Commit them</button> <button class="b" onclick="showItems(${e.item})">Report</button>`;
     }
     if (e.kind === "vgac_unclaimed") {
-      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px;max-height:200px;overflow:auto">${e.paths.map(esc).join("\n")}</div>`;
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px;max-height:200px;overflow:auto">${e.paths.map(esc).join("\n")}</div>`
+        + needNote("Optional: what to keep, where they belong, what to drop");
+      btns = `<button class="b primary" onclick="adoptVgac(this)">Plan an item to adopt them</button> <button class="b" onclick="needTell(this, 'About the unclaimed VGAC files in the main checkout')">Tell the orchestrator</button> <button class="b" onclick="stashVgac(${e.paths.length})">Stash them</button>`;
     }
+    if (e.kind === "plan_failed") {
+      body = needNote("Optional: what to change before trying again");
+      btns = (e.goal ? `<button class="b primary" onclick="replan(this)">Try the plan again</button> ` : "")
+        + `<button class="b" onclick="needTell(this, 'About the plan that failed')">Tell the orchestrator</button>`;
+    }
+    if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button>`;
     if (e.kind === "packs") {
       body = `<div style="margin-top:6px">${e.packs.map(p => `<label style="display:block;margin:3px 0"><input type="checkbox" class="packCard" value="${esc(p.name)}" style="width:auto" ${p.on || p.always ? "checked" : ""} ${p.always ? "disabled" : ""}> <b>${esc(p.label)}</b> <span class="muted">${esc(p.about)}</span></label>`).join("")}</div>`;
       btns = `<button class="b primary" onclick="applyPackCard()">Apply</button>`;
@@ -957,7 +965,45 @@ function needCard(e) {
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
     }
+    // Every entry gives a way to act: one with no buttons of its own gets a box to tell the orchestrator.
+    if (!btns) {
+      body += needNote("Tell the orchestrator what to do about this");
+      btns = `<button class="b primary" onclick="needTell(this, '')">Send</button>`;
+    }
     return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
+}
+function needNote(ph) { return `<textarea class="needNote" rows="2" style="width:100%;margin-top:6px" placeholder="${esc(ph)}"></textarea>`; }
+// The entry a button belongs to, and the text typed in its box.
+function needOf(btn) {
+  const card = btn.closest(".need"), e = (S.needs_you || []).find(x => x.key === card._key) || {};
+  const box = card.querySelector(".needNote");
+  return {e, box, note: box ? box.value.trim() : ""};
+}
+async function needTell(btn, about) {
+  const {e, box, note} = needOf(btn);
+  if (!note) { toast("Type what to do first."); box && box.focus(); return; }
+  const ctx = [about || e.text, e.paths ? e.paths.join("\n") : ""].filter(Boolean).join("\n");
+  await talk(`${note}\n\n(Needs you: ${ctx})`);
+  box.value = ""; openChat("orch");
+}
+async function adoptVgac(btn) {
+  const {e, box, note} = needOf(btn);
+  const goal = `Adopt the ${e.paths.length} VGAC asset folder(s) in the main checkout that no vgac item made or claimed: `
+    + `sort them into the game's VGAC folders, then wire them into the game and test them.\n${e.paths.join("\n")}`
+    + (note ? `\n\nFrom me: ${note}` : "");
+  await post("/api/plan", {goal});
+  if (box) box.value = "";
+  toast("The orchestrator is planning it.");
+}
+async function stashVgac(n) {
+  if (!confirm(`Stash the unclaimed VGAC files in ${n} folder(s)? They leave the main checkout; git stash pop brings them back.`)) return;
+  const j = await post("/api/vgac/stash_unclaimed"); toast("Done: " + j.result + ".");
+}
+async function replan(btn) {
+  const {e, box, note} = needOf(btn);
+  await post("/api/plan", {goal: e.goal + (note ? `\n\nFrom me: ${note}` : "")});
+  if (box) box.value = "";
+  toast("The orchestrator is planning again.");
 }
 function showItems(id) {
   const h = document.querySelector('h2[data-fold="items"]');

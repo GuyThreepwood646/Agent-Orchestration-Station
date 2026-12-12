@@ -216,6 +216,14 @@ e._unclaimed_cache = None
 loose = e.vgac_unclaimed()
 assert loose and all("Owl_99999999" in x for x in loose), loose      # not the game's own notes file
 assert any(n["kind"] == "vgac_unclaimed" for n in e.needs_you()), "no unclaimed notice"
+# Stash them: they leave the main checkout (nothing deleted) and the notice goes.
+assert "stashed" in e.stash_vgac_unclaimed()
+assert not any(os.path.exists(os.path.join(e.repo, x)) for x in loose), loose
+assert not e.vgac_unclaimed() and not any(n["kind"] == "vgac_unclaimed" for n in e.needs_you())
+assert "unclaimed VGAC" in git("stash", "list")
+git("stash", "pop")
+e._unclaimed_cache = None
+assert e.vgac_unclaimed() == loose
 
 # 6. The helper under the pin: no other project, no new projects, and a folder is required.
 helper = os.path.join(ROOT, "aos-skills", "skills", "vgac-unity-assets", "scripts", "vgac.py")

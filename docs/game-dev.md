@@ -138,8 +138,10 @@ asset needs `--folder`.
   carries its description and report, and asks for a game prefab around each VGAC prefab, hooking it into
   what uses it, and a check in Unity with a picture. It is proposed for your approval like a plan's items
   (queued at once with auto-approve).
-- Files where VGAC writes that no item claimed show in Needs you (from VGAC, listed by folder, with a
-  suggestion to plan a vgac item that adopts them), while no vgac item is running or waiting.
+- Files where VGAC writes that no item claimed show in Needs you (from VGAC, listed by folder), while no
+  vgac item is running or waiting. Its buttons: **Plan an item to adopt them** (the orchestrator plans it,
+  with anything you type in the box), **Tell the orchestrator** (sends what you typed), and **Stash them**
+  (a git stash, so `git stash pop` brings them back).
 - An item that depends on a `vgac` item does not start until those files are on the base branch, because
   its worktree is cut from it. It shows "waiting for VGAC files from #N to be committed to main: ...".
   While it waits, each check looks again in the asset's folders: files that appeared or changed since the

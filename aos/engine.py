@@ -2246,6 +2246,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._unclaimed_cache = (time.time(), out)
         return out
 
+    def stash_vgac_unclaimed(self):
+        """Put the VGAC files no vgac item claimed into a git stash (git stash pop brings them back), so the
+        main checkout is clean of them without deleting anything."""
+        self._unclaimed_cache = None
+        loose = self.vgac_unclaimed()
+        if not loose:
+            return "nothing to do: no unclaimed VGAC files"
+        if not self.batch_lock.acquire(blocking=False):   # not in the middle of a batch's merge
+            raise ValueError("a batch is merging into the main checkout; stash them once it is done")
+        try:
+            for attempt in range(5):
+                try:
+                    git_ops.git(self.repo, "stash", "push", "--include-untracked", "-m",
+                                f"AOS: {len(loose)} unclaimed VGAC file(s)", "--pathspec-from-file=-",
+                                input="\n".join(loose) + "\n")
+                    break
+                except git_ops.GitError as e:              # another git (a status refresh) held the index
+                    if "index.lock" not in str(e) or attempt == 4:
+                        raise
+                    time.sleep(1)
+        finally:
+            self.batch_lock.release()
+        self._unclaimed_cache = None
+        self.log("vgac", f"stashed {len(loose)} unclaimed VGAC file(s)")
+        return f"stashed {len(loose)} file(s) (git stash pop brings them back)"
+
     def _service_up(self, url):
         """Whether a local service answers (cached for 20 s, so a waiting list does not poll it per item)."""
         cache = self.__dict__.setdefault("_svc_cache", {})
@@ -5232,6 +5258,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if last and last[0]["status"] == "failed" and not self.planning:
             out.append({"key": f"of{last[0]['id']}", "kind": "plan_failed", "ts": last[0]["ended"] or 0,
                         "who": self._who(role="orchestrator", sid=last[0]["id"], about="planning"),
+                        "goal": (last[0]["reason"] or "")[len("plan:"):].strip(),
                         "text": "The last plan failed: " + (last[0]["summary"] or "")[:400]})
         waiting = self.store.query("SELECT * FROM work_items WHERE archived=0 AND (status IN "
                                    "('needs_input','review','failed','proposed') OR (status='waiting_vgac' "
