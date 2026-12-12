@@ -5017,16 +5017,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if capped:
                 reply += (f"\n\n(I stopped at the cap of {max_turns} turns for one answer, so this may be "
                           "incomplete. Ask again to continue, or raise the cap in Settings.)")
-            actions = []
-            for a in data.get("actions") or []:
-                if isinstance(a, dict) and a.get("type") in self.TALK_ACTIONS:
-                    a = {k: a[k] for k in ("type", "goal", "item", "text") if k in a}
-                    a.update(id=len(actions), status="pending", label=self._action_label(a))
-                    actions.append(a)
+            actions, more = self._talk_actions(data.get("actions"))
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
             msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid, "chat": tag}
             if actions:
-                msg["actions"] = actions[:5]
+                msg["actions"] = actions
+                if more:
+                    msg["actions_more"] = more
         except _SignedOut as e:
             msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
                    "text": f"(I could not answer: {e.args[0]} is signed out. Sign in from Needs you, then send "
@@ -5041,6 +5038,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                                              "ts": time.time()}])
             self.talking = False
             self.talk_partial = ""
+
+    TALK_ACTIONS_MAX = 20
+
+    @classmethod
+    def _talk_actions(cls, raw):
+        """(actions, more) from the orchestrator's suggested actions: the valid ones as pending buttons,
+        up to TALK_ACTIONS_MAX; more is how many valid ones did not fit (the chat says so)."""
+        actions = []
+        valid = 0
+        for a in raw if isinstance(raw, list) else []:
+            if isinstance(a, dict) and a.get("type") in cls.TALK_ACTIONS:
+                valid += 1
+                if len(actions) < cls.TALK_ACTIONS_MAX:
+                    a = {k: a[k] for k in ("type", "goal", "item", "text") if k in a}
+                    a.update(id=len(actions), status="pending", label=cls._action_label(a))
+                    actions.append(a)
+        return actions, valid - len(actions)
 
     @staticmethod
     def _action_label(a):
