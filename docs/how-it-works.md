@@ -117,7 +117,10 @@ changes. Details: [Task types for web and software projects](web-and-software.md
 
 ## Chat with the orchestrator
 
-The Chat button in the Orchestrator panel opens a conversation with the orchestrator at any time,
+The Orchestrator panel shows this conversation itself: type in its box and press Send message (Enter),
+and the reply, written live, and its action buttons appear above the box. Plan work items sends the same
+text as a goal instead. Open in window shows the same conversation in the chat window. It is always the
+current orchestrator; only New orchestrator starts a fresh one. You can talk to it at any time,
 also while sessions, a plan or a batch are running. Ask what is happening, why an item failed, or
 what to do next. You are talking to the orchestrator itself: plans, consults and the chat all go on
 in one orchestrator conversation, a chapter, so it remembers what it planned and decided. Each message
@@ -128,7 +131,7 @@ The reply appears in the chat as it is written ("writing..."), and the finished 
 
 It cannot change anything itself. When something should be done it adds buttons under its reply
 (plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or
-resume), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
+resume; up to 20 at a time, with a line saying how many more did not fit), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
 once. While the orchestrator has open questions about a plan, your message answers them instead.
 "New orchestrator" clears the chat and hands over to a fresh orchestrator (see [Orchestrators, chapters and records](#orchestrators-chapters-and-records)). Chat sessions are listed as "Chat with you" in Reports.
 

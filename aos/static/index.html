@@ -218,6 +218,20 @@
   .msgPlay { margin-left: 8px; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
   .msg .acts { margin-top: 8px; display: grid; gap: 4px; white-space: normal; }
   .msg .acts button { text-align: left; justify-content: flex-start; }
+  .msg .acts { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+  .msg .acts > div { display: flex; gap: 6px; min-width: 0; }
+  .msg .acts > .muted { grid-column: 1 / -1; font-size: 12px; }
+  .msg .acts button.b { height: auto; min-height: 28px; padding: 4px 10px; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
+  .msg .acts > div > button:first-child { flex: 1; min-width: 0; }
+  .msg .acts > div > button:not(:first-child) { flex: none; }
+  .msg .more { grid-column: 1 / -1; }
+  #orchConv { margin-bottom: 12px; }
+  #orchThread { max-height: 380px; min-height: 120px; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-card); }
+  #orchThread .msg { max-width: 92%; font-size: 13px; padding: 8px 12px; }
+  #orchThread .empty { margin: auto; padding: 0; text-align: center; max-width: 36ch; line-height: 1.5; }
+  #orchStatus { font-size: 12px; min-height: 20px; padding-top: 4px; }
+  #orchWho { font-size: 12px; margin-top: 8px; }
+  .msg.partial .who::after { content: ""; display: inline-block; width: 6px; height: 12px; margin-left: 6px; vertical-align: -2px; background: currentColor; opacity: .5; }
   #chatStatus { padding: 0 16px 8px; font-size: 12px; }
   #chatReply { padding: 0 16px 16px; }
   #chatText { width: 100%; min-height: 72px; }
@@ -375,11 +389,13 @@
     </section>
     <div class="grid2">
       <section>
-        <h2>Orchestrator <span class="info" tabindex="0" role="img" aria-label="Start here. Describe what you want in plain words and press Plan work items. The orchestrator, a planning AI, reads your project and splits the goal into small tasks for agents. Use Chat to ask it what is going on at any time." data-tip="Start here. Describe what you want in plain words and press Plan work items. The orchestrator, a planning AI, reads your project and splits the goal into small tasks for agents. Use Chat to ask it what is going on at any time."></span></h2>
+        <h2>Orchestrator <span class="info" tabindex="0" role="img" aria-label="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons that do nothing until you press them. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one." data-tip="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons that do nothing until you press them. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one."></span></h2>
         <div class="form">
           <div class="muted" id="orchInfo"></div>
-          <textarea id="goal" rows="4" placeholder="Describe the goal. The orchestrator breaks it into work items, each with its own session and worktree."></textarea>
-          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Ask the orchestrator what is happening, or what to do next, at any time">Chat</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b primary shrink" id="planBtn">Plan work items</button></div>
+          <div id="orchConv" aria-live="polite"><div id="orchThread"></div><div id="orchStatus" class="muted"></div></div>
+          <textarea id="goal" rows="3" placeholder="Message the orchestrator, or describe a goal to plan. Enter sends, Shift+Enter starts a new line."></textarea>
+          <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Open this same conversation in the chat window">Open in window</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b shrink" id="planBtn">Plan work items</button> <button class="b primary shrink" id="orchSend">Send message</button></div>
+          <div class="muted" id="orchWho">Same orchestrator as the chat window and as planning. Only New orchestrator in Settings starts a fresh one.</div>
         </div>
       </section>
       <section>
@@ -1108,8 +1124,55 @@ function chatSize(large) {
 }
 chatSize(localStorage.getItem("aos.chatLarge") === "1");
 $("#chatSize").onclick = () => chatSize(!$("#chat").classList.contains("large"));
+// The orchestrator conversation as both the chat window and the Orchestrator section show it: the saved
+// messages, its open planning questions, the answer as it is being written, and messages waiting to go.
+function orchState() {
+  const oq = (S.needs_you || []).find(e => e.kind === "orchestrator_questions");
+  const thread = (S.orch_chat || []).slice();
+  if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
+  // The answer as it is being written; the finished message replaces it.
+  if (S.orch_talking && S.orch_partial) thread.push({who: "orchestrator", text: S.orch_partial, partial: true});
+  chatQueue.forEach(text => thread.push({who: "you", text, queued: true}));
+  // The orchestrator can be asked anything at any time; only one message is answered at a time.
+  const waiting = !S.orch_talking;
+  const busy = S.orch_busy && S.orch_busy !== "your message" ? S.orch_busy : "";
+  const status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : S.orch_partial ? "The orchestrator is writing its answer..." : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
+    : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
+    : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
+  return {thread, waiting, status};
+}
+function actsHtml(m) {
+  const list = m.actions || [];
+  if (!list.length) return "";
+  const pend = list.filter(a => a.status === "pending").length, pending = pend > 0;   // many at once stay quiet; one or two lead
+  return `<div class="acts">${pending ? `<div class="muted">Not done yet. Press to do it:</div>` : ""}${list.map(a => a.status === "pending"
+    ? `<div><button class="b${pend <= 2 ? " primary" : ""}" onclick="talkAction(this, ${m.ts}, ${a.id}, true)">${esc(a.label)}</button><button class="b" title="Dismiss this suggestion" onclick="talkAction(this, ${m.ts}, ${a.id}, false)">No</button></div>`
+    : `<div class="muted">${a.status === "done" ? "Done" : "Declined"}: ${esc(a.label)}${a.result ? ` (${esc(a.result)})` : ""}</div>`).join("")}${m.actions_more ? `<div class="muted more">${m.actions_more} more suggestion${m.actions_more === 1 ? "" : "s"} not shown. Ask again to see ${m.actions_more === 1 ? "it" : "them"}.</div>` : ""}</div>`;
+}
+function msgHtml(m, kind, play) {
+  const you = m.who === "you";
+  const who = you ? "You" : m.who === "orchestrator" || kind === "orch" ? "Orchestrator" : "Agent";
+  const when = m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>`;
+  const pl = !play || you || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
+  return `<div class="msg ${you ? "you" : "agent"}${m.partial ? " partial" : ""}"><div class="who">${who}, ${when}${pl}</div>${esc(m.text)}${kind === "orch" ? actsHtml(m) : ""}</div>`;
+}
+let orchHtml = "";
+function renderOrchInline(scroll) {
+  if (!S) return;
+  const th = $("#orchThread");
+  const {thread, status} = orchState();
+  const html = thread.length ? thread.map(m => msgHtml(m, "orch", false)).join("")
+    : `<div class="empty">No messages yet. Ask what is happening, or say what you want done next.</div>`;
+  const atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 40, saved = th.scrollTop;
+  const last = thread[thread.length - 1];
+  if (orchHtml !== html || !th.firstChild) { th.innerHTML = html; orchHtml = html; th.scrollTop = scroll || atBottom || (last && last.who === "you") ? th.scrollHeight : saved; }
+  th.querySelectorAll(".ago").forEach(x => { const t = ago(+x.dataset.ts); if (x.textContent !== t) x.textContent = t; });
+  $("#orchStatus").textContent = status;
+  $("#orchSend").disabled = false;
+}
 function renderChat(scroll) {
   if (S && chatQueue.length && !S.orch_talking && !chatSending) flushChatQueue();
+  renderOrchInline(scroll);
   if (!chatFor || !S) return;
   let thread = [], title = "", waiting = false, status = "", logSid = null;
   if (chatFor.kind === "item") {
@@ -1126,32 +1189,16 @@ function renderChat(scroll) {
       : it.status === "running" || it.status === "queued" || it.status === "waiting_vgac" ? `Working on it (${it.status === "waiting_vgac" ? "waiting for VGAC builds" : it.status}). New questions appear here.`
       : `Status: ${it.status}. ${it.notes || ""}`;
   } else {
-    const oq = (S.needs_you || []).find(e => e.kind === "orchestrator_questions");
+    ({thread, waiting, status} = orchState());
     title = "Orchestrator";
-    thread = (S.orch_chat || []).slice();
-    if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
-    // The answer as it is being written; the finished message replaces it.
-    if (S.orch_talking && S.orch_partial) thread.push({who: "orchestrator", text: S.orch_partial, partial: true});
-    // The orchestrator can be asked anything at any time; only one message is answered at a time.
-    waiting = !S.orch_talking;
-    const busy = S.orch_busy && S.orch_busy !== "your message" ? S.orch_busy : "";
-    status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : S.orch_partial ? "The orchestrator is writing its answer..." : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
-      : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
-      : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
   }
   $("#chatTitle").textContent = title;
   $("#chatLog").style.display = logSid ? "" : "none";
   $("#chatLog").onclick = () => showLog("session", logSid);
   $("#chatCancel").style.display = chatFor.kind === "item" && waiting ? "" : "none";
-  const acts = m => !(m.actions || []).length || chatFor.kind !== "orch" ? "" : `<div class="acts">${m.actions.some(a => a.status === "pending") ? `<div class="muted" style="font-size:12px">Not done yet. Press to do it:</div>` : ""}${m.actions.map(a => a.status === "pending"
-      ? `<div style="display:flex;gap:6px"><button class="b primary" style="flex:1" onclick="talkAction(this, ${m.ts}, ${a.id}, true)">${esc(a.label)}</button><button class="b" title="Dismiss this suggestion" onclick="talkAction(this, ${m.ts}, ${a.id}, false)">No</button></div>`
-      : `<div class="muted">${a.status === "done" ? "Done" : "Declined"}: ${esc(a.label)}${a.result ? ` (${esc(a.result)})` : ""}</div>`).join("")}</div>`;
   // Messages typed while the orchestrator was still answering wait here and go as soon as it is free.
-  if (chatFor.kind === "orch") thread = thread.concat(chatQueue.map(text => ({who: "you", text, queued: true})));
   chatThreadNow = thread;
-  const play = m => m.who === "you" || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
-  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>`}${play(m)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
-    : `<div class="empty">No messages yet.</div>`;
+  const html = thread.length ? thread.map(m => msgHtml(m, chatFor.kind, true)).join("") : `<div class="empty">No messages yet.</div>`;
   // Follow new messages only while the reader is at the bottom (or just sent one); someone who
   // scrolled up keeps their place, and the arrow takes them to the latest.
   const th = $("#chatThread");
@@ -1212,7 +1259,7 @@ async function talk(text) {
 async function flushChatQueue() {
   const text = chatQueue.splice(0).join("\n\n");
   try { await talk(text); }
-  catch (e) { $("#chatText").value = text + ($("#chatText").value ? "\n\n" + $("#chatText").value : ""); toast("Your queued message was not sent; it is back in the box."); }
+  catch (e) { const bx = chatFor ? $("#chatText") : $("#goal"); bx.value = text + (bx.value ? "\n\n" + bx.value : ""); toast("Your queued message was not sent; it is back in the box."); }
   renderChat(false);
 }
 async function sendChat() {
@@ -1225,9 +1272,12 @@ async function sendChat() {
     box.value = ""; toast("Sent.");
     return;
   }
+  await sendOrch(t, box);
+}
+async function sendOrch(t, box) {
   box.value = "";
   if (S.orch_talking || chatSending) { chatQueue.push(t); renderChat(true); return toast("Queued: it goes when the orchestrator answers."); }
-  try { await talk(t); toast("Sent."); }
+  try { await talk(t); renderChat(true); toast("Sent."); }
   catch (e) { if (!box.value) box.value = t; }               // the error is already shown; keep the words
 }
 async function talkAction(btn, ts, id, doIt) {
@@ -1240,6 +1290,21 @@ async function talkAction(btn, ts, id, doIt) {
   } catch (e) { row.querySelectorAll("button").forEach(b => b.disabled = false); }
 }
 $("#orchChatBtn").onclick = () => openChat("orch");
+$("#orchSend").onclick = async () => {
+  const box = $("#goal"), t = box.value.trim();
+  if (!t) return toast("Write a message first.");
+  await sendOrch(t, box);
+};
+// Enter sends the message; Shift+Enter (or Ctrl+Enter) starts a new line.
+$("#goal").onkeydown = e => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    const t = e.target, a = t.selectionStart, b = t.selectionEnd;
+    t.value = t.value.slice(0, a) + "\n" + t.value.slice(b);
+    t.selectionStart = t.selectionEnd = a + 1;
+  } else $("#orchSend").click();
+};
 // ---- Phone (Telegram)
 async function tgRender(st) {
   st = st || await (await fetch("/api/telegram")).json();
@@ -2823,7 +2888,9 @@ refresh(); setInterval(refresh, 2000);
     "Settings": "Choose models, connect your phone and set up this project",
     "Repositories": "Open another project, or switch between the open ones",
     "Merge and test ready work": "Combine all accepted work, run your tests once, and land it on your main branch if they pass",
-    "Plan work items": "Send your goal to the orchestrator, which splits it into tasks for agents",
+    "Plan work items": "Treat the text in the box as a goal: the orchestrator splits it into tasks for agents",
+    "Send message": "Send the text in the box to the current orchestrator as a chat message; it answers above",
+    "Open in window": "Show this same conversation in the chat window",
     "Approve all proposed": "Approve every task the orchestrator proposed, so they can start",
     "Queue it": "Add this task to the queue. It starts when there is room",
     "Draw inferences and suggest optimizations": "Ask an AI to read these reports and suggest better or cheaper model choices",

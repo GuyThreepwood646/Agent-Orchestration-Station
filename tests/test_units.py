@@ -554,3 +554,14 @@ _su = lambda i, t: json.dumps({"event": "step_update", "step_update": {"step_ind
 assert providers.stream_reply("\n".join([_su(2, "thinking aloud"), _su(5, '{"reply": "Queue'), _su(5, ' is empty.')])) == "Queue is empty."
 assert providers.stream_reply(_d("Plain words, no JSON")) == "Plain words, no JSON"
 print("OK chat streaming")
+
+# The orchestrator's chat shows every action it suggests (up to 20), not just the first five.
+_many = [{"type": "retry", "item": n} for n in range(1, 13)] + [{"type": "bogus"}, "x", {"type": "pause"}]
+_acts, _more = Engine._talk_actions(_many)
+assert len(_acts) == 13 and _more == 0, (len(_acts), _more)
+assert [a["id"] for a in _acts] == list(range(13)) and all(a["status"] == "pending" for a in _acts)
+assert _acts[0]["label"] == "Retry #1" and _acts[-1]["label"] == "Pause new sessions"
+_acts, _more = Engine._talk_actions([{"type": "retry", "item": n} for n in range(30)])
+assert len(_acts) == Engine.TALK_ACTIONS_MAX == 20 and _more == 10, (len(_acts), _more)
+assert Engine._talk_actions(None) == ([], 0) and Engine._talk_actions("no") == ([], 0)
+print("OK chat actions are not cut to five")
