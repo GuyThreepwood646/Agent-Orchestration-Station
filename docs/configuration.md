@@ -91,7 +91,9 @@ server does not start, is in [The dev server](web-and-software.md#the-dev-server
 ## Providers
 
 Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`; `effort_args` take
-`{effort}` and `max_turns_args` take `{turns}`.
+`{effort}` and `max_turns_args` take `{turns}`. Chat answers run the `plan_cmd` with
+`--output-format stream-json` in place of `json` (Claude Code also gets `--verbose
+--include-partial-messages`), so the reply shows while it is written. `"chat_stream": false` turns that off.
 
 | Provider | Default command | Kind |
 |---|---|---|

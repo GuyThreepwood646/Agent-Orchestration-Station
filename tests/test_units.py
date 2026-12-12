@@ -530,3 +530,27 @@ assert not any(os.path.exists(os.path.join(_root, n)) for n in (f"s901-item{_gon
 assert os.path.isdir(_lane) and _e.store.query("SELECT worktree FROM sessions WHERE work_item_id=?", (_gone,))[0]["worktree"] is None
 assert _go.git(_vr, "branch", "--list", "agent/g")                    # branches stay until cleared work is deleted
 print("OK sweep worktrees")
+
+# Chat answers stream: the command prints events as they happen, and the reply is read from them as written.
+from aos.config import DEFAULTS as _D  # noqa: E402
+_cc = providers.chat_command(_D["providers"]["claude"], "m", "b", conv="x", max_turns=4)
+assert _cc[_cc.index("--output-format") + 1] == "stream-json" and "--verbose" in _cc and "--include-partial-messages" in _cc, _cc
+assert "--resume" in _cc and _cc[_cc.index("--max-turns") + 1] == "4", _cc
+_ac = providers.chat_command(_D["providers"]["antigravity"], "g", "b")
+assert _ac[_ac.index("--output-format") + 1] == "stream-json" and "--verbose" not in _ac and _ac[-1].startswith("-p="), _ac
+_off = dict(_D["providers"]["claude"], chat_stream=False)
+assert providers.chat_command(_off, "m", "b") == providers.build_command(_off, "m", "b", plan=True)
+_cx = providers.chat_command(_D["providers"]["chatgpt"], "m", "b")
+assert _cx == providers.build_command(_D["providers"]["chatgpt"], "m", "b", plan=True), _cx   # no --output-format json: as it is
+_se = lambda e: json.dumps({"type": "stream_event", "event": e})
+_d = lambda t: _se({"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}})
+assert providers.stream_reply("") == "" and providers.stream_reply(_se({"type": "message_start"}) + "\n" + _d('{"rep')) == ""
+_log = "\n".join([_se({"type": "message_start"}), _d("Let me look."), _se({"type": "message_start"}),
+                  _d('```json\n{"reply": "Two items \\"wait\\",\\nthen'), _d(' merge \\u00e9'), _d("\\")])
+assert providers.stream_reply(_log) == 'Two items "wait",\nthen merge é', providers.stream_reply(_log)
+_log += "\n" + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": '{"reply": "Done.", "actions": []}'}]}})
+assert providers.stream_reply(_log) == "Done."
+_su = lambda i, t: json.dumps({"event": "step_update", "step_update": {"step_index": i, "step_type": "agent_response", "text_delta": t}})
+assert providers.stream_reply("\n".join([_su(2, "thinking aloud"), _su(5, '{"reply": "Queue'), _su(5, ' is empty.')])) == "Queue is empty."
+assert providers.stream_reply(_d("Plain words, no JSON")) == "Plain words, no JSON"
+print("OK chat streaming")

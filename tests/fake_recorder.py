@@ -6,7 +6,8 @@ the folder named by AOS_TEST_CALLS, then answers by the kind of brief:
   records    any reply to a request listing accepted work folds one fact per item into the knowledge
              file it names; "propose me" proposes a rule
   chat       a reply, with session id t<n> so the next message can resume it; a resumed "cap me"
-             stops at the turn cap; resuming the conversation "gone" fails as not found
+             stops at the turn cap; resuming the conversation "gone" fails as not found; "slow stream"
+             writes its reply in pieces a second apart
   implement  appends a line to each claimed file
   report     a one-finding report
   review     accepts
@@ -56,7 +57,16 @@ elif "You take over as the orchestrator" in brief:
     result({"rules_at_risk": ["no emoji"], "state": "Quiet. #999 is next.", "first_actions": ["a", "b", "c"],
             "items": [999]}, f"r{n}")
 elif "## Their latest message" in brief:
-    if resume and "cap me" in brief.split("## Their latest message", 1)[1]:
+    if "slow stream" in brief.split("## Their latest message", 1)[1]:
+        # The reply arrives in pieces, as Claude Code's partial messages, a second apart.
+        import time
+        ev = lambda e: print(json.dumps({"type": "stream_event", "event": e, "session_id": f"t{n}"}), flush=True)
+        ev({"type": "message_start"})
+        for piece in ['{"reply": "First ', 'half, ', 'then the rest.", "actions": []}']:
+            ev({"type": "content_block_delta", "delta": {"type": "text_delta", "text": piece}})
+            time.sleep(1)
+        result({"reply": "First half, then the rest.", "actions": []}, f"t{n}")
+    elif resume and "cap me" in brief.split("## Their latest message", 1)[1]:
         print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": resume}))
     else:
         result({"reply": f"Reply {n}.", "actions": []}, f"t{n}")

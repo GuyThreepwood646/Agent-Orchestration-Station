@@ -203,7 +203,7 @@ def _claude(b, o):
         b.add(kind="result", title=("Ended with an error" if err else "Finished") + (": " + ", ".join(bits) if bits else ""),
               text=_cut(str(o.get("result") or "")), error=err, details="")
         return True
-    if t == "rate_limit_event":
+    if t in ("rate_limit_event", "stream_event"):     # stream_event: partial text, the whole message follows
         return True
     return False
 

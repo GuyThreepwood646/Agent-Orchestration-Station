@@ -355,6 +355,17 @@ t4 = new_calls(start, "chat")[0]
 assert "--resume" not in t4["argv"] and e.chapter()["model"] == "orch2"
 e.cfg.data["orchestrator"]["model"] = "orch"
 
+# 13. The reply shows while it is written: the state carries the part written so far, and the finished
+# message replaces it.
+e.talk("slow stream please")
+seen = set()
+deadline = time.time() + 30
+while e.talking and time.time() < deadline:
+    seen.add(e.state()["orch_partial"])
+    time.sleep(0.1)
+assert "First half," in seen and not any("{" in x or "actions" in x for x in seen), seen
+assert e.state()["orch_partial"] == "" and e._orch_chat()[-1]["text"] == "First half, then the rest.", e._orch_chat()[-1]
+
 print("OK")
 sys.stdout.flush()
 os._exit(0)
