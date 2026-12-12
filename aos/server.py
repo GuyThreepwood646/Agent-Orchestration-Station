@@ -63,7 +63,7 @@ BOOT_ID = secrets.token_hex(8)
 # is volatile too; it is lifted out of the session rows into "usage". "needs_you" is short and some
 # of its entries are stamped with the current time on every call, so it always goes as well.
 VOLATILE = ("hardware", "reserved", "other_repo_sessions", "tool_runs", "planning", "batch_running",
-            "paused", "live_sessions", "orch_talking", "optimizing", "batch_hold", "needs_you",
+            "paused", "live_sessions", "orch_talking", "orch_partial", "optimizing", "batch_hold", "needs_you",
             "boot_id", "dev")
 
 

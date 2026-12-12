@@ -702,6 +702,7 @@ class Engine(ChapterMixin):
         self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
         self._action_lock = threading.Lock() # a chat suggestion is carried out once, however often it is pressed
         self.talking = False       # the orchestrator is answering a chat message
+        self.talk_partial = ""     # the chat reply written so far, while it is being written
         self.optimizing = False    # the optimization analyst is reading the reports
         self._last_touch_scan = 0
         self.auth_stopped = set()  # session ids stopped because their CLI asked for a sign-in
@@ -4243,12 +4244,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("orchestrator", f"{nxt['title']} begins: {reason}")
         return nxt["id"]
 
-    def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator"):
+    def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
+                   on_text=None):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
         before (its rules and reply format are in it already). A conversation the CLI no longer has is
         asked again once, fresh. Returns a dict: sid, code, out, result, killed.
+        on_text(log):
+        called about twice a second with the output so far, and the command prints events as they
+        happen (providers.chat_command).
         Raises _SignedOut when the orchestrator's provider needs a sign-in."""
         o = self.cfg["orchestrator"]
         pname, model = o["provider"], o["model"]
@@ -4281,11 +4286,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             before = self._checkout_snapshot()
             log_path = os.path.join(self.logs, f"{log_name}-{sid}.log")
             self.store.update("sessions", sid, log_path=log_path, status="running")
-            cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o.get("effort"),
-                                          max_turns=max_turns)
+            if on_text:
+                cmd = providers.chat_command(prov, model, brief, conv=conv, effort=o.get("effort"),
+                                             max_turns=max_turns)
+            else:
+                cmd = providers.build_command(prov, model, brief, plan=True, conv=conv, effort=o.get("effort"),
+                                              max_turns=max_turns)
             proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
-            code = proc.wait()
+            code = self._wait_watching(proc, log_path, on_text) if on_text else proc.wait()
             self.procs.pop(sid, None)
             self._guard_cleanup(sid, self.repo)
             self._check_checkout(before, sid)
@@ -4323,6 +4332,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             st["last_input"] = sum(u.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write"))
             self._chapter_save(ch, conv=keep, state=st)
         return {"sid": sid, "code": code, "out": out, "result": result, "killed": False}
+
+    def _wait_watching(self, proc, log_path, on_text):
+        """proc.wait(), calling on_text with the log so far whenever it has grown, about twice a second."""
+        size = -1
+        while True:
+            try:
+                return proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+            except TypeError:                 # a process object whose wait takes no timeout
+                return proc.wait()
+            try:
+                now = os.path.getsize(log_path)
+                if now != size:
+                    size = now
+                    with open(log_path, encoding="utf-8", errors="replace") as f:
+                        on_text(f.read())
+            except Exception:                 # showing the reply early must never break the answer
+                pass
 
     def optimizer_cfg(self):
         """Provider, model and effort for the optimization analyst: the orchestrator's unless Settings
@@ -4955,8 +4983,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _talk(self, message):
         """Answer one chat message in the chapter's conversation, after any plan or consult running now.
-        A conversation that has chatted before gets only what changed and the new message."""
+        A conversation that has chatted before gets only what changed and the new message. The reply
+        shows in the chat as it is written."""
         sid, msg = None, None
+        self.talk_partial = ""
+
+        def shown(log):
+            self.talk_partial = providers.stream_reply(log)
+
         try:
             with self.orch_lock:
                 self.orch_busy = "your message"
@@ -4967,7 +5001,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     r = self._orch_call(
                         "talk", lambda resumed, seen: self._talk_brief(
                             message, (ch["state"].get("talk_seen") or {}) if seen else None, tag),
-                        "chat with you", max_turns=max_turns, log_name="talk")
+                        "chat with you", max_turns=max_turns, log_name="talk", on_text=shown)
                 finally:
                     self.orch_busy = ""
             sid, out, code, result = r["sid"], r["out"], r["code"], r["result"]
@@ -5006,6 +5040,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._save_orch_chat(self._orch_chat() + [msg or {"who": "orchestrator", "text": "(no reply)",
                                                              "ts": time.time()}])
             self.talking = False
+            self.talk_partial = ""
 
     @staticmethod
     def _action_label(a):
@@ -6557,6 +6592,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "needs_you": self.needs_you(),
             "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
             "orch_talking": self.talking,
+            "orch_partial": self.talk_partial if self.talking else "",
             "orch_busy": self.orch_busy,
             "chapters": self.chapter_view(),
             "chapter": self.chapter_info(),

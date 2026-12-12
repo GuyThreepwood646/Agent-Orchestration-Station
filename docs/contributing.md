@@ -32,7 +32,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_vgac_project.py` checks one VGAC project per game, sorted landing folders, relinking, claiming, the automatic check-in and the wire-and-test item.
 `tests\test_dependency_gating.py` checks inferred dependencies (shared files, titles, VGAC output), waiting across retries, split chaining and cancelled dependencies.
 `tests\test_chapters.py` checks records, the knowledge fold-in, rule proposals, close-out and read-back, and the chapter triggers.
-`tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions and the chapter conversation.
+`tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions, the chapter conversation and the chat reply shown as it is written.
 `tests\test_resume_retry.py` and `tests\test_resumed_cost.py` check same-tier retries resuming the conversation, and the cost of resumed runs.
 `tests\test_away.py` checks Work without me; `tests\test_repeat_questions.py` that answered questions do not come back.
 `tests\test_untracked.py` checks untracked files in a batch's way; `tests\test_guard.py` the guard's shell decisions.

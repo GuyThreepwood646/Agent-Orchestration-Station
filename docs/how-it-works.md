@@ -123,6 +123,8 @@ what to do next. You are talking to the orchestrator itself: plans, consults and
 in one orchestrator conversation, a chapter, so it remembers what it planned and decided. Each message
 gives it the work items, what waits on you, recent activity and the last 24 hours' spend (after the
 first message, only what changed). While it is planning or consulted, your message waits its turn.
+The reply appears in the chat as it is written ("writing..."), and the finished message replaces it
+(a provider with `"chat_stream": false` sends it whole instead).
 
 It cannot change anything itself. When something should be done it adds buttons under its reply
 (plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or

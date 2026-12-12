@@ -418,8 +418,8 @@ means plan. Otherwise suggest an action only when it is clearly needed. Kinds:
 - {{"type": "merge"}}: merge and test the ready work now
 - {{"type": "pause"}} or {{"type": "resume"}}: stop or restart starting new sessions
 
-Reply with ONLY a JSON object, no code fence. "actions" lists zero or more of the kinds above, for
-example:
+Reply with ONLY a JSON object, no code fence, with "reply" first (it is shown while you write it).
+"actions" lists zero or more of the kinds above, for example:
 {{"reply": "Nothing is queued now. Pausing is ready below, so nothing new starts until you resume.",
  "actions": [{{"type": "pause"}}]}}
 """
@@ -660,6 +660,104 @@ def build_command(provider, model, brief_file, plan=False, conv=None, effort=Non
         i = idx()
         tmpl[i:i] = extra
     return [a.format(model=model, brief_file=brief_file, conv=conv or "") for a in tmpl]
+
+
+def _is_claude(provider):
+    cmd = provider.get("cmd") or [""]
+    return os.path.basename(str(cmd[0])).lower().startswith("claude")
+
+
+def chat_command(provider, model, brief_file, conv=None, effort=None, max_turns=None):
+    """The command for a chat answer: the plan command, but printing events as they happen
+    (stream-json) so the reply can be shown while it is written. A provider entry with
+    "chat_stream": false keeps the plan command as it is. Claude Code also needs --verbose for
+    stream-json, and --include-partial-messages for the text as it is written."""
+    cmd = build_command(provider, model, brief_file, plan=True, conv=conv, effort=effort, max_turns=max_turns)
+    if not provider.get("chat_stream", True):
+        return cmd
+    i = next((n for n, a in enumerate(cmd[:-1]) if a == "--output-format" and cmd[n + 1] == "json"), None)
+    if i is None:
+        return cmd
+    cmd[i + 1] = "stream-json"
+    if _is_claude(provider):
+        for flag in ("--verbose", "--include-partial-messages"):
+            if flag not in cmd:
+                cmd.insert(i + 2, flag)
+    return cmd
+
+
+def _partial_json_string(s):
+    """Decode the start of a JSON string body (after its opening quote), up to its closing quote or
+    as far as it goes. An escape cut off at the end is left out until the rest of it arrives."""
+    out, i = [], 0
+    esc = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+    while i < len(s):
+        c = s[i]
+        if c == '"':
+            break
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        if i + 1 >= len(s):
+            break
+        e = s[i + 1]
+        if e == "u":
+            h = s[i + 2:i + 6]
+            if len(h) < 4:
+                break
+            try:
+                out.append(chr(int(h, 16)))
+            except ValueError:
+                pass
+            i += 6
+            continue
+        out.append(esc.get(e, e))
+        i += 2
+    return "".join(out)
+
+
+def stream_reply(text):
+    """The chat reply written so far, from a CLI's stream-json output: the text of its latest message
+    (Claude Code's partial messages or whole assistant messages, Antigravity's agent_response steps),
+    and of that, the "reply" field of the JSON the chat asks for. "" until there is something to show."""
+    buf, step = "", None
+    for line in strip_terminal_codes(text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        if o.get("type") == "stream_event":                  # Claude Code, --include-partial-messages
+            ev = o.get("event") or {}
+            if ev.get("type") == "message_start":
+                buf = ""
+            elif ev.get("type") == "content_block_delta":
+                d = ev.get("delta") or {}
+                if d.get("type") == "text_delta":
+                    buf += d.get("text") or ""
+        elif o.get("type") == "assistant":                   # Claude Code, a whole message
+            t = "".join(b.get("text") or "" for b in (o.get("message") or {}).get("content") or []
+                        if isinstance(b, dict) and b.get("type") == "text")
+            if t.strip():
+                buf = t
+        elif o.get("event") == "step_update":                # Antigravity
+            su = o.get("step_update") or {}
+            if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                if su.get("step_index") != step:
+                    buf, step = "", su.get("step_index")
+                buf += su["text_delta"]
+    s = re.sub(r"^\s*```(?:json)?\s*", "", buf)
+    m = re.search(r'"reply"\s*:\s*"', s)
+    if m:
+        return _partial_json_string(s[m.end():]).strip()
+    if s.lstrip().startswith("{"):
+        return ""                                            # JSON whose reply has not started yet
+    return s.strip()
 
 
 def text_mode_contents(worktree, files, limit_bytes=60_000):
