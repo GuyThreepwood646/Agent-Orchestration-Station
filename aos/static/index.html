@@ -5,204 +5,314 @@
 <title>Agent Orchestration Station</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
+  /* AOS dashboard. Direction: a dispatch board on a night shift. Calm, exact, a little warm.
+     Graphite surfaces, one signal-amber accent for "the main action" and "this needs you",
+     status lamps for every item, session and service. Spacing on a 4px grid. */
   :root {
-    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1f22; --muted: #6b7078; --line: #e2e2de;
-    --accent: #2f5bd3; --ok: #1f8a4c; --warn: #b7791f; --bad: #c0392b; --chip: #eef0f3;
-    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+    --bg: #f6f6f5; --panel: #ffffff; --raised: #f0f0ee; --sunk: #ebebe8;
+    --ink: #18181a; --ink2: #4f4f55; --muted: #6e6e75;
+    --line: rgba(24,24,26,.09); --line2: rgba(24,24,26,.16);
+    --accent: #9a5800; --accent-ink: #ffffff; --accent-soft: rgba(201,122,12,.12);
+    --ok: #1d7f45; --warn: #9a5800; --bad: #c4352b; --info: #2f63b8;
+    --chip: #f0f0ee;
+    --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --r-sm: 6px; --r: 8px; --r-card: 12px;
+    --shadow: 0 1px 2px rgba(0,0,0,.04);
+    --shadow-float: 0 12px 32px rgba(0,0,0,.12), 0 2px 6px rgba(0,0,0,.06);
+    --c1: #c98516; --c2: #2f74d0; --c3: #12937a; --c4: #d4573f; --c5: #c9507f; --c6: #7b61d1; --c7: #66788a;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #141518; --panel: #1c1e22; --ink: #e6e6e3; --muted: #9aa0a8; --line: #2c2f35;
-            --accent: #7b9cff; --ok: #4cc37f; --warn: #e0a84a; --bad: #ef6b5b; --chip: #262930; }
+    :root {
+      --bg: #121213; --panel: #19191b; --raised: #222225; --sunk: #0f0f10;
+      --ink: #ececec; --ink2: #a6a6ab; --muted: #85858c;
+      --line: rgba(236,236,236,.08); --line2: rgba(236,236,236,.14);
+      --accent: #eaa53c; --accent-ink: #1b1406; --accent-soft: rgba(234,165,60,.13);
+      --ok: #52c08a; --warn: #eaa53c; --bad: #ec6a5e; --info: #7aa7e6;
+      --chip: #222225;
+      --shadow: none;
+      --shadow-float: 0 16px 40px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.3);
+      --c1: #eaa53c; --c2: #5b9bea; --c3: #3fbfa0; --c4: #e8705a; --c5: #e07aa8; --c6: #9d86e8; --c7: #8a9aa6;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
-  header h1 { font-size: 16px; margin: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; font: 14px/1.5 var(--font); background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; }
+  ::selection { background: var(--accent-soft); }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Top bar: identity, place and the three controls that change how AOS runs; a quiet toolbar under it. */
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 4; }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0 4px 0 0; white-space: nowrap; display: flex; align-items: center; gap: 8px; letter-spacing: 0; }
+  header h1::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--accent); flex: none; }
+  header .repo { color: var(--muted); font-family: var(--mono); font-size: 12px; flex: 0 1 220px; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .spacer { flex: 1 1 0; }
+  header .toolbar { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--line); }
+  header .toolbar .sep { width: 1px; height: 20px; background: var(--line2); margin: 0 4px; }
   header .clearGroup { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
-  header .clearGroup label { display: flex; align-items: center; gap: 4px; }
-  header .repo { color: var(--muted); font-family: var(--mono); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .clearGroup label { display: flex; align-items: center; gap: 6px; color: var(--ink2); }
+  #chapterBar { color: var(--muted); font-size: 12px; white-space: nowrap; }
   /* A quiet outside link (Ko-fi): muted, one line, nothing loaded from the site. */
-  header .support-link { color: var(--muted); font-size: 12px; white-space: nowrap; text-decoration: none; border-radius: 3px; }
-  header .support-link:hover { color: var(--ink); text-decoration: underline; }
+  header .support-link { color: var(--muted); font-size: 12px; white-space: nowrap; text-decoration: none; border-radius: 4px; margin-left: auto; padding: 4px 0; transition: color .15s var(--ease); }
+  header .support-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
   header .support-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  nav button { background: none; border: none; color: var(--muted); padding: 6px 10px; cursor: pointer; font: inherit; border-radius: 6px; }
-  nav button.on { color: var(--ink); background: var(--chip); }
-  /* minmax(0, ...) tracks: a wide table scrolls inside its .tablewrap instead of widening the page. */
-  main { padding: 16px 20px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  h2.fold { cursor: pointer; user-select: none; }
-  .tablewrap { overflow-x: auto; }
+  nav { display: flex; gap: 2px; padding: 2px; background: var(--sunk); border: 1px solid var(--line); border-radius: 10px; }
+  nav button { background: none; border: none; color: var(--ink2); padding: 0 12px; height: 28px; cursor: pointer; font: inherit; font-size: 13px; border-radius: var(--r); white-space: nowrap; transition: color .15s var(--ease), background-color .15s var(--ease); }
+  nav button:hover { color: var(--ink); }
+  nav button.on { color: var(--ink); background: var(--panel); box-shadow: 0 0 0 1px var(--line2), 0 1px 2px rgba(0,0,0,.08); font-weight: 500; }
+
+  /* Page and panels. minmax(0, ...) tracks: a wide table scrolls inside its .tablewrap instead of widening the page. */
+  main { padding: 24px 24px 64px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1680px; margin: 0 auto; }
+  main > div[data-pane] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  main > div[data-pane].hidden { display: none; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: 20px 24px; box-shadow: var(--shadow); min-width: 0; }
+  section h2, .form h2 { font-size: 15px; font-weight: 600; color: var(--ink); margin: 0 0 12px; letter-spacing: 0; text-transform: none; line-height: 1.4; }
+  .form h2 { margin: 16px 0 4px; padding-top: 16px; border-top: 1px solid var(--line); }
+  h2 .sub, h2 > span.muted { font-weight: 400; font-size: 13px; color: var(--muted); margin-left: 4px; }
+  h2.fold { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  h2.fold .arrow { color: var(--muted); font-size: 11px; width: 12px; display: inline-flex; justify-content: center; }
+  h2.fold:hover .arrow { color: var(--ink); }
+  h2.fold.closed { margin-bottom: 0; }
+  h2 .actions, h2 > span[style*="float:right"] { margin-left: auto; float: none !important; display: inline-flex; gap: 8px; align-items: center; }
+  h2:has(> span[style*="float:right"]), h2:has(> .actions), h2:has(> button[style*="float:right"]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  h2 > button[style*="float:right"] { float: none !important; order: 9; }
+  h2 > button#alertBtn { margin-left: auto !important; }
+  .intro, section > .muted:first-of-type { color: var(--ink2); font-size: 13px; line-height: 1.55; max-width: 76ch; margin-bottom: 12px !important; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .grid2 + .grid2, section + .grid2, .grid2 + section { margin-top: 0 !important; }
+  @media (max-width: 1000px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+  [data-pane="work"] > section, [data-pane="work"] > .grid2 { margin-top: 0 !important; }
+
+  /* Machine: the instrument panel. Large tabular figures, a thin bar, the reserved line marked. */
+  .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px 24px; }
+  .meter { min-width: 0; }
+  .meter .lbl { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 8px; min-width: 0; }
+  .meter .lbl { flex-wrap: wrap; row-gap: 2px; }
+  .meter .lbl > span:first-child { flex: 1 0 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .meter .lbl > span:last-child { white-space: nowrap; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .meter .lbl b { color: var(--ink); font-weight: 500; font-size: 20px; letter-spacing: -0.01em; margin-right: 2px; font-family: var(--font); }
+  .bar { height: 6px; background: var(--sunk); border-radius: 3px; position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
+  .bar i { position: absolute; top: 0; bottom: 0; left: 0; background: var(--ink2); border-radius: 3px; transition: width .4s var(--ease); }
+  .bar i.res { background: transparent; border-right: 2px solid var(--accent); border-radius: 0; }
+  #services { margin-top: 16px !important; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink2); }
+
+  /* Tables */
+  .tablewrap, .ttwrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px 8px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
+  td { padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
   table.ft tr.one td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; vertical-align: middle; }
   table.ft td.wide { max-width: 320px; } table.ft td.mid { max-width: 200px; }
-  table.ft td.acts { max-width: none; overflow: visible; }
-  table.ft tr.clickable { cursor: pointer; } table.ft tr.clickable:hover td { background: rgba(127,127,127,.07); }
-  table.ft tr.opened td { border-bottom: none; }
-  table.ft tr.detailrow td { white-space: normal; background: rgba(127,127,127,.05); }
-  .detail > div { margin: 3px 0 5px; font-size: 12px; max-width: 1100px; }
-  table.ft tr.frow th { padding: 2px 4px 6px; }
-  table.ft tr.frow input, table.ft tr.frow select { width: 100%; min-width: 64px; font-size: 12px; padding: 2px 4px; }
-  h2.fold.closed { margin-bottom: 0; }
-  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
-  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
-  @media (max-width: 1000px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
-  .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
-  .meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  .meter .lbl b { color: var(--ink); font-weight: 600; }
-  .bar { height: 10px; background: var(--chip); border-radius: 5px; position: relative; overflow: hidden; }
-  .bar i { position: absolute; top: 0; bottom: 0; left: 0; background: var(--accent); }
-  .bar i.res { background: transparent; border-right: 2px solid var(--warn); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
-  td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  tr:last-child td { border-bottom: none; }
-  .mono { font-family: var(--mono); font-size: 12px; }
+  table.ft td.acts { max-width: none; overflow: visible; text-align: right; }
+  table.ft tr.clickable { cursor: pointer; }
+  table.ft tr.clickable td { transition: background-color .12s var(--ease); }
+  table.ft tr.clickable:hover td { background: var(--raised); }
+  table.ft tr.opened td { border-bottom: none; background: var(--raised); }
+  table.ft tr.detailrow td { white-space: normal; background: var(--raised); padding: 4px 16px 16px; }
+  .detail > div { margin: 4px 0 8px; font-size: 13px; max-width: 1100px; color: var(--ink2); }
+  table.ft tr.frow th, table.rt tr.frow th { padding: 0 4px 8px; border-bottom: 1px solid var(--line2); }
+  table.ft tr.frow input, table.ft tr.frow select, table.rt tr.frow input { width: 100%; min-width: 56px; font-size: 12px; padding: 0 8px; height: 28px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.rt thead tr:first-child th { cursor: pointer; user-select: none; white-space: nowrap; transition: color .12s var(--ease); }
+  table.rt thead tr:first-child th:hover { color: var(--ink); }
+  table.rt th .arr { font-size: 10px; margin-left: 4px; color: var(--accent); }
+  .rtcount { font-size: 12px; margin-top: 8px; color: var(--muted); }
+  .mono { font-family: var(--mono); font-size: 12px; font-weight: 400; }
+  td b, td.mono b { font-weight: 500; }
+  td.mono, td .mono { color: var(--ink2); }
   .muted { color: var(--muted); }
-  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12px; white-space: nowrap; }
-  .s-running, .s-merging, .s-starting, .s-waiting_vgac { color: var(--accent); }
+  .files { max-width: 280px; }
+  .notes { max-width: 340px; color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 16px 0; }
+
+  /* Status lamps: a solid dot before the word, so a state reads without colour alone. */
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: 22px; border-radius: 11px; background: var(--chip); font-size: 12px; white-space: nowrap; color: var(--ink2); border: 1px solid var(--line); font-weight: 400; }
+  .chip[class*="s-"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+  .s-running, .s-merging, .s-starting, .s-waiting_vgac { color: var(--info); }
   .s-ready, .s-merged, .s-done, .s-reported { color: var(--ok); }
   .s-failed, .s-conflict, .s-test_failed, .s-lost, .s-error, .s-killed { color: var(--bad); }
   .s-proposed, .s-no_changes, .s-review, .s-sent_back { color: var(--warn); }
-  .s-needs_input { color: var(--warn); font-weight: 600; }
+  .s-needs_input { color: var(--accent); font-weight: 500; }
+  .chip.s-needs_input { background: var(--accent-soft); border-color: transparent; }
   .s-retried { color: var(--muted); }
-  /* The chat docks in the bottom-left corner, like a messenger window, in a small or a large size. */
-  #chat { display: none; position: fixed; left: 16px; bottom: 0; z-index: 50; }
-  #chat .box { background: var(--panel); border: 1px solid var(--line); border-bottom: none; border-radius: 10px 10px 0 0; box-shadow: 0 -2px 18px rgba(0,0,0,.35); width: min(380px, calc(100vw - 32px)); height: min(500px, calc(100vh - 24px)); display: flex; flex-direction: column; }
-  #chat.large .box { width: min(720px, calc(100vw - 32px)); height: min(760px, calc(100vh - 24px)); }
-  #chat .top { display: flex; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); gap: 8px; }
-  #chat .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #chat .top .ctl { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  #chat .iconb { font: inherit; font-size: 16px; line-height: 1; width: 26px; height: 26px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: none; color: var(--ink); cursor: pointer; flex-shrink: 0; }
-  #chat .iconb:hover { border-color: var(--line); background: var(--bg); }
-  #chatMid { flex: 1; min-height: 0; position: relative; display: flex; }
-  #chatThread { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-  #chatLatest { display: none; position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 18px; line-height: 1; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
-  #chatLatest:hover { border-color: var(--accent); }
-  #chatLatest.new::after { content: ""; position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-  .msg { max-width: 82%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; line-height: 1.4; }
-  .msg.agent { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
-  .msg.you { align-self: flex-end; background: var(--accent); color: var(--panel); }
-  .msg .who { font-size: 11px; opacity: .7; margin-bottom: 3px; }
-  .msgPlay { margin-left: 8px; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
-  .msg .acts { margin-top: 8px; display: grid; gap: 4px; white-space: normal; }
-  .msg .acts button { text-align: left; }
-  #chatStatus { padding: 0 14px 8px; }
-  #chatReply { padding: 0 14px 12px; }
-  #chatText { width: 100%; min-height: 70px; }
+  .warn { color: var(--warn); }
+  .ok { color: var(--ok); }
+  .bad { color: var(--bad); }
+
+  /* Controls */
+  button.b { font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: var(--r); border: 1px solid var(--line2); background: var(--panel); color: var(--ink); cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .1s var(--ease); }
+  button.b:hover { background: var(--raised); border-color: var(--line2); }
+  button.b:active { transform: scale(.98); }
+  button.primary, button.b.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 500; box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  button.primary:hover, button.b.primary:hover { background: var(--accent); filter: brightness(1.06); border-color: transparent; }
   .b:disabled { opacity: .45; cursor: default; }
-  #chatMic.on { background: var(--bad); color: var(--panel); }
-  #needsBtn.on { background: var(--warn); color: #111; font-weight: 600; }
-  .need { padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .need textarea { width: 100%; min-height: 54px; margin-top: 6px; }
-  button.b { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
-  button.b:hover { border-color: var(--accent); }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  input, select, textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
-  textarea { font-family: inherit; resize: vertical; }
+  .b:disabled:active { transform: none; }
+  td button.b, .need button.b, .msg .acts button.b, #optOut ul.recs .b { height: 28px; font-size: 12px; padding: 0 10px; }
+  #needsBtn.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 500; }
+  #awayBtn.on, #pauseBtn.on, button.b.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+  input, select, textarea { font: inherit; font-size: 13px; padding: 0 12px; height: 36px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--bg); color: var(--ink); width: 100%; transition: border-color .15s var(--ease), background-color .15s var(--ease); }
+  textarea { font-family: inherit; resize: vertical; height: auto; padding: 8px 12px; line-height: 1.5; }
+  textarea.mono { font-family: var(--mono); font-size: 12px; }
+  select { padding-right: 28px; cursor: pointer; }
+  input:hover, select:hover, textarea:hover { border-color: color-mix(in srgb, var(--ink) 24%, transparent); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); background: var(--panel); box-shadow: 0 0 0 3px var(--accent-soft); }
+  input::placeholder, textarea::placeholder { color: var(--muted); opacity: .85; }
+  input[type="checkbox"] { width: 16px !important; height: 16px; padding: 0; margin: 0; accent-color: var(--accent); cursor: pointer; flex: none; vertical-align: -3px; box-shadow: none; }
+  label:has(> input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  input[type="number"] { font-variant-numeric: tabular-nums; }
+  input[type="password"] { letter-spacing: .1em; }
   /* One column that may shrink below its content, so a long path or error text wraps and never widens the page. */
-  .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .form > * { min-width: 0; overflow-wrap: anywhere; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .row > .shrink { flex: 0 0 auto; }
   /* A row with many controls wraps to a second line instead of widening the page (Settings at 1024 px). */
-  .row { flex-wrap: wrap; row-gap: 6px; }
+  .row { flex-wrap: wrap; row-gap: 8px; }
   .row.pm > .modelSel { flex: 1 1 14em; min-width: 0; }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
+  .row > label.muted, .row > span.muted { font-size: 13px; }
+  .lblw { width: 120px; color: var(--ink2) !important; }
+  .hint { font-size: 12px; color: var(--muted); margin: -4px 0 4px 128px; line-height: 1.5; max-width: 80ch; }
+  @media (max-width: 760px) { .hint { margin-left: 0; } .lblw { width: 100%; } }
+  .tt td input, .tt td select { padding: 0 8px; height: 30px; }
+  .tt select.provSel { min-width: 120px; }
+  .tt input[data-f="name"] { min-width: 120px; }
+  .tt select[data-f="default_tier"] { min-width: 80px; }
+  .tt select.modelSel { min-width: 240px; }
+  .hidden { display: none; }
+
   /* Requirements rows: long paths, reasons and commands wrap instead of widening the page. */
   #reqList { min-width: 0; max-width: 100%; }
   #reqList .req { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
   #reqList .req .mono { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .bad { color: var(--bad); }
-  .files { max-width: 280px; }
-  .notes { max-width: 340px; color: var(--muted); font-size: 12px; }
-  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 5; }
-  #modal .box { background: var(--panel); width: min(1100px, 94vw); height: 82vh; border-radius: 10px; display: flex; flex-direction: column; }
-  #modal .top { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-  #modalSteps { display: none; flex: 1; overflow: auto; padding: 12px 14px; }
+
+  /* Needs you */
+  #needsPanel { border-color: color-mix(in srgb, var(--accent) 45%, transparent) !important; box-shadow: inset 3px 0 0 var(--accent), var(--shadow); }
+  .need { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .need:last-child { border-bottom: none; }
+  .need textarea { width: 100%; min-height: 56px; margin-top: 8px; }
+
+  /* Chat: docked bottom-left like a messenger window, in a small or a large size. */
+  #chat { display: none; position: fixed; left: 24px; bottom: 0; z-index: 50; }
+  #chat .box { background: var(--panel); border: 1px solid var(--line2); border-bottom: none; border-radius: 14px 14px 0 0; box-shadow: var(--shadow-float); width: min(400px, calc(100vw - 32px)); height: min(520px, calc(100vh - 24px)); display: flex; flex-direction: column; overflow: hidden; }
+  #chat.large .box { width: min(720px, calc(100vw - 32px)); height: min(760px, calc(100vh - 24px)); }
+  #chat .top { display: flex; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); gap: 8px; min-height: 48px; }
+  #chat .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
+  #chat .top .ctl { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  #chat .top select { height: 28px; font-size: 12px; padding: 0 8px; }
+  #chat .top button.b { height: 28px; font-size: 12px; }
+  #chat .iconb { font: inherit; font-size: 14px; line-height: 1; width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px solid transparent; background: none; color: var(--ink2); cursor: pointer; flex-shrink: 0; transition: background-color .15s var(--ease), color .15s var(--ease); }
+  #chat .iconb:hover { background: var(--raised); color: var(--ink); }
+  #chatMid { flex: 1; min-height: 0; position: relative; display: flex; }
+  #chatThread { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  #chatLatest { display: none; position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line2); background: var(--panel); color: var(--ink); font-size: 16px; line-height: 1; cursor: pointer; box-shadow: var(--shadow-float); }
+  #chatLatest:hover { border-color: var(--accent); }
+  #chatLatest.new::after { content: ""; position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .msg { max-width: 84%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; line-height: 1.5; }
+  .msg.agent { align-self: flex-start; background: var(--raised); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.you { align-self: flex-end; background: var(--ink); color: var(--panel); border-bottom-right-radius: 4px; }
+  .msg .who { font-size: 12px; opacity: .7; margin-bottom: 4px; }
+  .msgPlay { margin-left: 8px; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+  .msg .acts { margin-top: 8px; display: grid; gap: 4px; white-space: normal; }
+  .msg .acts button { text-align: left; justify-content: flex-start; }
+  #chatStatus { padding: 0 16px 8px; font-size: 12px; }
+  #chatReply { padding: 0 16px 16px; }
+  #chatText { width: 100%; min-height: 72px; }
+  #chatMic.on { background: var(--bad); color: #fff; border-color: transparent; }
+
+  /* Log and record viewer */
+  #modal { position: fixed; inset: 0; background: rgba(8,8,10,.5); display: none; align-items: center; justify-content: center; z-index: 5; }
+  #modal .box { background: var(--panel); width: min(1100px, 94vw); height: 84vh; border-radius: 16px; display: flex; flex-direction: column; border: 1px solid var(--line2); box-shadow: var(--shadow-float); overflow: hidden; }
+  #modal .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  #modal .top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #modal .top > span { display: flex; gap: 8px; flex: none; }
+  #modalSteps { display: none; flex: 1; overflow: auto; padding: 16px; }
   #modalSteps .st { margin: 0 0 8px; }
-  #modalSteps .msg { max-width: 92%; }
-  #modalSteps details { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
-  #modalSteps details > summary { cursor: pointer; padding: 6px 10px; font-size: 13px; list-style-position: inside; }
-  #modalSteps details > summary .t { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  #modalSteps .msg { max-width: 92%; white-space: pre-wrap; }
+  #modalSteps details { border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); }
+  #modalSteps details > summary { cursor: pointer; padding: 8px 12px; font-size: 13px; list-style-position: inside; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #modalSteps details > summary .t { color: var(--muted); font-size: 12px; margin-left: 8px; }
   #modalSteps details[open] > summary { border-bottom: 1px solid var(--line); }
-  #modalSteps details pre, #modalSteps .res pre { margin: 0; padding: 8px 10px; max-height: 420px; overflow: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
-  #modalSteps .lbl { font-size: 11px; color: var(--muted); padding: 6px 10px 0; text-transform: uppercase; letter-spacing: .04em; }
+  #modalSteps details pre, #modalSteps .res pre { margin: 0; padding: 8px 12px; max-height: 420px; overflow: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+  #modalSteps .lbl { font-size: 12px; color: var(--muted); padding: 8px 12px 0; }
   #modalSteps .bad > summary, #modalSteps .err { color: var(--bad); }
-  #modalSteps .err { border: 1px solid var(--bad); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
-  #modalSteps .res { border: 1px solid var(--ok); border-radius: 8px; }
-  #modalSteps .res.bad { border-color: var(--bad); }
-  #modalSteps .res .h { padding: 8px 10px; font-weight: 600; }
-  #modalSteps .res .body { padding: 0 10px 10px; white-space: pre-wrap; }
-  #modalSteps details > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #modalSteps .msg { white-space: pre-wrap; }
+  #modalSteps .err { border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent); border-radius: var(--r); padding: 8px 12px; white-space: pre-wrap; }
+  #modalSteps .res { border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); border-radius: var(--r); }
+  #modalSteps .res.bad { border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+  #modalSteps .res .h { padding: 8px 12px; font-weight: 600; }
+  #modalSteps .res .body { padding: 0 12px 12px; white-space: pre-wrap; }
   #modalSteps .note { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
-  #modal pre { margin: 0; padding: 12px 14px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
-  .tt td input, .tt td select { padding: 4px 6px; }
-  .tt select.provSel { min-width: 120px; }
-  .tt input[data-f="name"] { min-width: 120px; }
-  .tt select[data-f="default_tier"] { min-width: 80px; }
-  .ttwrap { overflow-x: auto; }
-  .tt select.modelSel { min-width: 240px; }
-  .hidden { display: none; }
-  .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
-  /* Metrics charts: series colours in a fixed order (validated categorical palette), stepped for dark mode. */
-  :root { --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac; --c6: #7c5cd6; --c7: #5f7d8c; }
-  @media (prefers-color-scheme: dark) { :root { --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b; --c6: #9478e8; --c7: #86a3b3; } }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
-  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  #modal pre { margin: 0; padding: 16px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--ink2); }
+
+  /* Reports: figures, then one chart drawn with care. */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .tile { border: 1px solid var(--line); border-radius: var(--r-card); padding: 16px; background: var(--bg); }
   .tile .k { font-size: 12px; color: var(--muted); }
-  .tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .tile .s { font-size: 12px; color: var(--muted); }
-  .charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  .tile .v { font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; line-height: 1.3; margin: 4px 0; }
+  .tile .s { font-size: 12px; color: var(--muted); line-height: 1.45; }
+  .charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; }
   @media (max-width: 1000px) { .charts { grid-template-columns: minmax(0, 1fr); } }
-  .chart-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .chart-title { font-size: 13px; font-weight: 500; margin-bottom: 8px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
   .chart { position: relative; }
-  .chart svg { display: block; width: 100%; height: 200px; overflow: visible; }
+  .chart svg { display: block; width: 100%; height: 220px; overflow: visible; }
   .chart .grid line { stroke: var(--line); stroke-width: 1; }
-  .chart text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart text { fill: var(--muted); font-size: 11px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .chart .hit { fill: transparent; cursor: default; }
-  .chart .hit:hover { fill: rgba(127,127,127,.10); }
-  .ctip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); white-space: nowrap; z-index: 3; display: none; }
-  .ctip .r { display: flex; justify-content: space-between; gap: 14px; }
-  .ctip .r span:last-child { font-variant-numeric: tabular-nums; }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  table.rt thead tr:first-child th { cursor: pointer; user-select: none; white-space: nowrap; }
-  table.rt thead tr:first-child th:hover { color: var(--ink); }
-  table.rt th .arr { font-size: 10px; margin-left: 3px; color: var(--accent); }
-  table.rt tr.frow th { padding: 2px 4px 6px; }
-  table.rt tr.frow input { width: 100%; min-width: 48px; font-size: 12px; padding: 2px 4px; }
-  .rtcount { font-size: 12px; margin-top: 4px; }
-  #optOut ol, #optOut ul { margin: 4px 0 10px; padding-left: 22px; } #optOut li { margin: 3px 0; }
-  #optOut .sum { margin: 6px 0 10px; line-height: 1.5; }
-  #optOut h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 12px 0 4px; }
-  #optOut ul.recs { list-style: disc; } #optOut ul.recs li { margin: 6px 0; line-height: 1.5; }
-  #optOut ul.recs .b { margin-left: 8px; padding: 1px 8px; font-size: 12px; }
-  #optOut details.why { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; }
-  #optOut details.why > summary { cursor: pointer; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+  .chart .hit:hover { fill: var(--line); }
+  .ctip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r); padding: 8px 12px; font-size: 12px; box-shadow: var(--shadow-float); white-space: nowrap; z-index: 3; display: none; }
+  .ctip .r { display: flex; justify-content: space-between; gap: 16px; }
+  .ctip .r span:last-child { font-variant-numeric: tabular-nums; font-family: var(--mono); }
+  #optOut ol, #optOut ul { margin: 4px 0 12px; padding-left: 24px; } #optOut li { margin: 4px 0; }
+  #optOut .sum { margin: 8px 0 12px; line-height: 1.6; }
+  #optOut h3 { font-size: 13px; color: var(--ink2); font-weight: 500; margin: 16px 0 4px; }
+  #optOut ul.recs { list-style: disc; } #optOut ul.recs li { margin: 8px 0; line-height: 1.6; }
+  #optOut ul.recs .b { margin-left: 8px; }
+  #optOut details.why { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r); }
+  #optOut details.why > summary { cursor: pointer; padding: 8px 12px; font-size: 13px; color: var(--ink2); }
   #optOut details.why[open] > summary { border-bottom: 1px solid var(--line); }
-  #optOut details.why > .body { padding: 4px 10px 8px; }
-  #pauseBanner { border: 1px solid var(--warn); border-left-width: 4px; background: var(--panel); border-radius: 8px;
-                 padding: 10px 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.5; }
-  #pauseBanner b { color: var(--warn); }
-  #toast { position: fixed; bottom: 16px; right: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 6; }
-  #statusBars > div { display: none; padding: 6px 20px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
+  #optOut details.why > .body { padding: 4px 12px 8px; }
+
+  /* Banners, toasts and status bars */
+  #pauseBanner { border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); box-shadow: inset 3px 0 0 var(--warn); background: var(--panel); border-radius: var(--r-card);
+                 padding: 12px 16px; font-size: 13px; line-height: 1.55; }
+  #pauseBanner b { color: var(--warn); font-weight: 600; }
+  #toast { position: fixed; bottom: 24px; right: 24px; background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: var(--r); font-size: 13px; display: none; z-index: 6; box-shadow: var(--shadow-float); }
+  #statusBars > div { display: none; padding: 8px 24px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
   #linkBar { color: var(--warn); }
   #errBar { color: var(--bad); white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
   #devMsg { color: var(--muted); font-size: 12px; }
+
+  #modelsNote, #packsNote, #policyNote, #vgacNote, #toolsNote, #wsProblems { font-size: 12px; line-height: 1.5; }
+  button.b.warn { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+  button.b.warn:hover { background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  [data-pane="files"] section > div { overflow-x: auto; min-width: 0; }
+  .need-age { font-size: 12px; margin-right: 4px; }
+  #packsBoxes label, #needsList label { gap: 8px; }
+  /* Help: an info icon on each section heading, and one tooltip for every [title] and [data-tip]. */
+  .info { display: inline-flex; width: 16px; height: 16px; flex: none; vertical-align: -3px; margin-left: 2px; border-radius: 50%; cursor: help; color: var(--muted); transition: color .15s var(--ease); }
+  .info::before { content: ""; width: 16px; height: 16px; background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+            mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E") center / contain no-repeat; }
+  .info:hover, .info:focus-visible, .info.open { color: var(--accent); }
+  #tipLayer { position: fixed; z-index: 100; max-width: 380px; padding: 8px 12px; border-radius: var(--r); background: var(--ink); color: var(--panel); font-size: 13px; font-weight: 400; line-height: 1.5; letter-spacing: 0; text-transform: none; white-space: normal; pointer-events: none; box-shadow: var(--shadow-float); opacity: 0; transform: translateY(-4px); transition: opacity .16s var(--ease), transform .16s var(--ease); }
+  #tipLayer.on { opacity: 1; transform: none; }
+  @media (max-width: 760px) {
+    header { padding: 12px 16px; }
+    main { padding: 16px 16px 48px; }
+    section { padding: 16px; }
+    nav { order: 5; flex: 1 0 100%; overflow-x: auto; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Agent Orchestration Station</h1>
-  <select id="repoSel" title="Open repositories" style="width:auto;max-width:280px"></select>
-  <button class="b" id="repoBtn">Repositories</button>
-  <span class="repo" id="repo"></span>
-  <span id="chapterBar" class="muted" style="font-size:12px;white-space:nowrap"></span>
-  <button class="b" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This hands over to a fresh orchestrator at the next quiet point: the outgoing one brings the records up to date and writes its notes, and the new one reads back what it understood.">New orchestrator</button>
-  <button class="b" id="epicBtn" style="display:none" title="Start the next epic: a fresh orchestrator takes over at the next quiet point">Next epic</button>
   <nav id="tabs">
     <button data-tab="work" class="on">Work</button>
     <button data-tab="files">Files and hardware</button>
@@ -210,52 +320,62 @@
     <button data-tab="records">Records</button>
     <button data-tab="settings">Settings</button>
   </nav>
+  <span class="spacer"></span>
+  <select id="repoSel" title="Open repositories" style="width:auto;max-width:240px"></select>
+  <button class="b" id="repoBtn">Repositories</button>
   <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
   <button class="b" id="awayBtn" title="For every repository: the orchestrator stands in for you. Batches merge, plans are queued, failed items get one more try, and questions and stuck reviews are settled by the orchestrator. Trust, command grants, protected files and sign-ins still wait for you.">Work without me</button>
   <button class="b" id="pauseBtn" title="Running sessions finish; no new session, review or automatic batch starts">Pause</button>
-  <button class="b" id="batchBtn">Merge and test ready work</button>
-  <span class="clearGroup">
+  <div class="toolbar">
+    <span class="repo" id="repo"></span>
+    <span id="chapterBar"></span>
+    <span class="sep"></span>
+    <button class="b" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This hands over to a fresh orchestrator at the next quiet point: the outgoing one brings the records up to date and writes its notes, and the new one reads back what it understood.">New orchestrator</button>
+    <button class="b" id="epicBtn" style="display:none" title="Start the next epic: a fresh orchestrator takes over at the next quiet point">Next epic</button>
+    <span class="sep"></span>
+    <button class="b" id="batchBtn">Merge and test ready work</button>
+    <span class="clearGroup">
     <button class="b" id="clearBtn" title="Hide finished items, finished sessions and finished batches. Nothing is deleted.">Clear finished</button>
     <label id="showClearedLbl" title="Show cleared work again"><input type="checkbox" id="showCleared" style="width:auto"> Show cleared <span class="muted" id="clearedNote"></span></label>
     <button class="b" id="deleteClearedBtn" title="Delete all cleared work for good: rows, logs and leftover worktrees">Delete cleared</button>
   </span>
-  <span id="devMsg"></span><button class="b" id="devRestart" style="display:none" title="Restart AOS now (dev mode)">Restart AOS</button>
-  <a class="support-link" href="https://ko-fi.com/guythreepwood646" target="_blank" rel="noopener noreferrer" title="Opens ko-fi.com in your browser">Support AOS</a>
+    <span id="devMsg"></span><button class="b" id="devRestart" style="display:none" title="Restart AOS now (dev mode)">Restart AOS</button>
+    <a class="support-link" href="https://ko-fi.com/guythreepwood646" target="_blank" rel="noopener noreferrer" title="Opens ko-fi.com in your browser">Support AOS</a>
+  </div>
 </header>
 <div id="statusBars"><div id="linkBar">AOS is restarting... reconnecting</div><div id="errBar"></div></div>
 
 <main>
   <div id="pauseBanner" class="hidden" role="status"></div>
   <section>
-    <h2>Machine</h2>
+    <h2>Machine <span class="info" tabindex="0" role="img" aria-label="How busy this PC is. AOS starts a new agent only when there is enough free CPU, memory and graphics memory for it. The amber mark on a bar is what running agents have set aside." data-tip="How busy this PC is. AOS starts a new agent only when there is enough free CPU, memory and graphics memory for it. The amber mark on a bar is what running agents have set aside."></span></h2>
     <div class="meters" id="meters"></div>
     <div id="services" style="margin-top:10px;font-size:13px"></div>
   </section>
 
   <section id="repoPanel" class="hidden">
-    <h2>Repositories</h2>
+    <h2>Repositories <span class="info" tabindex="0" role="img" aria-label="The projects AOS works on. Each open project keeps its own tasks, agents and settings, and they all share this PC. Paste a project folder&#x27;s path, or use Browse, then Open. Each open repository has its own work items, sessions and settings. All open repositories share this machine&#x27;s CPU, RAM and GPU budget." data-tip="The projects AOS works on. Each open project keeps its own tasks, agents and settings, and they all share this PC. Paste a project folder&#x27;s path, or use Browse, then Open. Each open repository has its own work items, sessions and settings. All open repositories share this machine&#x27;s CPU, RAM and GPU budget."></span></h2>
     <div class="form">
       <div class="row">
         <input id="repoPath" placeholder="Path to a git repository, e.g. F:\Projects\mygame">
         <button class="b shrink" id="browseBtn">Browse...</button>
         <button class="b primary shrink" id="openBtn">Open</button>
       </div>
-      <div class="muted" id="repoHint">Each open repository has its own work items, sessions and settings. All open repositories share this machine's CPU, RAM and GPU budget.</div>
       <div id="openList"></div>
       <div id="recentList"></div>
     </div>
   </section>
 
   <div data-pane="work">
-    <section id="needsPanel" style="display:none;margin-bottom:16px;border:1px solid var(--warn)">
-      <h2>Needs you <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(questions, approvals and failures waiting on you)</span>
+    <section id="needsPanel" style="display:none">
+      <h2>Needs you <span class="info" tabindex="0" role="img" aria-label="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones." data-tip="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones."></span>
         <button class="b shrink" id="retryAllBtn" style="float:right;margin-left:6px;display:none">Retry all failed</button>
         <button class="b shrink" id="alertBtn" style="float:right" title="Show a desktop notification when something new needs you">Turn on desktop alerts</button></h2>
       <div id="needsList"></div>
     </section>
     <div class="grid2">
       <section>
-        <h2>Orchestrator</h2>
+        <h2>Orchestrator <span class="info" tabindex="0" role="img" aria-label="Start here. Describe what you want in plain words and press Plan work items. The orchestrator, a planning AI, reads your project and splits the goal into small tasks for agents. Use Chat to ask it what is going on at any time." data-tip="Start here. Describe what you want in plain words and press Plan work items. The orchestrator, a planning AI, reads your project and splits the goal into small tasks for agents. Use Chat to ask it what is going on at any time."></span></h2>
         <div class="form">
           <div class="muted" id="orchInfo"></div>
           <textarea id="goal" rows="4" placeholder="Describe the goal. The orchestrator breaks it into work items, each with its own session and worktree."></textarea>
@@ -263,7 +383,7 @@
         </div>
       </section>
       <section>
-        <h2>Add a work item yourself</h2>
+        <h2>Add a work item yourself <span class="info" tabindex="0" role="img" aria-label="Skip planning and hand agents one task directly. Say what to do and what done looks like; the other fields are optional. Queue it and AOS starts it when there is room." data-tip="Skip planning and hand agents one task directly. Say what to do and what done looks like; the other fields are optional. Queue it and AOS starts it when there is room."></span></h2>
         <div class="form">
           <div class="row">
             <input id="niTitle" placeholder="Title">
@@ -282,127 +402,125 @@
       </section>
     </div>
 
-    <section style="margin-top:16px">
-      <h2 class="fold" data-fold="items" title="Show or hide"><span class="arrow"></span> Work items <span id="itemsCount" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+    <section>
+      <h2 class="fold" data-fold="items" title="Show or hide"><span class="arrow"></span> Work items <span class="info" tabindex="0" role="img" aria-label="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it." data-tip="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it."></span> <span id="itemsCount" class="sub"></span></h2>
       <div id="itemsBody">
-        <div class="row" style="margin-bottom:8px;align-items:center">
-          <span class="muted shrink" style="font-size:12px">Click a row to see all of it.</span>
-        </div>
         <div id="itemsTable"></div>
       </div>
     </section>
 
-    <section style="margin-top:16px">
-      <h2 class="fold" data-fold="sessions" data-open="1" title="Show or hide"><span class="arrow"></span> Sessions</h2>
+    <section>
+      <h2 class="fold" data-fold="sessions" data-open="1" title="Show or hide"><span class="arrow"></span> Sessions <span class="info" tabindex="0" role="img" aria-label="Each run of an AI agent is a session: planning, doing a task, or reviewing one. Press Log to read what it did, step by step." data-tip="Each run of an AI agent is a session: planning, doing a task, or reviewing one. Press Log to read what it did, step by step."></span></h2>
       <div id="sessionsBody"><div id="sessions"></div></div>
     </section>
 
-    <div class="grid2" style="margin-top:16px">
-      <section><h2 class="fold" data-fold="batches" data-open="1" title="Show or hide"><span class="arrow"></span> Batches (merge and test)</h2><div id="batchesBody"><div id="batches"></div></div></section>
-      <section><h2 class="fold" data-fold="events" data-open="1" title="Show or hide"><span class="arrow"></span> Activity</h2>
+    <div class="grid2">
+      <section><h2 class="fold" data-fold="batches" data-open="1" title="Show or hide"><span class="arrow"></span> Batches (merge and test) <span class="info" tabindex="0" role="img" aria-label="Accepted work is combined in a batch and your project&#x27;s tests run once on the result. If they pass, the work lands on your main branch. If they fail, AOS finds the task that caused it and sends that one back." data-tip="Accepted work is combined in a batch and your project&#x27;s tests run once on the result. If they pass, the work lands on your main branch. If they fail, AOS finds the task that caused it and sends that one back."></span></h2><div id="batchesBody"><div id="batches"></div></div></section>
+      <section><h2 class="fold" data-fold="events" data-open="1" title="Show or hide"><span class="arrow"></span> Activity <span class="info" tabindex="0" role="img" aria-label="A running list of everything that happened in this project, newest first." data-tip="A running list of everything that happened in this project, newest first."></span></h2>
         <div id="eventsBody"><div id="eventsFilter" style="margin-bottom:6px;display:flex;gap:6px"></div><div id="events" style="max-height:340px;overflow:auto"></div></div></section>
     </div>
   </div>
 
   <div data-pane="files" class="hidden">
     <div class="grid2">
-      <section><h2>Files held by agents</h2><div id="locks"></div></section>
-      <section><h2>Hardware reserved by sessions</h2><div id="reserv"></div></section>
-      <section><h2>Prepared worktrees</h2><div id="wtPrep"></div></section>
-      <section><h2>Token use</h2><div id="tokenUse"></div></section>
+      <section><h2>Files held by agents <span class="info" tabindex="0" role="img" aria-label="Each task names the files it may change, and holds them while it runs, so two agents never edit the same file at once." data-tip="Each task names the files it may change, and holds them while it runs, so two agents never edit the same file at once."></span></h2><div id="locks"></div></section>
+      <section><h2>Hardware reserved by sessions <span class="info" tabindex="0" role="img" aria-label="The CPU, memory and graphics memory each running agent has set aside, so the PC is never overloaded." data-tip="The CPU, memory and graphics memory each running agent has set aside, so the PC is never overloaded."></span></h2><div id="reserv"></div></section>
+      <section><h2>Prepared worktrees <span class="info" tabindex="0" role="img" aria-label="Each agent works in its own copy of the project, called a worktree, so agents never get in each other&#x27;s way. These are the copies AOS has set up." data-tip="Each agent works in its own copy of the project, called a worktree, so agents never get in each other&#x27;s way. These are the copies AOS has set up."></span></h2><div id="wtPrep"></div></section>
+      <section><h2>Token use <span class="info" tabindex="0" role="img" aria-label="Tokens are how AI models measure the text they read and write, and what they charge by. This shows how many each agent has used." data-tip="Tokens are how AI models measure the text they read and write, and what they charge by. This shows how many each agent has used."></span></h2><div id="tokenUse"></div></section>
     </div>
   </div>
 
   <div data-pane="reports" class="hidden">
-    <section><h2>Inferences and optimizations
-        <span style="float:right;text-transform:none;letter-spacing:0;font-weight:400"><button class="b primary shrink" id="optRun">Draw inferences and suggest optimizations</button></span></h2>
-      <div class="muted" style="margin-bottom:6px">An agent reads the data behind these reports and says whether each session type runs on the right model, tier and effort for the results it gets, and what to change. It reads only; nothing changes until you apply a suggestion. Set its model in Settings.</div>
+    <section><h2>Inferences and optimizations <span class="info" tabindex="0" role="img" aria-label="Ask an AI to read these reports and suggest better or cheaper model choices for each kind of task. It only suggests: nothing changes until you press Apply. An agent reads the data behind these reports and says whether each session type runs on the right model, tier and effort for the results it gets, and what to change. It reads only; nothing changes until you apply a suggestion. Set its model in Settings." data-tip="Ask an AI to read these reports and suggest better or cheaper model choices for each kind of task. It only suggests: nothing changes until you press Apply. An agent reads the data behind these reports and says whether each session type runs on the right model, tier and effort for the results it gets, and what to change. It reads only; nothing changes until you apply a suggestion. Set its model in Settings."></span>
+        <span class="actions"><button class="b primary shrink" id="optRun">Draw inferences and suggest optimizations</button></span></h2>
+      <div class="muted intro">It only reads: nothing changes until you apply a suggestion.</div>
+      
       <div id="optOut"></div></section>
-    <section><h2>Spend and tokens per hour
-        <span style="float:right;display:flex;gap:6px;text-transform:none;letter-spacing:0;font-weight:400">
+    <section><h2>Spend and tokens per hour <span class="info" tabindex="0" role="img" aria-label="What the agents would cost at public API prices, hour by hour, and how much text they handled. On a subscription you are not charged this, so read it as relative cost. The colors match the legend above each chart. Each session&#x27;s tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge. Click a column heading to sort; type in the box under it to filter (text, or a number with &gt;, &lt;, &gt;=, &lt;= or =). Per 1M tokens is the list price divided by all tokens (input, cache and output)." data-tip="What the agents would cost at public API prices, hour by hour, and how much text they handled. On a subscription you are not charged this, so read it as relative cost. The colors match the legend above each chart. Each session&#x27;s tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge. Click a column heading to sort; type in the box under it to filter (text, or a number with &gt;, &lt;, &gt;=, &lt;= or =). Per 1M tokens is the list price divided by all tokens (input, cache and output)."></span>
+        <span class="actions">
           <select id="metHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
           <button class="b shrink" id="repRefresh">Refresh</button></span></h2>
-      <div class="muted" style="margin-bottom:8px">Each session's tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge. Click a column heading to sort; type in the box under it to filter (text, or a number with &gt;, &lt;, &gt;=, &lt;= or =). Per 1M tokens is the list price divided by all tokens (input, cache and output).</div>
+      <div class="muted intro">Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
       <div id="metTiles" class="tiles"></div>
       <div class="charts">
         <div><div class="chart-title">List price per hour</div><div class="legend" data-legend></div><div id="metCost" class="chart"></div></div>
         <div><div class="chart-title">Tokens per hour</div><div class="legend" data-legend></div><div id="metTok" class="chart"></div></div>
       </div>
     </section>
-    <section><h2>By session type</h2>
-      <div class="muted" style="margin-bottom:6px">Implementers are split by task type. Cache share is the part of the input read from the prompt cache (cheaper); a low share with a large input means bulky prompts. Per hour counts the time sessions of that type were running.</div>
+    <section><h2>By session type <span class="info" tabindex="0" role="img" aria-label="The same spend and tokens, split by kind of work, such as planning, building or reviewing. Implementers are split by task type. Cache share is the part of the input read from the prompt cache (cheaper); a low share with a large input means bulky prompts. Per hour counts the time sessions of that type were running." data-tip="The same spend and tokens, split by kind of work, such as planning, building or reviewing. Implementers are split by task type. Cache share is the part of the input read from the prompt cache (cheaper); a low share with a large input means bulky prompts. Per hour counts the time sessions of that type were running."></span></h2>
+      
       <div id="metKinds" class="tablewrap"></div></section>
-    <section><h2>Tuning: task type by model</h2>
-      <div class="muted" style="margin-bottom:6px">Items started in this time range, one row per model that ran them. Success is the share of finished attempts that merged; first pass, the share merged on the item's first attempt with no retry or send-back. Wasted is what attempts that did not merge cost. A low success rate on a cheap tier, or a near-perfect one on an expensive tier, is a sign to change that task type's model.</div>
+    <section><h2>Tuning: task type by model <span class="info" tabindex="0" role="img" aria-label="For each kind of task, how often each model got it right. A cheap model that keeps failing, or an expensive one that never does, is a sign to change models in Settings. Items started in this time range, one row per model that ran them. Success is the share of finished attempts that merged; first pass, the share merged on the item&#x27;s first attempt with no retry or send-back. Wasted is what attempts that did not merge cost. A low success rate on a cheap tier, or a near-perfect one on an expensive tier, is a sign to change that task type&#x27;s model." data-tip="For each kind of task, how often each model got it right. A cheap model that keeps failing, or an expensive one that never does, is a sign to change models in Settings. Items started in this time range, one row per model that ran them. Success is the share of finished attempts that merged; first pass, the share merged on the item&#x27;s first attempt with no retry or send-back. Wasted is what attempts that did not merge cost. A low success rate on a cheap tier, or a near-perfect one on an expensive tier, is a sign to change that task type&#x27;s model."></span></h2>
+      
       <div id="metTuning" class="tablewrap"></div></section>
-    <section><h2>Reviewers</h2>
-      <div class="muted" style="margin-bottom:6px">Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do.</div>
+    <section><h2>Reviewers <span class="info" tabindex="0" role="img" aria-label="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do." data-tip="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do."></span></h2>
+      
       <div id="metReviewers" class="tablewrap"></div></section>
-    <section><h2>How work went, by task type (all time)</h2>
-      <div class="muted" style="margin-bottom:6px">One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
+    <section><h2>How work went, by task type (all time) <span class="info" tabindex="0" role="img" aria-label="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge." data-tip="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge."></span></h2>
+      
       <div id="repSummary" class="tablewrap"></div></section>
-    <section><h2>Escalations</h2>
-      <div class="muted" style="margin-bottom:6px">Each time an item moved up a tier: the model that could not do it, the one it went to, and what the lower tier spent first.</div>
+    <section><h2>Escalations <span class="info" tabindex="0" role="img" aria-label="Times a task was too hard for a cheaper model and moved up to a stronger one. Each time an item moved up a tier: the model that could not do it, the one it went to, and what the lower tier spent first." data-tip="Times a task was too hard for a cheaper model and moved up to a stronger one. Each time an item moved up a tier: the model that could not do it, the one it went to, and what the lower tier spent first."></span></h2>
+      
       <div id="repEsc"></div></section>
-    <section><h2>Orchestrator consults</h2>
-      <div class="muted" style="margin-bottom:6px">Questions, used-up retries and stuck reviews the orchestrator settled before they reached you.</div>
+    <section><h2>Orchestrator consults <span class="info" tabindex="0" role="img" aria-label="Problems the orchestrator settled by itself before they needed you, such as an agent&#x27;s question or a task that kept failing. Questions, used-up retries and stuck reviews the orchestrator settled before they reached you." data-tip="Problems the orchestrator settled by itself before they needed you, such as an agent&#x27;s question or a task that kept failing. Questions, used-up retries and stuck reviews the orchestrator settled before they reached you."></span></h2>
+      
       <div id="repCons"></div></section>
   </div>
   <div data-pane="records" class="hidden">
-    <section><h2>Orchestrators (chapters)
-        <span style="float:right;text-transform:none;letter-spacing:0;font-weight:400"><button class="b shrink" id="recRefresh">Refresh</button></span></h2>
-      <div class="muted" style="margin-bottom:6px">Each chapter is one orchestrator conversation: plans, consults and the chat go on in it. At a break (an epic, a goal, about 15 merged items, a change of subject, or a conversation grown too costly to re-read) the outgoing orchestrator brings the records up to date and writes notes, and a fresh one takes over from them.</div>
+    <section><h2>Orchestrators (chapters) <span class="info" tabindex="0" role="img" aria-label="The orchestrator&#x27;s memory. Its conversation is split into chapters: when one grows long, a fresh orchestrator takes over from written notes, so it stays quick and affordable. Each chapter is one orchestrator conversation: plans, consults and the chat go on in it. At a break (an epic, a goal, about 15 merged items, a change of subject, or a conversation grown too costly to re-read) the outgoing orchestrator brings the records up to date and writes notes, and a fresh one takes over from them." data-tip="The orchestrator&#x27;s memory. Its conversation is split into chapters: when one grows long, a fresh orchestrator takes over from written notes, so it stays quick and affordable. Each chapter is one orchestrator conversation: plans, consults and the chat go on in it. At a break (an epic, a goal, about 15 merged items, a change of subject, or a conversation grown too costly to re-read) the outgoing orchestrator brings the records up to date and writes notes, and a fresh one takes over from them."></span>
+        <span class="actions"><button class="b shrink" id="recRefresh">Refresh</button></span></h2>
+      
       <div id="recChapters" class="tablewrap"></div></section>
-    <section><h2>Rule changes waiting for you</h2>
+    <section><h2>Rule changes waiting for you <span class="info" tabindex="0" role="img" aria-label="The orchestrator can suggest new rules for this project from what it learned. They take effect only once you approve them." data-tip="The orchestrator can suggest new rules for this project from what it learned. They take effect only once you approve them."></span></h2>
       <div id="recProposals"></div></section>
-    <section><h2>Records files</h2>
-      <div class="muted" style="margin-bottom:6px" id="recRoot"></div>
+    <section><h2>Records files <span class="info" tabindex="0" role="img" aria-label="The notes the orchestrators keep about this project: rules, lessons and knowledge. Click a file to read it." data-tip="The notes the orchestrators keep about this project: rules, lessons and knowledge. Click a file to read it."></span></h2>
+      <div class="muted intro" id="recRoot"></div>
       <div id="recFiles" class="tablewrap"></div></section>
-    <section><h2>History</h2>
-      <div class="muted" style="margin-bottom:6px">Every change is a commit in the records' own git repository. Click one to see what changed.</div>
+    <section><h2>History <span class="info" tabindex="0" role="img" aria-label="Every change to the records is saved, so you can see what changed and when. Click an entry to see it. Every change is a commit in the records&#x27; own git repository. Click one to see what changed." data-tip="Every change to the records is saved, so you can see what changed and when. Click an entry to see it. Every change is a commit in the records&#x27; own git repository. Click one to see what changed."></span></h2>
+      
       <div id="recHistory" class="tablewrap"></div></section>
   </div>
   <div data-pane="settings" class="hidden">
     <section>
-      <h2>Phone (Telegram)</h2>
-      <div class="muted" style="margin-bottom:8px">AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories.</div>
+      <h2>Phone (Telegram) <span class="info" tabindex="0" role="img" aria-label="Get a Telegram message when something needs you, and answer from your phone. Make a free bot once, then pair it with the code AOS gives you. AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories." data-tip="Get a Telegram message when something needs you, and answer from your phone. Make a free bot once, then pair it with the code AOS gives you. AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories."></span></h2>
+      
       <div class="form">
-        <div class="row"><label class="shrink muted" style="width:110px">1. Bot token</label>
+        <div class="row"><label class="shrink muted lblw" title="Git-ignored files or globs copied from the main checkout into each new worktree, such as .env.local. A path that is not git-ignored is skipped with a warning, so a copy can never be committed.">1. Bot token</label>
           <input id="tgToken" type="password" autocomplete="off" placeholder="In Telegram, message @BotFather, send /newbot, and paste the token it gives you">
           <button class="b shrink" id="tgSave">Save</button></div>
-        <div class="row"><label class="shrink muted" style="width:110px">2. Pair</label>
+        <div class="row"><label class="shrink muted lblw">2. Pair</label>
           <button class="b shrink" id="tgPair">Get a pairing code</button>
           <span id="tgPairHelp" class="muted"></span></div>
-        <div class="row"><label class="shrink muted" style="width:110px">Status</label>
+        <div class="row"><label class="shrink muted lblw">Status</label>
           <span id="tgStatus" class="muted"></span><span style="flex:1"></span>
           <button class="b shrink" id="tgTest">Send a test</button> <button class="b shrink" id="tgUnpair">Unpair</button> <button class="b shrink" id="tgClear">Remove token</button></div>
       </div>
     </section>
     <section>
-      <h2>Read aloud voice</h2>
-      <div class="muted" style="margin-bottom:8px">Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone's who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly.</div>
+      <h2>Read aloud voice <span class="info" tabindex="0" role="img" aria-label="Optional. The chat can read questions aloud in the Windows voice, or in a voice copied on this PC from a short recording. Nothing leaves this PC. Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone&#x27;s who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly." data-tip="Optional. The chat can read questions aloud in the Windows voice, or in a voice copied on this PC from a short recording. Nothing leaves this PC. Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone&#x27;s who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly."></span></h2>
+      
       <div class="form">
-        <div class="row"><label class="shrink muted" style="width:110px">1. Engine</label>
+        <div class="row"><label class="shrink muted lblw">1. Engine</label>
           <button class="b shrink" id="vcInstall">Install (about 8 GB)</button>
           <span id="vcEngine" class="muted"></span></div>
-        <div class="row"><label class="shrink muted" style="width:110px">2. Add a voice</label>
+        <div class="row"><label class="shrink muted lblw">2. Add a voice</label>
           <input id="vcName" maxlength="40" placeholder="Name, e.g. My voice" style="width:170px" class="shrink">
           <button class="b shrink" id="vcRecord">Record</button>
           <button class="b shrink" id="vcUpload">Use a clip...</button><input type="file" id="vcFile" accept="audio/*" style="display:none">
           <span id="vcRecState" class="muted"></span></div>
-        <div class="row" id="vcScript" style="display:none"><label class="shrink muted" style="width:110px"></label>
+        <div class="row" id="vcScript" style="display:none"><label class="shrink muted lblw"></label>
           <div style="flex:1;padding:6px 8px;border:1px solid var(--line, #444);border-radius:6px">Read this in your normal speaking voice, somewhere quiet: <i>"Hi, this is my voice for reading questions aloud. Item twelve is ready for review, and the tests pass. Should the new save format keep the old field names, or should we rename them? Take your time and let me know."</i> Recording stops by itself after 20 seconds.</div></div>
-        <div class="row" style="align-items:flex-start"><label class="shrink muted" style="width:110px">3. Voices</label>
+        <div class="row" style="align-items:flex-start"><label class="shrink muted lblw">3. Voices</label>
           <div id="vcList" style="flex:1"></div></div>
-        <div class="row"><label class="shrink muted" style="width:110px"></label>
+        <div class="row"><label class="shrink muted lblw"></label>
           <span id="vcStatus" class="muted">A clip can be long and have pauses: the quiet parts are taken out and the first 20 seconds of speech are kept.</span></div>
       </div>
     </section>
     <section>
-      <h2>Orchestrator and implementers</h2>
+      <h2>Orchestrator and implementers <span class="info" tabindex="0" role="img" aria-label="Which AI model does which job. The orchestrator plans, implementers do the tasks and the reviewer checks them. Stronger models cost more, so pick the cheapest one that does the job well." data-tip="Which AI model does which job. The orchestrator plans, implementers do the tasks and the reviewer checks them. Stronger models cost more, so pick the cheapest one that does the job well."></span></h2>
       <div class="form">
         <div class="row pm">
-          <label class="shrink muted" style="width:110px">Orchestrator</label>
+          <label class="shrink muted lblw">Orchestrator</label>
           <select id="orchProv" class="shrink provSel" style="width:150px"></select>
           <select id="orchModel" class="modelSel"></select>
           <select id="orchEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
@@ -411,7 +529,7 @@
           <button class="b shrink" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button>
         </div>
         <div class="row pm" id="optRow">
-          <label class="shrink muted" style="width:110px" title="The agent behind Reports > Draw inferences and suggest optimizations">Optimizer</label>
+          <label class="shrink muted lblw" title="The agent behind Reports > Draw inferences and suggest optimizations">Optimizer</label>
           <label class="shrink" title="Use the orchestrator's provider, model and effort"><input type="checkbox" id="optSame" style="width:auto"> Same as orchestrator</label>
           <select id="optProv" class="shrink provSel" style="width:150px"></select>
           <select id="optModel" class="modelSel"></select>
@@ -420,7 +538,7 @@
           <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option></select>
         </div>
         <div class="row pm">
-          <label class="shrink" style="width:110px"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
+          <label class="shrink lblw"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
           <select id="revProv" class="shrink provSel" style="width:150px"></select>
           <select id="revModel" class="modelSel"></select>
           <select id="revEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
@@ -436,22 +554,21 @@
           <span class="shrink muted">tokens a call</span>
         </div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Implementer sessions at once across all open repos. 0 = no fixed cap: free CPU and RAM decide, within each provider's own limit">Max sessions</label>
+          <label class="shrink muted lblw" title="Implementer sessions at once across all open repos. 0 = no fixed cap: free CPU and RAM decide, within each provider's own limit">Max sessions</label>
           <input id="maxSess" type="number" min="0" max="64" class="shrink" style="width:70px">
           <span class="shrink muted">(0 = the hardware decides)</span>
           <label class="shrink muted" title="Sessions of one provider at once, across all repos: your plan's rate limits and spend are the real ceiling">Per provider</label>
           <span id="provCaps" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 0"></span>
         </div>
-        <div class="muted" id="modelsNote" style="font-size:12px"></div>
+        <div class="muted" id="modelsNote"></div>
         <div class="row" id="packsRow" style="flex-wrap:wrap">
-          <label class="shrink muted" style="width:110px" title="The kinds of work this project does. They decide which task types plans offer, which skills each type is suggested, and which settings show here. Software is always on.">Packs</label>
+          <label class="shrink muted lblw" title="The kinds of work this project does. They decide which task types plans offer, which skills each type is suggested, and which settings show here. Software is always on.">Packs</label>
           <span id="packsBoxes" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 14px"></span>
         </div>
-        <div class="muted" id="packsNote" style="font-size:12px"></div>
-        <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide" style="margin:12px 0 6px"><span class="arrow"></span> Task types <span id="ttCount" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+        <div class="muted" id="packsNote"></div>
+        <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide"><span class="arrow"></span> Task types <span class="info" tabindex="0" role="img" aria-label="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier." data-tip="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier."></span> <span id="ttCount" class="sub"></span></h2>
         <div id="taskTypesBody">
         <label class="muted" style="font-size:12px;display:block"><input type="checkbox" id="ttShowAll" style="width:auto"> Show all task types (those of packs that are off are hidden)</label>
-        <div class="muted" style="font-size:12px">Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier.</div>
         <div class="ttwrap"><table class="tt">
           <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th title="Whether plans offer this type. A type is left out when it needs something this project lacks (a Unity project, Blender, the VGAC skill); plan_types in config.json forces types in or out">In plans</th><th></th></tr></thead>
           <tbody id="ttBody"></tbody>
@@ -460,20 +577,20 @@
         <div class="row"><span></span><button class="b shrink" id="ttAdd">Add task type</button></div>
         </div>
         <div class="row">
-          <label class="shrink muted" style="width:110px">Training doc</label>
+          <label class="shrink muted lblw">Training doc</label>
           <input id="trainingDoc" placeholder="Path to the project's orchestrator training document (empty = .aos\TRAINING.md)">
         </div>
-        <div class="muted" id="policyNote" style="font-size:12px"></div>
-        <h2 style="margin:12px 0 6px">Requirements <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(programs the packs that are on need; AOS never installs them on its own)</span></h2>
+        <div class="muted" id="policyNote"></div>
+        <h2>Requirements <span class="info" tabindex="0" role="img" aria-label="Programs this project&#x27;s kinds of work need, such as Unity or a browser for testing. AOS checks for them but never installs anything by itself." data-tip="Programs this project&#x27;s kinds of work need, such as Unity or a browser for testing. AOS checks for them but never installs anything by itself."></span></h2>
         <div id="reqList"></div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Where AOS's own Playwright keeps its browsers (PLAYWRIGHT_BROWSERS_PATH). Empty = not chosen: AOS never uses Playwright's own folder on C:">Playwright browsers</label>
+          <label class="shrink muted lblw" title="Where AOS's own Playwright keeps its browsers (PLAYWRIGHT_BROWSERS_PATH). Empty = not chosen: AOS never uses Playwright's own folder on C:">Playwright browsers</label>
           <input id="pwPath" placeholder="Folder for the browsers (empty = not chosen yet)">
           <button class="b shrink" data-browse="pwPath" data-kind="folder">Browse</button>
         </div>
-        <h2 data-section="unity" style="margin:12px 0 6px">Unity</h2>
+        <h2 data-section="unity">Unity <span class="info" tabindex="0" role="img" aria-label="Where Unity is and how AOS runs it to build and test your game. Leave a field empty to let AOS find it." data-tip="Where Unity is and how AOS runs it to build and test your game. Leave a field empty to let AOS find it."></span></h2>
         <div class="row" data-section="unity">
-          <label class="shrink muted" style="width:110px">Unity</label>
+          <label class="shrink muted lblw">Unity</label>
           <input id="unityExe" placeholder="Unity.exe path (empty = find the editor matching the project)">
           <button class="b shrink" data-browse="unityExe" data-kind="file">Browse</button>
           <input id="unityProj" class="shrink" style="width:180px" placeholder="Project folder in repo (auto)">
@@ -483,116 +600,103 @@
           <input id="unityShards" type="number" min="1" max="16" class="shrink" style="width:60px">
         </div>
         <div class="row" data-section="unity">
-          <label class="shrink muted" style="width:110px" title="The folder with one subfolder per editor version, as set in Unity Hub's Preferences. Searched before Hub's default folders.">Unity editors</label>
+          <label class="shrink muted lblw" title="The folder with one subfolder per editor version, as set in Unity Hub's Preferences. Searched before Hub's default folders.">Unity editors</label>
           <input id="unityEditors" placeholder="Editors folder (empty = Unity Hub's default folders)">
           <button class="b shrink" data-browse="unityEditors" data-kind="folder">Browse</button>
         </div>
         <div class="row" data-section="vgac">
-          <label class="shrink muted" style="width:110px" title="Where VGAC listens. AOS checks its health there and gives vgac sessions this address (VGAC_URL).">VGAC address</label>
+          <label class="shrink muted lblw" title="Where VGAC listens. AOS checks its health there and gives vgac sessions this address (VGAC_URL).">VGAC address</label>
           <input id="vgacUrl" placeholder="http://127.0.0.1:8765">
           <input id="vgacExe" placeholder="VGAC program (optional: lets AOS open it when you press Open VGAC)">
           <button class="b shrink" data-browse="vgacExe" data-kind="file">Browse</button>
         </div>
         <div class="row" data-section="vgac">
-          <label class="shrink muted" style="width:110px" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label>
+          <label class="shrink muted lblw" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label>
           <input id="vgacProject" placeholder="Project id (empty = the next vgac item sets one up)">
           <button class="b shrink" onclick="setVgacProject()">Use this project</button>
           <label class="shrink" title="Check in the files a vgac item made as soon as it reports"><input type="checkbox" id="vgacCommit" style="width:auto"> Check in by itself</label>
           <label class="shrink" title="After a vgac item, add an item that wires its assets into the game and tests them, unless the plan has one"><input type="checkbox" id="vgacWire" style="width:auto"> Add a wire-and-test item</label>
         </div>
-        <div class="muted" id="vgacNote" data-section="vgac" style="font-size:12px"></div>
+        <div class="muted" id="vgacNote" data-section="vgac"></div>
         <div class="row" data-section="blender">
-          <label class="shrink muted" style="width:110px">Blender</label>
+          <label class="shrink muted lblw">Blender</label>
           <input id="blenderExe" placeholder="blender.exe path (empty = find it)">
           <button class="b shrink" data-browse="blenderExe" data-kind="file">Browse</button>
         </div>
-        <div class="muted" id="toolsNote" data-section="unity blender" style="font-size:12px"></div>
+        <div class="muted" id="toolsNote" data-section="unity blender"></div>
         <div class="row">
-          <label class="shrink muted" style="width:110px">Batch checks</label>
+          <label class="shrink muted lblw">Batch checks</label>
           <textarea id="batchChecks" rows="2" class="mono" placeholder="Extra checks run once per batch after the test command, one per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea>
         </div>
         <div class="row">
-          <label class="shrink muted" style="width:110px">Test command</label>
+          <label class="shrink muted lblw">Test command</label>
           <input id="testCmd" placeholder="e.g. python -m pytest -q   (empty = merge without testing)">
         </div>
-        <h2 style="margin:12px 0 6px">Preparing worktrees <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(off while empty; AOS does this before a session or the batch tests start, never the agent)</span></h2>
+        <h2>Preparing worktrees <span class="info" tabindex="0" role="img" aria-label="Get each agent&#x27;s copy of the project ready before it starts, for example by copying settings files or installing packages. Leave these empty if your project needs nothing. Off while empty; AOS does this before a session or the batch tests start, never the agent." data-tip="Get each agent&#x27;s copy of the project ready before it starts, for example by copying settings files or installing packages. Leave these empty if your project needs nothing. Off while empty; AOS does this before a session or the batch tests start, never the agent."></span></h2>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Copied from the main checkout into each new worktree. Each must be git-ignored there; one that is not is refused, so a copy can never be committed.">Copy files</label>
+          <label class="shrink muted lblw" title="Copied from the main checkout into each new worktree. Each must be git-ignored there; one that is not is refused, so a copy can never be committed.">Copy files</label>
           <textarea id="wsCopy" rows="2" class="mono" placeholder="Git-ignored files or globs, one per line, e.g.&#10;.env.local&#10;config/dev.json"></textarea>
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Git-ignored files or globs copied from the main checkout into each new worktree, such as .env.local. A path that is not git-ignored is skipped with a warning, so a copy can never be committed.</div>
         <div id="wsProblems" class="warn" style="font-size:12px;overflow-wrap:anywhere;min-width:0"></div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Run once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent. Replaces the old setup command.">Install command</label>
+          <label class="shrink muted lblw" title="Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent.">Install command</label>
           <input id="wsInstall" placeholder="e.g. npm ci --prefer-offline   (empty = no install)">
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Which worktrees get the install. A setup command moved here from an older config runs in the integration worktree only, as before.">Install in</label>
+          <label class="shrink muted lblw" title="Which worktrees get the install. An old setup command moved here runs in the integration worktree only, as before.">Install in</label>
           <label class="shrink"><input type="checkbox" id="wsInWork" style="width:auto"> item worktrees</label>
           <label class="shrink"><input type="checkbox" id="wsInLane" style="width:auto"> lanes (Unity)</label>
           <label class="shrink"><input type="checkbox" id="wsInInteg" style="width:auto"> integration (batch tests)</label>
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Which worktrees get the install. An old setup command moved here runs in the integration worktree only, as before.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Where the install runs again in a worktree that stays (a lane, the integration worktree): when any of these files differs from the last install there.">Install again when</label>
+          <label class="shrink muted lblw" title="In a worktree that stays (a lane, the integration worktree) the install runs again when any of these files differs from the last install.">Install again when</label>
           <input id="wsWhen" placeholder="package-lock.json, pnpm-lock.yaml, yarn.lock, requirements*.txt, poetry.lock, uv.lock">
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">In a worktree that stays (a lane, the integration worktree) the install runs again when any of these files differs from the last install.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="One package cache shared by every worktree. Empty = the _cache folder beside the worktrees, on the project's drive.">Package cache</label>
+          <label class="shrink muted lblw" title="One package cache for every worktree. Empty: the _cache folder beside the worktrees, on the project&#x27;s drive.">Package cache</label>
           <input id="wsCache" placeholder="Folder (empty = _cache beside the worktrees)">
           <button class="b shrink" data-browse="wsCache" data-kind="folder">Browse</button>
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">One package cache for every worktree. Empty: the _cache folder beside the worktrees, on the project's drive.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Each worktree gets its own ports, never shared, given to the session as PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), and named in its brief. Also on while the environment below uses {port}.">Ports</label>
+          <label class="shrink muted lblw" title="Each worktree gets its own ports, never shared: PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), named in its brief. Also on while the environment uses {port}.">Ports</label>
           <label class="shrink"><input type="checkbox" id="wsPorts" style="width:auto"> hand out</label>
           <span class="shrink muted">from</span><input id="wsStart" type="number" min="1024" max="65000" class="shrink" style="width:80px">
           <span class="shrink muted">each worktree gets</span><input id="wsPer" type="number" min="1" max="50" class="shrink" style="width:60px">
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Each worktree gets its own ports, never shared: PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), named in its brief. Also on while the environment uses {port}.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Extra environment for each worktree's session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.">Environment</label>
+          <label class="shrink muted lblw" title="Extra environment for each worktree&#x27;s session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.">Environment</label>
           <textarea id="wsEnv" rows="2" class="mono" placeholder="NAME=value, one per line, e.g.&#10;DATABASE_URL=sqlite:///{worktree}/dev.db&#10;COMPOSE_PROJECT_NAME=aos{item}"></textarea>
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">Extra environment for each worktree's session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="What the install reserves on this machine while it runs, like a test run.">Install reserves</label>
+          <label class="shrink muted lblw" title="What the install reserves on this machine while it runs, like a test run does.">Install reserves</label>
           <input id="wsCpu" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">cores</span>
           <input id="wsRam" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">GB RAM</span>
         </div>
-        <div class="muted" style="font-size:12px;margin:-2px 0 4px 116px">What the install reserves on this machine while it runs, like a test run does.</div>
-        <h2 data-section="web" style="margin:12px 0 6px">Dev server <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">(off while the command is empty; AOS starts and stops it, never the agent)</span></h2>
+        <h2 data-section="web">Dev server <span class="info" tabindex="0" role="img" aria-label="For web apps. AOS can start your app in each agent&#x27;s copy, so the agent can open it in a browser and check its own work. Leave the command empty to turn this off. Off while the command is empty; AOS starts and stops it, never the agent." data-tip="For web apps. AOS can start your app in each agent&#x27;s copy, so the agent can open it in a browser and check its own work. Leave the command empty to turn this off. Off while the command is empty; AOS starts and stops it, never the agent."></span></h2>
         <div class="row" data-section="web">
-          <label class="shrink muted" style="width:110px" title="Run in the worktree without a shell, after the worktree is prepared. {port} is the worktree's own port.">Command</label>
+          <label class="shrink muted lblw" title="Started by AOS in each worktree whose task type is listed below, without a shell; {port} is that worktree&#x27;s own port (also in PORT and AOS_PORT). Setting a command turns on Ports under Preparing worktrees, since the server needs one. It never starts on AOS&#x27;s own port.">Command</label>
           <input id="dsCmd" class="mono" placeholder="e.g. npm run dev -- --port {port}   (empty = no dev server)">
         </div>
-        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">Started by AOS in each worktree whose task type is listed below, without a shell; {port} is that worktree's own port (also in PORT and AOS_PORT). Setting a command turns on Ports under Preparing worktrees, since the server needs one. It never starts on AOS's own port.</div>
         <div class="row" data-section="web">
-          <label class="shrink muted" style="width:110px" title="AOS waits until this answers (any HTTP status). {port} is the worktree's port.">Address</label>
+          <label class="shrink muted lblw" title="AOS waits until this address answers, with any HTTP status. It must be on this machine. {port} is the worktree&#x27;s port.">Address</label>
           <input id="dsUrl" class="mono" placeholder="http://127.0.0.1:{port}/">
         </div>
-        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">AOS waits until this address answers, with any HTTP status. It must be on this machine. {port} is the worktree's port.</div>
         <div class="row" data-section="web">
-          <label class="shrink muted" style="width:110px" title="A server that has not answered by then is an infrastructure failure: the item is retried and shows the end of the server's log.">Start timeout</label>
+          <label class="shrink muted lblw" title="A server that has not answered by then is an infrastructure failure: the item is retried, and shows the end of the server&#x27;s log.">Start timeout</label>
           <input id="dsTimeout" type="number" min="1" max="3600" class="shrink" style="width:80px"><span class="shrink muted">seconds</span>
         </div>
-        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">A server that has not answered by then is an infrastructure failure: the item is retried, and shows the end of the server's log.</div>
         <div class="row" data-section="web">
-          <label class="shrink muted" style="width:110px" title="The task types whose sessions get the dev server, comma separated. It stops when the session ends, fails or is cancelled.">Task types</label>
+          <label class="shrink muted lblw" title="Task types whose sessions find the app already running, comma separated. The server stops when the session ends, fails or is cancelled.">Task types</label>
           <input id="dsTypes" placeholder="ui, visual-check, feature-review">
         </div>
-        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">Task types whose sessions find the app already running, comma separated. The server stops when the session ends, fails or is cancelled.</div>
         <div class="row" data-section="web">
-          <label class="shrink muted" style="width:110px" title="Also start it in the integration worktree before the batch checks run, and stop it after, so an end-to-end suite can run against it.">Batch checks</label>
+          <label class="shrink muted lblw" title="Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it.">Batch checks</label>
           <label class="shrink"><input type="checkbox" id="dsBatch" style="width:auto"> run it around the batch checks</label>
         </div>
-        <div class="muted" data-section="web" style="font-size:12px;margin:-2px 0 4px 116px">Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it.</div>
         <div class="row">
-          <label class="shrink muted" style="width:110px">Base branch</label>
+          <label class="shrink muted lblw">Base branch</label>
           <input id="baseBranch" class="shrink" style="width:160px">
-          <label class="shrink muted" style="width:110px" title="Sessions run any command the guard allows (guard.shell on). With guard.shell off, only these run without asking: Claude, commands starting with an entry; Antigravity, exactly an entry. Allowing a refused command in Needs you adds it here.">Commands allowed</label>
+          <label class="shrink muted lblw" title="Sessions run any command the guard allows (guard.shell on). With guard.shell off, only these run without asking: Claude, commands starting with an entry; Antigravity, exactly an entry. Allowing a refused command in Needs you adds it here.">Commands allowed</label>
           <input id="allowCmds" placeholder="python, git log, dotnet ...">
         </div>
         <div class="row">
@@ -611,7 +715,7 @@
           <label class="shrink"><input type="checkbox" id="bAuto" style="width:auto"> automatic</label>
         </div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="When a fresh orchestrator takes over from the records">New orchestrator</label>
+          <label class="shrink muted lblw" title="When a fresh orchestrator takes over from the records">New orchestrator</label>
           <select id="chMode" class="shrink" style="width:230px"><option value="">Not chosen yet (AOS decides)</option><option value="auto">AOS decides</option><option value="goals">At each goal I plan</option><option value="epics">At each epic I name</option></select>
           <input id="chEpic" class="shrink" style="width:170px" placeholder="Current epic" title="The epic you are working on (epics only)">
           <label class="shrink muted" title="AOS decides: the merged-item weight that hands over (an item counts 1, or 2 when its task type is heavy or it took more than one round)">after weight</label>
@@ -620,11 +724,11 @@
           <input id="chCost" class="shrink" type="number" min="0" style="width:100px">
         </div>
         <div class="row">
-          <label class="shrink muted" style="width:110px" title="Task types whose merged items count double toward a handover">Heavy types</label>
+          <label class="shrink muted lblw" title="Task types whose merged items count double toward a handover">Heavy types</label>
           <input id="chHeavy" class="shrink" style="width:230px" placeholder="comma separated">
         </div>
         <div class="row">
-          <label class="shrink" style="width:110px" title="The curated records in .aos/records: rules, lessons, knowledge per chapter or epic, chapter summaries"><input type="checkbox" id="recOn" style="width:auto"> Keep records</label>
+          <label class="shrink lblw" title="The curated records in .aos/records: rules, lessons, knowledge per chapter or epic, chapter summaries"><input type="checkbox" id="recOn" style="width:auto"> Keep records</label>
           <label class="shrink muted" title="Characters per file before the orchestrator is asked to trim it">Budgets: rules</label>
           <input id="recBRules" class="shrink" type="number" min="500" style="width:80px">
           <label class="shrink muted">knowledge</label>
@@ -642,10 +746,9 @@
         </div>
       </div>
     </section>
-    <section style="margin-top:16px">
-      <h2>All settings (JSON)</h2>
+    <section>
+      <h2>All settings (JSON) <span class="info" tabindex="0" role="img" aria-label="Every setting as raw text, for advanced use. Most people never need this: the fields above cover the usual settings. Provider command templates take {model}, {brief_file} and {conv}. &quot;kind&quot;: &quot;agent&quot; means the CLI edits files itself; &quot;text&quot; means the app applies FILE blocks from its reply." data-tip="Every setting as raw text, for advanced use. Most people never need this: the fields above cover the usual settings. Provider command templates take {model}, {brief_file} and {conv}. &quot;kind&quot;: &quot;agent&quot; means the CLI edits files itself; &quot;text&quot; means the app applies FILE blocks from its reply."></span></h2>
       <div class="form">
-        <div class="muted">Provider command templates take {model}, {brief_file} and {conv}. "kind": "agent" means the CLI edits files itself; "text" means the app applies FILE blocks from its reply.</div>
         <textarea id="rawCfg" rows="24" class="mono" spellcheck="false"></textarea>
         <div class="row"><span></span><button class="b shrink" id="reloadRaw">Reload</button><button class="b primary shrink" id="saveRaw">Save JSON</button></div>
       </div>
@@ -1027,10 +1130,12 @@ function renderChat(scroll) {
     title = "Orchestrator";
     thread = (S.orch_chat || []).slice();
     if (oq) thread.push({who: "agent", text: oq.questions.map((q, n) => `${n + 1}. ${q}`).join("\n"), ts: oq.ts});
+    // The answer as it is being written; the finished message replaces it.
+    if (S.orch_talking && S.orch_partial) thread.push({who: "orchestrator", text: S.orch_partial, partial: true});
     // The orchestrator can be asked anything at any time; only one message is answered at a time.
     waiting = !S.orch_talking;
     const busy = S.orch_busy && S.orch_busy !== "your message" ? S.orch_busy : "";
-    status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
+    status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : S.orch_partial ? "The orchestrator is writing its answer..." : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
       : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
       : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
   }
@@ -1045,7 +1150,7 @@ function renderChat(scroll) {
   if (chatFor.kind === "orch") thread = thread.concat(chatQueue.map(text => ({who: "you", text, queued: true})));
   chatThreadNow = thread;
   const play = m => m.who === "you" || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
-  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${m.queued ? "queued, sent when the orchestrator is free" : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>`}${play(m)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
+  const html = thread.length ? thread.map(m => `<div class="msg ${m.who === "you" ? "you" : "agent"}"><div class="who">${m.who === "you" ? "You" : m.who === "orchestrator" || chatFor.kind === "orch" ? "Orchestrator" : "Agent"}, ${m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>`}${play(m)}</div>${esc(m.text)}${acts(m)}</div>`).join("")
     : `<div class="empty">No messages yet.</div>`;
   // Follow new messages only while the reader is at the bottom (or just sent one); someone who
   // scrolled up keeps their place, and the arrow takes them to the latest.
@@ -1061,7 +1166,7 @@ function renderChat(scroll) {
   if (grew && !scroll && !atBottom) $("#chatLatest").classList.add("new");
   chatSeen = thread.length;
   const lastKey = last ? `${chatFor.kind}${chatFor.id}:${last.ts}` : "";
-  if (last && last.who !== "you" && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; if ($("#chatSpeak").checked) playMessage(last); }
+  if (last && last.who !== "you" && !last.partial && (waiting || chatFor.kind === "orch") && lastKey !== spokenKey) { spokenKey = lastKey; if ($("#chatSpeak").checked) playMessage(last); }
   $("#chatStatus").textContent = status;
   // The text box stays usable throughout, so the next message can be written (and, to the
   // orchestrator, sent: it is queued) while the last one is being answered.
@@ -2705,6 +2810,131 @@ $("#reloadRaw").onclick = () => { cfgLoaded = false; refresh(); };
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh(); setInterval(refresh, 2000);
+</script>
+<script>
+/* UI help only: section info icons and button tooltips. It reads and restores title attributes and
+   adds data-tip text; it never calls the app's code and changes nothing the dashboard sends. */
+(() => {
+  const TIPS = {
+    "Work": "Plan work, watch agents run, and see what needs you",
+    "Files and hardware": "Which files and how much of this PC each running agent is using",
+    "Reports": "What the agents cost, and how well each model does its work",
+    "Records": "The orchestrator's notes and memory for this project",
+    "Settings": "Choose models, connect your phone and set up this project",
+    "Repositories": "Open another project, or switch between the open ones",
+    "Merge and test ready work": "Combine all accepted work, run your tests once, and land it on your main branch if they pass",
+    "Plan work items": "Send your goal to the orchestrator, which splits it into tasks for agents",
+    "Approve all proposed": "Approve every task the orchestrator proposed, so they can start",
+    "Queue it": "Add this task to the queue. It starts when there is room",
+    "Draw inferences and suggest optimizations": "Ask an AI to read these reports and suggest better or cheaper model choices",
+    "Retry all failed": "Give every failed task one more try",
+    "Start": "Start this service",
+    "Stop": "Stop this service",
+    "Browse...": "Pick a folder on this PC",
+    "Browse": "Pick a file or folder on this PC",
+    "Open": "Open this project in AOS",
+    "Log": "Read what this agent did, step by step",
+    "Accept": "Approve this work so it can be merged",
+    "Approve": "Let this go ahead",
+    "Approve all": "Let all of these go ahead",
+    "Reject": "Turn this down",
+    "Send back": "Return the work to an agent to fix, with your notes",
+    "Diff": "See exactly what changed in the code",
+    "Review again": "Ask the reviewer to look at this work again",
+    "Answer": "Reply to the agent's question",
+    "Cancel the item": "Stop this task for good",
+    "Cancel": "Stop this",
+    "Retry": "Try this task again",
+    "Dismiss": "Hide this notice",
+    "Details": "Show more about this",
+    "Merge anyway": "Merge this work even though it changes protected files",
+    "Remove": "Remove this",
+    "Refresh": "Load the latest figures",
+    "Save": "Save these settings",
+    "Save JSON": "Save the settings text below",
+    "Reload": "Throw away your edits and load the saved settings again",
+    "Save changes": "Save your edits to this file",
+    "Add task type": "Add a new kind of work with its own models",
+    "Use this project": "Make this the project every asset task builds in",
+    "Close": "Close this window",
+    "Send": "Send your answer",
+    "Install (about 8 GB)": "Download the voice engine once, about 8 GB",
+    "Install": "Download and set this up",
+    "Record": "Record a short clip of a voice to read questions aloud",
+    "Use a clip...": "Pick an audio file of the voice instead of recording one",
+    "Hear a sample": "Play a short sample in this voice",
+    "Get a pairing code": "Get a code to send your Telegram bot, which links it to AOS",
+    "Send a test": "Send a test message to your phone",
+    "Unpair": "Stop sending messages to this phone",
+    "Remove token": "Forget this Telegram bot",
+    "Apply": "Make this suggested change to your settings",
+    "Copy": "Copy to the clipboard",
+    "Copy command": "Copy the command so you can run it yourself",
+    "Check again": "Check again whether this is sorted out",
+    "Open Settings": "Go to Settings",
+    "Edit": "Change this",
+    "Full text": "Show all of it",
+    "Install log": "Read the output of the install",
+    "Dev server log": "Read the output of the dev server",
+  };
+  const layer = document.createElement("div");
+  layer.id = "tipLayer"; layer.setAttribute("role", "tooltip");
+  document.body.appendChild(layer);
+  let cur = null, timer = 0;
+  const label = el => {
+    if (el.dataset.tip) return el.dataset.tip;
+    const t = el.getAttribute("title");
+    if (t) return t;
+    if (el.matches("button, nav button")) {
+      const txt = el.textContent.replace(/\s*\(\d+\)\s*$/, "").trim();
+      return TIPS[txt] || "";
+    }
+    return "";
+  };
+  const target = n => n && n.closest ? n.closest(".info, [title], button, [data-tip]") : null;
+  function place(el) {
+    const r = el.getBoundingClientRect(), w = layer.offsetWidth, h = layer.offsetHeight;
+    let x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
+    let y = r.bottom + 8;
+    if (y + h > innerHeight - 8) y = Math.max(8, r.top - h - 8);
+    layer.style.left = x + "px"; layer.style.top = y + "px";
+  }
+  function show(el, now) {
+    const text = label(el);
+    if (!text) return;
+    hide();
+    cur = el;
+    const t = el.getAttribute("title");
+    if (t) { el.dataset.tipTitle = t; el.removeAttribute("title"); }   /* hide the browser's own tooltip */
+    timer = setTimeout(() => {
+      layer.textContent = text; place(el); layer.classList.add("on");
+      if (el.classList.contains("info")) el.classList.add("open");
+    }, now ? 0 : 350);
+  }
+  function hide() {
+    clearTimeout(timer);
+    if (!cur) return;
+    if (cur.dataset.tipTitle !== undefined) {
+      if (!cur.hasAttribute("title")) cur.setAttribute("title", cur.dataset.tipTitle);
+      delete cur.dataset.tipTitle;
+    }
+    cur.classList.remove("open");
+    layer.classList.remove("on");
+    cur = null;
+  }
+  document.addEventListener("mouseover", e => { const el = target(e.target); if (el && el !== cur) show(el, false); else if (!el) hide(); });
+  document.addEventListener("mouseout", e => { if (cur && !cur.contains(e.relatedTarget)) hide(); });
+  document.addEventListener("focusin", e => { const el = target(e.target); if (el && e.target.matches(":focus-visible")) show(el, true); });
+  document.addEventListener("focusout", hide);
+  document.addEventListener("scroll", hide, true);
+  document.addEventListener("keydown", e => { if (e.key === "Escape") hide(); });
+  /* An info icon sits inside headings that fold when clicked: a click on the icon shows its tip instead. */
+  document.addEventListener("click", e => {
+    const i = e.target.closest && e.target.closest(".info");
+    if (i) { e.stopPropagation(); e.preventDefault(); if (!(cur === i && layer.classList.contains("on"))) show(i, true); }
+    else hide();
+  }, true);
+})();
 </script>
 </body>
 </html>
