@@ -216,8 +216,19 @@ e._unclaimed_cache = None
 loose = e.vgac_unclaimed()
 assert loose and all("Owl_99999999" in x for x in loose), loose      # not the game's own notes file
 assert any(n["kind"] == "vgac_unclaimed" for n in e.needs_you()), "no unclaimed notice"
-# Stash them: they leave the main checkout (nothing deleted) and the notice goes.
-assert "stashed" in e.stash_vgac_unclaimed()
+# Stash them: they leave the main checkout (nothing deleted) and the notice goes. The bear's own
+# check-in runs in the background and holds the main checkout briefly, so wait for it first.
+_stashed = []
+def _try_stash():
+    try:
+        _stashed.append(e.stash_vgac_unclaimed())
+        return True
+    except ValueError as x:
+        if "a batch is merging" not in str(x):
+            raise
+        return False
+wait(e, _try_stash)
+assert "stashed" in _stashed[0], _stashed
 assert not any(os.path.exists(os.path.join(e.repo, x)) for x in loose), loose
 assert not e.vgac_unclaimed() and not any(n["kind"] == "vgac_unclaimed" for n in e.needs_you())
 assert "unclaimed VGAC" in git("stash", "list")
