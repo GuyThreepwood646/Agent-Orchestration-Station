@@ -65,7 +65,9 @@ message has a Play button. AOS loads the engine when Read aloud is on (about 30 
 graphics card with the most free memory. It needs 3 GB free and uses about 2.4 GB, because its
 main model runs in bfloat16 (`AOS_VOICE_PRECISION=full` turns that off). The engine unloads after
 20 quiet minutes or when AOS closes. Speech already made is kept in `voice\cache\` (up to
-300 MB), so a replay is instant and never needs the engine. While the engine is loading, can't
-find room, or is too slow, the Windows voice reads instead and a note says why. To compare several
+300 MB), so a replay is instant and never needs the engine. The voice you pick reads every message:
+while the engine loads, the message waits for it (sending a chat message starts the load, so the reply
+is ready to read). If it cannot load or is far too slow, a note says why and Play tries again; the
+Windows voice reads only when you pick it. To compare several
 recordings of one person, put them in `voice\reference` and run
 `voice\.venv\Scripts\python.exe voice\samples.py`.

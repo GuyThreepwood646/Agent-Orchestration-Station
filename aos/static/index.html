@@ -1038,7 +1038,8 @@ $("#chatRate").value = localStorage.getItem("aos.voiceRate") || "1.15";
 if (!$("#chatRate").value) $("#chatRate").value = "1.15";
 const speechRate = () => Number($("#chatRate").value) || 1;
 $("#chatRate").onchange = e => { localStorage.setItem("aos.voiceRate", e.target.value); if (speechAudio) speechAudio.playbackRate = speechRate(); };
-fetch("/api/voice").then(r => r.json()).then(v => { voiceSetup(v); warmVoice(); }).catch(() => {});
+// Asked again until AOS answers (it may be restarting), so your voice is not lost to the Windows voice.
+(function loadVoices() { fetch("/api/voice").then(r => r.json()).then(v => { voiceSetup(v); warmVoice(); }).catch(() => setTimeout(loadVoices, 5000)); })();
 const useMyVoice = () => voiceOk && $("#chatVoice").value !== "browser";
 // Load the model as soon as Read aloud is on, so the first question is not kept waiting.
 function warmVoice() { if (useMyVoice() && $("#chatSpeak").checked) fetch("/api/voice/start", {method: "POST", body: "{}"}).catch(() => {}); }
@@ -1090,32 +1091,29 @@ async function speak(text, always) {
   text = String(text).replace(/[`*_#>]/g, "").slice(0, 2000);
   if (!useMyVoice()) return browserSpeak(text);
   const gen = speechGen, parts = speechChunks(text), vid = $("#chatVoice").value;
-  // Never wait in silence: while the voice is loading (up to a minute) or could not load, the
-  // Windows voice reads this message, and the voice loads for the next one.
-  // A message heard before is kept, so it plays in the cloned voice even while the engine is unloaded.
+  // The voice you chose reads every message: while it loads (up to a minute, after it was unloaded
+  // when idle or AOS restarted), the message waits for it rather than going to the Windows voice.
+  // A message heard before is kept, so it plays at once even while the engine is unloaded.
   const [st, kept] = await Promise.all([
     fetch("/api/voice").then(r => r.json()).catch(() => ({})),
     fetch("/api/voice/cached", {method: "POST", body: JSON.stringify({voice: vid, texts: parts})}).then(r => r.json()).catch(() => ({}))]);
   if (gen !== speechGen) return;
-  if (!st.ready && !kept.all) {
-    const why = !st.running && st.error ? `Your voice could not load: ${st.error}.` : "Your voice is loading (up to a minute).";
-    toast(why + " The Windows voice reads this one.");
-    fetch("/api/voice/start", {method: "POST", body: "{}"}).catch(() => {});
-    return browserSpeak(text);
-  }
+  const loading = !st.ready && !kept.all;
+  if (loading) toast("Your voice is loading (up to a minute); it reads this message when ready.");
   const ctl = new AbortController();
   const make = t => fetch("/api/voice/speak", {method: "POST", body: JSON.stringify({text: t, voice: vid}), signal: ctl.signal})
     .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.blob(); });
-  // A piece normally takes 2 to 5 seconds. Far longer means the graphics card is too busy to talk.
-  const slow = () => new Promise((_, no) => setTimeout(() => no(new Error("it is too slow right now, the graphics card may be busy")), 20000));
+  // A piece normally takes 2 to 5 seconds, and loading the voice first up to a minute (AOS gives up
+  // loading at three). Far longer means the graphics card is too busy to talk.
+  const slow = first => new Promise((_, no) => setTimeout(() => no(new Error("it is too slow right now, the graphics card may be busy")), first && loading ? 200000 : 45000));
   let next = parts.length ? make(parts[0]) : null;
   for (let i = 0; i < parts.length; i++) {
     let blob;
-    try { blob = await Promise.race([next, slow()]); } catch (e) {
+    try { blob = await Promise.race([next, slow(i === 0)]); } catch (e) {
       ctl.abort();
       if (gen !== speechGen) return;
-      toast(`Your voice could not be used (${e.message}); using the Windows voice.`);
-      return browserSpeak(parts.slice(i).join(" "));
+      toast(`Your voice could not read this (${e.message}). Press Play on the message to try again.`);
+      return;
     }
     if (gen !== speechGen) { ctl.abort(); return; }
     if (gen !== speechGen) return;
@@ -1295,6 +1293,7 @@ async function settle(action) {
 }
 async function talk(text) {
   chatSending = true;
+  warmVoice();          // load your voice while the orchestrator answers, so the reply is not kept waiting
   try {
     const j = await post("/api/orchestrator/talk", {text});
     // It is answering now; the poll that says so may not be back yet, and a queued message must wait for it.
