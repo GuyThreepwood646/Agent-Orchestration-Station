@@ -24,20 +24,26 @@ The brief names a JSON file (or pastes it). Its parts:
 | `work_by_task_type_all_time` | Per task type, all time, each item with all its attempts: `merged`, `first_try`, `retried`, `escalated`, `dropped`, `attempts`, `tokens`, `wasted_tokens`, `cost`. |
 | `escalations` | Each move up a tier: from and to model, why, attempts and spend before, tokens after, final `outcome`. |
 | `consults` | Each time the orchestrator settled an item (question, used-up retries, stuck review) and what it cost. |
-| `item_attempts` | One row per item attempt: `parent_id` (the attempt it retried; null for the first), task type, tier, model, effort, status, tokens, cost, seconds. Use it to rebuild chains and check the tables. |
+| `item_attempts` | One row per item attempt: `parent_id` (the attempt it retried; null for the first), `root_id`, task type, tier, model, effort, status, tokens, seconds. Cost split: `impl_cost` (builder), `look_cost`, `review_cost` with `reviews` and `reviewer`, `consult_cost`, and `all_in_cost`. `tier_reason` is set when the orchestrator chose the tier rather than the default. Time: `wall_s` (created to ended), `slot_s` (session time it held), and where recorded `queue_wait_s`, `review_wait_s`, `user_wait_s`. Size and behaviour where recorded: `diff_added`, `diff_removed`, `diff_files` (the merged change), `turns` and `rate_limits` (builder sessions), `review_kind` (main reason for a send-back: tests, spec, bug, scope, style, other). |
+| `chains_by_start` | One row per task type and **starting** tier and model: each chain is a root item plus all its retries and escalations. `chains`, `merged`, `dropped`, `open`, `escalated`, `attempts_per_chain`, cost split (`impl_cost`, `review_cost`, `consult_cost`, `look_cost`, `all_in_cost`), `all_in_per_merge`, `review_share`, `chain_all_in` (each merged chain's all-in cost), `median_all_in`, `wall_s_median`, `slot_s_per_merge`, `reviewer_models`, `picked` (roots whose tier the orchestrator chose), `first_day`, `last_day`; where recorded, `changed_lines_per_merge`, `all_in_per_100_lines`, `rework_items`, `rework_cost`, `rework_per_merge`, `send_back_kinds`, `turns_per_attempt`. **This is the table for comparing starting tiers.** |
+| `tier_comparisons` | Per task type, each pair of `chains_by_start` rows with at least 3 merged chains each: `a`, `b` (tier and model), `diff` (mean all-in per merged chain of a over b, minus 1), `low`, `high` (90% bootstrap interval), `n_a`, `n_b`. |
+| `unpriced_by_model` | Tokens of sessions with no price, per provider and model, and the reference price used to estimate them, if any. |
 
-Prices are API list prices. On a subscription they show relative cost, which is still the right thing to compare.
+Prices are API list prices. On a subscription they show relative cost, which is still the right thing to compare. Rows with `estimated_cost` were priced from a reference price because their CLI reports none; say so wherever they matter.
 
 ## 2. Measures
 
 Work these out per task type and per (tier, model, effort) before judging anything:
 
-1. **Cost per accepted result**: all spend on an item's chain (every attempt, its reviews, its escalations) divided by merged items. This beats cost per session, which hides retries.
+1. **Cost per accepted result**: all spend on an item's chain (every attempt, its reviews, consults and escalations) divided by merged items: `chains_by_start.all_in_per_merge`. Compare starting tiers on this, never on `tuning_task_type_by_model.cost_per_merge`, which charges a rescued attempt to the tier that rescued it and leaves out reviews. Where `rework_per_merge` is present, add it: work that merged and then needed fixing was not finished.
+   Split it into its parts before judging: builder cost, review cost and rework. A cheaper builder that makes more rounds pays again for every review round, and that can cancel its lower price.
 2. **Success rate** and **first-pass rate**, each with its sample size `n` (finished attempts, not open ones).
 3. **Escalation rate**: how often the default tier had to move up, and what the lower tier spent before it did (from `escalations`).
 4. **Waste share**: `wasted_cost / cost`.
-5. **Price per 1M tokens** (`cost / tokens * 1e6`) and **tokens per session**: separate "the model is dear" from "the sessions are long". Long sessions with a low `cache_ratio` mean bulky prompts, not a wrong model.
-6. **Review value**: a reviewer that sends back work that later merges is catching real problems; a high `miss_rate` means it lets bad work through.
+5. **Price per 1M tokens** (`cost / tokens * 1e6`) and **tokens per attempt** (and `turns` where recorded): a model's lower price per token saves money only if it does not use proportionally more tokens. State both ratios when comparing two models: "Haiku is 9x cheaper per token but used 10x the tokens per attempt, so builder cost per attempt is about equal". Long sessions with a low `cache_ratio` mean bulky prompts, not a wrong model.
+6. **Review value**: a reviewer that sends back work that later merges is catching real problems; a high `miss_rate` means it lets bad work through. `review_kind` says what kind of problems a builder model makes: send-backs for missing tests or style are cheap to fix; for bugs or spec mismatches they say the model is out of its depth.
+7. **Size-adjusted cost**: where `changed_lines_per_merge` exists, compare `all_in_per_100_lines` as well as cost per merge, since one tier may get the bigger items.
+8. **Time**: `wall_s_median` (start to merge) and `slot_s_per_merge` (session time held, which limits throughput when slots are full). A saving that doubles time to merge is a trade the summary must name, not hide. Time waiting on the user (`user_wait_s`) costs the user's attention; count it against a model that asks more questions.
 
 ## 3. How sure you can be
 
@@ -51,13 +57,22 @@ Small samples lie. Use the Wilson 95% interval for any rate (p = k/n, z = 1.96):
 
 Say `n` in every inference. Never compare two models when one has no runs: name the trial instead.
 
+**Cost differences need an interval too.** For "A costs X% less per merge than B", use `tier_comparisons`: for each task type and pair of starting rows it gives the difference in mean all-in cost per merged chain and its 90% bootstrap interval (`diff`, `low`, `high`, `n_a`, `n_b`). For a comparison it does not cover (a subset you rebuilt), bootstrap the two lists yourself with a script if you can run one: resample each with replacement 2,000 times, take the ratio of means minus 1, read the 5th and 95th percentiles; if you cannot run one, say the difference is unmeasured. If the interval crosses 0, the difference is not shown: confidence is `low` at most, and say "no clear difference" rather than a percentage.
+
+**Compare like with like.** Before comparing two rows, check what else differed:
+- **Something else changed during the period.** Compare `reviewer_models`, `first_day`/`last_day` and the effort in the model name. If the reviewer or effort changed partway, compare only the chains that overlap in time and share a reviewer (rebuild them from `item_attempts`), and say you did.
+- **The tier wasn't assigned at random.** When `picked` is most of a row, the orchestrator chose that tier for those items (read their `tier_reason`): usually the harder ones. A higher tier that wins on hand-picked hard items would likely win by more on the rest; one that loses may only have had harder work. Say which way the bias runs.
+- **Item size.** Use the size-adjusted cost where it exists.
+- Unpriced or estimated costs in one row but not the other.
+
 ## 4. Decision rules
 
 Work through these per task type, best value first.
 
 **Move down (cheaper model or tier, or lower effort)** when the current choice succeeds nearly always:
 - success rate lower bound >= 85% and first-pass rate >= 70% on mid or top, and the type is routine (bugfix, tests, copy, refactor of small scope): try the next tier down as the default, or the same model at lower effort. Expect cost per merge to fall by the price ratio, minus some extra retries.
-- Estimate: `new_cost_per_merge ≈ cheap_cost_per_attempt / p_cheap + (1 - p_cheap) · escalation_cost`. Suggest it only when that is clearly below today's figure with a plausible `p_cheap`.
+- Estimate all-in, not builder only: `new_all_in_per_merge ≈ (cheap_attempt_cost + review_cost_per_round) / p_cheap + (1 - p_cheap) · escalation_cost + expected_rework`. Suggest it only when that is clearly below today's `all_in_per_merge` with a plausible `p_cheap`, and the bootstrap rule above does not rule it out.
+- The same holds the other way: a cheap model that is sent back more can still win if its price advantage beats the extra builder and review rounds. Work the sum out; do not decide from send-back rates alone.
 
 **Move up (start higher)** when the cheap start loses money:
 - the default tier's success rate upper bound < 60%, or more than a third of items escalate. Then compare: `cost of cheap attempts that fail + cost on the higher tier` against `cost of starting on the higher tier`. If the chain costs more, or takes many rounds, suggest `default_tier` one step up.
@@ -84,7 +99,8 @@ Work through these per task type, best value first.
 - Report types (`produces: "report"`) have no merge; judge them by `reported` share and cost per report.
 - Open items are not failures. Leave them out of rates.
 - Unpriced sessions (local models) cost nothing in the data; judge them on success and time, and say so.
-- Quote the numbers each suggestion rests on in its `why`, and give `sample` as the `n` it rests on.
+- Quote the numbers each suggestion rests on in its `why`, and give `sample` as the `n` it rests on. For a tier or model change, the `why` must give all-in cost per merge for both sides split into builder, review and rework, the bootstrap interval, the tokens-per-attempt ratio, time to merge, and any confounder from "Compare like with like".
+- Rate limits: many `rate_limits` on a model mean the plan's quota, not its price, is what binds. Moving work off that model can be worth more than a list-price saving; say so.
 
 ## 6. Output
 
