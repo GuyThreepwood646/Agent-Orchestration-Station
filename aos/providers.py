@@ -331,7 +331,10 @@ back as its own item. So never send back only because something is unproven or u
 finds no defect, accept, and say in the summary what the batch's test run should confirm.
 
 Reply with ONLY a JSON object, no prose and no code fence:
-{{"verdict": "accept" or "send_back", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
+{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
+"kind" is the main reason for a send_back: "tests" (missing or weak tests), "spec" (does not match the brief or spec),
+"bug" (wrong behaviour), "scope" (outside the cleared files, or too much or too little), "style" (naming, structure,
+docs), or "other". It is required when the verdict is send_back and may be left out when it is accept.
 """
 
 REVIEW_ITEM = """## Work item #{id}: {title}
@@ -958,8 +961,12 @@ def parse_usage(text):
     """Tokens and cost a CLI reports for its whole run, from its json or stream-json output:
     {"input", "cache_read", "cache_write", "output", "cost_usd" (None if the CLI gives none)}, or None.
     Claude Code ends with a "result" event carrying usage and total_cost_usd for the session;
-    Antigravity ends with a result carrying usage (no cost). Text-mode CLIs (Ollama) report nothing."""
+    Antigravity ends with a result carrying usage (no cost). Text-mode CLIs (Ollama) report nothing.
+    Also "turns" (the model turns Claude's result event counts; the key is absent for other CLIs) and
+    "rate_limits" (how many rate_limit_event lines reported a status other than "allowed"; the key is absent
+    when there were none). Callers read both with .get()."""
     best, codex = None, None
+    rate_limits = 0
     for line in strip_terminal_codes(text).splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -967,6 +974,12 @@ def parse_usage(text):
         try:
             obj = json.loads(line)
         except ValueError:
+            continue
+        if obj.get("type") == "rate_limit_event":
+            info = obj.get("rate_limit_info")
+            status = info.get("status") if isinstance(info, dict) else None
+            if isinstance(status, str) and status and status != "allowed":
+                rate_limits += 1
             continue
         if obj.get("type") == "turn.completed" and isinstance(obj.get("usage"), dict):
             # Codex: one per turn; cached_input_tokens is part of input_tokens. No cost is reported.
@@ -988,7 +1001,13 @@ def parse_usage(text):
                     "cache_write": int(u.get("cache_creation_input_tokens") or 0),
                     "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
                     "cost_usd": obj.get("total_cost_usd", res.get("total_cost_usd"))}
-    return best or codex
+            turns = obj.get("num_turns", res.get("num_turns"))
+            if isinstance(turns, int) and not isinstance(turns, bool):
+                best["turns"] = turns
+    found = best or codex
+    if found and rate_limits:
+        found["rate_limits"] = rate_limits
+    return found
 
 
 def last_context(text):

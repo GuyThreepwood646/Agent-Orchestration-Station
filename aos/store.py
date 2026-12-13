@@ -85,6 +85,11 @@ CREATE TABLE IF NOT EXISTS consults (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, root_id INTEGER, item_id INTEGER, session_id INTEGER,
   title TEXT, task_type TEXT, situation TEXT, action TEXT, reason TEXT, detail TEXT
 );
+-- One row per status a work item is given (the first on insert, then each change): the history the model
+-- optimizer reads. prev is the status it had before, NULL on the first row.
+CREATE TABLE IF NOT EXISTS item_status (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, ts REAL NOT NULL, status TEXT NOT NULL, prev TEXT
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -95,6 +100,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_look_calls_work_item ON look_calls(work_item_id)",
     "CREATE INDEX IF NOT EXISTS idx_look_calls_session ON look_calls(session_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_chapter ON sessions(chapter_id)",
+    "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
 ]
 
 JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files"}
@@ -132,7 +138,11 @@ class Store:
                        ("vgac_files", "TEXT NOT NULL DEFAULT '[]'"),
                        # On the first attempt (the root): a GPU and local services granted to every
                        # attempt at the item, {"gpu_gb", "services"}. On any attempt: what it asks for.
-                       ("grants", "TEXT NOT NULL DEFAULT '{}'"), ("wants", "TEXT NOT NULL DEFAULT '{}'")],
+                       ("grants", "TEXT NOT NULL DEFAULT '{}'"), ("wants", "TEXT NOT NULL DEFAULT '{}'"),
+                       # Metrics for the model optimizer: the size of the merged change, the commit it landed as,
+                       # and the kind of send-back the reviewer gave (see the review brief).
+                       ("diff_added", "INTEGER"), ("diff_removed", "INTEGER"), ("diff_files", "INTEGER"),
+                       ("merge_sha", "TEXT"), ("review_kind", "TEXT")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
@@ -144,7 +154,10 @@ class Store:
                      # The chapter an orchestrator session (plan, consult or chat) ran in.
                      ("chapter_id", "INTEGER"),
                      # How preparing the worktree went (aos/wtsetup.py), as JSON text: ok, time, ports, install log.
-                     ("prep", "TEXT NOT NULL DEFAULT ''")],
+                     ("prep", "TEXT NOT NULL DEFAULT ''"),
+                     # Metrics for the model optimizer: the model turns a run took (Claude), and the rate-limit
+                     # events it hit that were not "allowed".
+                     ("turns", "INTEGER"), ("rate_limits", "INTEGER")],
     }
 
     def _migrate(self):
@@ -173,11 +186,14 @@ class Store:
         return {k: (json.dumps(v) if k in JSON_FIELDS else v) for k, v in fields.items()}
 
     def insert(self, table, **fields):
+        status = fields.get("status") if table == "work_items" else None
         fields = self._enc(fields)
         with self.lock:
             cur = self.db.execute(
                 f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' * len(fields))})",
                 list(fields.values()))
+            if status is not None:
+                self._log_status(cur.lastrowid, status, None)
             self.db.commit()
             return cur.lastrowid
 
@@ -188,11 +204,23 @@ class Store:
                 fields.setdefault("ended", fields["updated"])
             elif "status" in fields:
                 fields.setdefault("ended", None)
+        status = fields.get("status") if table == "work_items" else None
         fields = self._enc(fields)
         with self.lock:
+            prev = None
+            if status is not None:
+                r = self.db.execute("SELECT status FROM work_items WHERE id=?", (id_,)).fetchone()
+                prev = r[0] if r else None
             self.db.execute(f"UPDATE {table} SET {','.join(k + '=?' for k in fields)} WHERE id=?",
                             [*fields.values(), id_])
+            if status is not None and prev is not None and prev != status:
+                self._log_status(id_, status, prev)
             self.db.commit()
+
+    def _log_status(self, item_id, status, prev):
+        # Called under the lock, inside the caller's transaction (committed by the caller).
+        self.db.execute("INSERT INTO item_status (item_id, ts, status, prev) VALUES (?,?,?,?)",
+                        (item_id, time.time(), status, prev))
 
     def get(self, table, id_):
         with self.lock:
