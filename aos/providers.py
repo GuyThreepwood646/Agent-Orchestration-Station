@@ -999,9 +999,93 @@ def last_context(text):
     return last
 
 
+def repair_json(s):
+    """s with the slips models make in long JSON put right: a double quote inside a string left unescaped
+    (one not followed by , } ] or : is taken as part of the text) and raw line breaks or tabs in a string."""
+    out, in_str, esc, n = [], False, False, len(s)
+    for i, c in enumerate(s):
+        if not in_str:
+            out.append(c)
+            if c == '"':
+                in_str = True
+            continue
+        if esc:
+            out.append(c)
+            esc = False
+        elif c == "\\":
+            out.append(c)
+            esc = True
+        elif c == '"':
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            if j >= n or s[j] in ",}]:":
+                out.append(c)
+                in_str = False
+            else:
+                out.append('\\"')
+        elif c == "\n":
+            out.append("\\n")
+        elif c == "\r":
+            out.append("\\r")
+        elif c == "\t":
+            out.append("\\t")
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def reply_json(text):
+    """The reply as one JSON object (its first { to its last }, repaired if need be), or None. Unlike
+    extract_json it never settles for an object found inside a reply that is broken as a whole."""
+    text = re.sub(r"```(?:json)?", "", text or "")
+    a, b = text.find("{"), text.rfind("}")
+    if a == -1 or b <= a:
+        return None
+    for cand in (text[a:b + 1], repair_json(text[a:b + 1])):
+        try:
+            got = json.loads(cand, strict=False)
+        except ValueError:
+            continue
+        if isinstance(got, dict):
+            return got
+    return None
+
+
+# Sent once in the same conversation when an orchestrator reply cannot be read as JSON.
+RESEND_JSON = """Your last reply could not be read as JSON: {error}.
+Send the same reply again, unchanged in content, as ONLY one JSON object and nothing else: escape every
+double quote inside a string as \\" and every line break inside a string as \\n, and close every bracket.
+Do not read any files or run anything first."""
+
+
+def json_error(text):
+    """Why text holds no JSON object that parses, in a few words (for a message), or ''."""
+    text = re.sub(r"```(?:json)?", "", text or "")
+    a, b = text.find("{"), text.rfind("}")
+    if a == -1 or b <= a:
+        return "the reply holds no JSON object"
+    try:
+        json.loads(text[a:b + 1], strict=False)
+        return ""
+    except ValueError as e:
+        return f"the reply is not valid JSON ({e})"
+
+
 def extract_json(text):
-    """First balanced {...} object in text that parses."""
+    """The reply's JSON object: the whole span from its first { to its last } when that parses (after
+    repairing stray quotes if need be), else the first balanced {...} object in text that parses."""
     text = re.sub(r"```(?:json)?", "", text)
+    a, b = text.find("{"), text.rfind("}")
+    if a != -1 and b > a:
+        whole = text[a:b + 1]
+        for cand in (whole, repair_json(whole)):
+            try:
+                got = json.loads(cand, strict=False)
+            except ValueError:
+                continue
+            if isinstance(got, dict):
+                return got
     start = text.find("{")
     while start != -1:
         depth, in_str, esc = 0, False, False

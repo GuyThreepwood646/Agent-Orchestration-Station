@@ -148,6 +148,9 @@ def hook_kind(prov):
 
 # Statuses with nothing left to do. failed, conflict and test_failed are final but wait on you.
 SETTLED_ITEM = ("merged", "cancelled", "reported", "no_changes", "sent_back", "retried")
+# Orchestrator requests whose reply must be one JSON object: an unreadable one is asked for again once.
+# (The chat is not: a reply in plain text is still shown.)
+JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate")
 WAITS_ON_YOU = ("needs_input", "failed", "conflict", "test_failed")   # a consult about one stays in view
 
 
@@ -4345,11 +4348,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._chapter_save(ch, provider=pname, model=model, conv=None, state=st)
         conv = ch["conv"] if prov.get("resume_args") else None
         card = self._role_card("orchestrator")
+        resend = None
         while True:
-            body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
-            offered = self._fold_list() if self.records_on() else []
-            body += self.records_section(bool(conv), kind)
-            text = body if conv else card + "\n\n" + body
+            if resend:
+                text = resend                          # the same conversation: it holds the request already
+            else:
+                body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
+                offered = self._fold_list() if self.records_on() else []
+                body += self.records_section(bool(conv), kind)
+                text = body if conv else card + "\n\n" + body
             sid = self.store.insert("sessions", role="orchestrator", about_item=about_item, provider=pname,
                                     model=model, status="starting", worktree=self.repo, started=time.time(),
                                     conversation_id=conv, reason=reason, chapter_id=ch["id"],
@@ -4391,6 +4398,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("orchestrator", f"{ch['title']}: its conversation was not found; starting a fresh one")
                 conv, st = None, {}
                 self._chapter_save(ch, conv=None, state=st)
+                continue
+            # A reply that cannot be read as JSON even after repair (a model slip in a long reply) is asked
+            # for again once, in the same conversation: seconds, and the work behind it is kept.
+            again = new_conv or conv
+            if (resend is None and kind in JSON_REPLY_KINDS and code == 0 and (result or "").strip()
+                    and providers.reply_json(result) is None and prov.get("resume_args") and again):
+                bad = providers.json_error(result) or "the reply is not one JSON object"
+                self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
+                                  conversation_id=again, summary=f"Unreadable reply: {bad}. Asked again in the "
+                                                                  "same conversation.")
+                self.log("orchestrator", f"{reason[:80]}: {bad}; asking for the same reply again")
+                conv, resend = again, providers.RESEND_JSON.format(error=bad)
                 continue
             break
         try:
@@ -5883,7 +5902,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             snap = taken.get("snap") or self._plan_snapshot()
             data = providers.extract_json(result or "") or providers.extract_json(out)
             if not data or not isinstance(data.get("work_items"), list):
-                why = [f"AOS's guard refused: {d['reason']}" for d in self.guard_denials(sid)][:3]
+                # Say first what is wrong with the reply itself; a refused command is only a possible cause.
+                bad = providers.json_error(result or "") if (result or "").strip() else ""
+                why = [bad] if bad else []
+                if data and not bad:
+                    why.append("the reply has no work_items list")
+                why += [f"{'earlier in the session, ' if bad else ''}AOS's guard refused: {d['reason']}"
+                        for d in self.guard_denials(sid)][:3]
                 denied = providers.extract_json(out.splitlines()[-1] if out.strip() else "") or {}
                 why += [f"{prov.get('cmd', ['the CLI'])[0]} refused a {d.get('display_name') or d.get('action')} call "
                         "(headless sessions cannot ask for permission)" for d in denied.get("denied_actions", [])][:2]

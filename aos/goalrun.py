@@ -320,8 +320,9 @@ class GoalRunMixin:
                                      f"trying again in {RETRY_AFTER // 60} minutes")
             self._save_run(run)
             return
-        self.log("orchestrator", f"goal run: wave {run['wave']} is merged; planning wave {run['wave'] + 1}: "
-                                 f"{(run.get('next_goal') or '')[:120]}")
+        self.log("orchestrator", f"goal run: wave {run['wave']} is "
+                                 + ("still in flight" if early else "merged")
+                                 + f"; planning wave {run['wave'] + 1}: {(run.get('next_goal') or '')[:120]}")
 
     def _wave_starved(self, run, floor, held):
         """Whether the wave in flight leaves session slots idle that the next wave could use: fewer sessions run
