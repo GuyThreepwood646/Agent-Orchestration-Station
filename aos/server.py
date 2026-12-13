@@ -382,6 +382,8 @@ def make_handler(app, port):
                 if p == "/api/chapter/readback":
                     eng.decide_readback(str(b.get("correction", "")))
                     return self._send(200, {"ok": True})
+                if p == "/api/goal_run":
+                    return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")))})
                 if p == "/api/chapter/ask":
                     eng.decide_chapter_ask(bool(b.get("yes")))
                     return self._send(200, {"ok": True})

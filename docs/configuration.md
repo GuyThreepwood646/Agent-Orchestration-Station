@@ -158,6 +158,16 @@ still runs in batches. See [Running commands](safety.md#running-commands).
 Within a chapter, the orchestrator's plans, consults and chat are one conversation (Claude `--resume`,
 agy `--conversation`; Codex starts fresh each run). See [Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records).
 
+Goal runs (Settings, "Plan the next wave by itself" on the New orchestrator rows) carry a goal that is too
+big for one plan through wave after wave. See [Goals bigger than one plan](how-it-works.md#goals-bigger-than-one-plan).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `goal_runs.enabled` | `true` | Plan the next wave by itself once a wave is merged. Off: a run stops after its current wave |
+| `goal_runs.max_waves` | `30` | The most waves one run plans |
+| `goal_runs.max_stalled_waves` | `2` | Waves in a row that merged nothing before the run stops |
+| `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |
+
 ## Skills per task type
 
 Each task type can name skills (Settings, Skills column; comma separated, with your installed skills

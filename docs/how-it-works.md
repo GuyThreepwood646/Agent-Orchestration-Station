@@ -55,7 +55,10 @@ Back to the [README](../README.md).
    branch and runs your test command **once**. If it passes, the base branch fast-forwards. If it
    fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
    test failures go back through step 7.
-9. **Routing log.** Every implementer, report and reviewer session, and every orchestrator plan, adds
+9. **The next wave.** A goal bigger than one plan, such as an epic, is planned in waves, and AOS plans
+   each next wave by itself once the last one is merged
+   ([Goals bigger than one plan](#goals-bigger-than-one-plan)).
+10. **Routing log.** Every implementer, report and reviewer session, and every orchestrator plan, adds
    one row to `~/.claude/model-router/routing.log` (setting `routing_log`; empty turns it off), with
    its model and reason.
 
@@ -64,6 +67,32 @@ The model-router skill is read from `skill_dir` (default `aos:model-router`, the
 if it is missing, built-in rules are used. The training document is `training_doc`; if that is
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
+
+## Goals bigger than one plan
+
+Every plan says in `next` what is left of its goal. When the goal is bigger than one plan should hold (an
+epic with many stories, a list of features), the orchestrator plans the first wave only: whole stories, in
+the goal's order. It lists what is left and writes the next wave's goal. AOS keeps the goal as a *goal run*,
+shown in the top bar with what is left and a Stop run button.
+
+Once everything planned since the wave began is settled (merged, reported or cancelled; nothing queued,
+running, waiting for review or a batch, failed or waiting on you), AOS asks the orchestrator for the next
+wave by itself. The request repeats the whole goal, says to plan only work inside it, and gives the
+orchestrator's own list of what is left. A wave whose item failed waits until that item is retried or
+cancelled. With "Work without me" on, a failed item gets one more try by itself. If plans need your
+approval, each wave's items wait in Needs you as usual. In "epics" mode, a run for another epic than the
+one named moves the chapter on to that epic. In "goals" mode, the next wave does not end the chapter.
+
+The run ends when a plan says nothing is left. It stops early when:
+
+- it reaches `goal_runs.max_waves` waves;
+- `goal_runs.max_stalled_waves` waves in a row merge nothing;
+- its spend reaches `goal_runs.max_spend_usd`;
+- a plan for the next wave fails three times (AOS waits five minutes between tries);
+- you press Stop run.
+
+Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
+on from there. STATE.md shows the run on its Orchestrator line.
 
 ## Orchestrators, chapters and records
 

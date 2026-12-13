@@ -29,6 +29,7 @@ import psutil
 
 from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
+from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
@@ -628,7 +629,7 @@ class _Adopted:
             return None
 
 
-class Engine(ChapterMixin):
+class Engine(ChapterMixin, GoalRunMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1040,6 +1041,7 @@ class Engine(ChapterMixin):
                 if time.time() - self.__dict__.get("_last_chapter_tick", 0) > 10:
                     self._last_chapter_tick = time.time()
                     self.chapter_tick()
+                    self.goal_run_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -5342,6 +5344,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
         out += self.chapter_needs()
+        out += self.goal_run_needs()
         return out
 
     def missing_providers(self):
@@ -5894,6 +5897,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
+            self.goal_run_after_plan(goal, data, made, int(snap.get("max_id") or 0), followup)
             self.chapter_after_plan(made)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
@@ -6638,6 +6642,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "orch_partial": self.talk_partial if self.talking else "",
             "orch_busy": self.orch_busy,
             "chapters": self.chapter_view(),
+            "goal_run": self.goal_run_view(),
             "chapter": self.chapter_info(),
             "optimizing": self.optimizing,
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
