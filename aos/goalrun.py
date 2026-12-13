@@ -83,6 +83,12 @@ class GoalRunMixin:
         return g
 
     # ------------------------------------------------------------------ nothing to do
+    def _not_stuck(self):
+        """SQL to add to a count of work items: leaves out queued items that can never start (see deadlock.py).
+        They do not move on by themselves, so they are not progress and do not hold up planning."""
+        ids = sorted(self.stuck_items())
+        return f" AND id NOT IN ({','.join(str(i) for i in ids)})" if ids else ""
+
     def _idle(self):
         return json.loads(self.store.kv_get(IDLE_KV) or "null") or {"since": 0, "tries": 0, "pending": "",
                                                                     "stopped": 0}
@@ -100,7 +106,8 @@ class GoalRunMixin:
         busy = (self.paused or self._draining or self.planning or self.batch_lock.locked() or self.readback_pending()
                 or self.store.kv_get("plan_after_readback") or self.orchestrator_questions()
                 or (run and run.get("state") in ("running", "planning"))
-                or self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN {PROGRESSING}")[0]["n"])
+                or self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN {PROGRESSING}"
+                                 + self._not_stuck())[0]["n"])
         if busy or st.get("stopped"):
             if busy and st.get("since"):
                 st["since"] = 0
@@ -269,8 +276,8 @@ class GoalRunMixin:
         held = PROGRESSING if self.away else IN_FLIGHT
         # A wave planned early runs beside the one before it: both count until they are settled.
         low = min(int(run.get("prev_floor") or floor), floor)
-        busy = self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}",
-                                (low,))[0]["n"]
+        busy = self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}"
+                          + self._not_stuck(), (low,))[0]["n"]
         early = False
         if busy:
             # The wave is still going. If what is left of it cannot use the free session slots (it waits
@@ -330,8 +337,8 @@ class GoalRunMixin:
         STARVED_SECONDS, and no older wave is still in flight (at most two waves run side by side)."""
         prev = int(run.get("prev_floor") or 0)
         if prev < floor and self.store.query(
-                f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND id <= ? AND archived=0 AND status IN {held}",
-                (prev, floor))[0]["n"]:
+                f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND id <= ? AND archived=0 AND status IN {held}"
+                + self._not_stuck(), (prev, floor))[0]["n"]:
             return False
         running = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
         # Proposed items are about to queue; an item in review or merging is about to free its dependents.
@@ -342,7 +349,9 @@ class GoalRunMixin:
             queued = self.store.query("SELECT * FROM work_items WHERE status='queued'")
             merged = {r["id"] for r in self.store.query("SELECT id FROM work_items WHERE status IN ('merged','reported')")}
             per = self._per_provider()
-            starved = all(_stuck_wait(self._why_waiting(it, merged, per) or "") for it in queued)
+            stuck = self.stuck_items()
+            starved = all(it["id"] in stuck or _stuck_wait(self._why_waiting(it, merged, per) or "")
+                          for it in queued)
         if not starved:
             if run.pop("starved_since", None) is not None:
                 self._save_run(run)

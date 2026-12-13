@@ -575,6 +575,16 @@ CONSULT_OPTIONS = {
   the batch's test run will prove it). The change goes on to be merged and tested.
 - retry: the objection holds; give a complete new description in "description" that settles it.
 - ask_user: only the user can settle it; put the question in "question".""",
+    "blocked_dependency": """The item named in the situation was cancelled or failed for good, and the queued items listed
+under it wait for it, so they can never start. Choose what unblocks them:
+- retry: the work is still needed. AOS starts a new attempt of the dead item. Give "description" only
+  if the new attempt needs a different brief, and "tier": "cheap", "mid" or "top" (default: the next one).
+- split: the dead item was too big; give the smaller items in "items", like a split of a failed item.
+  The waiting items then wait for the last part (all parts if "parallel": true).
+- drop_dependency: the waiting items do not need the dead item's work (it is done elsewhere, or not
+  needed). AOS removes the dependency from them and they start.
+- drop: the waiting items are not worth doing without it; AOS cancels them.
+- ask_user: only the user can decide; put the question in "question".""",
 }
 
 # Added to the options while the user has Work without me on.

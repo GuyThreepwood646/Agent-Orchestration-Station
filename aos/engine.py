@@ -29,6 +29,7 @@ import psutil
 
 from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
+from .deadlock import DeadlockMixin
 from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
@@ -668,7 +669,7 @@ class _Adopted:
             return None
 
 
-class Engine(ChapterMixin, GoalRunMixin):
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1088,6 +1089,7 @@ class Engine(ChapterMixin, GoalRunMixin):
                     self.chapter_tick()
                     self.goal_run_tick()
                     self.idle_tick()
+                    self.deadlock_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -4185,6 +4187,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             note = f"Question for you: {item['review']}"
         elif situation == "stuck_review":
             note = "Review and implementer disagree: accept or send back yourself."
+        elif situation == "blocked_dependency":
+            return                    # the dead item keeps its own note; the waiting items are under Needs you
         else:
             note = "Left for you: " + detail[:300]
         self.store.update("work_items", item["id"], notes=((why + " ") if why else "") + note[:450])
@@ -4203,7 +4207,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    + (f"\n  Review: {a['review'][:600]}" if a["review"] else ""))
                 sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
                        "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
-                       "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}"}[situation]
+                       "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}",
+                       "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
@@ -4304,7 +4309,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    f"attempts and advised: {reason}", s["branch"] if s else None,
                                    tier_override=str(data.get("tier") or "top"), description=desc)
                 return
-        if action == "split" and situation == "exhausted" and isinstance(data.get("items"), list) and data["items"]:
+        if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop") \
+                and self.apply_blocked_dependency(item, action, reason, data):
+            return
+        if action == "split" and situation in ("exhausted", "blocked_dependency") and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             # Parts run one after another in the order given (each after the previous), unless the
             # orchestrator says they are independent; the split item's own dependencies hold the first
@@ -4328,7 +4336,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         # ask_user, or nothing usable: it comes to you, with the orchestrator's question when it gave one.
         q = str(data.get("question", "")).strip()
-        if q:
+        if q and situation != "blocked_dependency":
             chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": q, "ts": time.time()}]
             self.store.update("work_items", iid, status="needs_input", review=q, chat=json.dumps(chat),
                               notes=f"Question for you (from the orchestrator): {q}"[:500])
@@ -5542,6 +5550,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
         out += self.chapter_needs()
+        out += self.deadlock_needs()
         out += self.goal_run_needs()
         return out
 
