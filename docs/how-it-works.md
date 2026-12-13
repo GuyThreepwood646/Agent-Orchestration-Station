@@ -220,6 +220,10 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   `review.max_rounds_per_tier` tries, then the next tier up.
   A crash with work done and a batch whose tests failed with the item merged resume the session's
   conversation the same way.
+- An orchestrator reply that is not valid JSON (a slip in a long reply) is mended when it can be (a quote
+  left unescaped inside a string, a raw line break), and otherwise asked for again once, in the same
+  conversation, so the plan or consult behind it is kept. Only a reply that stays unreadable fails, with a
+  message that says what is wrong with it.
 - Sessions are told to work through errors themselves (a failing test, a build error, a broken
   script) and to ask only for a decision the user must make, saying what they tried.
 - The orchestrator is consulted, at most `consults_per_item` (2) times per item, when an agent asks

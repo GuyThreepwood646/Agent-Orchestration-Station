@@ -46,6 +46,12 @@ assert "src/m.py" in providers.text_mode_contents(wt, ["src/*.py"])
 # JSON and output parsing
 assert providers.extract_json('blah ```json\n{"a": [1]}\n``` tail') == {"a": [1]}
 assert providers.extract_json("no json here") is None
+# A long reply with a quote left unescaped inside a string, and a raw line break, is repaired, not lost.
+_bad = '{"work_items": [{"title": "t"}], "records": [{"text": "uses "OK"/"!" text\nhere"}], "n": 2}'
+assert providers.extract_json(_bad) == {"work_items": [{"title": "t"}],
+                                        "records": [{"text": 'uses "OK"/"!" text\nhere'}], "n": 2}
+assert "not valid JSON" in providers.json_error(_bad) and providers.json_error('{"a": 1}') == ""
+assert providers.extract_json('note {"a": 1} and {"b": 2}') == {"a": 1}
 res, conv = providers.parse_output(json.dumps({"type": "result", "result": "done", "session_id": "c1"}))
 assert res == "done" and conv == "c1", (res, conv)
 
