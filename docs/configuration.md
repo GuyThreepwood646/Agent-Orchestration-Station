@@ -167,6 +167,8 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.max_waves` | `30` | The most waves one run plans |
 | `goal_runs.max_stalled_waves` | `2` | Waves in a row that merged nothing before the run stops |
 | `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |
+| `goal_runs.idle_plan_minutes` | `5` | With Work without me on and no run going, minutes the queue may sit empty before AOS asks the orchestrator for the project's next work; `0` means never |
+| `goal_runs.idle_plan_limit` | `2` | Plans for the next work in a row that queue nothing before AOS stops asking and tells you in Needs you |
 
 ## Skills per task type
 

@@ -355,7 +355,11 @@ DEFAULTS = {
     # wave is merged, AOS plans the next by itself. enabled: off, a run stops after its current wave.
     # max_waves: the most waves one run plans. max_stalled_waves: waves in a row that merged nothing before
     # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit).
-    "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0},
+    # idle_plan_minutes: with Work without me on and no run going, how long the queue may sit empty before
+    # AOS asks the orchestrator for the project's next work (0: never). idle_plan_limit: such plans in a
+    # row that queue nothing before AOS stops asking and tells you.
+    "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
+                  "idle_plan_minutes": 5, "idle_plan_limit": 2},
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.
@@ -816,6 +820,8 @@ def tidy(data):
         gr["max_waves"] = _number(gr.get("max_waves"), base["max_waves"], 1, 1000, int)
         gr["max_stalled_waves"] = _number(gr.get("max_stalled_waves"), base["max_stalled_waves"], 1, 100, int)
         gr["max_spend_usd"] = _number(gr.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)
+        gr["idle_plan_minutes"] = _number(gr.get("idle_plan_minutes"), base["idle_plan_minutes"], 0, 1440, float)
+        gr["idle_plan_limit"] = _number(gr.get("idle_plan_limit"), base["idle_plan_limit"], 1, 100, int)
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:

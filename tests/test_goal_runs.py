@@ -13,6 +13,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos.engine import Engine  # noqa: E402
+from aos import goalrun, providers  # noqa: E402
 from aos.goalrun import GoalRunMixin  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "goal_runs")
@@ -196,6 +197,83 @@ c["goal_runs"] = {"enabled": "yes", "max_waves": -4, "max_stalled_waves": "x", "
 e.cfg.update(c)
 g = e.cfg.data["goal_runs"]
 assert g["enabled"] is True and g["max_waves"] == 30 and g["max_stalled_waves"] == 2 and g["max_spend_usd"] == 12.5, g
+
+# 10. A plan given one part of an epic says done for that part but lists the rest of the epic: the rest
+# wins. The run covers the whole epic, and AOS writes the next step from what is left.
+if e.goal_run() and e.goal_run()["state"] in ("running", "planning"):
+    e.goal_run_action("stop")
+e.goal_run_action("dismiss")
+e.goal_run_after_plan("Continue Epic 9: stories 9.1 and 9.2",
+                      {"work_items": [], "next": {"done": True, "epic": "Epic 9", "remaining": ["9-3 through 9-5"],
+                                                  "next_goal": ""}}, [1], 0)
+r = e.goal_run()
+assert r and r["state"] == "running" and not r["done"] and r["remaining"] == ["9-3 through 9-5"], r
+assert r["next_goal"].startswith("The next wave of Epic 9") and "9-3 through 9-5" in r["next_goal"], r
+assert GoalRunMixin._whole_goal(r).startswith("All of Epic 9, until nothing in it is left"), r
+assert any("listed what is left" in x["message"] for x in e.state()["events"][:10])
+assert GoalRunMixin._settled_next({"done": True, "remaining": []})["done"] is True
+assert GoalRunMixin._settled_next({"done": False, "remaining": [], "next_goal": ""})["next_goal"] == ""
+b = open(providers.__file__, encoding="utf-8").read()
+assert "never only the part" in b and "name the whole epic as the goal" in b
+e.goal_run_action("stop")
+e.goal_run_action("dismiss")
+
+# 11. Work without me with an empty queue: after idle_plan_minutes AOS asks for the project's next work;
+# after idle_plan_limit such plans queue nothing it stops asking and says so, until work is planned again.
+for it in e.store.query("SELECT id FROM work_items WHERE status IN ('queued','proposed')"):
+    e.store.update("work_items", it["id"], status="cancelled")
+c = e.cfg.data
+c["goal_runs"] = {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
+                  "idle_plan_minutes": 5, "idle_plan_limit": 2}
+e.cfg.update(c)
+asked = []
+real_plan, e.plan = e.plan, lambda goal: asked.append(goal)
+e.away = False
+e.idle_tick()
+assert not json.loads(e.store.kv_get(goalrun.IDLE_KV) or "null"), "not away: the idle check does nothing"
+e.away = True
+e.idle_tick()                                     # first look: the queue is empty from now
+assert not asked
+e.idle_tick()
+assert not asked, "it waits idle_plan_minutes first"
+st = json.loads(e.store.kv_get(goalrun.IDLE_KV))
+st["since"] = time.time() - 6 * 60
+e.store.kv_set(goalrun.IDLE_KV, json.dumps(st))
+e.idle_tick()
+assert asked == [goalrun.IDLE_GOAL], asked
+assert "sprint or story status" in goalrun.IDLE_GOAL
+e.goal_run_after_plan(goalrun.IDLE_GOAL, {"work_items": [], "next": {"done": True}}, [], 0)   # found nothing
+for _ in range(2):                                # the second try, then the limit
+    st = json.loads(e.store.kv_get(goalrun.IDLE_KV))
+    st["since"] = time.time() - 6 * 60
+    e.store.kv_set(goalrun.IDLE_KV, json.dumps(st))
+    e.idle_tick()
+assert len(asked) == 2, asked
+st = json.loads(e.store.kv_get(goalrun.IDLE_KV))
+assert st["stopped"] and st["tries"] == 2, st
+ns = [x for x in e.needs_you() if x["kind"] == "idle_stopped"]
+assert ns and "Nothing is left to do" in ns[0]["text"], ns
+e.idle_tick()
+assert len(asked) == 2, "stopped: no more idle plans"
+# Work in the queue is not idle; a plan that queues work starts the count over.
+busy = e.create_item("busy", "", "t", ["busy.py"], status="queued")
+e.idle_reset()
+e.idle_tick()
+assert len(asked) == 2 and not json.loads(e.store.kv_get(goalrun.IDLE_KV))["since"], "queued work is not idle"
+e.store.update("work_items", busy, status="merged")
+e.goal_run_after_plan("something new", {"work_items": [], "next": {"done": True}}, [busy], 0)
+assert json.loads(e.store.kv_get(goalrun.IDLE_KV))["tries"] == 0
+e.idle_reset()
+e.idle_tick()
+assert len(asked) == 3, "Look for work again asks at once"
+# A live goal run is not idle either: its own tick plans the next wave.
+e.goal_run_after_plan("Work through Epic 10", {"work_items": [], "next": {"done": False, "epic": "Epic 10",
+                      "remaining": ["10-2"], "next_goal": "Story 10-2"}}, [1], 0)
+e.idle_reset()
+e.idle_tick()
+assert len(asked) == 3, "a goal run in progress is not idle"
+e.plan = real_plan
+e.away = False
 
 e.stopped = True
 print("goal runs: ok")

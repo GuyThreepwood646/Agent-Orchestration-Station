@@ -773,6 +773,13 @@
           <input id="grSpend" class="shrink" type="number" min="0" step="1" style="width:80px" title="Spend since the run started at which it stops; 0 means no limit">
         </div>
         <div class="row">
+          <label class="shrink muted lblw" title="With Work without me on and no goal run going: once nothing is queued, running or waiting to merge for this long, AOS asks the orchestrator for the project's next work. 0: never">Find next work after</label>
+          <input id="grIdle" class="shrink" type="number" min="0" max="1440" style="width:60px">
+          <span class="shrink muted">minutes idle; stop after</span>
+          <input id="grIdleLimit" class="shrink" type="number" min="1" max="100" style="width:50px" title="Plans for the next work in a row that queue nothing before AOS stops asking and tells you">
+          <span class="shrink muted">tries that find nothing</span>
+        </div>
+        <div class="row">
           <label class="shrink muted lblw" title="Task types whose merged items count double toward a handover">Heavy types</label>
           <input id="chHeavy" class="shrink" style="width:230px" placeholder="comma separated">
         </div>
@@ -973,6 +980,9 @@ function needCard(e) {
     if (e.kind === "goal_run") {
       btns = (e.state === "stopped" ? `<button class="b primary" onclick="post('/api/goal_run', {action: 'resume'})">Carry on</button> ` : "")
         + `<button class="b" onclick="openChat('orch')">Talk to the orchestrator</button> <button class="b" onclick="post('/api/goal_run', {action: 'dismiss'})">Dismiss</button>`;
+    }
+    if (e.kind === "idle_stopped") {
+      btns = `<button class="b primary" onclick="post('/api/idle/reset').then(() => toast('Asking for the next work again.'))">Look for work again</button> <button class="b" onclick="openChat('orch')">Talk to the orchestrator</button>`;
     }
     if (e.kind === "chapter_ask") btns = `<button class="b primary" onclick="post('/api/chapter/ask', {yes: true})">Yes, a fresh orchestrator</button> <button class="b" onclick="post('/api/chapter/ask', {yes: false})">No, keep this one</button>`;
     if (e.kind === "records_proposal") {
@@ -2269,6 +2279,7 @@ function loadCfgForms() {
   const gr = c.goal_runs || {};
   $("#grOn").checked = gr.enabled !== false; $("#grWaves").value = gr.max_waves ?? 30;
   $("#grStalls").value = gr.max_stalled_waves ?? 2; $("#grSpend").value = gr.max_spend_usd ?? 0;
+  $("#grIdle").value = gr.idle_plan_minutes ?? 5; $("#grIdleLimit").value = gr.idle_plan_limit ?? 2;
   $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
   $("#recBRules").value = rb.rules ?? 12000; $("#recBKnow").value = rb.knowledge ?? 8000; $("#recBLess").value = rb.lessons ?? 4000;
   $("#rawCfg").value = JSON.stringify(c, null, 2);
@@ -2962,7 +2973,8 @@ $("#saveSimple").onclick = async () => {
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),
                 heavy_types: $("#chHeavy").value.split(",").map(x => x.trim()).filter(Boolean)};
   c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
-                 max_stalled_waves: Math.max(1, Math.round(+$("#grStalls").value || 2)), max_spend_usd: Math.max(0, +$("#grSpend").value || 0)};
+                 max_stalled_waves: Math.max(1, Math.round(+$("#grStalls").value || 2)), max_spend_usd: Math.max(0, +$("#grSpend").value || 0),
+                 idle_plan_minutes: Math.max(0, +$("#grIdle").value || 0), idle_plan_limit: Math.max(1, Math.round(+$("#grIdleLimit").value || 2))};
   c.records = {...(c.records || {}), enabled: $("#recOn").checked, idle_curate_hours: +$("#recIdle").value || 6,
                budgets: {...((c.records || {}).budgets || {}), rules: +$("#recBRules").value || 12000,
                          knowledge: +$("#recBKnow").value || 8000, lessons: +$("#recBLess").value || 4000}};

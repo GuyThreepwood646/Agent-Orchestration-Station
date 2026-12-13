@@ -218,7 +218,11 @@ Guidance:
    self-contained, naming its stories or steps and where they are described. AOS plans next_goal by
    itself once this wave is merged, and keeps going wave by wave until you say done true. Never plan or
    list work outside the goal. epic: the epic or milestone the goal works through, if it names one.
-   When this plan covers the whole goal, done is true and the rest stays empty.
+   When the goal is one part of a bigger epic, milestone or backlog that it or the project's documents
+   name (for example "continue Epic 6: stories 6.4 and 6.5"), the whole epic is the goal for next: plan
+   the part asked for as this wave, then set done false and list what is left of the epic. done true
+   means the whole epic (or the whole goal, when it belongs to none) is finished, never only the part
+   asked for, and then remaining stays empty.
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],
@@ -426,7 +430,10 @@ never say it is done or will happen, and never say "I will" about something only
 For example: "stop", "hold off", "wait" or "don't start anything" means pause; "go ahead" or "start
 again" means resume; "try #4 again" means retry; "drop #4" means cancel; "add ..." or "also build ..."
 means plan. Otherwise suggest an action only when it is clearly needed. Kinds:
-- {{"type": "plan", "goal": "..."}}: plan new work items for a goal (they wait for approval)
+- {{"type": "plan", "goal": "..."}}: plan new work items for a goal (they wait for approval). When the
+  work belongs to an epic or backlog, name the whole epic as the goal ("Epic 6: every story left in it"),
+  not only its next stories: AOS plans it wave by wave by itself. While a goal run is going, do not
+  suggest a plan for its next wave; AOS plans that once the current wave is merged.
 - {{"type": "cancel", "item": 12}}: cancel a work item
 - {{"type": "retry", "item": 12}}: retry a failed item
 - {{"type": "answer", "item": 12, "text": "..."}}: answer an item's open question
@@ -441,7 +448,7 @@ Reply with ONLY a JSON object, no code fence, with "reply" first (it is shown wh
 """
 
 TALK_STATE = """## Now ({now})
-Planning: {planning}. Paused: {paused}.
+Planning: {planning}. Paused: {paused}. Goal run: {goal_run}.
 
 ### Work items (newest first)
 {items}
@@ -465,7 +472,7 @@ Reply with ONLY the JSON object described above.
 """
 
 TALK_FOLLOWUP = """## What changed since their last message ({now})
-Planning: {planning}. Paused: {paused}.
+Planning: {planning}. Paused: {paused}. Goal run: {goal_run}.
 
 ### Work items new or changed since then
 {items}

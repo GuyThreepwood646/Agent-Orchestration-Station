@@ -1060,6 +1060,7 @@ class Engine(ChapterMixin, GoalRunMixin):
                     self._last_chapter_tick = time.time()
                     self.chapter_tick()
                     self.goal_run_tick()
+                    self.idle_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -5034,7 +5035,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             history = "\n".join(self._chat_line(m) for m in thread[:-1][-16:]) or "(this is the first message)"
             text = providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
                 now=now, planning=self.planning, paused=self.paused, items=items, needs=needs, events=events,
-                spend=spend, history=history, message=message)
+                spend=spend, history=history, message=message, goal_run=self.goal_run_line() or "none")
         else:
             items, needs, events, spend, snap = self._talk_context(saved)
             since = float(saved.get("ts") or 0)
@@ -5053,7 +5054,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 extra += "\n### The buttons you offered last time, and what the user did\n" + "\n".join(offered) + "\n"
             text = providers.TALK_FOLLOWUP.format(now=now, planning=self.planning, paused=self.paused, items=items,
                                                   needs=needs, events=events, spend=spend, between=extra,
-                                                  message=message)
+                                                  message=message, goal_run=self.goal_run_line() or "none")
         snap["ts"] = thread[-1]["ts"] if thread else time.time()
         return text, snap
 

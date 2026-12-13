@@ -28,6 +28,29 @@ This wave, as you said last time:
 Plan this wave. In "next", say what is left of the whole goal after it: done true once nothing is."""
 
 
+# Work without me, with nothing left to do: AOS asks the orchestrator for the project's next work.
+IDLE_KV = "idle_plan"
+IDLE_GOAL = """Nothing is queued, running or waiting to merge, and the user is away ("Work without me" is on).
+Find this project's next work and plan it, so work goes on without them.
+
+Read the project's own plan: its sprint or story status files, epics, roadmap or backlog, and your records.
+Take the next epic, stories or steps that are not done yet, in the order those documents give, and check in
+the repository what is already built before you plan on top of it. Name the epic in "next" and plan it wave
+by wave as rule 10 says: this plan is its first wave.
+
+Plan only work the project's documents or the user asked for; never invent features. Items that failed or
+wait on the user are listed in the work in flight: plan around them, or plan the fix the record shows is
+needed. If nothing is left to do, return no work items and done true, with remaining empty."""
+# Items that move on by themselves. Failed items and questions the orchestrator has left for the user do
+# not: while you are away they do not hold up the next wave or the next work.
+PROGRESSING = ("queued", "proposed", "running", "review", "ready", "merging", "waiting_vgac")
+
+
+# The next wave AOS writes itself when a plan lists what is left but gives no next step.
+NEXT_FROM_REMAINING = ("The next wave of {what}: the first whole stories or steps of what is left, in the order "
+                       "given: {left}. Read where each is described before you plan it.")
+
+
 class GoalRunMixin:
     def goal_run(self):
         return json.loads(self.store.kv_get(KV) or "null")
@@ -42,13 +65,77 @@ class GoalRunMixin:
         g.setdefault("max_waves", 30)
         g.setdefault("max_stalled_waves", 2)
         g.setdefault("max_spend_usd", 0)
+        g.setdefault("idle_plan_minutes", 5)     # 0: never plan by itself when the queue is empty
+        g.setdefault("idle_plan_limit", 2)       # idle plans in a row that queue nothing before AOS stops asking
         return g
+
+    # ------------------------------------------------------------------ nothing to do
+    def _idle(self):
+        return json.loads(self.store.kv_get(IDLE_KV) or "null") or {"since": 0, "tries": 0, "pending": "",
+                                                                    "stopped": 0}
+
+    def idle_tick(self):
+        """From the scheduler loop. With Work without me on and no goal run going, once nothing has moved for
+        idle_plan_minutes, ask the orchestrator for the project's next work. After idle_plan_limit such plans
+        in a row queue nothing, stop asking and tell the user, until a plan queues work again."""
+        g = self.goal_runs_cfg()
+        mins = float(g.get("idle_plan_minutes") or 0)
+        if not self.away or mins <= 0 or not g["enabled"] or not self.cfg.trusted:
+            return
+        st = self._idle()
+        run = self.goal_run()
+        busy = (self.paused or self._draining or self.planning or self.batch_lock.locked() or self.readback_pending()
+                or self.store.kv_get("plan_after_readback") or self.orchestrator_questions()
+                or (run and run.get("state") in ("running", "planning"))
+                or self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN {PROGRESSING}")[0]["n"])
+        if busy or st.get("stopped"):
+            if busy and st.get("since"):
+                st["since"] = 0
+                self.store.kv_set(IDLE_KV, json.dumps(st))
+            return
+        now = time.time()
+        if not st.get("since"):
+            st["since"] = now
+            self.store.kv_set(IDLE_KV, json.dumps(st))
+            return
+        if now - st["since"] < mins * 60:
+            return
+        if int(st.get("tries", 0)) >= int(g.get("idle_plan_limit") or 2):
+            st["stopped"] = now
+            self.store.kv_set(IDLE_KV, json.dumps(st))
+            self.log("orchestrator", f"the queue is empty and {st['tries']} plan(s) in a row found nothing to do; "
+                                     "AOS stops asking until new work is planned")
+            return
+        st["tries"], st["since"], st["pending"] = int(st.get("tries", 0)) + 1, 0, IDLE_GOAL
+        self.store.kv_set(IDLE_KV, json.dumps(st))
+        try:
+            self.plan(IDLE_GOAL)
+        except ValueError as e:
+            self.log("orchestrator", f"the queue is empty, but the plan for the next work could not start: {e}")
+            return
+        self.log("orchestrator", f"the queue has been empty for {mins:g} minute(s): asking the orchestrator for the "
+                                 "project's next work")
+
+    def _idle_after_plan(self, goal, made):
+        """A plan that queued work resets the idle count; an idle plan that queued nothing counts against it."""
+        st = self._idle()
+        if made:
+            if st.get("tries") or st.get("stopped"):
+                self.store.kv_set(IDLE_KV, json.dumps({"since": 0, "tries": 0, "pending": "", "stopped": 0}))
+        elif goal == st.get("pending"):
+            self.log("orchestrator", "the plan for the next work queued nothing"
+                     + ("; AOS asks again later" if st.get("tries", 0) < int(self.goal_runs_cfg()["idle_plan_limit"])
+                        else ""))
 
     # ------------------------------------------------------------------ after each plan
     def goal_run_after_plan(self, goal, data, made, floor, followup=None):
         """Called by _plan with the parsed reply, the items made and the newest item id before the plan.
         Starts a run when a plan says its goal is not done, moves a running one on, or ends it."""
-        nxt = data.get("next") if isinstance(data.get("next"), dict) else None
+        self._idle_after_plan(goal, made)
+        nxt = self._settled_next(data.get("next") if isinstance(data.get("next"), dict) else None)
+        if nxt and nxt.get("overruled"):
+            self.log("orchestrator", "the plan said its goal is done but listed what is left of it "
+                                     f"({', '.join(nxt['remaining'][:4])}); AOS goes on with what is left")
         run = self.goal_run()
         live = run and run.get("state") in ("running", "planning")
         cont = live and run.get("state") == "planning" and run.get("pending") == goal
@@ -88,6 +175,30 @@ class GoalRunMixin:
         """True when goal is the run's own continuation plan, under way now."""
         run = self.goal_run()
         return bool(run and run.get("state") == "planning" and run.get("pending") == goal)
+
+    @staticmethod
+    def _settled_next(nxt):
+        """The plan's "next", made consistent. Work it lists as left outweighs a "done": a plan given one
+        part of an epic tends to say done for that part while listing the rest of the epic. A goal not done
+        without a next step gets one written from what is left."""
+        if nxt is None:
+            return None
+        rem = [str(r).strip()[:200] for r in (nxt.get("remaining") or []) if str(r).strip()][:60]
+        out = dict(nxt, remaining=rem, overruled=False)
+        if rem and nxt.get("done") is not False:
+            out["done"], out["overruled"] = False, True
+        if out.get("done") is False and rem and not str(out.get("next_goal") or "").strip():
+            what = str(out.get("epic") or "").strip() or "the goal"
+            out["next_goal"] = NEXT_FROM_REMAINING.format(what=what, left="; ".join(rem[:12]))
+        return out
+
+    @staticmethod
+    def _whole_goal(run):
+        """What the run works through: the whole epic when it has one, not only the request that began it."""
+        if run.get("epic"):
+            return (f"All of {run['epic']}, until nothing in it is left. The request that started this run "
+                    f"was:\n{run['goal']}")
+        return run["goal"]
 
     @staticmethod
     def _take_next(run, nxt):
@@ -140,7 +251,10 @@ class GoalRunMixin:
             return
         floor = int(run.get("floor") or 0)
         from .engine import IN_FLIGHT
-        busy = self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {IN_FLIGHT}",
+        # While you are away, an item the orchestrator could not settle (failed, or a question left for you)
+        # waits for you without holding up the rest of the goal.
+        held = PROGRESSING if self.away else IN_FLIGHT
+        busy = self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}",
                                 (floor,))[0]["n"]
         if busy:
             return
@@ -161,7 +275,7 @@ class GoalRunMixin:
         spent = self.goal_run_spend(run)
         if float(g["max_spend_usd"] or 0) > 0 and spent >= float(g["max_spend_usd"]):
             return self._end_run(run, "stopped", f"it spent ${spent:.2f}, at or over the limit of ${float(g['max_spend_usd']):.2f}")
-        text = CONTINUE_GOAL.format(wave=run["wave"] + 1, goal=run["goal"],
+        text = CONTINUE_GOAL.format(wave=run["wave"] + 1, goal=self._whole_goal(run),
                                     epic=f" (the epic {run['epic']})" if run.get("epic") else "",
                                     remaining="\n".join(f"- {r}" for r in run.get("remaining") or []) or "(not listed)",
                                     next_goal=run.get("next_goal") or "(not given)")
@@ -224,9 +338,15 @@ class GoalRunMixin:
         return self.goal_run_view()
 
     def goal_run_needs(self):
+        out = []
+        st = self._idle()
+        if st.get("stopped") and self.away:
+            out.append({"who": "orchestrator: next work", "key": f"idle{int(st['stopped'])}", "kind": "idle_stopped",
+                        "ts": st["stopped"], "text": f"Nothing is left to do: the queue is empty and {st['tries']} plan(s) "
+                        "in a row for the project's next work queued nothing. Plan a goal to carry on."})
         run = self.goal_run()
         if not run or run.get("state") not in ("done", "stopped"):
-            return []
+            return out
         name = run.get("epic") or run["goal"].splitlines()[0][:120]
         if run["state"] == "done":
             text = (f"Goal run done: {name}. {run['wave']} wave(s) planned and merged; the orchestrator says "
@@ -234,8 +354,13 @@ class GoalRunMixin:
         else:
             text = (f"Goal run stopped: {name}, after {run['wave']} wave(s): {run['why']}. Left: "
                     f"{self._left(run) or 'not listed'}. Carry on, or plan what to do next.")
-        return [{"who": "orchestrator: goal run", "key": f"gr{int(run.get('ended') or 0)}", "kind": "goal_run",
-                 "state": run["state"], "ts": run.get("ended") or 0, "text": text}]
+        return out + [{"who": "orchestrator: goal run", "key": f"gr{int(run.get('ended') or 0)}", "kind": "goal_run",
+                       "state": run["state"], "ts": run.get("ended") or 0, "text": text}]
+
+    def idle_reset(self):
+        """Look for the next work again: the idle plans' count starts over, and the next one is asked for now."""
+        self.store.kv_set(IDLE_KV, json.dumps({"since": 1, "tries": 0, "pending": "", "stopped": 0}))
+        self.log("orchestrator", "asking the orchestrator for the project's next work again")
 
     def goal_run_view(self):
         """For the dashboard: the run's progress in one line, or None."""
