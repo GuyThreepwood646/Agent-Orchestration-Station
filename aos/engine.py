@@ -5087,8 +5087,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     @staticmethod
     def _action_label(a):
         t, i = a["type"], a.get("item")
-        return {"plan": f"Plan: {str(a.get('goal', ''))[:120]}", "cancel": f"Cancel #{i}", "retry": f"Retry #{i}",
-                "answer": f"Answer #{i}: {str(a.get('text', ''))[:100]}", "approve_all": "Approve all proposed items",
+        return {"plan": f"Plan: {str(a.get('goal', ''))}", "cancel": f"Cancel #{i}", "retry": f"Retry #{i}",
+                "answer": f"Answer #{i}: {str(a.get('text', ''))}", "approve_all": "Approve all proposed items",
                 "merge": "Merge and test the ready work", "pause": "Pause new sessions",
                 "resume": "Resume starting sessions"}[t]
 
