@@ -379,6 +379,9 @@ def make_handler(app, port):
                 if p == "/api/chapter/epic":
                     eng.next_epic(str(b.get("epic", "")))
                     return self._send(200, {"ok": True})
+                if p == "/api/idle/reset":
+                    eng.idle_reset()
+                    return self._send(200, {"ok": True})
                 if p == "/api/chapter/readback":
                     eng.decide_readback(str(b.get("correction", "")))
                     return self._send(200, {"ok": True})

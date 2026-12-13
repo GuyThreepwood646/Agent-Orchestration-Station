@@ -77,11 +77,16 @@ epic with many stories, a list of features), the orchestrator plans the first wa
 the goal's order. It lists what is left and writes the next wave's goal. AOS keeps the goal as a *goal run*,
 shown in the top bar with what is left and a Stop run button.
 
+A goal that is one part of a bigger epic ("continue Epic 6: stories 6.4 and 6.5") starts a run for the whole
+epic: the part asked for is its first wave. A plan that says it is done but still lists what is left is taken
+at its list, and when it gives no next step AOS writes one from what is left.
+
 Once everything planned since the wave began is settled (merged, reported or cancelled; nothing queued,
 running, waiting for review or a batch, failed or waiting on you), AOS asks the orchestrator for the next
 wave by itself. The request repeats the whole goal, says to plan only work inside it, and gives the
 orchestrator's own list of what is left. A wave whose item failed waits until that item is retried or
-cancelled. With "Work without me" on, a failed item gets one more try by itself. If plans need your
+cancelled. With "Work without me" on, a failed item gets one more try by itself, and an item the orchestrator
+could not settle (failed, or a question left for you) no longer holds up the next wave. If plans need your
 approval, each wave's items wait in Needs you as usual. In "epics" mode, a run for another epic than the
 one named moves the chapter on to that epic. In "goals" mode, the next wave does not end the chapter.
 
@@ -95,6 +100,12 @@ The run ends when a plan says nothing is left. It stops early when:
 
 Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
 on from there. STATE.md shows the run on its Orchestrator line.
+
+With "Work without me" on and no run going, an empty queue does not stay empty: once nothing has been
+queued, running or waiting to merge for `goal_runs.idle_plan_minutes` (5) minutes, AOS asks the orchestrator
+for the project's next work, from its own plan (sprint or story status, epics, roadmap) and the records.
+After `goal_runs.idle_plan_limit` (2) such plans in a row queue nothing, AOS stops asking and says so in
+Needs you ("Look for work again" asks once more); any plan that queues work starts the count over.
 
 ## Orchestrators, chapters and records
 
