@@ -29,6 +29,7 @@ import psutil
 
 from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
+from .deadlock import DeadlockMixin
 from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
@@ -54,6 +55,10 @@ AGY_PLUGIN = ".agents/plugins/aos-guard"
 PREVIEW_CHARS = 300
 ITEM_TEXT = ("description", "review", "notes", "pass_mark", "tests", "resume", "tier_reason")
 SESSION_TEXT = ("summary", "tests_output")
+# A session at its time limit is given more time only if its log was written this recently. The floor is
+# the least extra time given (minutes). Tests lower both to run in seconds.
+TIMEOUT_ACTIVE_SECONDS = 300
+TIMEOUT_EXTEND_FLOOR_MIN = 10
 
 
 def slim_row(row, fields):
@@ -320,6 +325,20 @@ def _answers(desc):
         block = desc[i:end if end >= 0 else len(desc)]
         out += [(q.strip(), w.split()[-1], a.strip()) for q, w, a in _ANSWERED_ENTRY.findall(block)]
     out += [(q.strip(), w.split()[-1].lower(), a.strip()) for q, w, a in _ANSWER_SECTION.findall(desc)]
+    return out
+
+
+def _replace_ids(raw):
+    """The item ids a planned item's "replaces" names: whole numbers, or #numbers as text. Anything else is
+    ignored, and each id counts once."""
+    out = []
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, bool):
+            continue
+        if isinstance(r, int) or (isinstance(r, str) and re.fullmatch(r"\s*#?\d+\s*", r)):
+            n = int(str(r).strip().strip("#"))
+            if n > 0 and n not in out:
+                out.append(n)
     return out
 
 
@@ -650,7 +669,7 @@ class _Adopted:
             return None
 
 
-class Engine(ChapterMixin, GoalRunMixin):
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -719,6 +738,8 @@ class Engine(ChapterMixin, GoalRunMixin):
         self.stopped = False
         self.procs = {}            # session id -> Popen
         self.killed = set()
+        self.timed_out = set()     # sid -> stopped by its time limit (a failed attempt, not a Stop)
+        self.timeout_ext = {}      # sid -> when its extra time (granted once, at its limit) runs out
         self.batch_lock = threading.Lock()
         self.planning = False
         self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
@@ -764,6 +785,8 @@ class Engine(ChapterMixin, GoalRunMixin):
         try:
             self.store.kv_set("runtime_state", json.dumps({
                 "paused": self.paused, "killed": sorted(self.killed), "auth_stopped": sorted(self.auth_stopped),
+                "timed_out": sorted(self.timed_out),
+                "timeout_ext": [[i, d] for i, d in sorted(self.timeout_ext.items())],
                 "deferred": [[i, sit, det, root["id"]] for i, sit, det, root in list(self._deferred_consults)]}))
         except Exception:
             pass
@@ -777,6 +800,8 @@ class Engine(ChapterMixin, GoalRunMixin):
         live = {r["id"] for r in self.live_sessions()}
         self.killed = {i for i in st.get("killed") or [] if i in live}
         self.auth_stopped = {i for i in st.get("auth_stopped") or [] if i in live}
+        self.timed_out = {i for i in st.get("timed_out") or [] if i in live}
+        self.timeout_ext = {i: d for i, d in st.get("timeout_ext") or [] if i in live}
         for iid, situation, detail, rid in st.get("deferred") or []:
             root = self.store.get("work_items", rid)
             if root and self.store.get("work_items", iid):
@@ -1064,6 +1089,7 @@ class Engine(ChapterMixin, GoalRunMixin):
                     self.chapter_tick()
                     self.goal_run_tick()
                     self.idle_tick()
+                    self.deadlock_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -1496,6 +1522,73 @@ class Engine(ChapterMixin, GoalRunMixin):
             self.store.update("work_items", it["id"], depends_on=deps)
             self.log("item", f"#{it['id']} now waits for {', '.join('#' + str(n) for n in new_ids)} "
                              f"in place of #{old}")
+
+    # Statuses of an item whose work is done or being merged: a plan cannot replace it.
+    REPLACE_KEEP = ("merged", "reported", "merging")
+
+    def _chain_down(self, iid):
+        """iid and every later attempt at it, in id order (an empty list when iid does not exist)."""
+        out, seen, todo = [], set(), [iid]
+        while todo:
+            cur = todo.pop(0)
+            it = self.store.get("work_items", cur) if cur not in seen else None
+            seen.add(cur)
+            if not it:
+                continue
+            out.append(it)
+            todo += [k["id"] for k in self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id",
+                                                       (cur,))]
+        return sorted(out, key=lambda r: r["id"])
+
+    def _apply_replaces(self, swaps):
+        """A plan's "replaces". swaps maps each old item id to the new items that take its place. The old item
+        and its later attempts are cancelled (a running session is stopped, as cancel does), and what waited on
+        them waits for the new items instead, so no copy runs beside the original. An old item is skipped, and
+        the reason logged, when it does not exist or its chain is merged, reported or in a running batch."""
+        for old in sorted(swaps):
+            new = swaps[old]
+            names = ", ".join(f"#{n}" for n in new)
+            chain = self._chain_down(old)
+            if not chain:
+                self.log("orchestrator", f"#{old} not replaced by {names}: no such item")
+                continue
+            kept = next((c for c in chain if c["status"] in self.REPLACE_KEEP), None)
+            if kept:
+                self.log("orchestrator", f"#{old} not replaced by {names}: #{kept['id']} is {kept['status']}")
+                continue
+            chain_ids = [c["id"] for c in chain]
+            for c in chain:
+                if c["status"] not in ("cancelled", "retried"):
+                    self.item_action(c["id"], "cancel")
+                prev = (self.store.get("work_items", c["id"])["notes"] or "").strip()
+                self.store.update("work_items", c["id"],
+                                  notes=(f"Replaced by {names} (plan)" + (f" {prev}" if prev else ""))[:500])
+                # Kept apart from the notes: a stopped session rewrites them when it ends.
+                self.store.kv_set(f"replaced:{c['id']}", f"Replaced by {names} (plan)")
+            # The new items inherit what the old item waited for, as a split's parts do: the replacement
+            # must not start before the work the old item was held by.
+            # A dependency that was itself cancelled is not handed on: the replacement would never start.
+            inherited = [d for d in chain[0]["depends_on"] if d not in chain_ids
+                         and (self._latest_attempt(d) or {}).get("status") != "cancelled"]
+            for n in new:
+                row = self.store.get("work_items", n)
+                deps = [d for d in row["depends_on"] if d not in chain_ids]
+                deps += [d for d in inherited if d not in deps and d not in new]
+                self.store.update("work_items", n, depends_on=deps)
+            for c in chain:
+                self._repoint_deps(c["id"], new)
+            self.log("orchestrator", f"#{old} replaced by {names}")
+
+    def _replaced_by(self, iid):
+        """The "Replaced by" note of any attempt in iid's chain, or "" when no attempt was replaced."""
+        item = self.store.get("work_items", iid)
+        if not item:
+            return ""
+        for c in self._chain_down(self._root(item)["id"]):
+            by = self.store.kv_get(f"replaced:{c['id']}") or ""
+            if by or (c["notes"] or "").startswith("Replaced by "):
+                return by or c["notes"]
+        return ""
 
     def _why_waiting(self, item, merged, per_provider):
         if item["task_type"] not in self.cfg["task_types"]:
@@ -3214,6 +3307,37 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._failed(self.store.get("work_items", s["work_item_id"]), f"finishing the session failed: {err}",
                          "infra")
 
+    def _finish_timed_out(self, sid, s, item, code, out, result, conv):
+        """A session that reached its time limit is a failed attempt, not a Stop: its work so far is kept
+        (committed on its branch, worktree left in place) and the next attempt picks it up."""
+        n = self._session_limit_minutes(s["role"], item["task_type"])
+        self.timed_out.discard(sid)
+        self.killed.discard(sid)
+        self.timeout_ext.pop(sid, None)
+        self._record_usage(sid, out)
+        wt = s["worktree"]
+        changed = []
+        if wt and os.path.isdir(wt):
+            try:
+                os.remove(os.path.join(wt, providers.BRIEF_NAME))
+            except OSError:
+                pass
+            self._restore_for(item, wt, s, result)     # put back protected and generated files first
+            git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}) "
+                               f"timed out after {n:g} minutes; the work so far is kept.")
+            changed = git_ops.changed_since(wt, s["base_commit"]) if s["base_commit"] else []
+        summary = f"Timed out after {n:g} minutes"
+        if (result or "").strip():
+            summary += "\n" + result.strip()[-2500:]
+        self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code, touched=changed,
+                          conversation_id=s["conversation_id"] or conv, summary=summary[:3000])
+        self.log("session", f"s{sid} timed out after {n:g} minutes; retrying")
+        extra = ("It ran out of time while still working, so it stopped part way. Continue from where it "
+                 "stopped: check what is already in the worktree and what is left to do, keep long steps short, "
+                 "and save progress as you go.")
+        self._failed(self.store.get("work_items", item["id"]), f"timed out after {n:g} minutes", "attempt",
+                     extra=extra, session=self.store.get("sessions", sid))
+
     def _finish_session(self, sid, code):
         try:
             self.ingest_look_calls()
@@ -3229,6 +3353,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         result, conv = providers.parse_output(out)
         wt = s["worktree"]
+        if sid in self.timed_out and s["role"] in ("implementer", "report") and item:
+            self._finish_timed_out(sid, s, item, code, out, result, conv)
+            return
+        self.timed_out.discard(sid)
         if sid in self.killed:
             self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
             self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
@@ -4059,6 +4187,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             note = f"Question for you: {item['review']}"
         elif situation == "stuck_review":
             note = "Review and implementer disagree: accept or send back yourself."
+        elif situation == "blocked_dependency":
+            return                    # the dead item keeps its own note; the waiting items are under Needs you
         else:
             note = "Left for you: " + detail[:300]
         self.store.update("work_items", item["id"], notes=((why + " ") if why else "") + note[:450])
@@ -4077,7 +4207,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    + (f"\n  Review: {a['review'][:600]}" if a["review"] else ""))
                 sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
                        "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
-                       "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}"}[situation]
+                       "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}",
+                       "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
@@ -4178,7 +4309,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    f"attempts and advised: {reason}", s["branch"] if s else None,
                                    tier_override=str(data.get("tier") or "top"), description=desc)
                 return
-        if action == "split" and situation == "exhausted" and isinstance(data.get("items"), list) and data["items"]:
+        if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop") \
+                and self.apply_blocked_dependency(item, action, reason, data):
+            return
+        if action == "split" and situation in ("exhausted", "blocked_dependency") and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             # Parts run one after another in the order given (each after the previous), unless the
             # orchestrator says they are independent; the split item's own dependencies hold the first
@@ -4202,7 +4336,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         # ask_user, or nothing usable: it comes to you, with the orchestrator's question when it gave one.
         q = str(data.get("question", "")).strip()
-        if q:
+        if q and situation != "blocked_dependency":
             chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": q, "ts": time.time()}]
             self.store.update("work_items", iid, status="needs_input", review=q, chat=json.dumps(chat),
                               notes=f"Question for you (from the orchestrator): {q}"[:500])
@@ -5182,6 +5316,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif t == "cancel":
                 self.item_action(int(iid), "cancel")
             elif t == "retry":
+                # A plan that replaced this item (or an attempt in its chain) already has its work queued.
+                by = self._replaced_by(int(iid))
+                if by:
+                    named = re.search(r"#\d+(?:, #\d+)*", by)
+                    raise ValueError(f"#{iid} was replaced by {named.group(0) if named else 'a plan'}; "
+                                     "nothing to retry")
                 new = self.item_action(int(iid), "requeue")
                 result = f"retrying as #{new}" if new else "retrying"
             elif t == "answer":
@@ -5410,6 +5550,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
         out += self.chapter_needs()
+        out += self.deadlock_needs()
         out += self.goal_run_needs()
         return out
 
@@ -5635,15 +5776,50 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if s["pid"]:
             Hardware.kill_tree(s["pid"])
 
+    def _session_limit_minutes(self, role, task_type):
+        """A session's time limit in minutes: its task type's own limit for implementers and reports,
+        else the project-wide one."""
+        own = (self.cfg["task_types"].get(task_type or "", {}).get("timeout_minutes")
+               if role in ("implementer", "report") else None)
+        return own or self.cfg["limits"]["session_timeout_minutes"]
+
     def _enforce_timeouts(self):
-        limit = self.cfg["limits"]["session_timeout_minutes"] * 60
-        for s in self.store.query("SELECT s.*, w.task_type FROM sessions s LEFT JOIN work_items w "
-                                  "ON w.id = s.work_item_id WHERE s.status='running'"):
-            own = (self.cfg["task_types"].get(s["task_type"] or "", {}).get("timeout_minutes")
-                   if s["role"] in ("implementer", "report") else None)
-            if s["started"] and time.time() - s["started"] > (own * 60 if own else limit):
-                self.log("session", f"s{s['id']} timed out")
-                self.kill_session(s["id"])
+        limits = self.cfg["limits"]
+        pct = float(limits.get("timeout_extend_pct", 50) or 0)
+        now = time.time()
+        rows = self.store.query("SELECT s.*, w.task_type FROM sessions s LEFT JOIN work_items w "
+                                "ON w.id = s.work_item_id WHERE s.status='running'")
+        running = {s["id"] for s in rows}
+        for sid in [i for i in self.timeout_ext if i not in running]:
+            del self.timeout_ext[sid]
+        for s in rows:
+            if not s["started"] or s["id"] in self.timed_out:
+                continue
+            span = self._session_limit_minutes(s["role"], s["task_type"]) * 60
+            if now - s["started"] <= span:
+                continue
+            deadline = self.timeout_ext.get(s["id"])
+            if deadline is None and pct > 0 and self._log_live(s):
+                # Still writing: give it once more time, half its limit (at least the floor).
+                extra = max(TIMEOUT_EXTEND_FLOOR_MIN * 60, span * pct / 100)
+                self.timeout_ext[s["id"]] = now + extra
+                self._save_state()
+                self.log("session", f"s{s['id']} is still working at its {span / 60:g}-minute limit; "
+                                    f"giving it {extra / 60:g} more minutes")
+                continue
+            if deadline is not None and now <= deadline:
+                continue
+            self.timed_out.add(s["id"])
+            self.log("session", f"s{s['id']} timed out")
+            self.kill_session(s["id"])
+
+    def _log_live(self, s):
+        """True when the session's log file was written within TIMEOUT_ACTIVE_SECONDS."""
+        path = s["log_path"]
+        try:
+            return time.time() - os.path.getmtime(path) <= TIMEOUT_ACTIVE_SECONDS
+        except (OSError, TypeError):
+            return False
 
     def scan_touches(self):
         """Watch what running agents are actually editing and flag edits to files another item holds."""
@@ -5929,7 +6105,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # in-flight list was narrowed), not only the ones the brief listed.
             by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
                 "SELECT id, title FROM work_items WHERE status NOT IN ('merged','cancelled') ORDER BY id")}
-            made, wanted = [], []
+            made, wanted, replaces = [], [], {}
             in_use = self.plan_types()
             for w in data["work_items"]:
                 tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
@@ -5948,6 +6124,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 by_title[title.strip().lower()] = iid
                 made.append(iid)
                 wanted.append(w.get("depends_on") or [])
+                replaces[iid] = _replace_ids(w.get("replaces"))
             stated, unknowns = {}, {}
             for iid, deps_in in zip(made, wanted):
                 deps, unknown = [], []
@@ -5983,6 +6160,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     note += f" Independent: {p['independent_reason'][:200]}."
                 self.store.update("work_items", iid, depends_on=stated[iid] + list(guessed), status=status,
                                   notes=note[:1000])
+            # "replaces": the old items each new item takes the place of. Done after every new item exists,
+            # so the cancelled items can hand their dependents over to the new ones.
+            swaps = {}
+            for iid in made:
+                for old in replaces.get(iid, []):
+                    if old not in made:
+                        swaps.setdefault(old, []).append(iid)
+            if swaps:
+                self._apply_replaces(swaps)
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")

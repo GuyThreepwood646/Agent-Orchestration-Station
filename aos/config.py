@@ -548,7 +548,10 @@ DEFAULTS = {
     # gets up to answered_question_consults more consults, so the orchestrator can settle a repeat from
     # your earlier answers.
     "autonomy": {"retry_failures": True, "infra_retries": 3, "consult_orchestrator": True,
-                 "consults_per_item": 2, "answered_question_consults": 4},
+                 "consults_per_item": 2, "answered_question_consults": 4,
+                 # Minutes a queued item may be stuck (a dependency that can never finish) before AOS asks the
+                 # orchestrator what to do about it. 0 turns the watchdog off.
+                 "deadlock_minutes": 10},
     # Every session runs AOS's guard as a hook (Claude Code and Antigravity; Ollama's file blocks
     # get the same checks): it keeps the session to its role and worktree, refuses git commands that are
     # the coordinator's job, and restates the role after the CLI summarizes the conversation. Files
@@ -606,6 +609,9 @@ DEFAULTS = {
         "ram_headroom_gb": 4.0,
         "vram_headroom_gb": 1.0,
         "session_timeout_minutes": 60,
+        # A session still writing to its log at its limit gets this share of the limit once more (at least
+        # 10 minutes). 0 turns that off: every session stops at its limit.
+        "timeout_extend_pct": 50,
         # A local model that fits on no GPU may run split between GPU and system RAM (slower).
         "allow_cpu_offload": True,
     },
