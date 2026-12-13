@@ -4761,7 +4761,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "task_type": key[0], "start_tier": key[1], "start_model": key[2], "chains": 0, "merged": 0,
                 "dropped": 0, "open": 0, "escalated": 0, "attempts": 0, "impl_cost": 0.0, "look_cost": 0.0,
                 "review_cost": 0.0, "consult_cost": 0.0, "all_in_cost": 0.0, "unpriced": 0, "picked": 0,
-                "reviewer_models": {}, "chain_all_in": [], "_walls": [], "_slot": 0.0, "_done_cost": 0.0,
+                "reviewer_models": {}, "chain_all_in": [], "roots": [], "_walls": [], "_slot": 0.0, "_done_cost": 0.0,
                 "_firsts": []})
             zero = {"impl": 0.0, "look": 0.0, "review": 0.0, "consult": 0.0, "slot_s": 0.0, "unpriced": 0,
                     "models": {}}
@@ -4777,6 +4777,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             ok = [i for i in ids if rows[i]["status"] in ("merged", "reported")]
             newest = rows[ids[-1]]
             r["chains"] += 1
+            r["roots"].append(rid)
             r["attempts"] += len(ids)
             r["escalated"] += len({rows[i]["tier"] for i in ids if rows[i]["tier"]}) > 1
             for k, f in (("impl", "impl_cost"), ("look", "look_cost"), ("review", "review_cost"),
