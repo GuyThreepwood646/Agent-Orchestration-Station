@@ -81,6 +81,13 @@ A goal that is one part of a bigger epic ("continue Epic 6: stories 6.4 and 6.5"
 epic: the part asked for is its first wave. A plan that says it is done but still lists what is left is taken
 at its list, and when it gives no next step AOS writes one from what is left.
 
+Each plan is told how many sessions AOS can run at once, and a wave takes enough whole stories to keep them
+busy (about 8 to 12 items); stories that share a file share one small item the rest depend on, instead of
+running one after another. When what is left of a wave cannot use the free slots (it waits on its own chain,
+a lane or files another item holds) for a minute, AOS plans the next wave right away, to run beside it: the
+orchestrator is told the last wave is still in flight, keeps off its files and makes items that need its work
+depend on it. At most two waves run side by side.
+
 Once everything planned since the wave began is settled (merged, reported or cancelled; nothing queued,
 running, waiting for review or a batch, failed or waiting on you), AOS asks the orchestrator for the next
 wave by itself. The request repeats the whole goal, says to plan only work inside it, and gives the

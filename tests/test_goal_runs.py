@@ -90,6 +90,7 @@ def merge(items):
 plan("Work through Epic 6, stories 1 to 3, in order")
 b = calls()[-1]["brief"]
 assert '"next": {"done": true' in b and "plan the\n   first wave only" in b, b[-2500:]
+assert f"AOS can run {e.session_capacity()} implementer sessions at once" in b and "keeps every session" in b, b[-2500:]
 r = e.goal_run()
 assert r and r["state"] == "running" and r["wave"] == 1 and not r["done"], r
 assert r["remaining"] == ["story 2", "story 3"] and r["next_goal"].startswith("Story 2") and r["epic"] == "Epic 6", r
@@ -272,8 +273,55 @@ e.goal_run_after_plan("Work through Epic 10", {"work_items": [], "next": {"done"
 e.idle_reset()
 e.idle_tick()
 assert len(asked) == 3, "a goal run in progress is not idle"
-e.plan = real_plan
 e.away = False
+
+# 12. A wave whose rest waits on its own chain leaves session slots idle: after STARVED_SECONDS the next wave
+# is planned beside it, telling the orchestrator so. At most two waves run side by side.
+e.goal_run_action("stop")
+e.goal_run_action("dismiss")
+for it in e.store.query("SELECT id FROM work_items WHERE status NOT IN ('merged','cancelled','reported')"):
+    e.store.update("work_items", it["id"], status="cancelled")
+top = e.store.query("SELECT MAX(id) m FROM work_items")[0]["m"]
+x = e.create_item("story 11.1", "", "t", ["x.py"], status="needs_input")
+y = e.create_item("story 11.1 wired", "", "t", ["y.py"], status="queued")
+e.store.update("work_items", y, depends_on=[x])
+e.goal_run_after_plan("Work through Epic 11", {"work_items": [], "next": {"done": False, "epic": "Epic 11",
+                      "remaining": ["11-2", "11-3"], "next_goal": "Stories 11-2 and 11-3"}}, [x, y], top)
+assert e.session_capacity() >= 1
+asked.clear()
+tick()                                            # starved from now: wait first
+assert not asked and e.goal_run()["starved_since"], e.goal_run()
+r = e.goal_run()
+r["starved_since"] = time.time() - goalrun.STARVED_SECONDS - 1
+e._save_run(r)
+rv = e.create_item("in review", "", "t", ["r.py"], status="review")
+tick()
+assert not asked and not e.goal_run().get("starved_since"), "an item in review frees its dependents soon"
+e.store.update("work_items", rv, status="merged")
+tick()
+r = e.goal_run()
+r["starved_since"] = time.time() - goalrun.STARVED_SECONDS - 1
+e._save_run(r)
+tick()
+assert len(asked) == 1 and "still in flight" in asked[0] and "beside it" in asked[0] and "Epic 11" in asked[0], asked
+r = e.goal_run()
+assert r["state"] == "planning" and r["prev_floor"] == top, r
+z = e.create_item("story 11.2", "", "t", ["z.py"], status="needs_input")
+e.goal_run_after_plan(asked[0], {"work_items": [], "next": {"done": False, "epic": "Epic 11", "remaining": ["11-3"],
+                                                           "next_goal": "Story 11-3"}}, [z], y)
+r = e.goal_run()
+assert r["wave"] == 2 and r["state"] == "running" and r["floor"] == y and r["prev_floor"] == top, r
+w = e.create_item("story 11.2 wired", "", "t", ["w.py"], status="queued")
+e.store.update("work_items", w, depends_on=[z])
+r["starved_since"] = time.time() - goalrun.STARVED_SECONDS - 1
+e._save_run(r)
+tick()
+assert len(asked) == 1, "wave 1 is still in flight beside wave 2: no third wave"
+for i in (x, y, z, w):
+    e.store.update("work_items", i, status="merged")
+tick()                                            # both settled: the next wave as usual
+assert len(asked) == 2 and "Earlier waves are done" in asked[1], asked
+e.plan = real_plan
 
 e.stopped = True
 print("goal runs: ok")
