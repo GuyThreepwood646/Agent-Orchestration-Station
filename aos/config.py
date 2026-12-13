@@ -705,7 +705,7 @@ class StaleConfig(ValueError):
 GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "batch_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
-GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics")
+GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
 UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "
              "commands and starts nothing. Trust it, or use AOS's defaults, from Needs you first.")
@@ -879,6 +879,14 @@ def tidy(data):
         for tier in (tt.get("tiers") or {}).values():
             if isinstance(tier, dict) and "effort" in tier and tier["effort"] not in EFFORTS:
                 tier.pop("effort")
+        if "grants" in tt:
+            # Standing grants: the GPU and local services every item of this type may use from its first
+            # attempt, so no session has to stop and ask for them. Only addresses on this PC count (engine).
+            g = tt["grants"] if isinstance(tt["grants"], dict) else {}
+            svc = g.get("services")
+            tt["grants"] = {"gpu_gb": _number(g.get("gpu_gb", 0), 0, 0, 96),
+                            "services": [u.strip() for u in svc if isinstance(u, str) and u.strip()][:5]
+                            if isinstance(svc, list) else []}
     g = data.get("guard")
     if isinstance(g, dict) and isinstance(g.get("protect"), list):
         g["protect"] += [p for p in DEFAULTS["guard"]["protect"] if p not in g["protect"]]

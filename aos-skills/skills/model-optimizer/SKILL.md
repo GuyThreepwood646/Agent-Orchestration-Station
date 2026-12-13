@@ -52,6 +52,7 @@ Small samples lie. Use the Wilson 95% interval for any rate (p = k/n, z = 1.96):
 `centre = (p + z²/2n) / (1 + z²/n)`, `half = z·sqrt(p(1-p)/n + z²/4n²) / (1 + z²/n)`
 
 - `n < 5`: no change on this evidence alone. Put it in `data_gaps` with how many more runs would settle it.
+- **In a comparison, `n` is the smaller side.** 31 chains on Opus against 2 on Sonnet is `n = 2`, whatever the larger side shows. When either side has fewer than 3 chains there is no bootstrap interval, so confidence is `low` at most; with fewer than 5 it is a trial for `data_gaps`, not a suggestion.
 - `5 <= n < 15`: `low` or `medium` confidence; only suggest a change the interval supports (its whole range on one side of the line).
 - `n >= 15` and a clear interval: `high`.
 
@@ -71,7 +72,7 @@ Work through these per task type, best value first.
 
 **Move down (cheaper model or tier, or lower effort)** when the current choice succeeds nearly always:
 - success rate lower bound >= 85% and first-pass rate >= 70% on mid or top, and the type is routine (bugfix, tests, copy, refactor of small scope): try the next tier down as the default, or the same model at lower effort. Expect cost per merge to fall by the price ratio, minus some extra retries.
-- Estimate all-in, not builder only: `new_all_in_per_merge ≈ (cheap_attempt_cost + review_cost_per_round) / p_cheap + (1 - p_cheap) · escalation_cost + expected_rework`. Suggest it only when that is clearly below today's `all_in_per_merge` with a plausible `p_cheap`, and the bootstrap rule above does not rule it out.
+- Estimate all-in, not builder only: `new_all_in_per_merge ≈ (cheap_attempt_cost + review_cost_per_round) / p_cheap + (1 - p_cheap) · escalation_cost + expected_rework`. Suggest it only when that is clearly below today's `all_in_per_merge` with a plausible `p_cheap`, and the bootstrap rule above does not rule it out. `p_cheap` and the cheap attempt cost must be measured on at least 5 chains of this task type on that tier; a rate you assume, or borrow from another task type, makes the estimate a guess: put the trial in `data_gaps` instead.
 - The same holds the other way: a cheap model that is sent back more can still win if its price advantage beats the extra builder and review rounds. Work the sum out; do not decide from send-back rates alone.
 
 **Move up (start higher)** when the cheap start loses money:
@@ -99,7 +100,7 @@ Work through these per task type, best value first.
 - Report types (`produces: "report"`) have no merge; judge them by `reported` share and cost per report.
 - Open items are not failures. Leave them out of rates.
 - Unpriced sessions (local models) cost nothing in the data; judge them on success and time, and say so.
-- Quote the numbers each suggestion rests on in its `why`, and give `sample` as the `n` it rests on. For a tier or model change, the `why` must give all-in cost per merge for both sides split into builder, review and rework, the bootstrap interval, the tokens-per-attempt ratio, time to merge, and any confounder from "Compare like with like".
+- Quote the numbers each suggestion rests on in its `why`, and give `sample` as the `n` it rests on: for a comparison, the smaller side's chains. For a tier or model change, the `why` must give all-in cost per merge for both sides split into builder, review and rework, the bootstrap interval, the tokens-per-attempt ratio, time to merge, and any confounder from "Compare like with like".
 - Rate limits: many `rate_limits` on a model mean the plan's quota, not its price, is what binds. Moving work off that model can be worth more than a list-price saving; say so.
 
 ## 6. Output
