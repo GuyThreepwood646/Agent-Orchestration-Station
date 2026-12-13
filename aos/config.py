@@ -207,6 +207,13 @@ UNITY_EDITOR_BRIEF = """## How Unity work runs here
 # The unity-editor brief before task_types_version 8, when Unity always ran with -nographics.
 UNITY_EDITOR_BRIEF_OLD = UNITY_EDITOR_BRIEF
 UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + UNITY_EDITOR_PICTURES
+# The unity-editor brief before task_types_version 15, when it said nothing about where evidence goes.
+UNITY_EDITOR_BRIEF_V14 = UNITY_EDITOR_BRIEF
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + """- Evidence (renders, screenshots, audit output) goes in this session's evidence folder
+  (.aos-scratch/evidence), never under Assets/ and never as a *.log file in the project (git ignores
+  those, so they never reach review). AOS keeps that folder with the item and shows it to the reviewer.
+  Save an audit's output there as a .txt file and name each file in your report.
+"""
 
 
 # Placeholders available in provider command templates:
@@ -484,7 +491,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 14,
+    "task_types_version": 15,
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -947,6 +954,8 @@ class Config:
                 dv = self.data.get("dev_server")
                 if isinstance(dv, dict) and isinstance(dv.get("for_types"), list) and "e2e" not in dv["for_types"]:
                     dv["for_types"].append("e2e")
+            if loaded_version < 15 and ue is not None and ue.get("brief") == UNITY_EDITOR_BRIEF_V14:
+                ue["brief"] = UNITY_EDITOR_BRIEF        # say where evidence goes, so the reviewer sees it
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

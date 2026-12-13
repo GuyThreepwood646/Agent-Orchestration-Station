@@ -339,6 +339,12 @@ Tests in this change: {counts}.
 ## The implementer's report
 {report}
 
+## Evidence kept for this item
+{evidence}
+Renders, screenshots and logs the sessions saved as evidence. They are kept outside the worktree, so
+they are never in the diff: open them at these paths (you can view images). A path in the report
+under .aos-scratch/evidence means the same file here.
+
 ## Changed files (stat)
 {stat}
 

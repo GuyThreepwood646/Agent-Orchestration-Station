@@ -52,7 +52,9 @@ Back to the [README](../README.md).
    the top tier the orchestrator is consulted (it may retry, split or drop the item), and only then
    does it wait for you.
 8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
-   branch and runs your test command **once**. If it passes, the base branch fast-forwards. If it
+   branch and runs your test command **once**. With no test command or batch checks there is nothing to
+   share, so each accepted item merges at once; a batch also starts at once when a queued item waits on
+   an accepted one. If it passes, the base branch fast-forwards. If it
    fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
    test failures go back through step 7.
 9. **The next wave.** A goal bigger than one plan, such as an epic, is planned in waves, and AOS plans

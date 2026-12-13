@@ -25,6 +25,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
 `tests\test_signin.py` checks each CLI's signed-out message, the early stop, the hold and the carry-on after signing in.
+`tests\test_batch_trigger.py` checks when the automatic batch starts and that a Unity `.meta` file goes with its asset's claim.
 `tests\test_fixes.py` checks plan dependencies, pause, edit, follow-up dependencies, dirty checkouts and cleanup.
 `tests\test_restore.py` checks the coordinator's restores: generated files, `RESTORE:` lines and the orchestrator's `restore`.
 `tests\test_vgac.py` checks that an item waits for a vgac item's files to be committed (including files the Editor writes later), the one-click and Telegram commit and its refusals, and the fallback after a restart.
