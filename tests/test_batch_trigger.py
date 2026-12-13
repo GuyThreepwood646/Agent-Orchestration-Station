@@ -23,8 +23,15 @@ assert not owns("Assets/S/Core/Vitals/A.txt", claims)
 print("OK .meta files go with the asset and folder they belong to")
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "batch_trigger")
+
+
+def force(fn, path, _):
+    os.chmod(path, 0o700)       # git writes its objects read-only
+    fn(path)
+
+
 if os.path.exists(WORK):
-    shutil.rmtree(WORK, ignore_errors=True)
+    shutil.rmtree(WORK, onexc=force)
 repo = os.path.join(WORK, "repo")
 os.makedirs(repo)
 for cmd in (["git", "init", "-q", "-b", "main"], ["git", "commit", "-q", "--allow-empty", "-m", "init"]):
