@@ -79,6 +79,7 @@ DEPENDENCY_TYPE = "dependency"
 # Manifests and lockfiles a dependency item claims (see Engine._with_dependency_files).
 DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|"
                               r"requirements[^/]*\.txt|package\.json|pyproject\.toml)$", re.I)
+REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "other")
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
@@ -2809,7 +2810,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         + u["output"] * p.get("output", 0)) / 1e6
         self.store.update("sessions", sid, tok_in=u["input"], tok_cache_read=u["cache_read"],
                           tok_cache_write=u["cache_write"], tok_out=u["output"],
-                          cost_usd=round(cost, 5) if cost is not None else None)
+                          cost_usd=round(cost, 5) if cost is not None else None,
+                          turns=u.get("turns"), rate_limits=u.get("rate_limits", 0))
 
     def _run_cost(self, sid, conv, cost):
         """The cost of this run alone. On a resumed conversation the Claude CLI's total_cost_usd is the
@@ -3909,6 +3911,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             verdict = data.get("verdict")
             summary = str(data.get("summary", "")).strip()
             findings = [str(f) for f in data.get("findings", []) if str(f).strip()]
+            raw_kind = str(data.get("kind") or "").strip().lower()
+            kind = (raw_kind if raw_kind in REVIEW_KINDS else "other") if raw_kind else None
             self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                               exit_code=code, summary=(summary + "\n" + "\n".join(findings)).strip()[:3000])
             if sid in self.killed:
@@ -3924,11 +3928,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("work_items", item["id"], review=(
                     "Sent back again, but this attempt changed nothing since the last one, so another round "
                     f"would only repeat it. Reviewer: {summary} " + " ".join(findings))[:4000],
-                    notes="Review and implementer disagree and nothing changed.")
+                    notes="Review and implementer disagree and nothing changed.", review_kind=kind)
                 self.log("review", f"#{item['id']}: sent back again with no new change")
                 self._consult(self.store.get("work_items", item["id"]), "stuck_review",
                               f"The reviewer sent it back again: {summary} " + " ".join(findings))
             elif verdict == "send_back":
+                self.store.update("work_items", item["id"], review_kind=kind)
                 self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"))
             else:
                 self.store.update("work_items", item["id"], review="The reviewer gave no verdict.",
@@ -6606,6 +6611,26 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         threading.Thread(target=self._batch, args=(bid, ready), daemon=True).start()
         return bid
 
+    def _record_merge(self, it, s, new_head):
+        """Record the size of an item's change and the base head it landed in. Runs before its branch is
+        removed. A failure is logged and never stops the merge."""
+        fields = {"merge_sha": new_head}
+        try:
+            base = s["base_commit"] or git_ops.git(self.repo, "merge-base", self.cfg["base_branch"], s["branch"])
+            text = git_ops.git(self.repo, "diff", "--shortstat", f"{base}...{s['branch']}")
+            files = re.search(r"(\d+) files? changed", text)
+            added = re.search(r"(\d+) insertions?\(\+\)", text)
+            removed = re.search(r"(\d+) deletions?\(-\)", text)
+            fields.update(diff_files=int(files.group(1)) if files else 0,
+                          diff_added=int(added.group(1)) if added else 0,
+                          diff_removed=int(removed.group(1)) if removed else 0)
+        except Exception as e:
+            self.log("batch", f"#{it['id']}: change size not recorded: {e}"[:300])
+        try:
+            self.store.update("work_items", it["id"], **fields)
+        except Exception as e:
+            self.log("batch", f"#{it['id']}: merge record not saved: {e}"[:300])
+
     def _batch(self, bid, items):
         log_path = os.path.join(self.logs, f"batch-{bid}.log")
         self.store.update("batches", bid, log_path=log_path)
@@ -6755,6 +6780,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for it in good:
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
                 s = sessions[it["id"]]
+                self._record_merge(it, s, new_head)
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)

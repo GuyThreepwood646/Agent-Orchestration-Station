@@ -35,5 +35,12 @@ if title.startswith("needperm") and "You may now run" not in brief:
         {"tool_name": "Bash", "tool_input": {"command": "terraform plan -out x"}}]}))
     print("I could not run terraform.")
     sys.exit(0)
-print(f"=== FILE: {files[0]} ===\n{body}\n=== END FILE ===\nDone: {title}"
-      + ("\nQUESTION: Should it return 1 or 2? Options: 1 (recommended), 2." if ask else ""))
+reply = (f"=== FILE: {files[0]} ===\n{body}\n=== END FILE ===\nDone: {title}"
+         + ("\nQUESTION: Should it return 1 or 2? Options: 1 (recommended), 2." if ask else ""))
+if title.startswith("turns"):
+    # a Claude-style result event: the reply text plus the turn count and usage
+    import json as _j
+    print(_j.dumps({"type": "result", "result": reply, "num_turns": 7,
+                    "usage": {"input_tokens": 3, "output_tokens": 4}}))
+else:
+    print(reply)
