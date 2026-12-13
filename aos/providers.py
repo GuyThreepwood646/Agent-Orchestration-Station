@@ -211,12 +211,21 @@ Guidance:
 9. Questions: if the goal leaves open a choice that changes the plan, and the code, training document
    and reports do not settle it, ask instead of guessing: add "questions" (at most 3, short, each with
    the options you see). Plan the items that do not depend on the answers; leave the rest out.
+10. next: what is left of the goal after this plan. When the goal is bigger than one plan should hold
+   (an epic with many stories, a list of features to work through, more than about 8 items), plan the
+   first wave only: whole stories or steps, in the order the goal or its documents give. Then set done
+   false, list what is left in remaining (short names, in order), and write next_goal: the next wave,
+   self-contained, naming its stories or steps and where they are described. AOS plans next_goal by
+   itself once this wave is merged, and keeps going wave by wave until you say done true. Never plan or
+   list work outside the goal. epic: the epic or milestone the goal works through, if it names one.
+   When this plan covers the whole goal, done is true and the rest stays empty.
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],
   "pass_mark": "...", "tests": "", "tier": "cheap", "tier_reason": "", "depends_on": [],
   "independent": false, "independent_reason": "", "priority": 5}}],
- "questions": []}}
+ "questions": [],
+ "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
 """
 
 PLAN_REQUEST = """## The repository
@@ -258,7 +267,7 @@ The answers:
 
 Plan the rest of the goal now. Items you already planned exist (listed above under what changed, or
 in flight); do not repeat them. Follow the same rules and reply in the same JSON shape as before:
-{{"work_items": [...], "questions": []}}
+{{"work_items": [...], "questions": [], "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
 """
 
 # A new goal in a chapter conversation that has planned before: it already holds the rules, the task
@@ -283,7 +292,8 @@ copy into each item's description the findings that item must act on.
 ## Goal
 {goal}
 
-Reply with ONLY the JSON object, as before: {{"work_items": [...], "questions": []}}
+Reply with ONLY the JSON object, as before:
+{{"work_items": [...], "questions": [], "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
 """
 
 # The review brief in two parts: the rules and the reply format, the same for every review, first;
@@ -328,6 +338,12 @@ Tests in this change: {counts}.
 
 ## The implementer's report
 {report}
+
+## Evidence kept for this item
+{evidence}
+Renders, screenshots and logs the sessions saved as evidence. They are kept outside the worktree, so
+they are never in the diff: open them at these paths (you can view images). A path in the report
+under .aos-scratch/evidence means the same file here.
 
 ## Changed files (stat)
 {stat}

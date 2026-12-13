@@ -207,6 +207,13 @@ UNITY_EDITOR_BRIEF = """## How Unity work runs here
 # The unity-editor brief before task_types_version 8, when Unity always ran with -nographics.
 UNITY_EDITOR_BRIEF_OLD = UNITY_EDITOR_BRIEF
 UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + UNITY_EDITOR_PICTURES
+# The unity-editor brief before task_types_version 15, when it said nothing about where evidence goes.
+UNITY_EDITOR_BRIEF_V14 = UNITY_EDITOR_BRIEF
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + """- Evidence (renders, screenshots, audit output) goes in this session's evidence folder
+  (.aos-scratch/evidence), never under Assets/ and never as a *.log file in the project (git ignores
+  those, so they never reach review). AOS keeps that folder with the item and shows it to the reviewer.
+  Save an audit's output there as a .txt file and name each file in your report.
+"""
 
 
 # Placeholders available in provider command templates:
@@ -344,6 +351,11 @@ DEFAULTS = {
     # 2 when its type is in heavy_types or it took more than one round). cost_limit: input tokens of the
     # conversation's last call above which the chapter ends in any mode, since each call re-reads it all.
     "chapters": {"mode": "", "epic": "", "trigger_weight": 15, "heavy_types": [], "cost_limit": 150000},
+    # Goals planned in waves (aos/goalrun.py). A plan that says its goal is not done becomes a run: once a
+    # wave is merged, AOS plans the next by itself. enabled: off, a run stops after its current wave.
+    # max_waves: the most waves one run plans. max_stalled_waves: waves in a row that merged nothing before
+    # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit).
+    "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0},
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.
@@ -479,7 +491,7 @@ DEFAULTS = {
                                 about="UI text, labels and localization strings"),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 14,
+    "task_types_version": 15,
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -797,6 +809,13 @@ def tidy(data):
             chs["trigger_weight"] = _number(chs["trigger_weight"], 15, 1, 1000, int)
         if "cost_limit" in chs:
             chs["cost_limit"] = _number(chs["cost_limit"], 150000, 0, 10_000_000, int)
+    gr = data.get("goal_runs")
+    if isinstance(gr, dict):
+        base = DEFAULTS["goal_runs"]
+        gr["enabled"] = bool(gr.get("enabled", base["enabled"]))
+        gr["max_waves"] = _number(gr.get("max_waves"), base["max_waves"], 1, 1000, int)
+        gr["max_stalled_waves"] = _number(gr.get("max_stalled_waves"), base["max_stalled_waves"], 1, 100, int)
+        gr["max_spend_usd"] = _number(gr.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:
@@ -935,6 +954,8 @@ class Config:
                 dv = self.data.get("dev_server")
                 if isinstance(dv, dict) and isinstance(dv.get("for_types"), list) and "e2e" not in dv["for_types"]:
                     dv["for_types"].append("e2e")
+            if loaded_version < 15 and ue is not None and ue.get("brief") == UNITY_EDITOR_BRIEF_V14:
+                ue["brief"] = UNITY_EDITOR_BRIEF        # say where evidence goes, so the reviewer sees it
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

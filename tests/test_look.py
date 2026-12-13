@@ -118,6 +118,10 @@ def scratch_folder():
     assert not os.path.exists(os.path.join(s["worktree"], ".aos-scratch")), "scratch folder must be deleted"
     kept = os.path.join(repo, ".aos", "evidence", f"item{iid}", "shot.png")
     assert os.path.isfile(kept), "evidence must be kept with the item"
+    # The reviewer reads the report and the evidence list: both point where the evidence was kept.
+    summary = e.store.get("sessions", s["id"])["summary"]
+    assert os.path.dirname(kept) in summary and ".aos-scratch/evidence" not in summary, summary
+    assert kept in e._evidence_list(it), e._evidence_list(it)
     committed = subprocess.run(["git", "show", "--stat", "--format=", s["branch"]], cwd=repo, capture_output=True,
                                text=True).stdout
     assert "a.py" in committed and ".aos-scratch" not in committed, committed

@@ -364,6 +364,8 @@
     <span class="sep"></span>
     <button class="b" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This hands over to a fresh orchestrator at the next quiet point: the outgoing one brings the records up to date and writes its notes, and the new one reads back what it understood.">New orchestrator</button>
     <button class="b" id="epicBtn" style="display:none" title="Start the next epic: a fresh orchestrator takes over at the next quiet point">Next epic</button>
+    <span id="goalRunBar" class="muted" style="display:none"></span>
+    <button class="b" id="goalRunStop" style="display:none" title="Stop the goal run: the wave in flight finishes, and no next wave is planned">Stop run</button>
     <span class="sep"></span>
     <button class="b" id="batchBtn">Merge and test ready work</button>
     <span class="clearGroup">
@@ -762,6 +764,15 @@
           <input id="chCost" class="shrink" type="number" min="0" style="width:100px">
         </div>
         <div class="row">
+          <label class="shrink lblw" title="A plan that says its goal is bigger than one wave (an epic, a list of stories) becomes a goal run: once a wave is merged, AOS plans the next by itself, until the orchestrator says nothing is left or a limit is reached"><input type="checkbox" id="grOn" style="width:auto"> Plan the next wave by itself</label>
+          <label class="shrink muted" title="The most waves one goal run plans">up to</label>
+          <input id="grWaves" class="shrink" type="number" min="1" max="1000" style="width:60px">
+          <span class="shrink muted">waves; stop after</span>
+          <input id="grStalls" class="shrink" type="number" min="1" max="100" style="width:50px" title="Waves in a row that merged nothing">
+          <span class="shrink muted">waves that merge nothing, or at $</span>
+          <input id="grSpend" class="shrink" type="number" min="0" step="1" style="width:80px" title="Spend since the run started at which it stops; 0 means no limit">
+        </div>
+        <div class="row">
           <label class="shrink muted lblw" title="Task types whose merged items count double toward a handover">Heavy types</label>
           <input id="chHeavy" class="shrink" style="width:230px" placeholder="comma separated">
         </div>
@@ -958,6 +969,10 @@ function needCard(e) {
       body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(e.text)}</div>`;
       btns = `<button class="b primary" onclick="readbackOk()">Approve</button> <button class="b" onclick="readbackFix()">Correct it</button>`;
       return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}A new orchestrator read the records and says what it understood. Plans and consults wait until you approve or correct it.${body}<div style="margin-top:6px">${btns}</div>`;
+    }
+    if (e.kind === "goal_run") {
+      btns = (e.state === "stopped" ? `<button class="b primary" onclick="post('/api/goal_run', {action: 'resume'})">Carry on</button> ` : "")
+        + `<button class="b" onclick="openChat('orch')">Talk to the orchestrator</button> <button class="b" onclick="post('/api/goal_run', {action: 'dismiss'})">Dismiss</button>`;
     }
     if (e.kind === "chapter_ask") btns = `<button class="b primary" onclick="post('/api/chapter/ask', {yes: true})">Yes, a fresh orchestrator</button> <button class="b" onclick="post('/api/chapter/ask', {yes: false})">No, keep this one</button>`;
     if (e.kind === "records_proposal") {
@@ -2251,6 +2266,9 @@ function loadCfgForms() {
   $("#chMode").value = ch.mode || ""; $("#chEpic").value = ch.epic || "";
   $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
   $("#chHeavy").value = (ch.heavy_types || []).join(", ");
+  const gr = c.goal_runs || {};
+  $("#grOn").checked = gr.enabled !== false; $("#grWaves").value = gr.max_waves ?? 30;
+  $("#grStalls").value = gr.max_stalled_waves ?? 2; $("#grSpend").value = gr.max_spend_usd ?? 0;
   $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
   $("#recBRules").value = rb.rules ?? 12000; $("#recBKnow").value = rb.knowledge ?? 8000; $("#recBLess").value = rb.lessons ?? 4000;
   $("#rawCfg").value = JSON.stringify(c, null, 2);
@@ -2691,7 +2709,21 @@ $("#epicBtn").onclick = async () => {
   const name = prompt("Name the next epic. A fresh orchestrator takes over for it at the next quiet point.");
   if (name && name.trim()) { await post("/api/chapter/epic", {epic: name.trim()}); toast(`Epic "${name.trim()}" begins at the next quiet point.`); }
 };
+$("#goalRunStop").onclick = async () => {
+  if (confirm("Stop the goal run? The wave in flight finishes; no next wave is planned.")) { await post("/api/goal_run", {action: "stop"}); toast("Goal run stopped."); }
+};
+function renderGoalRun() {
+  const g = S.goal_run, live = g && (g.state === "running" || g.state === "planning");
+  $("#goalRunBar").style.display = live ? "" : "none";
+  $("#goalRunStop").style.display = live ? "" : "none";
+  if (!live) return;
+  const name = g.epic || g.goal.split("\n")[0].slice(0, 60);
+  const now = g.state === "planning" ? `planning wave ${g.wave + 1}` : g.done ? `last wave (${g.wave}) in flight` : `wave ${g.wave} in flight`;
+  $("#goalRunBar").textContent = `${name}: ${now}, ${g.remaining.length} left`;
+  $("#goalRunBar").title = `Goal run. Left: ${g.remaining.join(", ") || "not listed"}.` + (g.next_goal ? ` Next wave: ${g.next_goal}` : "") + ` Spent since it started: $${g.spent.toFixed(2)}.`;
+}
 function renderChapterBar() {
+  renderGoalRun();
   const v = S.chapters || {}, ch = v.chapter;
   $("#epicBtn").style.display = v.mode === "epics" ? "" : "none";
   if (!ch) { $("#chapterBar").textContent = ""; return; }
@@ -2929,6 +2961,8 @@ $("#saveSimple").onclick = async () => {
                 trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),
                 heavy_types: $("#chHeavy").value.split(",").map(x => x.trim()).filter(Boolean)};
+  c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
+                 max_stalled_waves: Math.max(1, Math.round(+$("#grStalls").value || 2)), max_spend_usd: Math.max(0, +$("#grSpend").value || 0)};
   c.records = {...(c.records || {}), enabled: $("#recOn").checked, idle_curate_hours: +$("#recIdle").value || 6,
                budgets: {...((c.records || {}).budgets || {}), rules: +$("#recBRules").value || 12000,
                          knowledge: +$("#recBKnow").value || 8000, lessons: +$("#recBLess").value || 4000}};

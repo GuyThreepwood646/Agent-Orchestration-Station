@@ -29,6 +29,7 @@ import psutil
 
 from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
+from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
@@ -463,7 +464,25 @@ def session_kind(s, is_consult, report_types):
 
 
 def file_claimed(path, claims):
-    return any(claims_overlap(path, c) for c in claims)
+    if any(claims_overlap(path, c) for c in claims):
+        return True
+    # Unity writes X.meta next to every asset X: whoever holds X holds its .meta.
+    # Only the asset itself: a folder's .meta is not held by every claim inside that folder (see owns).
+    if not path.endswith(".meta"):
+        return False
+    stem = _norm(path[:-5])
+    return any(stem == _norm(c) or glob_match(stem, _norm(c)) for c in claims if c)
+
+
+def owns(path, claims):
+    """Whether an item that holds claims may change path: what it claims, the .meta of each, and the .meta
+    of a folder that holds a claim (Unity writes one for every new folder)."""
+    if file_claimed(path, claims):
+        return True
+    if not path.endswith(".meta"):
+        return False
+    folder = _norm(path[:-5])
+    return bool(folder) and any(_static_prefix(_norm(c)).startswith(folder + "/") for c in claims)
 
 
 NOISE = re.compile(r"\.meta$|(^|/)(Library|Temp|Logs|obj|node_modules)/|\.(png|jpe?g|tga|psd|wav|ogg|mp3|fbx|"
@@ -628,7 +647,7 @@ class _Adopted:
             return None
 
 
-class Engine(ChapterMixin):
+class Engine(ChapterMixin, GoalRunMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1040,6 +1059,7 @@ class Engine(ChapterMixin):
                 if time.time() - self.__dict__.get("_last_chapter_tick", 0) > 10:
                     self._last_chapter_tick = time.time()
                     self.chapter_tick()
+                    self.goal_run_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -1413,6 +1433,18 @@ class Engine(ChapterMixin):
             seen.add(iid)
             kids = self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id DESC LIMIT 1", (iid,))
             iid = kids[0]["id"] if kids else None
+        return False
+
+    def _ready_blocks_queued(self, ready):
+        """Whether a queued item waits on one of the ready items (or an earlier attempt of one): it can only
+        start once they merge, so holding the batch for more items holds it too."""
+        ready_ids = {it["id"] for it in ready}
+        for it in self.store.query("SELECT id, depends_on FROM work_items WHERE status='queued'"):
+            deps = it["depends_on"] if isinstance(it["depends_on"], list) else json.loads(it["depends_on"] or "[]")
+            for d in deps:
+                last = self._latest_attempt(d)
+                if last and last["id"] in ready_ids:
+                    return True
         return False
 
     def _latest_attempt(self, iid):
@@ -2836,6 +2868,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
               providers.SCRATCH_EVIDENCE.format(evidence=os.path.join(scratch, "evidence"), kept=kept))
         return providers.SCRATCH_WHERE.format(scratch=scratch, evidence=ev)
 
+    def _evidence_list(self, item):
+        """The evidence files kept for every attempt at item, newest attempt first, as lines for a brief."""
+        lines = []
+        for it in reversed(self._chain(self._root(item)["id"])):
+            d = os.path.join(self.evidence_dir, f"item{it['id']}")
+            if os.path.isdir(d):
+                lines += [f"- {os.path.join(d, n)} (attempt #{it['id']})" for n in sorted(os.listdir(d))
+                          if os.path.isfile(os.path.join(d, n))]
+        return "\n".join(lines[:40]) or "- (none)"
+
     def _close_scratch(self, sid, text=None):
         """Keep the session's evidence images with its item and delete the rest of its scratch folder.
         Skipped while the item waits on an answer, because the answer resumes in the same folder.
@@ -3147,7 +3189,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             try:
                 self._finish_session(sid, code)
                 try:
-                    self._close_scratch(sid)
+                    # The report cites evidence in the scratch folder, which is about to go: point it at
+                    # where the evidence is kept, so the reviewer finds it.
+                    summary = (self.store.get("sessions", sid) or {}).get("summary") or ""
+                    moved = self._close_scratch(sid, summary)
+                    if moved and moved != summary:
+                        self.store.update("sessions", sid, summary=moved)
                 except OSError as e:
                     self.log("error", f"s{sid} scratch folder: {e}")
                 return
@@ -3220,7 +3267,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # Check every file the attempts changed, not only this round's.
             mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
             all_changed = git_ops.changed_since(wt, mb) if mb else changed
-        violations = [f for f in all_changed if item["files"] and not file_claimed(f, item["files"])]
+        violations = [f for f in all_changed if item["files"] and not owns(f, item["files"])]
         violations += [f for f in all_changed if _protected(f, self.cfg["guard"]["protect"]) and f not in violations]
         denials = self.guard_denials(sid)
         if denials:
@@ -3357,7 +3404,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         ref = self._restore_ref(wt, s)
         gen = self.cfg["guard"].get("revert_generated") or []
         want = [f for f in git_ops.dirty_since(wt, ref)
-                if any(glob_match(f, g) for g in gen) and not (item["files"] and file_claimed(f, item["files"]))]
+                if any(glob_match(f, g) for g in gen) and not (item["files"] and owns(f, item["files"]))]
         want += [p for p in _restore_requests(report) if p not in want]
         return git_ops.restore_paths(wt, ref, want) if want else []
 
@@ -3697,7 +3744,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                 files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                 tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
-                report=(impl["summary"] or "(no report)")[-3000:], stat=stat or "(empty)", diff=diff or "(empty)")
+                report=(impl["summary"] or "(no report)")[-3000:], stat=stat or "(empty)", diff=diff or "(empty)",
+                evidence=self._evidence_list(item))
             text = static_card + "\n\n" + rules + "\n" + session + "\n\n" + item_text
             brief = os.path.join(wt, providers.BRIEF_NAME)
             with open(brief, "w", encoding="utf-8") as f:
@@ -5342,6 +5390,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
         out += self.chapter_needs()
+        out += self.goal_run_needs()
         return out
 
     def missing_providers(self):
@@ -5584,9 +5633,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             touched = git_ops.status_files(s["worktree"])
             item = self.store.get("work_items", s["work_item_id"])
             others = self.active_claims(item["id"])
+            gen = self.cfg["guard"].get("revert_generated") or []
             viol = sorted({f for f in touched
-                           if (item["files"] and not file_claimed(f, item["files"]))
-                           or any(file_claimed(f, c) for c in others.values())})
+                           if not any(glob_match(f, g) for g in gen)       # put back when the session ends
+                           and ((item["files"] and not owns(f, item["files"]))
+                                or any(file_claimed(f, c) for c in others.values()))})
             new = set(viol) - set(s["violations"])
             if new:
                 self.log("lock", f"s{s['id']} (#{item['id']}) is editing files it does not hold: {', '.join(sorted(new))}")
@@ -5894,6 +5945,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
+            self.goal_run_after_plan(goal, data, made, int(snap.get("max_id") or 0), followup)
             self.chapter_after_plan(made)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
@@ -6001,7 +6053,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         oldest_wait = (time.time() - (ready[0]["ready_at"] or time.time())) / 60
         nothing_else_coming = not self.store.query(
             "SELECT id FROM work_items WHERE status IN ('queued','running','review')")
-        if len(ready) >= b["min_items"] or oldest_wait >= b["max_wait_minutes"] or nothing_else_coming:
+        # Batching only saves time by sharing one test run. With nothing to run, every wait is lost time.
+        untested = not any(c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]])
+        if len(ready) >= b["min_items"] or oldest_wait >= b["max_wait_minutes"] or nothing_else_coming \
+                or untested or self._ready_blocks_queued(ready):
             try:
                 self.run_batch()
             except ValueError as e:
@@ -6598,7 +6653,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 for f in it["files"]:
                     locks.append({"path": f, "item": it["id"], "session": it["session_id"], "kind": "claim"})
                 for f in (s or {}).get("touched", []):
-                    if not file_claimed(f, it["files"]):
+                    if not owns(f, it["files"]):
                         locks.append({"path": f, "item": it["id"], "session": it["session_id"], "kind": "unclaimed edit"})
         return {
             "repo": self.repo,
@@ -6638,6 +6693,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "orch_partial": self.talk_partial if self.talking else "",
             "orch_busy": self.orch_busy,
             "chapters": self.chapter_view(),
+            "goal_run": self.goal_run_view(),
             "chapter": self.chapter_info(),
             "optimizing": self.optimizing,
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
