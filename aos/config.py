@@ -369,7 +369,12 @@ DEFAULTS = {
     # suggests cheaper or better models and effort per session type. same_as_orchestrator: use the
     # orchestrator's provider, model and effort (the default); otherwise the ones below. hours: how
     # far back the data it reads goes.
-    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720},
+    # rework_days: how long after a merge a later fix still counts as rework of that merge. rework_types: task
+    # types that count as rework (or any item naming the merged item as #id). reference_prices: USD per million
+    # tokens {input, cache_read, cache_write, output} by "provider/model", "provider/*" or "*", used only to
+    # estimate sessions a provider did not price.
+    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720,
+                  "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {}},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
@@ -811,6 +816,22 @@ def tidy(data):
         dv["for_batch"] = bool(dv.get("for_batch", False))
         if dv["command"] and isinstance(ws, dict):
             ws["ports"]["enabled"] = True             # the server gets its own port from the worktree's ports
+    op = data.get("optimizer")
+    if isinstance(op, dict):
+        base = DEFAULTS["optimizer"]
+        op["rework_days"] = _number(op.get("rework_days"), base["rework_days"], 1, 60)
+        v = op.get("rework_types")
+        op["rework_types"] = ([str(x).strip() for x in v if str(x).strip()] if isinstance(v, list)
+                              else list(base["rework_types"]))
+        rp = op.get("reference_prices")
+        prices = {}
+        for name, pr in (rp.items() if isinstance(rp, dict) else []):
+            if not isinstance(pr, dict) or not str(name).strip():
+                continue
+            vals = {k: _number(pr.get(k), None, 0, 1_000_000) for k in ("input", "cache_read", "cache_write", "output")}
+            if all(x is not None for x in vals.values()):
+                prices[str(name).strip()] = vals
+        op["reference_prices"] = prices
     chs = data.get("chapters")
     if isinstance(chs, dict):
         if chs.get("mode") not in ("", "epics", "goals", "auto"):
