@@ -294,7 +294,10 @@ e._consult_run(i2, "question", "And 3 or 4?", item)
 cb2 = new_calls(start, "## Situation")[0]
 assert resumed(cb2) == resumed(cb), (cb2["argv"], cb["argv"])          # the consult kept the conversation
 assert "## Project background" not in cb2["brief"] and "same rules and reply format" in cb2["brief"]
-assert "## Your options" in cb2["brief"] and "And 3 or 4?" in cb2["brief"] and len(cb2["brief"]) < len(cb["brief"])
+# Accepted work to fold into the records rides on whichever orchestrator call comes next, so compare
+# the consults without it.
+own = lambda t: t.split("## Accepted work to fold into the records")[0]
+assert "## Your options" in cb2["brief"] and "And 3 or 4?" in cb2["brief"] and len(own(cb2["brief"])) < len(own(cb["brief"]))
 
 # 10. One call at a time: while a plan or consult holds the conversation, a chat message is taken and
 # waits (it is not refused), and runs when the conversation is free.

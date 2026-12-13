@@ -223,6 +223,11 @@ Guidance:
    the part asked for as this wave, then set done false and list what is left of the epic. done true
    means the whole epic (or the whole goal, when it belongs to none) is finished, never only the part
    asked for, and then remaining stays empty.
+   A wave keeps every session AOS can run busy (the work in flight says how many): take enough whole
+   stories that at least that many items can start at once, about 8 to 12 items in all. Stories that
+   share a file are not a reason to chain them: put the shared change in one small item the others
+   depend on, and let the rest run side by side. When the last wave is still in flight, plan stories
+   whose files it does not hold, and make an item that needs its work depend on its #id.
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],

@@ -16,8 +16,7 @@ CONTINUE_GOAL = """Continue a goal that is planned in waves. This is wave {wave}
 The whole goal. Stay inside it: plan only work it asks for, nothing beyond it{epic}.
 {goal}
 
-Earlier waves are done: their items are merged or reported (see what changed). Check in the repository
-what they actually delivered before you plan on top of it.
+{earlier}
 
 What was left before this wave, as you said last time:
 {remaining}
@@ -26,6 +25,20 @@ This wave, as you said last time:
 {next_goal}
 
 Plan this wave. In "next", say what is left of the whole goal after it: done true once nothing is."""
+
+
+DONE_WAVES = """Earlier waves are done: their items are merged or reported (see what changed). Check in the repository
+what they actually delivered before you plan on top of it."""
+EARLY_WAVE = """The last wave is still in flight (its items are in the work in flight), but what is left of it cannot
+use the free session slots. Plan this wave to run beside it: stories whose files it does not hold, and an
+item that needs its work depends on that item's #id. Check in the repository what is already delivered."""
+STARVED_SECONDS = 60       # how long free slots must sit idle before the next wave is planned beside the last
+
+
+def _stuck_wait(why):
+    """A queued item's waiting reason that free session slots cannot fix: its own chain, a lane, its type's
+    cap or files another item holds. Other reasons (provider or session limits, resources) mean busy slots."""
+    return why.startswith("waits for") or " lane is in use" in why or " items run " in why or " is held by #" in why
 
 
 # Work without me, with nothing left to do: AOS asks the orchestrator for the project's next work.
@@ -254,15 +267,24 @@ class GoalRunMixin:
         # While you are away, an item the orchestrator could not settle (failed, or a question left for you)
         # waits for you without holding up the rest of the goal.
         held = PROGRESSING if self.away else IN_FLIGHT
+        # A wave planned early runs beside the one before it: both count until they are settled.
+        low = min(int(run.get("prev_floor") or floor), floor)
         busy = self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}",
-                                (floor,))[0]["n"]
+                                (low,))[0]["n"]
+        early = False
         if busy:
-            return
-        got = self.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND status IN ('merged','reported')",
-                               (floor,))[0]["n"]
-        if run.get("counted_wave") != run["wave"]:
-            run["counted_wave"] = run["wave"]
-            run["stalls"] = 0 if got else int(run.get("stalls", 0)) + 1
+            # The wave is still going. If what is left of it cannot use the free session slots (it waits
+            # on its own chain, a lane or held files), plan the next wave now instead of letting them idle.
+            if run.get("done") or not self._wave_starved(run, floor, held):
+                return
+            early = True
+        else:
+            run.pop("starved_since", None)
+            got = self.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND status IN ('merged','reported')",
+                                   (floor,))[0]["n"]
+            if run.get("counted_wave") != run["wave"]:
+                run["counted_wave"] = run["wave"]
+                run["stalls"] = 0 if got else int(run.get("stalls", 0)) + 1
         if run.get("done"):
             return self._end_run(run, "done", run.get("why") or "")
         g = self.goal_runs_cfg()
@@ -277,9 +299,14 @@ class GoalRunMixin:
             return self._end_run(run, "stopped", f"it spent ${spent:.2f}, at or over the limit of ${float(g['max_spend_usd']):.2f}")
         text = CONTINUE_GOAL.format(wave=run["wave"] + 1, goal=self._whole_goal(run),
                                     epic=f" (the epic {run['epic']})" if run.get("epic") else "",
+                                    earlier=EARLY_WAVE if early else DONE_WAVES,
                                     remaining="\n".join(f"- {r}" for r in run.get("remaining") or []) or "(not listed)",
                                     next_goal=run.get("next_goal") or "(not given)")
-        run["state"], run["pending"] = "planning", text
+        run["state"], run["pending"], run["prev_floor"] = "planning", text, floor
+        run.pop("starved_since", None)
+        if early:
+            self.log("orchestrator", f"goal run: wave {run['wave']} cannot fill the free session slots; planning "
+                                     f"wave {run['wave'] + 1} now, beside it")
         self._save_run(run)
         try:
             self.plan(text)
@@ -295,6 +322,35 @@ class GoalRunMixin:
             return
         self.log("orchestrator", f"goal run: wave {run['wave']} is merged; planning wave {run['wave'] + 1}: "
                                  f"{(run.get('next_goal') or '')[:120]}")
+
+    def _wave_starved(self, run, floor, held):
+        """Whether the wave in flight leaves session slots idle that the next wave could use: fewer sessions run
+        than AOS can run, every queued item waits on something more slots cannot fix, it has been so for
+        STARVED_SECONDS, and no older wave is still in flight (at most two waves run side by side)."""
+        prev = int(run.get("prev_floor") or 0)
+        if prev < floor and self.store.query(
+                f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND id <= ? AND archived=0 AND status IN {held}",
+                (prev, floor))[0]["n"]:
+            return False
+        running = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
+        # Proposed items are about to queue; an item in review or merging is about to free its dependents.
+        soon = self.store.query("SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN "
+                                "('proposed','review','ready','merging')")[0]["n"]
+        starved = running < self.session_capacity() and not soon
+        if starved:
+            queued = self.store.query("SELECT * FROM work_items WHERE status='queued'")
+            merged = {r["id"] for r in self.store.query("SELECT id FROM work_items WHERE status IN ('merged','reported')")}
+            per = self._per_provider()
+            starved = all(_stuck_wait(self._why_waiting(it, merged, per) or "") for it in queued)
+        if not starved:
+            if run.pop("starved_since", None) is not None:
+                self._save_run(run)
+            return False
+        if not run.get("starved_since"):
+            run["starved_since"] = time.time()
+            self._save_run(run)
+            return False
+        return time.time() - run["starved_since"] >= STARVED_SECONDS
 
     def goal_run_spend(self, run):
         r = self.store.query("SELECT COALESCE(SUM(cost_usd), 0) s FROM sessions WHERE started >= ?",

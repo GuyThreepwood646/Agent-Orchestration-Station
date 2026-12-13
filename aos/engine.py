@@ -5789,8 +5789,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Work still going (or waiting to go): only that can be duplicated or collide on files."""
         existing = self.store.query(f"SELECT id,title,status,files FROM work_items WHERE archived=0 AND status IN "
                                     f"{IN_FLIGHT} ORDER BY id")
-        return "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
-                         for i in existing) or "(none)"
+        listed = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
+                           for i in existing) or "(none)"
+        busy = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
+        return (listed + f"\nAOS can run {self.session_capacity()} implementer sessions at once; {busy} run now. "
+                "Plan so that many items can start side by side.")
+
+    def session_capacity(self):
+        """How many implementer sessions can run at once: the providers the task types start on by default,
+        each up to its own limit, and never more than limits.max_sessions."""
+        provs = set()
+        for tt in self.cfg["task_types"].values():
+            tier = (tt.get("tiers") or {}).get(tt.get("default_tier") or "cheap") or {}
+            if tier.get("provider") in self.cfg["providers"]:
+                provs.add(tier["provider"])
+        cap = sum(int(self.cfg["providers"][p].get("max_concurrent") or 1) for p in provs) or 1
+        lim = int(self.cfg["limits"].get("max_sessions") or 0)
+        return min(cap, lim) if lim else cap
 
     def _plan_body(self, goal):
         """A whole plan request: the rules, task types, guidance, training document and reply format first
