@@ -606,6 +606,9 @@ DEFAULTS = {
         "ram_headroom_gb": 4.0,
         "vram_headroom_gb": 1.0,
         "session_timeout_minutes": 60,
+        # A session still writing to its log at its limit gets this share of the limit once more (at least
+        # 10 minutes). 0 turns that off: every session stops at its limit.
+        "timeout_extend_pct": 50,
         # A local model that fits on no GPU may run split between GPU and system RAM (slower).
         "allow_cpu_offload": True,
     },

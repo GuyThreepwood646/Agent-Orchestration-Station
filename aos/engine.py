@@ -54,6 +54,10 @@ AGY_PLUGIN = ".agents/plugins/aos-guard"
 PREVIEW_CHARS = 300
 ITEM_TEXT = ("description", "review", "notes", "pass_mark", "tests", "resume", "tier_reason")
 SESSION_TEXT = ("summary", "tests_output")
+# A session at its time limit is given more time only if its log was written this recently. The floor is
+# the least extra time given (minutes). Tests lower both to run in seconds.
+TIMEOUT_ACTIVE_SECONDS = 300
+TIMEOUT_EXTEND_FLOOR_MIN = 10
 
 
 def slim_row(row, fields):
@@ -719,6 +723,8 @@ class Engine(ChapterMixin, GoalRunMixin):
         self.stopped = False
         self.procs = {}            # session id -> Popen
         self.killed = set()
+        self.timed_out = set()     # sid -> stopped by its time limit (a failed attempt, not a Stop)
+        self.timeout_ext = {}      # sid -> when its extra time (granted once, at its limit) runs out
         self.batch_lock = threading.Lock()
         self.planning = False
         self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
@@ -764,6 +770,8 @@ class Engine(ChapterMixin, GoalRunMixin):
         try:
             self.store.kv_set("runtime_state", json.dumps({
                 "paused": self.paused, "killed": sorted(self.killed), "auth_stopped": sorted(self.auth_stopped),
+                "timed_out": sorted(self.timed_out),
+                "timeout_ext": [[i, d] for i, d in sorted(self.timeout_ext.items())],
                 "deferred": [[i, sit, det, root["id"]] for i, sit, det, root in list(self._deferred_consults)]}))
         except Exception:
             pass
@@ -777,6 +785,8 @@ class Engine(ChapterMixin, GoalRunMixin):
         live = {r["id"] for r in self.live_sessions()}
         self.killed = {i for i in st.get("killed") or [] if i in live}
         self.auth_stopped = {i for i in st.get("auth_stopped") or [] if i in live}
+        self.timed_out = {i for i in st.get("timed_out") or [] if i in live}
+        self.timeout_ext = {i: d for i, d in st.get("timeout_ext") or [] if i in live}
         for iid, situation, detail, rid in st.get("deferred") or []:
             root = self.store.get("work_items", rid)
             if root and self.store.get("work_items", iid):
@@ -3214,6 +3224,37 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._failed(self.store.get("work_items", s["work_item_id"]), f"finishing the session failed: {err}",
                          "infra")
 
+    def _finish_timed_out(self, sid, s, item, code, out, result, conv):
+        """A session that reached its time limit is a failed attempt, not a Stop: its work so far is kept
+        (committed on its branch, worktree left in place) and the next attempt picks it up."""
+        n = self._session_limit_minutes(s["role"], item["task_type"])
+        self.timed_out.discard(sid)
+        self.killed.discard(sid)
+        self.timeout_ext.pop(sid, None)
+        self._record_usage(sid, out)
+        wt = s["worktree"]
+        changed = []
+        if wt and os.path.isdir(wt):
+            try:
+                os.remove(os.path.join(wt, providers.BRIEF_NAME))
+            except OSError:
+                pass
+            self._restore_for(item, wt, s, result)     # put back protected and generated files first
+            git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}) "
+                               f"timed out after {n:g} minutes; the work so far is kept.")
+            changed = git_ops.changed_since(wt, s["base_commit"]) if s["base_commit"] else []
+        summary = f"Timed out after {n:g} minutes"
+        if (result or "").strip():
+            summary += "\n" + result.strip()[-2500:]
+        self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code, touched=changed,
+                          conversation_id=s["conversation_id"] or conv, summary=summary[:3000])
+        self.log("session", f"s{sid} timed out after {n:g} minutes; retrying")
+        extra = ("It ran out of time while still working, so it stopped part way. Continue from where it "
+                 "stopped: check what is already in the worktree and what is left to do, keep long steps short, "
+                 "and save progress as you go.")
+        self._failed(self.store.get("work_items", item["id"]), f"timed out after {n:g} minutes", "attempt",
+                     extra=extra, session=self.store.get("sessions", sid))
+
     def _finish_session(self, sid, code):
         try:
             self.ingest_look_calls()
@@ -3229,6 +3270,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         result, conv = providers.parse_output(out)
         wt = s["worktree"]
+        if sid in self.timed_out and s["role"] in ("implementer", "report") and item:
+            self._finish_timed_out(sid, s, item, code, out, result, conv)
+            return
+        self.timed_out.discard(sid)
         if sid in self.killed:
             self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
             self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
@@ -5635,15 +5680,50 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if s["pid"]:
             Hardware.kill_tree(s["pid"])
 
+    def _session_limit_minutes(self, role, task_type):
+        """A session's time limit in minutes: its task type's own limit for implementers and reports,
+        else the project-wide one."""
+        own = (self.cfg["task_types"].get(task_type or "", {}).get("timeout_minutes")
+               if role in ("implementer", "report") else None)
+        return own or self.cfg["limits"]["session_timeout_minutes"]
+
     def _enforce_timeouts(self):
-        limit = self.cfg["limits"]["session_timeout_minutes"] * 60
-        for s in self.store.query("SELECT s.*, w.task_type FROM sessions s LEFT JOIN work_items w "
-                                  "ON w.id = s.work_item_id WHERE s.status='running'"):
-            own = (self.cfg["task_types"].get(s["task_type"] or "", {}).get("timeout_minutes")
-                   if s["role"] in ("implementer", "report") else None)
-            if s["started"] and time.time() - s["started"] > (own * 60 if own else limit):
-                self.log("session", f"s{s['id']} timed out")
-                self.kill_session(s["id"])
+        limits = self.cfg["limits"]
+        pct = float(limits.get("timeout_extend_pct", 50) or 0)
+        now = time.time()
+        rows = self.store.query("SELECT s.*, w.task_type FROM sessions s LEFT JOIN work_items w "
+                                "ON w.id = s.work_item_id WHERE s.status='running'")
+        running = {s["id"] for s in rows}
+        for sid in [i for i in self.timeout_ext if i not in running]:
+            del self.timeout_ext[sid]
+        for s in rows:
+            if not s["started"] or s["id"] in self.timed_out:
+                continue
+            span = self._session_limit_minutes(s["role"], s["task_type"]) * 60
+            if now - s["started"] <= span:
+                continue
+            deadline = self.timeout_ext.get(s["id"])
+            if deadline is None and pct > 0 and self._log_live(s):
+                # Still writing: give it once more time, half its limit (at least the floor).
+                extra = max(TIMEOUT_EXTEND_FLOOR_MIN * 60, span * pct / 100)
+                self.timeout_ext[s["id"]] = now + extra
+                self._save_state()
+                self.log("session", f"s{s['id']} is still working at its {span / 60:g}-minute limit; "
+                                    f"giving it {extra / 60:g} more minutes")
+                continue
+            if deadline is not None and now <= deadline:
+                continue
+            self.timed_out.add(s["id"])
+            self.log("session", f"s{s['id']} timed out")
+            self.kill_session(s["id"])
+
+    def _log_live(self, s):
+        """True when the session's log file was written within TIMEOUT_ACTIVE_SECONDS."""
+        path = s["log_path"]
+        try:
+            return time.time() - os.path.getmtime(path) <= TIMEOUT_ACTIVE_SECONDS
+        except (OSError, TypeError):
+            return False
 
     def scan_touches(self):
         """Watch what running agents are actually editing and flag edits to files another item holds."""
