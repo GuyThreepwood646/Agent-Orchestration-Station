@@ -3979,15 +3979,29 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return item
 
     def _grants(self, item):
-        """The GPU and local services granted to every attempt at item (kept on its first attempt)."""
+        """The GPU and local services granted to every attempt at item (kept on its first attempt), plus its
+        task type's standing grants (task_types.<type>.grants), which need no one to ask."""
         g = json.loads(self._root(item).get("grants") or "{}")
-        return {"gpu_gb": float(g.get("gpu_gb") or 0), "services": [u for u in g.get("services") or [] if _loopback(u)]}
+        gpu = float(g.get("gpu_gb") or 0)
+        services = [u for u in (_loopback(x) for x in g.get("services") or []) if u]
+        tt = (self.cfg["task_types"].get(item.get("task_type") or "") or {}).get("grants") or {}
+        try:
+            gpu = max(gpu, min(float(tt.get("gpu_gb") or 0), 96.0))
+        except (TypeError, ValueError):
+            pass
+        for x in tt.get("services") or []:
+            base = _loopback(str(x))
+            if base and base not in services:
+                services.append(base)
+        return {"gpu_gb": gpu, "services": services}
 
     def grant(self, item, want, who):
         """Add want ({"gpu_gb", "services"}) to what every attempt at item may use. Only GPUs and services
         on this PC can be granted."""
         root = self._root(item)
-        g = self._grants(item)
+        kept = json.loads(root.get("grants") or "{}")        # the item's own, not its type's standing grants
+        g = {"gpu_gb": float(kept.get("gpu_gb") or 0),
+             "services": [u for u in (_loopback(x) for x in kept.get("services") or []) if u]}
         g["gpu_gb"] = max(g["gpu_gb"], min(float(want.get("gpu_gb") or 0), 96.0))
         for u in want.get("services") or []:
             base = _loopback(str(u))

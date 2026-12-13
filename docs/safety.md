@@ -135,3 +135,16 @@ A session that needs a local service (ComfyUI, a model server) or GPU memory end
 `NEEDS_SERVICE: <address>` or `NEEDS_GPU: <GB>`. The orchestrator or you grant it, for every attempt at
 the item; the guard then lets calls to that service through although downloads are otherwise refused.
 Calls to AOS's own dashboard are never allowed.
+
+When every item of a task type needs the same thing (art-2d and audio on local ComfyUI, say), give the
+type a standing grant in `.aos/config.json`, so its sessions start with it and never stop to ask:
+
+```json
+"task_types": {"art-2d": {"grants": {"gpu_gb": 10,
+                                     "services": ["http://127.0.0.1:8188", "http://127.0.0.1:8189"]}}}
+```
+
+Asking costs a session that ends early, a consult on the orchestrator and a restart; in one project
+these grants took 39 consults. Only addresses on this PC count, at most 96 GB and 5 services. A grant on
+one item adds to its type's. `grants` is a trusted key: an untrusted config gets none, and adding one
+asks you to trust the file again.
