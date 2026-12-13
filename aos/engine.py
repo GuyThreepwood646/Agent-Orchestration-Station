@@ -327,6 +327,20 @@ def _answers(desc):
     return out
 
 
+def _replace_ids(raw):
+    """The item ids a planned item's "replaces" names: whole numbers, or #numbers as text. Anything else is
+    ignored, and each id counts once."""
+    out = []
+    for r in raw if isinstance(raw, list) else []:
+        if isinstance(r, bool):
+            continue
+        if isinstance(r, int) or (isinstance(r, str) and re.fullmatch(r"\s*#?\d+\s*", r)):
+            n = int(str(r).strip().strip("#"))
+            if n > 0 and n not in out:
+                out.append(n)
+    return out
+
+
 def _strip_answers(desc):
     """The description without its answered questions (they are rebuilt in one list)."""
     desc = _ANSWER_SECTION.sub("", desc or "")
@@ -1506,6 +1520,73 @@ class Engine(ChapterMixin, GoalRunMixin):
             self.store.update("work_items", it["id"], depends_on=deps)
             self.log("item", f"#{it['id']} now waits for {', '.join('#' + str(n) for n in new_ids)} "
                              f"in place of #{old}")
+
+    # Statuses of an item whose work is done or being merged: a plan cannot replace it.
+    REPLACE_KEEP = ("merged", "reported", "merging")
+
+    def _chain_down(self, iid):
+        """iid and every later attempt at it, in id order (an empty list when iid does not exist)."""
+        out, seen, todo = [], set(), [iid]
+        while todo:
+            cur = todo.pop(0)
+            it = self.store.get("work_items", cur) if cur not in seen else None
+            seen.add(cur)
+            if not it:
+                continue
+            out.append(it)
+            todo += [k["id"] for k in self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id",
+                                                       (cur,))]
+        return sorted(out, key=lambda r: r["id"])
+
+    def _apply_replaces(self, swaps):
+        """A plan's "replaces". swaps maps each old item id to the new items that take its place. The old item
+        and its later attempts are cancelled (a running session is stopped, as cancel does), and what waited on
+        them waits for the new items instead, so no copy runs beside the original. An old item is skipped, and
+        the reason logged, when it does not exist or its chain is merged, reported or in a running batch."""
+        for old in sorted(swaps):
+            new = swaps[old]
+            names = ", ".join(f"#{n}" for n in new)
+            chain = self._chain_down(old)
+            if not chain:
+                self.log("orchestrator", f"#{old} not replaced by {names}: no such item")
+                continue
+            kept = next((c for c in chain if c["status"] in self.REPLACE_KEEP), None)
+            if kept:
+                self.log("orchestrator", f"#{old} not replaced by {names}: #{kept['id']} is {kept['status']}")
+                continue
+            chain_ids = [c["id"] for c in chain]
+            for c in chain:
+                if c["status"] not in ("cancelled", "retried"):
+                    self.item_action(c["id"], "cancel")
+                prev = (self.store.get("work_items", c["id"])["notes"] or "").strip()
+                self.store.update("work_items", c["id"],
+                                  notes=(f"Replaced by {names} (plan)" + (f" {prev}" if prev else ""))[:500])
+                # Kept apart from the notes: a stopped session rewrites them when it ends.
+                self.store.kv_set(f"replaced:{c['id']}", f"Replaced by {names} (plan)")
+            # The new items inherit what the old item waited for, as a split's parts do: the replacement
+            # must not start before the work the old item was held by.
+            # A dependency that was itself cancelled is not handed on: the replacement would never start.
+            inherited = [d for d in chain[0]["depends_on"] if d not in chain_ids
+                         and (self._latest_attempt(d) or {}).get("status") != "cancelled"]
+            for n in new:
+                row = self.store.get("work_items", n)
+                deps = [d for d in row["depends_on"] if d not in chain_ids]
+                deps += [d for d in inherited if d not in deps and d not in new]
+                self.store.update("work_items", n, depends_on=deps)
+            for c in chain:
+                self._repoint_deps(c["id"], new)
+            self.log("orchestrator", f"#{old} replaced by {names}")
+
+    def _replaced_by(self, iid):
+        """The "Replaced by" note of any attempt in iid's chain, or "" when no attempt was replaced."""
+        item = self.store.get("work_items", iid)
+        if not item:
+            return ""
+        for c in self._chain_down(self._root(item)["id"]):
+            by = self.store.kv_get(f"replaced:{c['id']}") or ""
+            if by or (c["notes"] or "").startswith("Replaced by "):
+                return by or c["notes"]
+        return ""
 
     def _why_waiting(self, item, merged, per_provider):
         if item["task_type"] not in self.cfg["task_types"]:
@@ -5227,6 +5308,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif t == "cancel":
                 self.item_action(int(iid), "cancel")
             elif t == "retry":
+                # A plan that replaced this item (or an attempt in its chain) already has its work queued.
+                by = self._replaced_by(int(iid))
+                if by:
+                    named = re.search(r"#\d+(?:, #\d+)*", by)
+                    raise ValueError(f"#{iid} was replaced by {named.group(0) if named else 'a plan'}; "
+                                     "nothing to retry")
                 new = self.item_action(int(iid), "requeue")
                 result = f"retrying as #{new}" if new else "retrying"
             elif t == "answer":
@@ -6009,7 +6096,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # in-flight list was narrowed), not only the ones the brief listed.
             by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
                 "SELECT id, title FROM work_items WHERE status NOT IN ('merged','cancelled') ORDER BY id")}
-            made, wanted = [], []
+            made, wanted, replaces = [], [], {}
             in_use = self.plan_types()
             for w in data["work_items"]:
                 tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
@@ -6028,6 +6115,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 by_title[title.strip().lower()] = iid
                 made.append(iid)
                 wanted.append(w.get("depends_on") or [])
+                replaces[iid] = _replace_ids(w.get("replaces"))
             stated, unknowns = {}, {}
             for iid, deps_in in zip(made, wanted):
                 deps, unknown = [], []
@@ -6063,6 +6151,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     note += f" Independent: {p['independent_reason'][:200]}."
                 self.store.update("work_items", iid, depends_on=stated[iid] + list(guessed), status=status,
                                   notes=note[:1000])
+            # "replaces": the old items each new item takes the place of. Done after every new item exists,
+            # so the cancelled items can hand their dependents over to the new ones.
+            swaps = {}
+            for iid in made:
+                for old in replaces.get(iid, []):
+                    if old not in made:
+                        swaps.setdefault(old, []).append(iid)
+            if swaps:
+                self._apply_replaces(swaps)
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")

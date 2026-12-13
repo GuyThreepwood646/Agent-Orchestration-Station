@@ -204,6 +204,10 @@ Guidance:
    done first. Every item gives either depends_on or "independent": true with a short
    "independent_reason". An item that uses, imports, places or tests something another item
    produces depends on that item.
+   replaces: the #ids of existing unfinished items (queued, proposed, failed or running) that this item takes
+   the place of, when you redo, split or re-wire them. AOS cancels each one and moves what waited on it onto
+   the items that replace it. Never queue a copy beside an item that is still queued or running, and do not
+   also suggest a retry of an item you replace. Leave it out ([]) otherwise.
 7. priority: 1 is most urgent, 9 least.
 8. Tests:
 {testing}
@@ -231,7 +235,7 @@ Guidance:
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],
-  "pass_mark": "...", "tests": "", "tier": "cheap", "tier_reason": "", "depends_on": [],
+  "pass_mark": "...", "tests": "", "tier": "cheap", "tier_reason": "", "depends_on": [], "replaces": [],
   "independent": false, "independent_reason": "", "priority": 5}}],
  "questions": [],
  "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
@@ -438,9 +442,11 @@ means plan. Otherwise suggest an action only when it is clearly needed. Kinds:
 - {{"type": "plan", "goal": "..."}}: plan new work items for a goal (they wait for approval). When the
   work belongs to an epic or backlog, name the whole epic as the goal ("Epic 6: every story left in it"),
   not only its next stories: AOS plans it wave by wave by itself. While a goal run is going, do not
-  suggest a plan for its next wave; AOS plans that once the current wave is merged.
+  suggest a plan for its next wave; AOS plans that once the current wave is merged. A plan can redo,
+  split or re-wire unfinished items: its items replace them. Never suggest a plan that queues a copy beside
+  an item still queued or running, and do not also suggest a retry of an item the plan replaces.
 - {{"type": "cancel", "item": 12}}: cancel a work item
-- {{"type": "retry", "item": 12}}: retry a failed item
+- {{"type": "retry", "item": 12}}: retry a failed item (not one a plan replaces or has replaced)
 - {{"type": "answer", "item": 12, "text": "..."}}: answer an item's open question
 - {{"type": "approve_all"}}: approve every proposed item
 - {{"type": "merge"}}: merge and test the ready work now
