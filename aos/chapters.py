@@ -175,6 +175,9 @@ class ChapterMixin:
                 f"merged-item weight {w} of {self.chapter_cfg()['trigger_weight']}; "
                 f"break-up: {self.chapter_mode()}"
                 + (f", epic {self.chapter_cfg()['epic']}" if self.chapter_mode() == "epics" else ""))
+        run = self.goal_run_line()
+        if run:
+            chap += f"\n- Goal run: {run}"
         rows = self.store.query("SELECT id, title, status, task_type, tier, files FROM work_items WHERE archived=0 "
                                 "AND status NOT IN ('merged','cancelled','reported','retried') ORDER BY id")
         items = "\n".join(f"- #{r['id']} [{r['status']}] {r['title']} ({r['task_type']}, {r['tier'] or '?'} tier; "
@@ -585,8 +588,8 @@ class ChapterMixin:
         """Before a plan (in its thread): in "goals" mode a new goal ends a chapter that has planned before.
         Returns False when the plan must wait for the new orchestrator's read-back (it starts once you
         approve it)."""
-        if followup or self.chapter_mode() != "goals":
-            return True
+        if followup or self.chapter_mode() != "goals" or self.goal_run_continues(goal):
+            return True                            # a goal run's next wave is the same goal, not a new one
         ch = self.chapter()
         if "plan" not in (ch["state"].get("kinds") or []):
             return True

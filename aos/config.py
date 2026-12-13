@@ -344,6 +344,11 @@ DEFAULTS = {
     # 2 when its type is in heavy_types or it took more than one round). cost_limit: input tokens of the
     # conversation's last call above which the chapter ends in any mode, since each call re-reads it all.
     "chapters": {"mode": "", "epic": "", "trigger_weight": 15, "heavy_types": [], "cost_limit": 150000},
+    # Goals planned in waves (aos/goalrun.py). A plan that says its goal is not done becomes a run: once a
+    # wave is merged, AOS plans the next by itself. enabled: off, a run stops after its current wave.
+    # max_waves: the most waves one run plans. max_stalled_waves: waves in a row that merged nothing before
+    # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit).
+    "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0},
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.
@@ -797,6 +802,13 @@ def tidy(data):
             chs["trigger_weight"] = _number(chs["trigger_weight"], 15, 1, 1000, int)
         if "cost_limit" in chs:
             chs["cost_limit"] = _number(chs["cost_limit"], 150000, 0, 10_000_000, int)
+    gr = data.get("goal_runs")
+    if isinstance(gr, dict):
+        base = DEFAULTS["goal_runs"]
+        gr["enabled"] = bool(gr.get("enabled", base["enabled"]))
+        gr["max_waves"] = _number(gr.get("max_waves"), base["max_waves"], 1, 1000, int)
+        gr["max_stalled_waves"] = _number(gr.get("max_stalled_waves"), base["max_stalled_waves"], 1, 100, int)
+        gr["max_spend_usd"] = _number(gr.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:
