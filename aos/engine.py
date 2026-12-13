@@ -28,7 +28,7 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, optdata, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DeadlockMixin
 from .goalrun import GoalRunMixin
@@ -4660,7 +4660,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             i["wall_s"] = p.get("wall_s")
             i["slot_s"] = p.get("slot_s", 0.0)
         trim = lambda rows, keys: [{k: x.get(k) for k in keys} for x in rows[:150]]
-        return {
+        data = {
             "generated": time.strftime("%Y-%m-%d %H:%M"), "hours": hours,
             "settings": {"orchestrator": self.cfg["orchestrator"],
                          "review": {k: self.cfg["review"].get(k) for k in ("enabled", "provider", "model", "effort",
@@ -4679,6 +4679,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "item_attempts": items,
             "chains_by_start": self.chain_costs(m["start"]),
         }
+        try:        # waits, change size, rework, estimates for unpriced sessions, tier comparisons
+            optdata.enrich(self.store, self.cfg, data)
+        except Exception as e:
+            self.log("error", f"optimizer data: the extra measures failed: {e}"[:300])
+            for c in data["chains_by_start"]:
+                c.pop("roots", None)
+        return data
 
     def _item_costs(self):
         """Per work item, every cost that belongs to it: ({id: {...}}, {id: root id}, {id: item row}).
@@ -6611,13 +6618,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         threading.Thread(target=self._batch, args=(bid, ready), daemon=True).start()
         return bid
 
-    def _record_merge(self, it, s, new_head):
+    def _record_merge(self, it, s, new_head, base_head):
         """Record the size of an item's change and the base head it landed in. Runs before its branch is
-        removed. A failure is logged and never stops the merge."""
+        removed. The size is measured from the base before this batch, not from the session's base_commit:
+        a retry that resumed an earlier attempt's work starts there, and would count only its own step.
+        A failure is logged and never stops the merge."""
         fields = {"merge_sha": new_head}
         try:
-            base = s["base_commit"] or git_ops.git(self.repo, "merge-base", self.cfg["base_branch"], s["branch"])
-            text = git_ops.git(self.repo, "diff", "--shortstat", f"{base}...{s['branch']}")
+            text = git_ops.git(self.repo, "diff", "--shortstat", f"{base_head}...{s['branch']}")
             files = re.search(r"(\d+) files? changed", text)
             added = re.search(r"(\d+) insertions?\(\+\)", text)
             removed = re.search(r"(\d+) deletions?\(-\)", text)
@@ -6780,7 +6788,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for it in good:
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
                 s = sessions[it["id"]]
-                self._record_merge(it, s, new_head)
+                self._record_merge(it, s, new_head, base_head)
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)

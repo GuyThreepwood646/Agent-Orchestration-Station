@@ -176,6 +176,8 @@ def enrich(store, cfg, data, now=None):
             continue
         if since is not None and (s["started"] or 0) < since:
             continue
+        if not sum(s[col] or 0 for col, _ in TOKEN_PRICE):
+            continue                    # stopped before it reported any usage: nothing to price
         g = groups.setdefault((s["provider"], s["model"]), {"sessions": 0, "tokens": 0, "estimated": 0.0})
         g["sessions"] += 1
         g["tokens"] += sum(s[col] or 0 for col, _ in TOKEN_PRICE)
