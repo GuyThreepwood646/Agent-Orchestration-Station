@@ -37,7 +37,33 @@ that reads the data behind these reports (written to `.aos/optimize/data.json`) 
 `model-optimizer` skill, and says whether each task type, the reviewer and the orchestrator run on the
 right model, tier and effort for the results they get. It returns a summary, findings with their
 numbers, up to 10 suggested setting changes with their confidence and sample size, and what more data
-would settle. "Apply" makes a suggested change in Settings (after you confirm); nothing changes until
+would settle.
+
+It judges a model on what a finished, merged piece of work costs in all: every attempt, every review
+round, consults and vision calls, grouped by the tier an item **started** on, so a cheap attempt rescued
+on a higher tier is charged to the cheap start. On top of that the data carries:
+
+- the size of each merged change (lines and files) and the commit it landed in, so cost can be read per
+  100 changed lines;
+- the main reason the reviewer gave for each send-back (tests, spec, bug, scope, style, other);
+- model turns and rate-limit hits per session;
+- time each item spent queued, in review and waiting on you, from a history of its status changes;
+- rework: later bugfix or debugging items (or any naming the item as `#id`) that touched the same
+  files within 7 days of a merge, their cost split across the merges they fixed;
+- for each pair of starting tiers, the difference in cost per merge with a 90% bootstrap range, so a
+  gap that is only noise is called that;
+- an estimate for sessions whose CLI reports no price, from `optimizer.reference_prices`.
+
+Change sizes, send-back reasons, turns, rate limits and waits are recorded from this version on;
+older items have none.
+
+Three settings tune these measures. They are in `<repo>\.aos\config.json` only, not on the Settings page:
+
+| Key | Default | What it is |
+|---|---|---|
+| `optimizer.rework_days` | 7 | How long after a merge a later fix still counts as rework of it (1 to 60) |
+| `optimizer.rework_types` | `["bugfix", "debugging"]` | Task types that count as rework when they touch the same files |
+| `optimizer.reference_prices` | `{}` | USD per million tokens, `{"input", "cache_read", "cache_write", "output"}`, by `"provider/model"`, `"provider/*"` or `"*"`. Used only to estimate sessions whose CLI gives no price (Antigravity); the estimates are labelled as such | "Apply" makes a suggested change in Settings (after you confirm); nothing changes until
 you do. The agent's provider, model, effort and how far back it reads are set in Settings, on the
 Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
 

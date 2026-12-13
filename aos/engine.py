@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import threading
@@ -27,14 +28,14 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, packs, providers, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, optdata, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DeadlockMixin
 from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
-from .store import Store
+from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -78,6 +79,7 @@ DEPENDENCY_TYPE = "dependency"
 # Manifests and lockfiles a dependency item claims (see Engine._with_dependency_files).
 DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|"
                               r"requirements[^/]*\.txt|package\.json|pyproject\.toml)$", re.I)
+REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "other")
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
@@ -2808,7 +2810,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         + u["output"] * p.get("output", 0)) / 1e6
         self.store.update("sessions", sid, tok_in=u["input"], tok_cache_read=u["cache_read"],
                           tok_cache_write=u["cache_write"], tok_out=u["output"],
-                          cost_usd=round(cost, 5) if cost is not None else None)
+                          cost_usd=round(cost, 5) if cost is not None else None,
+                          turns=u.get("turns"), rate_limits=u.get("rate_limits", 0))
 
     def _run_cost(self, sid, conv, cost):
         """The cost of this run alone. On a resumed conversation the Claude CLI's total_cost_usd is the
@@ -3908,6 +3911,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             verdict = data.get("verdict")
             summary = str(data.get("summary", "")).strip()
             findings = [str(f) for f in data.get("findings", []) if str(f).strip()]
+            raw_kind = str(data.get("kind") or "").strip().lower()
+            kind = (raw_kind if raw_kind in REVIEW_KINDS else "other") if raw_kind else None
             self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                               exit_code=code, summary=(summary + "\n" + "\n".join(findings)).strip()[:3000])
             if sid in self.killed:
@@ -3923,11 +3928,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("work_items", item["id"], review=(
                     "Sent back again, but this attempt changed nothing since the last one, so another round "
                     f"would only repeat it. Reviewer: {summary} " + " ".join(findings))[:4000],
-                    notes="Review and implementer disagree and nothing changed.")
+                    notes="Review and implementer disagree and nothing changed.", review_kind=kind)
                 self.log("review", f"#{item['id']}: sent back again with no new change")
                 self._consult(self.store.get("work_items", item["id"]), "stuck_review",
                               f"The reviewer sent it back again: {summary} " + " ".join(findings))
             elif verdict == "send_back":
+                self.store.update("work_items", item["id"], review_kind=kind)
                 self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"))
             else:
                 self.store.update("work_items", item["id"], review="The reviewer gave no verdict.",
@@ -4637,10 +4643,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "SUM(COALESCE(s.ended,0)-COALESCE(s.started,0)) seconds, MAX(s.effort) effort "
             "FROM work_items w LEFT JOIN sessions s ON s.work_item_id = w.id AND s.role IN ('implementer','report') "
             "WHERE w.created >= ? GROUP BY w.id ORDER BY w.id DESC LIMIT 600", (m["start"],))
+        per, root_of, _ = self._item_costs()
         for i in items:
             i["title"] = (i["title"] or "")[:80]
+            p = per.get(i["id"]) or {}
+            i["impl_cost"] = i["cost"]
+            i["look_cost"] = p.get("look", 0.0)
+            i["review_cost"] = p.get("review", 0.0)
+            i["review_tokens"] = p.get("review_tok", 0)
+            i["reviews"] = p.get("reviews", 0)
+            i["reviewer"] = p.get("reviewer")
+            i["consult_cost"] = p.get("consult", 0.0)
+            i["all_in_cost"] = ((i["cost"] or 0) + i["look_cost"] + i["review_cost"] + i["consult_cost"])
+            i["root_id"] = root_of.get(i["id"], i["id"])
+            i["tier_reason"] = (p.get("tier_reason") or "")[:120]
+            i["wall_s"] = p.get("wall_s")
+            i["slot_s"] = p.get("slot_s", 0.0)
         trim = lambda rows, keys: [{k: x.get(k) for k in keys} for x in rows[:150]]
-        return {
+        data = {
             "generated": time.strftime("%Y-%m-%d %H:%M"), "hours": hours,
             "settings": {"orchestrator": self.cfg["orchestrator"],
                          "review": {k: self.cfg["review"].get(k) for k in ("enabled", "provider", "model", "effort",
@@ -4657,7 +4677,158 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "consults": trim(r["consults"], ("ts", "item_id", "task_type", "situation", "action", "reason",
                                              "provider", "model", "tokens", "cost_usd")),
             "item_attempts": items,
+            "chains_by_start": self.chain_costs(m["start"]),
         }
+        try:        # waits, change size, rework, estimates for unpriced sessions, tier comparisons
+            optdata.enrich(self.store, self.cfg, data)
+        except Exception as e:
+            self.log("error", f"optimizer data: the extra measures failed: {e}"[:300])
+            for c in data["chains_by_start"]:
+                c.pop("roots", None)
+        return data
+
+    def _item_costs(self):
+        """Per work item, every cost that belongs to it: ({id: {...}}, {id: root id}, {id: item row}).
+        impl (implementer and report sessions), look (vision calls), review, consult (orchestrator sessions
+        about the item, each counted once), seconds in sessions (slot_s), and the wall time of the item."""
+        rows = {r["id"]: r for r in self.store.query(
+            "SELECT id, parent_id, task_type, status, tier, tier_reason, provider, model, created, ended "
+            "FROM work_items")}
+        root_of = {}
+        for iid in rows:
+            cur, seen = iid, set()
+            while rows.get(cur) and rows[cur]["parent_id"] in rows and cur not in seen:
+                seen.add(cur)
+                cur = rows[cur]["parent_id"]
+            root_of[iid] = cur
+        per = {}
+
+        def slot(iid):
+            return per.setdefault(iid, {"impl": 0.0, "look": 0.0, "review": 0.0, "review_tok": 0, "reviews": 0,
+                                        "reviewer": None, "consult": 0.0, "slot_s": 0.0, "unpriced": 0,
+                                        "effort": None, "models": {}, "tier_reason": None, "wall_s": None})
+        cons = {}
+        for c in self.store.query("SELECT session_id, item_id FROM consults WHERE session_id IS NOT NULL"):
+            cons[c["session_id"]] = c["item_id"]
+        for x in self.store.query(
+                "SELECT id, role, work_item_id, about_item, provider, model, effort, cost_usd, started, ended, "
+                "tok_in, tok_cache_read, tok_cache_write, tok_out FROM sessions ORDER BY id"):
+            cost = x["cost_usd"] or 0
+            if x["role"] == "orchestrator":
+                iid = x["about_item"] or cons.get(x["id"])
+            else:
+                iid = x["work_item_id"]
+            if not iid:
+                continue
+            p = slot(iid)
+            p["unpriced"] += x["cost_usd"] is None
+            if x["role"] == "orchestrator":
+                p["consult"] += cost
+                continue
+            if x["role"] in ("implementer", "report"):
+                p["impl"] += cost
+                p["effort"] = x["effort"] or p["effort"]
+            elif x["role"] == "reviewer":
+                p["review"] += cost
+                p["reviews"] += 1
+                p["review_tok"] += sum(x[k] or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
+                p["reviewer"] = f"{x['provider']}/{x['model']}" + (f" ({x['effort']})" if x["effort"] else "")
+                p["models"][x["model"]] = p["models"].get(x["model"], 0) + 1
+            else:
+                continue
+            if x["started"] and x["ended"]:
+                p["slot_s"] += max(0.0, x["ended"] - x["started"])
+        for iid, lk in self._look_per("work_item_id").items():
+            slot(iid)["look"] += lk["cost"] or 0
+        for iid, it in rows.items():
+            p = slot(iid)
+            p["tier_reason"] = it["tier_reason"]
+            if it["ended"] and it["created"]:
+                p["wall_s"] = it["ended"] - it["created"]
+        return per, root_of, rows
+
+    def chain_costs(self, start, end=None):
+        """All-in cost per chain (a root item and every retry and escalation below it), grouped by what the
+        root started on: (task type, tier, model). Roots created in [start, end). A chain that is one
+        cancelled item is skipped."""
+        per, root_of, rows = self._item_costs()
+        chains = {}
+        for iid, r in root_of.items():
+            chains.setdefault(r, []).append(iid)
+        out = {}
+        day = lambda t: time.strftime("%Y-%m-%d", time.localtime(t))
+        for rid, ids in chains.items():
+            root = rows[rid]
+            if root["parent_id"] is not None and root["parent_id"] in rows:
+                continue
+            if not (start <= (root["created"] or 0) and (end is None or root["created"] < end)):
+                continue
+            if len(ids) == 1 and root["status"] == "cancelled":
+                continue
+            ids.sort()
+            eff = (per.get(rid) or {}).get("effort")
+            key = (root["task_type"], root["tier"] or "",
+                   f"{root['provider']}/{root['model']}" + (f" ({eff})" if eff else ""))
+            r = out.setdefault(key, {
+                "task_type": key[0], "start_tier": key[1], "start_model": key[2], "chains": 0, "merged": 0,
+                "dropped": 0, "open": 0, "escalated": 0, "attempts": 0, "impl_cost": 0.0, "look_cost": 0.0,
+                "review_cost": 0.0, "consult_cost": 0.0, "all_in_cost": 0.0, "unpriced": 0, "picked": 0,
+                "reviewer_models": {}, "chain_all_in": [], "roots": [], "_walls": [], "_slot": 0.0, "_done_cost": 0.0,
+                "_firsts": []})
+            zero = {"impl": 0.0, "look": 0.0, "review": 0.0, "consult": 0.0, "slot_s": 0.0, "unpriced": 0,
+                    "models": {}}
+            tot = {k: 0.0 for k in ("impl", "look", "review", "consult", "slot_s")}
+            for i in ids:
+                p = per.get(i) or zero
+                for k in tot:
+                    tot[k] += p[k]
+                r["unpriced"] += p["unpriced"]
+                for mname, n in p["models"].items():
+                    r["reviewer_models"][mname] = r["reviewer_models"].get(mname, 0) + n
+            allin = tot["impl"] + tot["look"] + tot["review"] + tot["consult"]
+            ok = [i for i in ids if rows[i]["status"] in ("merged", "reported")]
+            newest = rows[ids[-1]]
+            r["chains"] += 1
+            r["roots"].append(rid)
+            r["attempts"] += len(ids)
+            r["escalated"] += len({rows[i]["tier"] for i in ids if rows[i]["tier"]}) > 1
+            for k, f in (("impl", "impl_cost"), ("look", "look_cost"), ("review", "review_cost"),
+                         ("consult", "consult_cost")):
+                r[f] += tot[k]
+            r["all_in_cost"] += allin
+            r["_slot"] += tot["slot_s"]
+            r["picked"] += bool((root["tier_reason"] or "").strip())
+            r["_firsts"].append(root["created"])
+            if ok:
+                r["merged"] += 1
+                r["_done_cost"] += allin
+                r["chain_all_in"].append(round(allin, 4))
+                ends = [rows[i]["ended"] for i in ok if rows[i]["ended"]]
+                if ends:
+                    r["_walls"].append(max(ends) - root["created"])
+            elif newest["status"] in FINAL_ITEM:
+                r["dropped"] += 1
+                r["_done_cost"] += allin
+            else:
+                r["open"] += 1
+        res = []
+        for r in out.values():
+            ci = r["chain_all_in"]
+            walls = r.pop("_walls")
+            firsts = r.pop("_firsts")
+            slot_s = r.pop("_slot")
+            done = r.pop("_done_cost")
+            r["attempts_per_chain"] = r["attempts"] / r["chains"]
+            r["all_in_per_merge"] = done / r["merged"] if r["merged"] else None
+            r["review_share"] = r["review_cost"] / r["all_in_cost"] if r["all_in_cost"] else None
+            r["median_all_in"] = statistics.median(ci) if ci else None
+            r["chain_all_in"] = ci[:200]
+            r["wall_s_median"] = statistics.median(walls) if walls else None
+            r["slot_s_per_merge"] = slot_s / r["merged"] if r["merged"] else None
+            r["first_day"], r["last_day"] = day(min(firsts)), day(max(firsts))
+            res.append(r)
+        res.sort(key=lambda r: (r["task_type"] or "", -r["chains"]))
+        return res
 
     def _optimizer_models(self):
         seen = {}
@@ -6447,6 +6618,27 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         threading.Thread(target=self._batch, args=(bid, ready), daemon=True).start()
         return bid
 
+    def _record_merge(self, it, s, new_head, base_head):
+        """Record the size of an item's change and the base head it landed in. Runs before its branch is
+        removed. The size is measured from the base before this batch, not from the session's base_commit:
+        a retry that resumed an earlier attempt's work starts there, and would count only its own step.
+        A failure is logged and never stops the merge."""
+        fields = {"merge_sha": new_head}
+        try:
+            text = git_ops.git(self.repo, "diff", "--shortstat", f"{base_head}...{s['branch']}")
+            files = re.search(r"(\d+) files? changed", text)
+            added = re.search(r"(\d+) insertions?\(\+\)", text)
+            removed = re.search(r"(\d+) deletions?\(-\)", text)
+            fields.update(diff_files=int(files.group(1)) if files else 0,
+                          diff_added=int(added.group(1)) if added else 0,
+                          diff_removed=int(removed.group(1)) if removed else 0)
+        except Exception as e:
+            self.log("batch", f"#{it['id']}: change size not recorded: {e}"[:300])
+        try:
+            self.store.update("work_items", it["id"], **fields)
+        except Exception as e:
+            self.log("batch", f"#{it['id']}: merge record not saved: {e}"[:300])
+
     def _batch(self, bid, items):
         log_path = os.path.join(self.logs, f"batch-{bid}.log")
         self.store.update("batches", bid, log_path=log_path)
@@ -6596,6 +6788,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for it in good:
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
                 s = sessions[it["id"]]
+                self._record_merge(it, s, new_head, base_head)
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)
