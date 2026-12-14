@@ -2,14 +2,18 @@
 waves. Every plan says in "next" what is left of its goal; when it says the goal is not done, AOS keeps the
 goal as a run and, once the wave's work has settled (merged, reported or cancelled, nothing in flight or
 waiting on you), asks the orchestrator for the next wave by itself. The run ends when a plan says nothing is
-left, or stops at a limit (waves, spend, waves that merged nothing, plans that kept failing) or when you stop
+left (and none of its work is stuck behind a dependency that can never finish; that stops it), or stops at a
+limit (waves, spend, waves that merged nothing, plans that kept failing) or when you stop
 it; each end is a Needs you entry (and so a Telegram message). Its state is one kv row, "goal_run"."""
 import json
 import time
 
+from .deadlock import DEP_DONE
+
 KV = "goal_run"
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
 MAX_PLAN_FAILURES = 3
+STUCK_GRACE = 300          # seconds past deadlock_minutes a done run waits for the watchdog to settle stuck work
 
 CONTINUE_GOAL = """Continue a goal that is planned in waves. This is wave {wave}.
 
@@ -293,6 +297,15 @@ class GoalRunMixin:
                 run["counted_wave"] = run["wave"]
                 run["stalls"] = 0 if got else int(run.get("stalls", 0)) + 1
         if run.get("done"):
+            # The last wave is settled, but work of the run that can never start is not done: give the
+            # deadlock watchdog its turn (it asks the orchestrator to retry or drop the dependency), and stop
+            # the run, naming that work, if it is still stuck once the watchdog has had its say.
+            stuck = self._run_stuck(low)
+            if stuck is None:
+                return
+            if stuck:
+                return self._end_run(run, "stopped", "the orchestrator said the goal was done, but "
+                                     + "; ".join(stuck[:3]) + ("; and more" if len(stuck) > 3 else ""))
             return self._end_run(run, "done", run.get("why") or "")
         g = self.goal_runs_cfg()
         if not g["enabled"]:
@@ -347,7 +360,7 @@ class GoalRunMixin:
         starved = running < self.session_capacity() and not soon
         if starved:
             queued = self.store.query("SELECT * FROM work_items WHERE status='queued'")
-            merged = {r["id"] for r in self.store.query("SELECT id FROM work_items WHERE status IN ('merged','reported')")}
+            merged = {r["id"] for r in self.store.query(f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
             per = self._per_provider()
             stuck = self.stuck_items()
             starved = all(it["id"] in stuck or _stuck_wait(self._why_waiting(it, merged, per) or "")
@@ -366,6 +379,33 @@ class GoalRunMixin:
         r = self.store.query("SELECT COALESCE(SUM(cost_usd), 0) s FROM sessions WHERE started >= ?",
                              (float(run.get("started") or 0),))
         return float(r[0]["s"] or 0)
+
+    def _run_stuck(self, low):
+        """The run's queued items (ids above low) that can never start, as "#id title can never start: why";
+        an empty list when there are none, and None while the deadlock watchdog may still settle them: it is
+        asking the orchestrator about one's dead dependency now, or it is on, has not asked yet, and the item
+        has been stuck for less than its deadlock_minutes and STUCK_GRACE more (a bound, so a watchdog that
+        never asks, paused or asked before, does not hold the run open for ever)."""
+        reasons, roots = self._stuck_scan()
+        mine = sorted(i for i in reasons if i > low)
+        if not mine:
+            return []
+        mins = float((self.cfg["autonomy"] or {}).get("deadlock_minutes", 10) or 0)
+        st = self._deadlock_state()
+        now = time.time()
+        for i in mine:
+            r = roots[i]
+            if r is None:
+                continue
+            if r in self.consulting:
+                return None
+            if mins > 0 and r not in st["asked"] and now - float(st["seen"].get(str(i), now)) < mins * 60 + STUCK_GRACE:
+                return None
+        out = []
+        for i in mine:
+            it = self.store.get("work_items", i)
+            out.append(f"#{i} {(it['title'] if it else '')[:80]} can never start: {reasons[i]}")
+        return out
 
     def _end_run(self, run, state, why):
         run["state"], run["why"], run["ended"], run["pending"] = state, why, time.time(), ""

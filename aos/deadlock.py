@@ -9,9 +9,12 @@ import time
 import zlib
 
 KV = "deadlock"
+# What lets the items that wait on an item start: it, or a later attempt at it, merged, gave its report, or
+# found its work already on the base branch (no_changes is only set when the session said ALREADY DONE).
+DEP_DONE = ("merged", "reported", "no_changes")
 # A finished attempt with no later attempt that left its work undone: nothing will pick it up by itself.
-DEAD_END = {"failed": "failed", "no_changes": "made no changes", "conflict": "hit a merge conflict",
-            "test_failed": "failed its tests", "sent_back": "was sent back"}
+DEAD_END = {"failed": "failed", "conflict": "hit a merge conflict", "test_failed": "failed its tests",
+            "sent_back": "was sent back"}
 
 
 class DeadlockMixin:
@@ -47,7 +50,7 @@ class DeadlockMixin:
                 i = kid.get(i)
             return out
 
-        merged_ids = {r["id"] for r in rows if r["status"] in ("merged", "reported")}
+        merged_ids = {r["id"] for r in rows if r["status"] in DEP_DONE}
 
         def satisfied(d):
             return any(i in merged_ids for i in chain(d))

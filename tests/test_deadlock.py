@@ -133,6 +133,21 @@ def test_waiting_on_a_question_or_a_running_item_is_not_stuck():
     assert e.stuck_items() == {}, e.stuck_items()
 
 
+def test_a_dependency_found_already_done_lets_dependents_start():
+    """Epic 7: #533 failed, its retry said ALREADY DONE (no_changes: another item had merged the same files),
+    and #534, which waited on #533, sat queued for ever."""
+    reset()
+    a = item("Wire scripts", status="retried")
+    a2 = item("Wire scripts", status="no_changes", parent_id=a)
+    b = item("Closeout", [a])
+    assert e.stuck_items() == {}, e.stuck_items()
+    from aos.deadlock import DEP_DONE
+    merged = {r["id"] for r in e.store.query(f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
+    assert a2 in merged and e._chain_merged(a, merged)
+    wait = e._why_waiting(e.store.get("work_items", b), merged, e._per_provider()) or ""
+    assert f"#{a}" not in wait, wait
+
+
 def test_cycles_and_missing_dependencies_are_stuck():
     reset()
     x = item("X")
@@ -301,6 +316,50 @@ def test_goal_run_waits_while_a_running_item_holds_the_wave():
     e._save_run(run)
     GoalRunMixin.goal_run_tick(e)
     assert not planned, "a running item is in flight"
+
+
+def test_a_done_goal_run_with_stuck_work_stops_instead():
+    """The last wave says done, but some of its work can never start: the run waits for the watchdog, then
+    stops naming that work, instead of ending as done (Epic 7's closeout was left behind that way)."""
+    reset()
+    floor = max([r["id"] for r in e.store.query("SELECT id FROM work_items")] or [0])
+    a, a2, b, cc = incident()
+    run = dict(_run(floor), done=True, remaining=[], next_goal="")
+    e._save_run(run)
+    e.away = True
+    GoalRunMixin.goal_run_tick(e)
+    assert e.goal_run()["state"] == "running", "ended before the watchdog had its say"
+    os.environ["AOS_TEST_BLOCKED"] = json.dumps({"action": "ask_user", "reason": "not sure"})
+    e.deadlock_tick()
+    age()
+    tick_and_wait()                                                # asked; the orchestrator left it to you
+    GoalRunMixin.goal_run_tick(e)
+    r = e.goal_run()
+    assert r["state"] == "stopped" and f"#{b} B uses A can never start" in r["why"], r
+    ns = [x for x in e.needs_you() if x["kind"] == "goal_run"]
+    assert ns and "Goal run stopped" in ns[0]["text"], ns
+
+
+def test_a_done_goal_run_stops_when_the_watchdog_never_asks():
+    reset()
+    floor = max([r["id"] for r in e.store.query("SELECT id FROM work_items")] or [0])
+    a, a2, b, cc = incident()
+    e._save_run(dict(_run(floor), done=True, remaining=[], next_goal=""))
+    e.deadlock_tick()                                              # notes when they were first seen
+    GoalRunMixin.goal_run_tick(e)
+    assert e.goal_run()["state"] == "running"
+    age()                                                          # an hour on: past deadlock_minutes and the grace
+    GoalRunMixin.goal_run_tick(e)
+    assert e.goal_run()["state"] == "stopped", e.goal_run()
+
+
+def test_a_done_goal_run_without_stuck_work_ends_done():
+    reset()
+    floor = max([r["id"] for r in e.store.query("SELECT id FROM work_items")] or [0])
+    item("Merged", status="merged")
+    e._save_run(dict(_run(floor), done=True, remaining=[], next_goal=""))
+    GoalRunMixin.goal_run_tick(e)
+    assert e.goal_run()["state"] == "done", e.goal_run()
 
 
 # ------------------------------------------------------------------ (e) no change without stuck items
