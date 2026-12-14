@@ -47,6 +47,13 @@ on a higher tier is charged to the cheap start. On top of that the data carries:
   100 changed lines;
 - the main reason the reviewer gave for each send-back (tests, spec, bug, scope, style, other);
 - model turns and rate-limit hits per session;
+- `batch_failures`: batches that failed in the window, counted by outcome (`single_culprit`,
+  `interaction`, `conflict`, `unknown`), and the share of interactions whose items claimed no file in
+  common (the case file locks cannot catch). An interaction is a batch where every item passes on its own
+  but the failure needs two or more merged together. To tell, an item blamed only while others were
+  merged is run once on its own (`batch.probe_interactions`, one extra test run, not counted in the batch's test runs; off: it counts as
+  `unknown`). A flaky test that fails in the batch but passes on the probe is also recorded as an
+  interaction, so read the counts with that in mind. Counting only; the items are handled as before;
 - time each item spent queued, in review and waiting on you, from a history of its status changes;
 - rework: later bugfix or debugging items (or any naming the item as `#id`) that touched the same
   files within 7 days of a merge, their cost split across the merges they fixed;
