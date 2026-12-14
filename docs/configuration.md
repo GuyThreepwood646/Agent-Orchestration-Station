@@ -240,6 +240,13 @@ and a bundled one wins over a personal skill in `~/.claude/skills`. To use the s
 Claude Code sessions too, run `claude --plugin-dir <this folder>/aos-skills`, or copy the folders
 under `aos-skills/skills` into `~/.claude/skills`.
 
+## File grants
+
+`guard.max_file_grants` (default 5) caps how many files one item may have added to its claim mid-session
+when an implementer reports `NEEDS_FILE: <path> - <reason>` ([When agents need you](how-it-works.md#when-agents-need-you)).
+Refused paths count toward the cap. Past it the orchestrator is consulted instead (split the item). It is
+part of the gated `guard` block, so a repo's own config cannot raise it until you trust that config.
+
 ## Using the whole machine
 
 - **Reviews have their own slots** (`review.max_concurrent`, default 2), so a wave of reviews never

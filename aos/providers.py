@@ -77,8 +77,10 @@ on its own branch. Other agents are working on other items in parallel, in other
 item, its pass mark, the files you are cleared to change and its checks are at the end of this brief.
 
 ## Rules
-1. Change only the files you are cleared to change. If you truly must touch another file, keep the
-   change minimal and name the file and the reason in your report.
+1. Change only the files you are cleared to change. If you must touch another file, do not edit it:
+   stop, keep the work you have done, and end your report with one line per file:
+   NEEDS_FILE: <path in the repo> - <why you need it>. The coordinator adds the file to your claim
+   when no other item holds it (or once the holder has merged) and runs you again with it.
 2. You can run commands in your worktree: the project's scripts and tools, read-only git (log, show,
    diff, blame), the targeted check. Never run the full test suite or Unity: the coordinator merges
    finished items in batches, tests each batch once, and runs Unity. AOS's guard refuses what is not

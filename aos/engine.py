@@ -387,6 +387,31 @@ def _needs(report, denials=()):
     return {"gpu_gb": gpu, "services": services[:5]}
 
 
+def _needs_files(report, protect, repo=""):
+    """The NEEDS_FILE: <path> - <reason> lines of a report as ([(path, reason)], [(path, why refused)]).
+    Refused: a path outside the repo (absolute, or with ..), a protected path, or a pattern rather than a
+    file."""
+    asked, refused, seen = [], [], set()
+    for m in re.finditer(r"(?im)^\W*NEEDS_FILE:[\s*_`]*(.+)$", report or ""):
+        bits = re.split(r"\s+[-\u2013\u2014]\s+", m.group(1).strip(), maxsplit=1)
+        raw, reason = bits[0], (bits[1] if len(bits) > 1 else "")
+        path = _clean(raw.strip().strip("`'\"*_ "))
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        parts = path.split("/")
+        if re.match(r"^([a-zA-Z]:|/|~)", path) or ".." in parts or (repo and not os.path.abspath(
+                os.path.join(repo, path)).startswith(os.path.abspath(repo) + os.sep)):
+            refused.append((path, "it is outside the repository"))
+        elif _protected(path, protect):
+            refused.append((path, "it is a protected path (AOS's or the project's guard rails)"))
+        elif re.search(r"[*?\[]", path):
+            refused.append((path, "name each file; patterns are not accepted"))
+        else:
+            asked.append((path, reason.strip()))
+    return asked, refused
+
+
 def _grant_labels(want):
     out = []
     if want.get("gpu_gb"):
@@ -1065,6 +1090,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
                 if time.time() - self._last_touch_scan > 10:
                     self._last_touch_scan = time.time()
                     self.scan_touches()
+                    self.file_wait_tick()
                 if self.away and time.time() - self._last_autopilot > 20:
                     self._last_autopilot = time.time()
                     self.autopilot()
@@ -3447,6 +3473,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("item", f"#{item['id']} needs " + ", ".join(labels))
             self._consult(self.store.get("work_items", item["id"]), "question", ask)
             return
+        if code == 0 and item["files"] and not self.is_report(item) and self._file_requests(item, result):
+            return
         if question and code == 0:
             # The worktree and branch stay as they are; the answer continues in them, resuming this
             # conversation when the CLI can (see answer_item).
@@ -4011,6 +4039,138 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.update("work_items", root["id"], grants=json.dumps(g))
         self.log("item", f"#{item['id']}: {who} granted " + (", ".join(_grant_labels(g)) or "nothing"))
         return g
+
+    # ------------------------------------------------------------------ NEEDS_FILE: mid-session file claims
+    def _file_state(self, item):
+        """What the item's chain has asked for so far: {"granted": [paths], "refused": [paths]}."""
+        st = json.loads(self.store.kv_get(f"file_grants:{self._root(item)['id']}") or "{}")
+        return {"granted": list(st.get("granted") or []), "refused": list(st.get("refused") or [])}
+
+    def _file_holders(self, item, paths):
+        """path -> ids of the other active items that claim it (the same check the scheduler makes)."""
+        claims = self.active_claims(item["id"])
+        out = {}
+        for p in paths:
+            hold = [oid for oid, c in claims.items() if file_claimed(p, c)]
+            if hold:
+                out[p] = hold
+        return out
+
+    def _file_requests(self, item, report):
+        """A session ended its report with NEEDS_FILE lines. Widen its claim and resume it with the grant when
+        no other item holds the files; wait for the holder to merge (or be cancelled) when one does; ask the
+        orchestrator when the holder is itself stuck on a question or the item has used up its grants.
+        True when the item was dealt with (the caller must stop); False when the report named nothing new."""
+        asked, refused = _needs_files(report, self.cfg["guard"]["protect"], self.repo)
+        asked = [(p, r) for p, r in asked if not owns(p, item["files"])]
+        if not asked and not refused:
+            return False
+        with SCHED_LOCK:
+            item = self.store.get("work_items", item["id"])
+            st = self._file_state(item)
+            cap = int(self.cfg["guard"].get("max_file_grants", 5))
+            paths = [p for p, _ in asked]
+            if len(st["granted"]) + len(st["refused"]) + len(paths) + len(refused) > cap:
+                self._file_consult(item, f"The session asked for {', '.join(paths + [p for p, _ in refused])} outside its "
+                                         f"claim, but this item has already had {len(st['granted'])} file(s) granted and "
+                                         f"{len(st['refused'])} refused (limit {cap}). Splitting it into items that each "
+                                         "claim what they need is better than widening it again.")
+                return True
+            st["refused"] += [p for p, _ in refused]
+            held = self._file_holders(item, paths)
+            free = [p for p in paths if p not in held]
+            if free:
+                self._widen(item, free, st)
+            if held:
+                stuck = sorted({h for hs in held.values() for h in hs
+                                if (self.store.get("work_items", h) or {}).get("status") == "needs_input"})
+                self.store.kv_set(f"file_grants:{self._root(item)['id']}", json.dumps(st))
+                self._file_wait(item, held, refused, free)
+                if stuck:
+                    self._file_consult(self.store.get("work_items", item["id"]),
+                                       "The session needs " + ", ".join(held) + ", held by "
+                                       + ", ".join(f"#{h}" for h in stuck) + ", which is itself waiting on an answer, so "
+                                       "it may never merge. Settle one of them (answer it, cancel it, or move the file).")
+                return True
+            self.store.kv_set(f"file_grants:{self._root(item)['id']}", json.dumps(st))
+            self._file_resume(item, free, refused, st)
+            return True
+
+    def _widen(self, item, paths, st):
+        files = list(self.store.get("work_items", item["id"])["files"])
+        files += [p for p in paths if p not in files]
+        st["granted"] += [p for p in paths if p not in st["granted"]]
+        self.store.update("work_items", item["id"], files=files)
+        self.log("item", f"#{item['id']}: claim widened by {', '.join(paths)} (grant {len(st['granted'])}, "
+                         f"limit {int(self.cfg['guard'].get('max_file_grants', 5))})")
+
+    def _file_resume(self, item, granted, refused, st):
+        cap = int(self.cfg["guard"].get("max_file_grants", 5))
+        parts = []
+        if granted:
+            parts.append("The coordinator added " + ", ".join(granted) + " to the files you may change "
+                         f"(file grant {len(st['granted'])} of {cap}). It is yours now.")
+        if refused:
+            parts.append("Refused, do not change: " + "; ".join(f"{p} ({w})" for p, w in refused)
+                         + ". Work without them, or say in your report what is in the way.")
+        msg = " ".join(parts) + " Carry on with the work."
+        it = self.store.get("work_items", item["id"])
+        self.store.update("work_items", it["id"], review="You ended your report asking for files outside your claim: "
+                          + ", ".join(granted + [p for p, _ in refused]))
+        self.store.kv_set(f"file_wait:{it['id']}", "")
+        self.answer_item(self.store.get("work_items", it["id"]), msg, who="coordinator")
+
+    def _file_wait(self, item, held, refused, free):
+        """The item waits (needs_input, so it keeps its claims and worktree) for the holders of held files."""
+        holders = sorted({h for hs in held.values() for h in hs})
+        names = ", ".join(f"{p} (held by #{', #'.join(str(h) for h in hs)})" for p, hs in held.items())
+        wait = {"files": list(held), "holders": holders, "free": free, "refused": refused, "consulted": False}
+        self.store.kv_set(f"file_wait:{item['id']}", json.dumps(wait))
+        note = f"Waiting for {', '.join('#' + str(h) for h in holders)} to merge before it may change {', '.join(held)}."
+        ask = "The session needs files another item holds: " + names + ". It resumes by itself once they are free."
+        chat = json.loads(self.store.get("work_items", item["id"])["chat"] or "[]") + [
+            {"who": "agent", "text": ask, "ts": time.time()}]
+        self.store.update("work_items", item["id"], status="needs_input", review=ask, chat=json.dumps(chat),
+                          notes=note[:500])
+        self.log("item", f"#{item['id']}: {note}")
+
+    def _file_consult(self, item, detail):
+        chat = json.loads(item["chat"] or "[]") + [{"who": "agent", "text": detail, "ts": time.time()}]
+        self.store.update("work_items", item["id"], status="needs_input", review=detail, chat=json.dumps(chat),
+                          notes=("Needs a file outside its claim: " + detail)[:500])
+        self.store.kv_set(f"file_wait:{item['id']}", "")
+        self.log("item", f"#{item['id']}: {detail[:200]}")
+        self._consult(self.store.get("work_items", item["id"]), "question", detail)
+
+    def file_wait_tick(self):
+        """Resume items that wait for a held file once its holder has merged or been cancelled."""
+        for r in self.store.query("SELECT k, v FROM kv WHERE k LIKE 'file_wait:%'"):
+            if not r["v"]:
+                continue
+            iid = int(r["k"].split(":", 1)[1])
+            wait = json.loads(r["v"])
+            with SCHED_LOCK:
+                item = self.store.get("work_items", iid)
+                if not item or item["status"] != "needs_input" or iid in self.consulting:
+                    if not item or item["status"] != "needs_input":
+                        self.store.kv_set(r["k"], "")
+                    continue
+                held = self._file_holders(item, wait["files"])
+                if held:
+                    stuck = [h for hs in held.values() for h in hs
+                             if (self.store.get("work_items", h) or {}).get("status") == "needs_input"]
+                    if stuck and not wait.get("consulted"):
+                        wait["consulted"] = True
+                        self.store.kv_set(r["k"], json.dumps(wait))
+                        self._file_consult(item, "The session needs " + ", ".join(held) + ", held by "
+                                           + ", ".join(f"#{h}" for h in sorted(set(stuck))) + ", which is itself waiting "
+                                           "on an answer, so it may never merge.")
+                    continue
+                st = self._file_state(item)
+                self._widen(item, wait["files"], st)
+                self.store.kv_set(f"file_grants:{self._root(item)['id']}", json.dumps(st))
+                self._file_resume(self.store.get("work_items", iid), wait.get("free", []) + wait["files"],
+                                  [tuple(x) for x in wait.get("refused") or []], st)
 
     def _answered(self, item):
         """Every question answered on any attempt at item, oldest first, without repeats."""
@@ -5239,7 +5399,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             answer += f" (granted: {', '.join(_grant_labels(want))}; on this run and every later attempt)"
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
         chat = json.loads(item["chat"] or "[]") + [{"who": who, "text": answer, "ts": time.time()}]
-        by = "The user" if who == "you" else "The orchestrator"
+        by = "The user" if who == "you" else "The coordinator" if who == "coordinator" else "The orchestrator"
         desc = (item["description"] or "") + (f"\n\n## Your question and the answer\nYou asked: "
                                               f"{item['review']}\n{by} answered: {answer}\nContinue the work "
                                               "with that answer. Your earlier work is already in the worktree.")
@@ -5664,6 +5824,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             st = it["status"]
             if it["id"] in self.consulting:
                 continue                                  # the orchestrator is on it
+            if st == "needs_input" and self.store.kv_get(f"file_wait:{it['id']}"):
+                continue                                  # waiting for a holder to merge: it resumes by itself
             who = self._who(it, roles=roles)
             if st == "needs_input" and json.loads(it.get("wants") or "{}"):
                 out.append({"who": who, "key": f"g{it['id']}-{it['updated']}", "kind": "command_blocked",
