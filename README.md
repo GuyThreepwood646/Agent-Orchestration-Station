@@ -27,13 +27,19 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **It only asks you what it must.** Agents put their questions to the orchestrator first. What reaches
   you arrives as a button or a short reply, in the dashboard or on your phone.
 - **Every dollar is accounted for.** Spend and tokens per hour, per task type and per model, with
-  success rates, so you can see which model earns its price.
+  success rates and first-try rates, so you can see which model earns its price.
 - **Fits the project.** Packs for software, web, Unity games, 3D art and story text decide which kinds
   of work plans offer, which skills each gets and what AOS asks you to install. A game is one pack among
   several, not the assumption.
 
 ## Highlights
 
+- **Escalation that fits the problem.** Only send-backs a bigger model can fix (bugs, failing tests)
+  move an item up a tier. When the pass mark is unclear or the change went outside the item's files, the
+  orchestrator is consulted instead. [How AOS works](docs/how-it-works.md#how-work-flows)
+- **Files outside the claim.** An agent that needs a file it does not hold asks for it with `NEEDS_FILE`
+  instead of editing it; AOS adds the file to its claim when nothing else holds it.
+  [When agents need you](docs/how-it-works.md#when-agents-need-you)
 - **Phone control.** Pair a Telegram bot and approve plans, answer agents and run batches from anywhere.
   [Phone and voice](docs/phone-and-voice.md)
 - **Work without me.** One switch lets the orchestrator stand in for you while you are away: plans
@@ -60,7 +66,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   runs split across copies of the project, and AI-made 3D assets through the Video Game Asset Creator.
   [Game development](docs/game-dev.md)
 - **A tuning advisor.** An optimizer reads your Reports data and suggests which model, tier and effort
-  each task type should use, with the numbers behind it. [Reports and cost](docs/reports.md)
+  each task type should use, with the numbers behind it. Reports also show the first-try rate per task
+  type and starting tier, with restarts and other hiccup retries left out, and record why each failed
+  batch failed. [Reports and cost](docs/reports.md)
 - **Role skills included.** General engineering, UX, QA and product review for any project, plus game
   design, balance, art direction, narrative and Unity practice, handed to each agent for its kind of
   work.
@@ -96,7 +104,7 @@ flowchart LR
    its files, the files to leave alone and the skills for its kind of work.
 4. **Review.** When the agent finishes, AOS runs the item's own check, then a reviewer model accepts the
    change or sends it back with numbered findings. A send-back carries on in the same conversation;
-   repeated failures move the item up a tier.
+   repeated send-backs a bigger model can fix move the item up a tier.
 5. **Merge and test.** Accepted items are merged together and your test command runs once. If it
    passes, your branch moves forward; if not, the batch is split to find the cause.
 
@@ -154,8 +162,8 @@ in `<repo>.worktrees\`. It never commits its own files to your project.
 |---|---|
 | ![Work items with their tier, model, branch and status](docs/screenshots/work-items.jpg) | ![An agent asks a question and the orchestrator answers it](docs/screenshots/chat.png) |
 | **Work items:** each with its task type, tier, model, branch and status. | **Questions:** an agent asks, the orchestrator answers, and you only step in when needed. |
-| ![Spend and tokens per hour, and a breakdown by session type](docs/screenshots/reports-spend.jpg) | ![Success, first-pass rate and cost per merge by task type and model](docs/screenshots/reports-tuning.jpg) |
-| **Spend:** list price and tokens per hour, by planning, consults, implementers, reviewers, reports, asset builds and vision. | **Tuning:** success rate, first-pass rate and cost per merge for every task type and model. |
+| ![Spend and tokens per hour, and a breakdown by session type](docs/screenshots/reports-spend.jpg) | ![First-try rate and cost per merge by task type and starting tier](docs/screenshots/reports-tuning.jpg) |
+| **Spend:** list price and tokens per hour, by planning, consults, implementers, reviewers, reports, asset builds and vision. | **First try:** first-try rate, hiccup retries and cost per merge for each task type and starting tier. |
 
 ![Task types with cheap, mid and top models](docs/screenshots/settings-models.jpg)
 
@@ -166,7 +174,7 @@ The dashboard has five tabs:
 - **Work:** the machine's load, the orchestrator (plan a goal, or chat with it), work items, sessions,
   batches and activity.
 - **Files and hardware:** which files agents hold, what each session has reserved, and token totals.
-- **Reports:** spend, tuning and reviewer tables, escalations, consults, and the optimizer.
+- **Reports:** spend, tuning, first-try and reviewer tables, escalations, consults, and the optimizer.
 - **Records:** what the orchestrator has learned, its chapters, and rule changes waiting for you.
 - **Settings:** providers, models and tiers, task types, limits, phone, voice and more.
 
