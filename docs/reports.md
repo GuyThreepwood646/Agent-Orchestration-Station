@@ -16,6 +16,14 @@ The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 
   rates, escalations away from that model, cost per merge, and what failed attempts cost. Use it
   to pick each task type's models.
 - **Reviewers:** send-back rate, and misses (work passed that then failed the batch tests).
+- **First try by starting tier:** per task type and the tier a chain started on, the chains, how many
+  merged, how many merged on the first try, the first-try rate (over chains that merged or were dropped),
+  dropped chains, hiccup retries, escalations, and cost per merge. A first try is a merge with no
+  send-back and no failure that was the agent's fault; a retry after a hiccup (a restart, git lock,
+  failed install or timeout) does not break it, and each one is counted under "Hiccup retries". In the
+  Tuning table, a failed attempt that a hiccup retry replaced is left out of the rates and not counted as
+  failed. Each hiccup retry is recognised by its tier reason ("infra retry"), so a user tier override made
+  after a hiccup makes that chain count as not first try.
 
 `browse.py` calls are not counted in Reports yet. Unlike look calls (which are read from `look.log` and counted as vision spend on their item), `browse.py` only writes its own `browse.log` and uses no model, so its time and calls do not appear in any table or on the item.
 

@@ -671,6 +671,16 @@ class _Adopted:
             return None
 
 
+INFRA_REASON = "infra retry"     # tier_reason of an attempt made after an infrastructure failure (see _failed)
+
+
+def _hiccup_link(item):
+    """True when item is a hiccup retry: an attempt made after a failure that was not the agent's fault
+    (restart, git lock, could not start). Its tier_reason says so; a send-back, a failure or an escalation
+    gives another reason. A user tier override replaces the reason, so such an item counts as not a hiccup."""
+    return str(item["tier_reason"] or "").startswith(INFRA_REASON)
+
+
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
@@ -4366,8 +4376,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def reports(self):
         """Escalations, orchestrator consults, and per task type how work went and what it cost."""
-        items = self.store.query("SELECT id, parent_id, task_type, status, tier, provider, model, title, created "
-                                 "FROM work_items")
+        items = self.store.query("SELECT id, parent_id, task_type, status, tier, tier_reason, provider, model, title, "
+                                 "created FROM work_items")
         per = {r["work_item_id"]: r for r in self.store.query(
             "SELECT work_item_id, SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)"
             "+COALESCE(tok_out,0)) t, SUM(cost_usd) c, COUNT(*) n FROM sessions WHERE work_item_id IS NOT NULL "
@@ -4390,17 +4400,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if self.is_report(root):
                 continue
             s = summary.setdefault(root["task_type"], {"task_type": root["task_type"], "items": 0, "open": 0,
-                                                     "merged": 0, "first_try": 0, "retried": 0, "escalated": 0,
-                                                     "dropped": 0, "attempts": 0, "tokens": 0, "cost": 0.0,
-                                                     "wasted_tokens": 0})
+                                                     "merged": 0, "first_try": 0, "retried": 0, "infra_retries": 0,
+                                                     "escalated": 0, "dropped": 0, "attempts": 0, "tokens": 0,
+                                                     "cost": 0.0, "wasted_tokens": 0})
             s["items"] += 1
             s["attempts"] += len(chain)
             tiers = [TIERS.index(c["tier"]) for c in chain if c["tier"] in TIERS]
             s["retried"] += len(chain) > 1
+            s["infra_retries"] += sum(_hiccup_link(c) for c in chain[1:])
             s["escalated"] += bool(tiers) and max(tiers) > tiers[0]
             merged = last["status"] == "merged"
             s["merged"] += merged
-            s["first_try"] += merged and len(chain) == 1
+            # First try: merged, and every attempt after the first was a hiccup retry (no send-back, no failure
+            # that was the agent's fault).
+            s["first_try"] += merged and all(_hiccup_link(c) for c in chain[1:])
             s["dropped"] += last["status"] == "cancelled"
             s["open"] += last["status"] not in SETTLED_ITEM and last["status"] not in ("failed",)
             for c in chain:
@@ -4684,6 +4697,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "totals": m["totals"],
             "by_session_type": m["kinds"],
             "tuning_task_type_by_model": m["tuning"],
+            "first_try_by_task_type_tier": m["first_try_by_tier"],
             "reviewers": m["reviewers"],
             "work_by_task_type_all_time": r["summary"],
             "escalations": trim(r["escalations"], ("ts", "root_id", "task_type", "from_tier", "from_provider",
@@ -4786,7 +4800,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                    f"{root['provider']}/{root['model']}" + (f" ({eff})" if eff else ""))
             r = out.setdefault(key, {
                 "task_type": key[0], "start_tier": key[1], "start_model": key[2], "chains": 0, "merged": 0,
-                "dropped": 0, "open": 0, "escalated": 0, "attempts": 0, "impl_cost": 0.0, "look_cost": 0.0,
+                "dropped": 0, "open": 0, "escalated": 0, "first_try": 0, "infra_retries": 0, "attempts": 0,
+                "impl_cost": 0.0, "look_cost": 0.0,
                 "review_cost": 0.0, "consult_cost": 0.0, "all_in_cost": 0.0, "unpriced": 0, "picked": 0,
                 "reviewer_models": {}, "chain_all_in": [], "roots": [], "_walls": [], "_slot": 0.0, "_done_cost": 0.0,
                 "_firsts": []})
@@ -4807,6 +4822,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             r["roots"].append(rid)
             r["attempts"] += len(ids)
             r["escalated"] += len({rows[i]["tier"] for i in ids if rows[i]["tier"]}) > 1
+            links = [i for i in ids if i != rid]                  # every attempt after the root
+            r["infra_retries"] += sum(_hiccup_link(rows[i]) for i in links)
             for k, f in (("impl", "impl_cost"), ("look", "look_cost"), ("review", "review_cost"),
                          ("consult", "consult_cost")):
                 r[f] += tot[k]
@@ -4816,6 +4833,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             r["_firsts"].append(root["created"])
             if ok:
                 r["merged"] += 1
+                r["first_try"] += all(_hiccup_link(rows[i]) for i in links)
                 r["_done_cost"] += allin
                 r["chain_all_in"].append(round(allin, 4))
                 ends = [rows[i]["ended"] for i in ok if rows[i]["ended"]]
@@ -5113,13 +5131,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                   "peak_cost": max((sum(b["cost"].values()) for b in buckets), default=0)}
         return {"hours": hours, "start": start, "end": end, "groups": list(self.METRIC_GROUPS), "buckets": buckets,
                 "totals": totals, "kinds": sorted(kinds.values(), key=lambda k: -(k["cost"] or 0) - k["tokens"] / 1e9),
+                "first_try_by_tier": optdata.first_try_rows(self.chain_costs(start, end)),
                 **self._tuning(sess, start, end)}
 
     def _tuning(self, sess, start, end):
         """Per task type and implementer model: how attempts ended and what a merge cost. Per reviewer model:
         how often it sent work back, and how often work it passed then broke the batch tests (a miss)."""
         items = {i["id"]: i for i in self.store.query(
-            "SELECT id, parent_id, task_type, status, tier, provider, model, created FROM work_items")}
+            "SELECT id, parent_id, task_type, status, tier, tier_reason, provider, model, created FROM work_items")}
+        # Items that were retried after a hiccup: their failure was not the agent's fault, so it is not a failure.
+        hiccuped = {it["parent_id"] for it in items.values() if _hiccup_link(it) and it["parent_id"] is not None}
+
+        def clean(it):
+            """No send-back and no agent-fault failure on the way to it: every attempt after the first is a hiccup."""
+            while it["parent_id"] in items:
+                if not _hiccup_link(it):
+                    return False
+                it = items[it["parent_id"]]
+            return True
         impl_cost, rev = {}, {}
         for s in sess:
             if not s["work_item_id"]:
@@ -5144,20 +5173,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             eff = (impl_cost.get(iid) or [0, 0, 0, None])[3]
             key = (it["task_type"], it["tier"] or "", f"{it['provider']}/{it['model']}" + (f" ({eff})" if eff else ""))
             r = rows.setdefault(key, {"task_type": key[0], "tier": key[1], "model": key[2], "attempts": 0,
-                                      "merged": 0, "first_pass": 0, "sent_back": 0, "failed": 0, "open": 0,
+                                      "merged": 0, "first_pass": 0, "sent_back": 0, "failed": 0, "infra_failed": 0,
+                                      "infra_retries": 0, "open": 0,
                                       "escalated_from": 0, "cost": 0.0, "wasted_cost": 0.0, "tokens": 0,
                                       "wasted_tokens": 0, "unpriced": 0})
             cost, tok, unp, _ = impl_cost.get(iid, (0.0, 0, 0, None))
             r["attempts"] += 1
+            r["infra_retries"] += _hiccup_link(it)
             r["cost"] += cost
             r["tokens"] += tok
             r["unpriced"] += unp
             st = it["status"]
             if st in ("merged", "reported"):
                 r["merged"] += 1
-                r["first_pass"] += it["parent_id"] is None
+                r["first_pass"] += clean(it)
             elif st in bad:
-                r["sent_back" if st == "sent_back" else "failed"] += 1
+                if iid in hiccuped:                  # failed by a hiccup and retried: left out of the rates
+                    r["infra_failed"] += 1
+                else:
+                    r["sent_back" if st == "sent_back" else "failed"] += 1
                 r["wasted_cost"] += cost
                 r["wasted_tokens"] += tok
             else:
