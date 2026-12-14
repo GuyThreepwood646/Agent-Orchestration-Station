@@ -80,6 +80,9 @@ DEPENDENCY_TYPE = "dependency"
 DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|"
                               r"requirements[^/]*\.txt|package\.json|pyproject\.toml)$", re.I)
 REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "other")
+# Send-back kinds that count toward moving up a tier by default: a bigger model can fix these. A spec
+# or scope objection is about the item's definition, which a bigger model cannot repair.
+ESCALATE_ON = ["bug", "tests", "other"]
 NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
 
 
@@ -3935,7 +3938,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               f"The reviewer sent it back again: {summary} " + " ".join(findings))
             elif verdict == "send_back":
                 self.store.update("work_items", item["id"], review_kind=kind)
-                self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"))
+                self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"), kind=kind)
             else:
                 self.store.update("work_items", item["id"], review="The reviewer gave no verdict.",
                                   notes=f"The reviewer gave no verdict (exit {code}). Accept or send back yourself.")
@@ -3959,7 +3962,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return bool(trees[0]) and trees[0] == trees[1]
 
     # ------------------------------------------------------------------ send-backs and escalation
-    def _send_back(self, item, findings, why):
+    def _send_back(self, item, findings, why, kind=None):
         """The attempt failed review or its check: record why, free its worktree (the branch stays as the
         next attempt's starting point) and queue the next attempt as a new item."""
         text = "\n".join(findings)
@@ -3969,7 +3972,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("review", f"#{item['id']} sent back: {why}"[:300])
         extra = ("A previous attempt is already in your worktree (it starts from that attempt's branch). "
                  "Keep what is right and fix these findings:\n" + text)
-        return self._next_attempt(item, why, extra, s["branch"] if s else None, session=s)
+        return self._next_attempt(item, why, extra, s["branch"] if s else None, session=s, kind=kind,
+                                  findings=text)
 
     def _root(self, item):
         while item["parent_id"]:
@@ -4047,32 +4051,82 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return self._next_attempt(item, why, extra or f"The previous attempt failed: {why}.", start_from,
                                   session=session)
 
+    def _tier_history(self, item, tier, kind):
+        """The attempts on this tier that led to item, newest first, as (item, send-back kind), leaving out
+        the ones that used no round (an infra retry's predecessor). kind is item's own send-back kind."""
+        out, cur, child = [], item, None
+        while cur and (cur["tier"] or tier) == tier:
+            if not (child and (child["tier_reason"] or "").startswith("infra retry")):
+                out.append((cur, kind if cur is item else cur["review_kind"]))
+            child, cur = cur, (self.store.get("work_items", cur["parent_id"]) if cur["parent_id"] else None)
+        return out
+
+    def _escalation_state(self, item, tier, kind):
+        """How many rounds this tier has used (total), how many of them count toward a move up a tier
+        (review.escalate_on; no kind counts; style counts once), and the kinds seen, newest first."""
+        on = self.cfg["review"].get("escalate_on")
+        on = set(ESCALATE_ON if on is None else on)
+        hist = self._tier_history(item, tier, kind)
+        counted, style_seen = 0, False
+        for _, k in reversed(hist):
+            if not k or k in on:
+                counted += 1
+            elif k == "style" and not style_seen:
+                counted += 1
+            if k == "style":
+                style_seen = True
+        return len(hist), counted, [k or "" for _, k in hist]
+
+    def _chain_kinds(self, item, kind):
+        """Every send-back kind on the ancestors of item, plus item's own."""
+        out, cur = [kind], item
+        while cur and cur["parent_id"]:
+            cur = self.store.get("work_items", cur["parent_id"])
+            if cur:
+                out.append(cur["review_kind"])
+        return out
+
     def _next_attempt(self, item, why, extra, start_from, force=False, infra=False, tier_override=None,
-                      description=None, session=None):
+                      description=None, session=None, kind=None, findings=""):
         """Same tier for up to max_rounds_per_tier attempts, then the next tier up; after the top tier
         has used its rounds the orchestrator is consulted, and only then does the item wait for you
         (unless you asked for the retry yourself). session: the attempt's session, whose worktree is
         either handed on (the next attempt resumes its conversation, see _resume_retry) or removed
         with its branch kept as the next attempt's starting point."""
-        max_r = int(self.cfg["review"].get("max_rounds_per_tier", 3))
+        rv = self.cfg["review"]
+        max_r = int(rv.get("max_rounds_per_tier", 3))
         tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
         rnd = item["round"] or 1
+        plain = not (tier_override in TIERS or infra or why.startswith("redo after conflict"))
+        moved = ""
+        total, counted, kinds = self._escalation_state(item, tier, kind) if plain else (rnd, rnd, [])
+        hard = max_r * 2                  # no item loops on one tier for more than this many rounds
+        if plain and total < hard and counted < max_r and self._consult_first(item, kind, why, findings, session):
+            return None
         if tier_override in TIERS:
             new_tier, new_round, reason = tier_override, 1, f"orchestrator: {why}"
         elif infra:
             new_tier, new_round, reason = tier, rnd, why
         elif why.startswith("redo after conflict"):
             new_tier, new_round, reason = tier, rnd, item["tier_reason"]
-        elif rnd < max_r:
-            new_tier, new_round, reason = tier, rnd + 1, f"retry: {why}"
+        elif total < hard and counted < max_r:
+            new_tier, new_round = tier, total + 1
+            if counted < total:
+                moved = (f"kept on tier: {kind or 'send-back'} does not need a bigger model, "
+                         f"{counted} of {max_r} counting rounds used")
+                reason = f"retry: {why}"
+            else:
+                reason = f"retry: {why}"
         elif TIERS.index(tier) < len(TIERS) - 1:
-            new_tier, new_round, reason = TIERS[TIERS.index(tier) + 1], 1, f"escalate after {max_r} rounds"
+            new_tier, new_round = TIERS[TIERS.index(tier) + 1], 1
+            moved = self._moved_up_reason(kinds, counted, total, max_r, hard)
+            reason = f"escalate after {max_r} rounds" if counted >= max_r else f"escalate after the hard cap of {hard} rounds"
         elif force:
             new_tier, new_round, reason = tier, rnd + 1, "user retry on top tier"
         else:
-            self.log("review", f"#{item['id']} failed {max_r} rounds on the top tier")
+            self.log("review", f"#{item['id']} failed {total} rounds on the top tier")
             current = self.store.get("work_items", item["id"])["notes"] or ""
-            self.store.update("work_items", item["id"], notes=current + f" Failed {max_r} rounds on the top tier.")
+            self.store.update("work_items", item["id"], notes=current + f" Failed {total} rounds on the top tier.")
             self._free_worktree(session, keep_branch=True)
             self._consult(self.store.get("work_items", item["id"]), "exhausted",
                           f"Every tier used its {max_r} attempts. The last one: {why}. {extra[:1500]}")
@@ -4106,14 +4160,57 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               notes=f"{cur['status']}: {cur['notes'] or ''}"[:500])
         new = self.create_item(root["title"], description, item["task_type"], item["files"], item["depends_on"],
                                max(1, item["priority"] - 1), status, parent_id=item["id"],
-                               notes=f"Attempt after #{item['id']}: {why}"[:300], tier=new_tier,
+                               notes=(f"Attempt after #{item['id']}: {why}"[:220] + (
+                                   f" ({moved})" if moved else ""))[:300],
+                               tier=new_tier,
                                tier_reason=reason, round_=new_round, pass_mark=item["pass_mark"],
                                tests=item["tests"], start_from=start_from, resume=resume)
         if resume:
             self.log("item", f"#{new} resumes the conversation of s{session['id']} (#{item['id']})")
         if TIERS.index(new_tier) > TIERS.index(tier):
-            self._record_escalation(item, root, tier, new_tier, why, new)
+            self._record_escalation(item, root, tier, new_tier, f"{moved}: {why}" if moved else why, new)
         return new
+
+    def _moved_up_reason(self, kinds, counted, total, max_r, hard):
+        """Why the next attempt moves up a tier, as it is logged in the item and the escalation record."""
+        if counted >= max_r:
+            names = [k for k in kinds if k]
+            tally = {}
+            for k in names:
+                tally[k] = tally.get(k, 0) + 1
+            parts = ", ".join(f"{n} {k}" for k, n in sorted(tally.items(), key=lambda x: -x[1])) if tally else ""
+            return f"moved up: {counted} send-backs" + (f" ({parts})" if parts else "")
+        return f"moved up: {total} rounds on the tier (hard cap {hard}), only {counted} of them counting"
+
+    def _consult_first(self, item, kind, why, findings, session):
+        """A spec or scope send-back is about the item's definition, which a bigger model cannot fix:
+        after review.spec_rounds spec send-backs (and on the first scope one) the orchestrator is asked
+        instead of retrying. True when it was asked (the item then waits for its answer)."""
+        rv = self.cfg["review"]
+        on = set(rv.get("escalate_on") if rv.get("escalate_on") is not None else ESCALATE_ON)
+        if kind not in ("spec", "scope") or kind in on:
+            return False
+        n = sum(1 for k in self._chain_kinds(item, kind) if k == kind)
+        if kind == "spec":
+            lim = max(1, int(rv.get("spec_rounds", 2)))
+            if n < lim or n % lim:
+                return False
+            situation = "unclear_pass_mark"
+            detail = (f"The reviewer has sent this item back {n} times because it does not match the brief or "
+                      f"pass mark. A bigger model cannot fix an unclear pass mark. Latest findings:\n{findings[:1500]}")
+        else:
+            if n != 1:
+                return False
+            situation = "scope_creep"
+            detail = ("The reviewer says the change went beyond what the item claimed, or the claim is too narrow. "
+                      f"Latest findings:\n{findings[:1500]}")
+        note = f"kept on tier: {kind}, orchestrator consulted"
+        cur = self.store.get("work_items", item["id"])
+        self.store.update("work_items", item["id"], notes=f"{cur['notes'] or ''} ({note})"[:500])
+        self.log("review", f"#{item['id']} {note}")
+        self._free_worktree(session, keep_branch=True)
+        self._consult(self.store.get("work_items", item["id"]), situation, detail)
+        return True
 
     def _resume_retry(self, item, s):
         """(resume record, "") when the next attempt at item should resume s's conversation in its
@@ -4229,6 +4326,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
                        "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
                        "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}",
+                       "unclear_pass_mark": f"The reviewer keeps sending it back as not matching the brief or pass mark.\n{detail}",
+                       "scope_creep": f"The reviewer sent it back for scope.\n{detail}",
                        "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
                 item_text = providers.CONSULT_ITEM.format(
@@ -4322,6 +4421,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               review=f"Accepted by the orchestrator: {reason}",
                               notes=f"The orchestrator accepted it: {reason}"[:500])
             return
+        if situation in ("unclear_pass_mark", "scope_creep") and action in ("retry", "rewrite", "widen", "keep"):
+            tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
+            s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+            upd = {}
+            pm = str(data.get("pass_mark", "")).strip()
+            if pm:
+                upd["pass_mark"] = pm
+            if action == "widen" and isinstance(data.get("files"), list):
+                upd["files"] = [str(f) for f in data["files"] if str(f).strip()][:50]
+            if upd:
+                self.store.update("work_items", iid, **upd)
+                item = self.store.get("work_items", iid)
+            self._next_attempt(item, f"{action} advised: {reason}"[:200], "The orchestrator reviewed the send-backs and "
+                               f"advised: {reason}" + (f"\nThe pass mark is now: {pm}" if pm else ""),
+                               s["branch"] if s else None, tier_override=tier,
+                               description=str(data.get("description", "")).strip() or None)
+            return
         if action == "retry" and situation in ("exhausted", "stuck_review"):
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             desc = str(data.get("description", "")).strip()
@@ -4333,7 +4449,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop") \
                 and self.apply_blocked_dependency(item, action, reason, data):
             return
-        if action == "split" and situation in ("exhausted", "blocked_dependency") and isinstance(data.get("items"), list) and data["items"]:
+        if action == "split" and situation in ("exhausted", "blocked_dependency", "unclear_pass_mark", "scope_creep") and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             # Parts run one after another in the order given (each after the previous), unless the
             # orchestrator says they are independent; the split item's own dependencies hold the first
@@ -4352,7 +4468,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     f"{' (in parallel)' if parallel else ' (in order)'}: {reason}"[:500])
             self._repoint_deps(iid, made if parallel else made[-1:])
             return
-        if action == "drop" and situation == "exhausted":
+        if action == "drop" and situation in ("exhausted", "unclear_pass_mark", "scope_creep"):
             self.store.update("work_items", iid, status="cancelled", notes=f"Dropped by the orchestrator: {reason}"[:500])
             return
         # ask_user, or nothing usable: it comes to you, with the orchestrator's question when it gave one.

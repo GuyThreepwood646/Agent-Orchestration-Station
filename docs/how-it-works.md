@@ -48,9 +48,16 @@ Back to the [README](../README.md).
    tried and why. It starts a fresh session instead after a round that changed nothing, on a move up
    a tier, or once the conversation reads more than `review.resume_limit` (120,000) tokens a call; a
    fresh session gets the last one's report. `review.resume_retries` turns this off. After
-   `review.max_rounds_per_tier` attempts (3) on one tier, the next attempt moves up a tier; after
-   the top tier the orchestrator is consulted (it may retry, split or drop the item), and only then
-   does it wait for you.
+   `review.max_rounds_per_tier` counting send-backs (3) on one tier, the next attempt moves up a tier;
+   after the top tier the orchestrator is consulted (it may retry, split or drop the item), and only
+   then does it wait for you. A send-back counts only when its reviewer `kind` is in
+   `review.escalate_on` (`bug`, `tests`, `other`), or when it has no kind: a bigger model cannot fix an
+   unclear pass mark. `spec` send-backs stay on the tier, and after `review.spec_rounds` (2) of them
+   the orchestrator is asked to rewrite the pass mark, split or drop the item. A `scope` send-back
+   consults the orchestrator once (widen the files, split or keep). `style` counts at most once per
+   tier. A tier never runs more than twice `max_rounds_per_tier` rounds, whatever the kinds. The
+   escalation record and the item notes say why ("moved up: 3 send-backs (3 bug)", "kept on tier:
+   spec, orchestrator consulted").
 8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
    branch and runs your test command **once**. With no test command or batch checks there is nothing to
    share, so each accepted item merges at once; a batch also starts at once when a queued item waits on
