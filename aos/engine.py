@@ -30,7 +30,7 @@ import psutil
 
 from . import devserver, git_ops, guard, logview, optdata, packs, providers, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
-from .deadlock import DeadlockMixin
+from .deadlock import DEP_DONE, DeadlockMixin
 from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
@@ -1353,7 +1353,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
             if not queued:
                 return
             merged = {r["id"] for r in self.store.query(
-                "SELECT id FROM work_items WHERE status IN ('merged','reported')")}
+                f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
             per_provider = self._per_provider()
             for item in queued:
                 wait = self._why_waiting(item, merged, per_provider)
@@ -1604,7 +1604,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
             label = (packs.PROVIDER_REQUIREMENTS.get(pname) or {}).get("label") or pname
             return (f"{label} is not installed ('{miss}' is not on PATH; see Requirements in Settings): install it, "
                     "or move this item to a tier that uses another provider")
-        # A dependency counts as merged when it, or a later attempt at it, has merged.
+        # A dependency counts as merged when it, or a later attempt at it, has merged (or found its work
+        # already done: see DEP_DONE).
         pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
         if pending:
             return self._dep_wait(item, pending)
