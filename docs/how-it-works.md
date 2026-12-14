@@ -63,7 +63,10 @@ Back to the [README](../README.md).
    share, so each accepted item merges at once; a batch also starts at once when a queued item waits on
    an accepted one. If it passes, the base branch fast-forwards. If it
    fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
-   test failures go back through step 7.
+   test failures go back through step 7. Each batch that fails is also recorded as why: one item failed
+   alone, items failed only together (an interaction, tried once on its own unless
+   `batch.probe_interactions` is off), only conflicts, or unknown. This changes nothing about what
+   happens to the items; it is measured in the optimizer data ([Reports](reports.md)).
 9. **The next wave.** A goal bigger than one plan, such as an epic, is planned in waves, and AOS plans
    each next wave by itself once the last one is merged
    ([Goals bigger than one plan](#goals-bigger-than-one-plan)).

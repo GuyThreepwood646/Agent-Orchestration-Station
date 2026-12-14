@@ -4758,6 +4758,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             threading.Thread(target=self._optimize, args=(max(1, min(hours, 24 * 90)), o), daemon=True).start()
         return "started"
 
+    def _batch_failure_counts(self, start):
+        """Failed batches since start, by outcome. For interactions, how many involved items that claim no
+        file in common: file locks cannot stop those, so that share is the case a plan declaration would
+        have to catch. interaction_no_shared_file_share is None until there is an interaction."""
+        counts = {k: 0 for k in ("single_culprit", "interaction", "conflict", "unknown")}
+        no_share = 0
+        for r in self.store.query("SELECT outcome, shared_file FROM batch_failures WHERE ts >= ?", (start,)):
+            counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
+            if r["outcome"] == "interaction" and not r["shared_file"]:
+                no_share += 1
+        n = counts["interaction"]
+        return {"total": sum(counts.values()), "by_outcome": counts, "interaction_no_shared_file": no_share,
+                "interaction_no_shared_file_share": round(no_share / n, 3) if n else None}
+
     def optimize_data(self, hours):
         """Everything the analyst reads, as one JSON-ready dict: settings, the Reports tables, and one
         row per finished item attempt."""
@@ -4809,6 +4823,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              "provider", "model", "tokens", "cost_usd")),
             "item_attempts": items,
             "chains_by_start": self.chain_costs(m["start"]),
+            "batch_failures": self._batch_failure_counts(m["start"]),
         }
         try:        # waits, change size, rework, estimates for unpriced sessions, tier comparisons
             optdata.enrich(self.store, self.cfg, data)
@@ -6749,6 +6764,47 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         threading.Thread(target=self._batch, args=(bid, ready), daemon=True).start()
         return bid
 
+    def _classify_failure(self, candidates, conflicted, good, failing, whole_ok, context, test):
+        """The batch_failures row for a batch that did not merge cleanly, or None. Reads what the bisect
+        did and changes nothing in it. An item that failed with nothing else merged failed alone. One that
+        failed only with others merged is tried once on its own (batch.probe_interactions): if it passes,
+        the failure needed those others, an interaction. If the whole batch failed and then everything
+        passed, no item can be blamed: unknown. A flaky test that fails in the batch but passes on the probe
+        is also recorded as an interaction: read the counts with that in mind."""
+        by_id = {i["id"]: i for i in candidates + conflicted}
+        involved, outcome = [], None
+        if failing:
+            probe = self.cfg["batch"].get("probe_interactions", True)
+            outcome = "single_culprit"
+            for it in failing:
+                ctx = context.get(it["id"], [])
+                alone = True if not ctx else None
+                if alone is None and probe:
+                    try:
+                        alone = not test([it])          # fails alone: it is a culprit by itself
+                    except Exception:                   # noqa: BLE001
+                        alone = None
+                if alone is None:
+                    outcome = "unknown" if outcome == "single_culprit" else outcome
+                    involved += [it["id"]]
+                elif alone:
+                    involved += [it["id"]]
+                else:
+                    outcome = "interaction"
+                    involved += [it["id"], *ctx]
+        elif candidates and whole_ok is False:
+            outcome, involved = "unknown", [i["id"] for i in candidates]      # failed once, then all passed
+        elif conflicted:
+            outcome, involved = "conflict", [i["id"] for i in conflicted]
+        if not outcome:
+            return None
+        involved = list(dict.fromkeys(involved))
+        claims = [(by_id[i]["files"] or []) for i in involved if i in by_id]
+        shared = any(claims_overlap(a, b) for n, ca in enumerate(claims) for cb in claims[n + 1:]
+                     for a in ca for b in cb)
+        return {"outcome": outcome, "items": involved, "shared_file": int(shared),
+                "task_types": [by_id[i]["task_type"] for i in involved if i in by_id]}
+
     def _record_merge(self, it, s, new_head, base_head):
         """Record the size of an item's change and the base head it landed in. Runs before its branch is
         removed. The size is measured from the base before this batch, not from the session's base_commit:
@@ -6783,6 +6839,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         base = self.cfg["base_branch"]
         wt = os.path.join(self.cfg.worktree_root, "_integration")
         runs = 0
+        probing = False                     # a diagnostic run for the failure record: not a bisect run
         try:
             base_head = git_ops.rev(self.repo, base)
             if not os.path.isdir(wt):
@@ -6816,10 +6873,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
                 if not checks:
                     return True
-                runs += 1
-                self.store.update("batches", bid, test_runs=runs)
+                if not probing:
+                    runs += 1
+                    self.store.update("batches", bid, test_runs=runs)
                 ids = ", ".join(f"#{i['id']}" for i in subset)
-                note(f"\n=== test run {runs}: base + {ids or 'nothing'} ===")
+                note(f"\n=== {'probe run (not counted)' if probing else f'test run {runs}'}: "
+                     f"base + {ids or 'nothing'} ===")
                 timeout = self.cfg["test_timeout_minutes"] * 60
                 cmd, legacy = self._ws_install()
                 run_env = None
@@ -6882,12 +6941,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             candidates = [i for i in items if i not in conflicted]
 
             # 2. Test the whole batch once. Only if it fails, split it to find the culprits.
+            seen = {"whole": None}          # for the failure record only: how the first test of everything went
+            context = {}                    # failing item id -> ids merged with it when it failed
+
             def resolve(good, cand):
                 if not cand:
                     return good, []
-                if test(good + cand):
+                ok = test(good + cand)
+                if seen["whole"] is None:
+                    seen["whole"] = ok
+                if ok:
                     return good + cand, []
                 if len(cand) == 1:
+                    context[cand[0]["id"]] = [g["id"] for g in good]
                     return good, cand
                 mid = len(cand) // 2
                 good, fa = resolve(good, cand[:mid])
@@ -6895,6 +6961,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return good, fa + fb
 
             good, failing = resolve([], candidates)
+            def probe(subset):
+                nonlocal probing
+                probing = True
+                try:
+                    return test(subset)
+                finally:
+                    probing = False
+
+            try:                            # a record only: nothing below depends on it
+                failure = self._classify_failure(candidates, conflicted, good, failing, seen["whole"], context,
+                                                 probe)
+            except Exception as e:                                  # noqa: BLE001
+                failure = None
+                note(f"batch failure not classified: {e}")
 
             # 3. Fast-forward the base branch to the tested combination.
             if good:
@@ -6940,6 +7020,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    "A previous attempt is already in your worktree. With it merged, the test suite "
                                    "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
                                    sessions[it["id"]]["branch"], session=sessions[it["id"]])
+            if failure:
+                try:
+                    self.store.insert("batch_failures", batch_id=bid, ts=time.time(), **failure)
+                except Exception as e:                              # noqa: BLE001
+                    self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
             self.store.update("batches", bid, status="done", merged=[i["id"] for i in good],
                               failed=[i["id"] for i in conflicted + failing], ended=time.time(), test_runs=runs)
             self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "

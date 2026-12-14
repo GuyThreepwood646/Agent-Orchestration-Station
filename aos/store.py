@@ -90,6 +90,15 @@ CREATE TABLE IF NOT EXISTS consults (
 CREATE TABLE IF NOT EXISTS item_status (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, ts REAL NOT NULL, status TEXT NOT NULL, prev TEXT
 );
+-- One row per batch that did not merge cleanly: why. outcome is single_culprit (an item failed the tests
+-- on its own), interaction (every item passed alone, or the failure needed other items merged with it),
+-- conflict (only merge conflicts) or unknown (the whole batch failed but no item could be blamed, or the
+-- check could not run). items are the item ids involved, task_types their task types, shared_file 1 if
+-- two of them claim overlapping files.
+CREATE TABLE IF NOT EXISTS batch_failures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL, ts REAL NOT NULL, outcome TEXT NOT NULL,
+  items TEXT NOT NULL DEFAULT '[]', task_types TEXT NOT NULL DEFAULT '[]', shared_file INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -103,7 +112,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
 ]
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types"}
 
 
 # Statuses an item does not leave by itself.
