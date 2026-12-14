@@ -172,16 +172,22 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 
 ## Review and escalation
 
-Settings under `review` that decide when a send-back moves the next attempt up a tier:
+Settings under `review` that decide when a send-back moves the next attempt up a tier. In Settings they
+are the "Moves up a tier on" and "Spec rounds" fields (comma-separated kinds for the first):
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `review.max_rounds_per_tier` | `3` | Counting send-backs on one tier before the next attempt moves up. |
 | `review.escalate_on` | `["bug", "tests", "other"]` | Reviewer kinds that count. A send-back with no kind always counts. `style` counts at most once per tier unless listed. |
-| `review.spec_rounds` | `2` | `spec` send-backs on one item before the orchestrator is asked to rewrite the pass mark, split or drop it. They never move the item up a tier. |
+| `review.spec_rounds` | `2` | `spec` send-backs on one item before the orchestrator is asked to rewrite the pass mark, split or drop it (asked again at every multiple). They do not count toward moving up a tier, unless you add `spec` to `review.escalate_on`; then they count and the orchestrator is not asked. |
 
-A `scope` send-back consults the orchestrator once and also does not count. Whatever the kinds, a tier
+A `scope` send-back consults the orchestrator once and also does not count (unless listed in `review.escalate_on`). Whatever the kinds, a tier
 never runs more than twice `max_rounds_per_tier` rounds; after that the usual move up applies.
+
+`batch.probe_interactions` (default `true`) makes a failed batch cost one extra test run per item that
+was blamed only while others were merged: AOS tests it alone to tell a single culprit from an
+interaction between items. It only feeds the Reports data ([Reports and cost](reports.md)); what happens
+to the items does not change.
 
 ## Skills per task type
 
