@@ -77,6 +77,29 @@ def _mentions(work, iid):
     return re.search(rf"(?<![\w#])#{iid}(?!\w)", text) is not None
 
 
+def first_try_rows(chains):
+    """Per task type and starting tier, from Engine.chain_costs rows (summed over the models a tier's chains
+    started on): chains, merged, first_try (merged with every attempt after the first a hiccup retry),
+    dropped, infra_retries, escalated, first_try_rate (first_try over the chains that finished: merged or
+    dropped; None when none did) and cost_per_merge (all-in cost of the merged chains over merges)."""
+    rows = {}
+    for ch in chains or []:
+        key = (ch["task_type"], ch["start_tier"])
+        r = rows.setdefault(key, {"task_type": key[0], "start_tier": key[1], "chains": 0, "merged": 0,
+                                  "first_try": 0, "dropped": 0, "infra_retries": 0, "escalated": 0,
+                                  "_done_cost": 0.0})
+        for k in ("chains", "merged", "first_try", "dropped", "infra_retries", "escalated"):
+            r[k] += ch.get(k) or 0
+        r["_done_cost"] += (ch.get("all_in_per_merge") or 0.0) * (ch.get("merged") or 0)
+    out = []
+    for r in rows.values():
+        done = r["merged"] + r["dropped"]
+        r["first_try_rate"] = r["first_try"] / done if done else None
+        r["cost_per_merge"] = round(r.pop("_done_cost") / r["merged"], 6) if r["merged"] else None
+        out.append(r)
+    return sorted(out, key=lambda r: (str(r["task_type"]), TIER_ORDER.get(r["start_tier"], 99)))
+
+
 def _compare(xa, xb):
     """Mean(xa) / mean(xb) - 1 and its 5th and 95th percentiles over BOOT_RESAMPLES bootstrap resamples (each
     list resampled with replacement, independently, from a fresh random.Random(BOOT_SEED)). None when a
