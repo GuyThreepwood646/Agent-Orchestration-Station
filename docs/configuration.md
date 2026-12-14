@@ -170,6 +170,19 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.idle_plan_minutes` | `5` | With Work without me on and no run going, minutes the queue may sit empty before AOS asks the orchestrator for the project's next work; `0` means never |
 | `goal_runs.idle_plan_limit` | `2` | Plans for the next work in a row that queue nothing before AOS stops asking and tells you in Needs you |
 
+## Review and escalation
+
+Settings under `review` that decide when a send-back moves the next attempt up a tier:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `review.max_rounds_per_tier` | `3` | Counting send-backs on one tier before the next attempt moves up. |
+| `review.escalate_on` | `["bug", "tests", "other"]` | Reviewer kinds that count. A send-back with no kind always counts. `style` counts at most once per tier unless listed. |
+| `review.spec_rounds` | `2` | `spec` send-backs on one item before the orchestrator is asked to rewrite the pass mark, split or drop it. They never move the item up a tier. |
+
+A `scope` send-back consults the orchestrator once and also does not count. Whatever the kinds, a tier
+never runs more than twice `max_rounds_per_tier` rounds; after that the usual move up applies.
+
 ## Skills per task type
 
 Each task type can name skills (Settings, Skills column; comma separated, with your installed skills

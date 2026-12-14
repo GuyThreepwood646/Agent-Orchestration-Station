@@ -380,6 +380,12 @@ DEFAULTS = {
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
                # Attempts at one tier before the next attempt moves up a tier (skill section 9).
                "max_rounds_per_tier": 3,
+               # Only send-backs of these kinds (the reviewer's "kind") count toward that move: a bigger
+               # model can fix them. spec and scope send-backs are about the item's definition, so they
+               # stay on the tier and the orchestrator is consulted (spec: after spec_rounds of them;
+               # scope: once); style counts once per tier. No kind counts. A tier never runs more than
+               # twice max_rounds_per_tier rounds, whatever the kinds.
+               "escalate_on": ["bug", "tests", "other"], "spec_rounds": 2,
                # A retry on the same tier (send-back, failed tests, a crash with work done, no change)
                # resumes the session's own conversation in its worktree, so it keeps what it tried and
                # why. It starts fresh instead after a round that changed nothing, on a move up a tier,
@@ -866,6 +872,13 @@ def tidy(data):
         rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)
     if isinstance(rv, dict) and "resume_limit" in rv:
         rv["resume_limit"] = _number(rv["resume_limit"], DEFAULTS["review"]["resume_limit"], 0, 2000000, int)
+    if isinstance(rv, dict) and "spec_rounds" in rv:
+        rv["spec_rounds"] = _number(rv["spec_rounds"], DEFAULTS["review"]["spec_rounds"], 1, 20, int)
+    if isinstance(rv, dict) and "escalate_on" in rv:
+        eo = rv["escalate_on"]
+        kinds = ("tests", "spec", "bug", "scope", "style", "other")
+        rv["escalate_on"] = ([str(k).strip().lower() for k in eo if str(k).strip().lower() in kinds]
+                             if isinstance(eo, list) else list(DEFAULTS["review"]["escalate_on"]))
     tts = data.get("task_types")
     for name, tt in (tts.items() if isinstance(tts, dict) else []):
         if not isinstance(tt, dict):

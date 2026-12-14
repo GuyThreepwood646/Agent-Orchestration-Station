@@ -594,6 +594,12 @@
           <span class="shrink muted">tokens a call</span>
         </div>
         <div class="row">
+          <label class="shrink muted" title="Only send-backs of these kinds (bug, tests, other, spec, scope, style; comma separated) count toward moving up a tier. spec and scope ones consult the orchestrator instead">Moves up a tier on</label>
+          <input id="revEscOn" class="shrink" style="width:200px">
+          <label class="shrink muted" title="Spec send-backs on one item before the orchestrator is asked to rewrite, split or drop it">Spec rounds</label>
+          <input id="revSpecRounds" type="number" min="1" max="20" class="shrink" style="width:60px">
+        </div>
+        <div class="row">
           <label class="shrink muted lblw" title="Implementer sessions at once across all open repos. 0 = no fixed cap: free CPU and RAM decide, within each provider's own limit">Max sessions</label>
           <input id="maxSess" type="number" min="0" max="64" class="shrink" style="width:70px">
           <span class="shrink muted">(0 = the hardware decides)</span>
@@ -2222,6 +2228,8 @@ function loadCfgForms() {
   $("#revSlots").value = c.review.max_concurrent || 2;
   $("#revResume").checked = c.review.resume_retries !== false;
   $("#revResumeLimit").value = c.review.resume_limit ?? 120000;
+  $("#revEscOn").value = (c.review.escalate_on || ["bug", "tests", "other"]).join(", ");
+  $("#revSpecRounds").value = c.review.spec_rounds ?? 2;
   $("#maxSess").value = c.limits.max_sessions;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
     `<label class="muted" style="margin-right:8px;white-space:nowrap">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
@@ -2935,7 +2943,9 @@ $("#saveSimple").onclick = async () => {
   }
   c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(), effort: effortOf($("#revProv").closest(".pm")),
                max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2),
-               resume_retries: $("#revResume").checked, resume_limit: Math.max(0, +$("#revResumeLimit").value || 0)};
+               resume_retries: $("#revResume").checked, resume_limit: Math.max(0, +$("#revResumeLimit").value || 0),
+               escalate_on: $("#revEscOn").value.split(",").map(x => x.trim().toLowerCase()).filter(Boolean),
+               spec_rounds: Math.max(1, +$("#revSpecRounds").value || 2)};
   c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
   c.providers = structuredClone(c.providers);
   document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });

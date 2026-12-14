@@ -578,6 +578,19 @@ CONSULT_OPTIONS = {
   the batch's test run will prove it). The change goes on to be merged and tested.
 - retry: the objection holds; give a complete new description in "description" that settles it.
 - ask_user: only the user can settle it; put the question in "question".""",
+    "unclear_pass_mark": """The reviewer keeps sending the item back because it does not match the brief or pass mark. A
+bigger model would not help; the definition of done is the problem. Choose:
+- rewrite: put a clear, checkable pass mark in "pass_mark" and, if the brief needs it, a complete new
+  description in "description". The next attempt runs on the same tier.
+- split: the item mixes things; give the smaller items in "items", each
+  {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
+- drop: the item is not worth doing or the pass mark cannot be made clear; say why in "reason".
+- ask_user: only the user can say what done means; put the question in "question".""",
+    "scope_creep": """The reviewer says the change went outside what the item claimed. Choose:
+- widen: the extra files are right. List the full set of files the item may touch in "files".
+- split: the work is really several items; give them in "items", like a split of a failed item.
+- keep: the claim stays as it is and the next attempt must stay inside it (put any advice in "reason").
+- ask_user: only the user can decide; put the question in "question".""",
     "blocked_dependency": """The item named in the situation was cancelled or failed for good, and the queued items listed
 under it wait for it, so they can never start. Choose what unblocks them:
 - retry: the work is still needed. AOS starts a new attempt of the dead item. Give "description" only
