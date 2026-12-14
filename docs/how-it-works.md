@@ -34,9 +34,12 @@ Back to the [README](../README.md).
    ([The dev server](web-and-software.md#the-dev-server)).
    Its brief follows the skill's standard:
    pass mark, files to change, files to keep off (those other items hold), shared resources, the
-   targeted check, report format and the training document's Briefs section.
+   targeted check, report format and the training document's Briefs section. A session that needs a
+   file outside its claim does not edit it: it keeps its work and ends its report with
+   `NEEDS_FILE: <path> - <why>` (one line per file); see [When agents need you](#when-agents-need-you).
 5. **Watch.** Every 10 seconds the app reads each running worktree's changed files and flags edits to
-   files the item does not hold.
+   files the item does not hold. It also resumes items that wait for a `NEEDS_FILE` file once its
+   holder has merged or been cancelled.
 6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
    targeted check (without a shell, and only if it starts with an allowed program). A failing check
    sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
@@ -265,6 +268,17 @@ phone: reply commit or stash).
   in the same worktree, with the question and answer in the brief. The orchestrator may return up to 3
   `questions` with a plan when the goal leaves a choice open; it plans what does not depend on them, and
   your answers send it back to plan the rest in the same conversation.
+- **Files outside the claim.** An implementer that needs a file it does not claim ends its report with
+  `NEEDS_FILE: <path> - <reason>`, one line per file, instead of editing it. Paths outside the repo,
+  with `..`, patterns, and protected paths (`guard.protect`) are refused and the session is told so. If no
+  other running, in-review or unmerged item holds the file, AOS adds it to the item's `files`, logs it,
+  adds a chat line and resumes the same session the way an answer does, with a message naming the
+  files; the count shows in the item's notes ("file grant 2 of 5"). If another item holds it, the item
+  waits as `needs_input` (it keeps its claims and worktree; it is not listed under Needs you) with a note
+  naming the holder, and resumes by itself, with the grant, once the holder merges or is cancelled. Only
+  when the holder is itself waiting on a question, or when the item has used up `guard.max_file_grants`
+  (5, refusals count too), is the orchestrator consulted; for the cap the better answer is to split the
+  item. When the file was held by another item, the resumed session works on its own older copy of it, so a later merge conflict is redone as usual. An item that never writes `NEEDS_FILE` is not affected.
 - **Needs you.** The header button and the tab title count what waits on you: questions, permission
   and resource requests, proposed items, stuck reviews, protected-file changes, failed items and plans,
   held batches, VGAC files, sign-ins, an untrusted repo config, and orchestrator set-up and handover
