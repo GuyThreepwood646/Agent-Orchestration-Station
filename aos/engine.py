@@ -7544,6 +7544,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "repo": self.repo,
             "config": self.cfg.data,
             "config_rev": self.cfg.rev,
+            **self.cfg.loadout_state(),                 # loadouts, loadout_active, loadout_modified
             "trust": self.cfg.trust_info,
             "hardware": self.hw.snapshot(),
             # Machine-wide: this repo's sessions plus those of the other open repos.
