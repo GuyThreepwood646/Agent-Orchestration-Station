@@ -186,6 +186,14 @@ DEPENDENCY_COMMANDS = [
     _dep("uv", ["lock", "add", "remove"]), _dep("poetry", ["lock", "add", "remove"]),
     r"^[ \t]*pip-compile" + _DEP_REST + r"[ \t]*$",
 ]
+# Task_types_version 18: the wrapper adds -quit to every non-test run, which ends Unity before a method
+# that works over several frames (entering Play Mode to capture, say) gets to run. --no-quit keeps it up.
+UNITY_NO_QUIT = """- The wrapper adds -quit, so Unity exits as soon as the method returns. For an -executeMethod that runs
+  over several frames and calls EditorApplication.Exit itself (one that enters Play Mode to capture,
+  say), add --no-quit. Unity then runs until the method exits it, at most 30 minutes (--timeout-min N
+  to change that); after that the wrapper stops Unity and exits with code 124. Calling Unity.exe
+  yourself stays refused, so this is the only way.
+"""
 UNITY_EDITOR_PICTURES = """- Unity runs with a graphics device here (no window opens), so an Editor method can take a picture:
   render a Camera into a RenderTexture, read it into a Texture2D and save it with EncodeToPNG under
   .aos-scratch, then check it with AOS's look command. ScreenCapture and the Game view need play mode,
@@ -216,6 +224,10 @@ UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + """- Evidence (renders, screenshots, a
   those, so they never reach review). AOS keeps that folder with the item and shows it to the reviewer.
   Save an audit's output there as a .txt file and name each file in your report.
 """
+# Where the --no-quit bullet goes in the unity-editor brief (task_types_version 18), and in PLAY_BRIEF.
+UNITY_NO_QUIT_AFTER = "  Add -runTests -testPlatform EditMode -testResults results.xml for tests.\n"
+PLAY_NO_QUIT_AFTER = "  and probe methods. Unity runs with a graphics device, so cameras can render.\n"
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF.replace(UNITY_NO_QUIT_AFTER, UNITY_NO_QUIT_AFTER + UNITY_NO_QUIT)
 
 # Play checks: report types that run the built game in the Unity lane (shared with unity-editor, so the
 # Library is imported once) and judge it as a player would. They change no files: what drives the game
@@ -250,6 +262,7 @@ PLAY_BRIEF = """## How play checks run here
 # PLAY_BRIEF before task_types_version 17, when it did not make captures wait for a rendered game.
 PLAY_BRIEF_V16 = PLAY_BRIEF[:PLAY_BRIEF.index("- Capture only a rendered game.")] + \
     PLAY_BRIEF[PLAY_BRIEF.index("- Judge every picture with AOS's look command"):]
+PLAY_BRIEF = PLAY_BRIEF.replace(PLAY_NO_QUIT_AFTER, PLAY_NO_QUIT_AFTER + UNITY_NO_QUIT)
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -653,7 +666,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 17,
+    "task_types_version": 18,
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -1203,6 +1216,15 @@ class Config:
                     tt = self.data["task_types"].get(name)
                     if tt is not None and tt.get("brief") == PLAY_BRIEF_V16 + rest:
                         tt["brief"] = PLAY_BRIEF + rest
+            if loaded_version < 18:         # Unity runs may skip -quit for methods that exit Unity themselves
+                for tt in self.data["task_types"].values():
+                    br = tt.get("brief") if isinstance(tt, dict) else None
+                    if not isinstance(br, str) or "--no-quit" in br:
+                        continue
+                    for after in (UNITY_NO_QUIT_AFTER, PLAY_NO_QUIT_AFTER):
+                        if br.count(after) == 1:
+                            tt["brief"] = br.replace(after, after + UNITY_NO_QUIT)
+                            break
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

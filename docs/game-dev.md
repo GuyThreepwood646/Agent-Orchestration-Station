@@ -169,6 +169,11 @@ generator and the audit and commits what they make.
   headless on the lane's project (it ignores any `-projectPath` the session gives), prints the error
   lines and the end of the log, saves the full log in `.aos/logs`, and returns Unity's exit code.
   Unity.exe itself and the Unity MCP tools stay refused, so nothing touches the project you have open.
+  The wrapper adds `-quit` to every run but `-runTests`, so Unity exits once the method returns. A
+  method that works over several frames and calls `EditorApplication.Exit` itself (one that enters Play
+  Mode to capture, say) runs with `--no-quit`: Unity stays up until the method exits it, at most 30
+  minutes (`--timeout-min N` changes that, never past the task type's own limit). Past the limit the
+  wrapper kills Unity and its helper processes and returns 124, so a hung method cannot hold the lane.
   Unity starts with a graphics device (still batch mode, no window), so Editor code can render
   pictures to check with the look command; set the task type's `graphics` to false for `-nographics`.
 - It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.

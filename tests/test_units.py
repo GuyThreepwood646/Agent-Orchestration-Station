@@ -517,6 +517,28 @@ _r = _sp.run([sys.executable, os.path.join(os.path.dirname(HERE), "aos", "unity_
              env=dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj,
                       AOS_UNITY_GRAPHICS="yes"))
 assert "-nographics" in _args(_r), _r.stdout
+# --no-quit: no -quit for a self-exiting -executeMethod, refused without one, and a hard time limit.
+_uc = os.path.join(os.path.dirname(HERE), "aos", "unity_cmd.py")
+_uenv = dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj)
+_r = _sp.run([sys.executable, _uc, "--no-quit", "-executeMethod", "A.B"], capture_output=True, text=True, env=_uenv)
+assert _r.returncode == 3 and "-quit" not in _args(_r) and "--no-quit" not in _args(_r) and "at most 30 minutes" in _r.stdout, _r.stdout
+_r = _sp.run([sys.executable, _uc, "--no-quit", "-runTests"], capture_output=True, text=True, env=_uenv)
+assert _r.returncode == 2 and "only for -executeMethod" in _r.stdout, _r.stdout
+_r = _sp.run([sys.executable, _uc, "--no-quit", "--timeout-min", "x", "-executeMethod", "A.B"], capture_output=True, text=True, env=_uenv)
+assert _r.returncode == 2, _r.stdout
+_r = _sp.run([sys.executable, _uc, "--no-quit", "--timeout-min", "500", "-executeMethod", "A.B"], capture_output=True,
+             text=True, env=dict(_uenv, AOS_UNITY_TIMEOUT_MIN="45"))
+assert "at most 45 minutes" in _r.stdout, _r.stdout            # never past the coordinator's limit
+_hang = os.path.join(_proj, "hang_unity.bat")
+open(_hang, "w").write('@echo off\nping -n 60 127.0.0.1 >nul\nexit /b 0\n')
+_t0 = __import__("time").time()
+_r = _sp.run([sys.executable, _uc, "--no-quit", "--timeout-min", "0.05", "-executeMethod", "A.B"], capture_output=True,
+             text=True, env=dict(_uenv, AOS_UNITY_EXE=_hang))
+assert _r.returncode == 124 and "timed out" in _r.stdout and "EditorApplication.Exit" in _r.stdout, _r.stdout
+assert __import__("time").time() - _t0 < 30, "the wrapper did not stop a hung Unity"
+# Older configs get the --no-quit bullet in their Unity briefs; customised briefs without the anchor are left alone.
+import aos.config as _ac  # noqa: E402
+assert "--no-quit" in _ac.UNITY_EDITOR_BRIEF and "--no-quit" in _ac.PLAY_BRIEF
 assert _e._unity_lane_env("F:/lane", _e.cfg["task_types"]["unity-editor"])["AOS_UNITY_GRAPHICS"] == "1"
 assert _e._unity_lane_env("F:/lane", dict(_e.cfg["task_types"]["unity-editor"], graphics="true"))["AOS_UNITY_GRAPHICS"] == "0"
 assert _e._unity_lane_env("F:/lane")["AOS_UNITY_GRAPHICS"] == "0"

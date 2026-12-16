@@ -184,6 +184,7 @@ IMP_OK = [
     "npm run build 2>&1 | tail -20", "python x.py & python y.py", "X=1; python x.py", "FOO=bar python x.py",
     "dotnet build > F:/x/log.txt", "node a.js $(cat b)", "cat a | python b.py", "python -c \"print(1)\"",
     f'python -X utf8 "F:/AOS x/aos/unity_cmd.py" -executeMethod A.B.Run', f"python -X utf8 {UNITY} -executeMethod A.B",
+    f"python -X utf8 {UNITY} --no-quit --timeout-min 20 -executeMethod Game.Capture.Run",
     "& python x.py", '& "C:/Python/python.exe" x.py', "rm -rf build", f"rm {wt}/a.txt", "git log --output=x -1",
     "find . -name x -delete", 'cd sub && python -X utf8 run.py "a\\b"', "echo `date`",
 ]

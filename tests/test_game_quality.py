@@ -227,7 +227,7 @@ def test_migration_to_16():
     json.dump(old, open(os.path.join(repo, ".aos", "config.json"), "w"))
     c = Config(repo)
     tt = c.data["task_types"]
-    assert c.data["task_types_version"] == 17
+    assert c.data["task_types_version"] == 18
     for t in PLAY + ("pillar-review", "triage"):
         assert t in tt, t
     assert tt["playtest"]["skills"] == ["game-playtester", "game-playtest-harness"], tt["playtest"]["skills"]
@@ -351,9 +351,26 @@ def test_migration_to_17_updates_untouched_play_briefs():
     tt = e2.cfg["task_types"]
     assert "Capture only a rendered game" in tt["playtest"]["brief"]
     assert tt["scene-check"]["brief"] == "my own brief"
-    assert e2.cfg["task_types_version"] == 17
+    assert e2.cfg["task_types_version"] == 18
     assert "Capture only a rendered game" not in C.PLAY_BRIEF_V16 and C.PLAY_BRIEF_V16.endswith(
         C.PLAY_BRIEF[C.PLAY_BRIEF.index("- Judge every picture"):])
+
+
+def test_migration_to_18_adds_no_quit_to_unity_briefs():
+    from aos import config as C
+    repo = make_repo("mig18", UNITY)
+    e = engine(repo)
+    d = e.cfg.data
+    d["task_types"]["unity-editor"]["brief"] = C.UNITY_EDITOR_BRIEF.replace(C.UNITY_NO_QUIT, "") + "My note.\n"
+    d["task_types"]["playtest"]["brief"] = C.PLAY_BRIEF.replace(C.UNITY_NO_QUIT, "") + C.PLAYTEST_BRIEF
+    d["task_types"]["scene-check"]["brief"] = "my own brief"
+    d["task_types_version"] = 17
+    e.cfg.save()
+    tt = engine(repo).cfg["task_types"]
+    assert tt["unity-editor"]["brief"].count("--no-quit") == 1 and tt["unity-editor"]["brief"].endswith("My note.\n")
+    assert tt["unity-editor"]["brief"].index(C.UNITY_NO_QUIT_AFTER) < tt["unity-editor"]["brief"].index("--no-quit")
+    assert tt["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF
+    assert tt["scene-check"]["brief"] == "my own brief"
 
 
 if __name__ == "__main__":
