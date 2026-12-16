@@ -113,6 +113,9 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 - What you did not verify.
 - Anything left undone and any risk.
 - Approaches you tried that did not work, and why, so a later attempt does not repeat them.
+- Last, problems you saw outside this item and changes that would make it better to use or play, one
+  line each, so they become work instead of being lost: `FINDING: <defect, and where>` or
+  `IDEA: <improvement, and where>`. Do not act on them yourself. None: leave this out.
 {writing_tests}{background}"""
 
 # What a session that resumes its own conversation is sent instead of the whole brief again: the
@@ -1179,6 +1182,9 @@ pass mark and where to look are at the end of this brief.
 - A one-line verdict: meets the pass mark, or not.
 - Numbered findings, most important first, each with its evidence.
 - What you did not check.
+- Last, one line per finding that needs work, most important first, so each becomes work:
+  `FINDING: <what to change, and where>` for a defect, `IDEA: <what to change, and where>` for an
+  improvement to how it plays or reads.
 {background}"""
 
 REPORT_ITEM = """Model: {model} ({tier} tier), because {reason}.

@@ -177,7 +177,7 @@ def helper_scripts(patterns):
 # of these files: a file of the same name anywhere else is just another program.
 AOS_DIR = os.path.dirname(os.path.abspath(__file__))
 HELPER_SKILLS = {"vgac.py": "vgac-unity-assets"}       # helper scripts that ship inside a skill
-AOS_HELPERS = ("look.py", "unity_cmd.py", "browse.py")   # helper scripts that live in AOS's own aos/ folder
+AOS_HELPERS = ("look.py", "unity_cmd.py", "browse.py", "unity_orphans.py")   # helper scripts that live in AOS's own aos/ folder
 
 
 def _skill_homes(worktree=""):

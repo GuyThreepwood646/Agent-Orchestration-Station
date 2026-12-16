@@ -46,27 +46,34 @@ def main(argv):
         print(f"First run in this lane: copying the Unity Library from {seed} (once; this can take a while).", flush=True)
         shutil.copytree(seed, lib, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"), dirs_exist_ok=True)
     graphics = os.environ.get("AOS_UNITY_GRAPHICS") == "1"
-    cmd = [exe, "-batchmode", *([] if graphics else ["-nographics"]), "-projectPath", project, "-logFile", "-", *args]
+    logs = os.environ.get("AOS_UNITY_LOG_DIR") or project
+    saved = os.path.join(logs, f"unity-lane-{time.strftime('%Y%m%d-%H%M%S')}.log")
+    try:
+        os.makedirs(logs, exist_ok=True)
+    except OSError:
+        pass
+    # Unity writes its log to a file, not to a pipe: Unity's helper processes (shader compiler, licensing
+    # client) inherit a pipe and keep it open after Unity exits, so reading one would wait on them too.
+    cmd = [exe, "-batchmode", *([] if graphics else ["-nographics"]), "-projectPath", project, "-logFile", saved, *args]
     if "-runTests" not in args:
         cmd.append("-quit")
     timeout = float(os.environ.get("AOS_UNITY_TIMEOUT_MIN", "60")) * 60
     print("Running: Unity " + " ".join(cmd[1:]), flush=True)
     if not graphics:
         print("Unity has no graphics device in this lane (-nographics): rendering and pictures will fail.", flush=True)
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    late = ""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-        out, code = p.stdout + p.stderr, p.returncode
-    except subprocess.TimeoutExpired as e:
-        out, code = (e.stdout or "") if isinstance(e.stdout, str) else "", 124
-        out += f"\nUnity timed out after {timeout / 60:.0f} minutes."
-    logs = os.environ.get("AOS_UNITY_LOG_DIR") or project
-    saved = os.path.join(logs, f"unity-lane-{time.strftime('%Y%m%d-%H%M%S')}.log")
+        code = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        code, late = 124, f"\nUnity timed out after {timeout / 60:.0f} minutes."
     try:
-        os.makedirs(logs, exist_ok=True)
-        with open(saved, "w", encoding="utf-8") as f:
-            f.write(out)
+        with open(saved, encoding="utf-8", errors="replace") as f:
+            out = f.read() + late
     except OSError:
-        saved = "(not saved)"
+        out, saved = "(Unity wrote no log)" + late, "(not saved)"
     errors = list(dict.fromkeys(l.strip() for l in out.splitlines() if ERROR_LINE.search(l)))
     if errors:
         print("Error lines:\n" + "\n".join(errors[:60]))

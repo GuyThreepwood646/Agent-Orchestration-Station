@@ -96,7 +96,7 @@ flowchart LR
 1. **Plan.** You type a goal. The orchestrator reads the repository and returns work items, each with a
    task type, the files it may change, a pass mark and its dependencies. You approve them, or let plans
    queue by themselves.
-2. **Route.** Each of the 25 task types (feature, bugfix, tests, refactor, ui, docs, research,
+2. **Route.** Each of the 30 task types (feature, bugfix, tests, refactor, ui, docs, research, playtest,
    visual-check, e2e, migration, dependency, unity-editor, asset-3d, copy and more; the packs that are on decide which plans offer)
    has a cheap, mid and top model. Items start on the type's default tier.
 3. **Work.** Each item runs as its own agent session on a new branch in its own worktree, which AOS
@@ -231,6 +231,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
+| [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
 | [Contributing](docs/contributing.md) | Dev mode and the test suite |
 

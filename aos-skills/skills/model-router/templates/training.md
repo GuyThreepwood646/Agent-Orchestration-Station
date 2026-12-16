@@ -9,7 +9,7 @@ The project's own rules for an orchestrator using the model-router skill. The sk
 ## 2. Read order and the read-back
 
 A new orchestrator reads, in this order, and nothing else yet:
-1. The model-router skill, then its `references/handover.md` and `references/state-and-log.md`, then any add-ons: <e.g. `~/.claude/skills/model-router-media/SKILL.md`, or none>.
+1. The model-router skill, then its `references/handover.md` and `references/state-and-log.md`, then `references/media.md` if this project makes images, video, audio or 3D.
 2. This document, in full.
 3. The state file (`<path>/STATE.md`), then the last 30 lines of the log it names.
 4. The work list (`<path>/WORK-LIST.md`): its template, the live list and "Tried and dropped".

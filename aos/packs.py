@@ -74,6 +74,8 @@ screen is judged in a browser by another session than the one that built it. Put
 items, one flow each. Route a package change to a dependency item and a schema change to a migration item
 instead of folding them into a feature."""
 
+from .config import GAME_PLAN_NOTES  # noqa: E402  (config does not import packs at module level)
+
 PACKS = {
     "software": {
         "label": "Software",
@@ -122,11 +124,20 @@ PACKS = {
     "game-unity": {
         "label": "Game (Unity)",
         "about": "A Unity game: scene and editor work, balance, and playtest-style checks. Adds the Unity settings.",
-        "types": ["unity-scene", "unity-editor", "balance"],
-        "skills": {"unity-scene": ["unity-engineer"], "build-config": ["unity-engineer"],
+        "types": ["unity-scene", "unity-editor", "balance", "integration-check", "playtest", "scene-check",
+                  "pillar-review", "triage"],
+        "skills": {"unity-scene": ["unity-engineer"], "unity-editor": ["unity-engineer"],
+                   "build-config": ["unity-engineer"],
                    "balance": ["systems-balance-analyst"], "design": ["game-mechanics-designer"],
                    "ui": ["senior-ux-engineer"], "visual-check": ["art-director"],
-                   "feature-review": ["game-playtester"]},
+                   "feature-review": ["game-playtester"],
+                   "integration-check": ["qa-engineer", "game-playtest-harness"],
+                   "playtest": ["game-playtester", "game-playtest-harness"],
+                   "scene-check": ["art-director", "game-playtest-harness"],
+                   "pillar-review": ["game-mechanics-designer", "narrative-designer"],
+                   "triage": ["release-triage"]},
+        # Added to the orchestrator's brief while this pack is on (Engine._plan_body).
+        "plan_notes": GAME_PLAN_NOTES,
         "sections": ["unity"],
         "requirements": [
             _req("unity-editor", "Unity Editor",
@@ -167,7 +178,7 @@ PACKS = {
         "about": "Story, dialogue, shot lists and interface text.",
         "types": ["creative-writing", "storyboard", "copy"],
         "skills": {"creative-writing": ["narrative-designer"], "copy": ["narrative-designer"],
-                   "storyboard": ["story-architect"]},
+                   "storyboard": ["narrative-designer"]},
         "sections": [],
         "requirements": [],
     },

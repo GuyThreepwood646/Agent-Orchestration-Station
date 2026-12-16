@@ -116,6 +116,8 @@ The run ends when a plan says nothing is left. It stops early when:
 - `goal_runs.max_stalled_waves` waves in a row merge nothing;
 - its spend reaches `goal_runs.max_spend_usd`;
 - a plan for the next wave fails three times (AOS waits five minutes between tries);
+- in a game project, the playtest finds the core loop broken two waves running, or its fun score falls by
+  `goal_runs.fun_drop_stop` (2) or more from one wave to the next ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right));
 - you press Stop run.
 
 Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
@@ -212,6 +214,22 @@ files, so a goal such as "review the audits and fix what you agree with" works: 
 the reports it needs and copies each item's findings into that item's description (implementers cannot
 see `.aos`). A plan that ends without an answer says why (for example a refused command) in Needs
 you; the next plan goes on in the same chapter conversation.
+
+### Findings become work
+
+A problem or an idea an agent reports is kept until work acts on it, so it is not lost in a report file:
+
+- Every report ends with one line per thing that needs work, `FINDING: <defect, and where>` or
+  `IDEA: <improvement, and where>`. Implementers end theirs the same way for what they saw outside their
+  own item, and leave it alone.
+- Each such line is a finding with an id: `#742.2` is the second line of item 742's report. A report
+  with no such lines is one finding, `#742`. (`vgac` and `research` reports are not findings.)
+- Every plan request lists the open findings. The orchestrator plans the defects even when the goal does
+  not name them, and the ideas that serve the goal or the design brief, and names the finding's id in the
+  item that acts on it. That closes it. It may drop one with a reason (`"dismissed"` in its reply); the
+  activity log shows it.
+- With Work without me on, the plan for the next work takes open defects before new stories. In a game
+  goal run, the checks after each wave feed the next wave the same way ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)).
 
 ## What review checks
 

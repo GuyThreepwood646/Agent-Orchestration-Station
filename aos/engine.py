@@ -28,11 +28,12 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, optdata, packs, providers, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
+from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
-from .config import BROWSE_HELPER, TIERS, UNTRUSTED, Config
+from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, TIERS, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
 from .store import FINAL_ITEM, Store
@@ -709,7 +710,7 @@ def _hiccup_link(item):
     return str(item["tier_reason"] or "").startswith(INFRA_REASON)
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1671,11 +1672,13 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin):
         if tt.get("needs_tool") and not self.tools.exe(tt["needs_tool"]):
             return (f"{tt['needs_tool']} is not installed, or its path is not set in Settings "
                     f"(requirement: {self._tool_requirement(tt['needs_tool'])})")
-        if tt.get("lane"):
-            busy = self.store.query("SELECT id, status FROM work_items WHERE task_type=? AND id<>? AND status IN "
-                                    "('running','review','needs_input')", (item["task_type"], item["id"]))
+        lane = self.lane_name(item["task_type"])
+        if lane:
+            sharing = [k for k in self.cfg["task_types"] if self.lane_name(k) == lane]
+            busy = self.store.query(f"SELECT id, status FROM work_items WHERE task_type IN ({','.join('?' * len(sharing))}) "
+                                    "AND id<>? AND status IN ('running','review','needs_input')", (*sharing, item["id"]))
             if busy:
-                return (f"the {item['task_type']} lane is in use by #{busy[0]['id']} ({busy[0]['status']}); "
+                return (f"the {lane} lane is in use by #{busy[0]['id']} ({busy[0]['status']}); "
                         "one item uses it at a time")
         svc = tt.get("needs_service")
         url = (self.vgac_base() + "/api/health") if svc and item["task_type"] == VGAC_TYPE else (svc or {}).get("url")
@@ -2486,8 +2489,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("work_items", item["id"], resume=None)
         else:
             branch = f"agent/{item['id']}-s{sid}-{slug(item['title'])}"
-            wt = os.path.join(self.cfg.worktree_root, f"_lane-{item['task_type']}"
-                              if self.cfg["task_types"][item["task_type"]].get("lane") else f"s{sid}-item{item['id']}")
+            lane = self.lane_name(item["task_type"])
+            wt = os.path.join(self.cfg.worktree_root, f"_lane-{lane}" if lane else f"s{sid}-item{item['id']}")
             git_ops.add_worktree(self.repo, wt, branch, base_commit)
         scratch = self._open_scratch(wt, fresh=not res)
         prep_env, prep_line = {}, ""
@@ -2555,9 +2558,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 rules += "\n\n" + providers.TEXT_MODE_HOW
                 tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
         shared = [static_card, use, rules]
+        game = self.design_brief_text()
+        if game:
+            # The same page for every session of a game, so the work keeps the design's pillars and tone.
+            shared.append(f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: the pillars, the "
+                          f"core loop and the tone it gives decide anything the item leaves open.\n\n{game}")
         if tt.get("brief"):
-            shared.append(tt["brief"].replace("{repo}", self.repo).replace(
-                "{unity_cmd}", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unity_cmd.py")))
+            here = os.path.dirname(os.path.abspath(__file__))
+            shared.append(tt["brief"].replace("{repo}", self.repo)
+                          .replace("{unity_cmd}", os.path.join(here, "unity_cmd.py"))
+                          .replace("{orphans}", os.path.join(here, "unity_orphans.py")))
         if prep_line:
             session += "\n" + prep_line
         if prov.get("kind") != "text":
@@ -6447,6 +6457,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """The packs in use now (see Config.packs_active); a VGAC project pinned to the game counts."""
         return self.cfg.packs_active(vgac=bool(self.vgac_project().get("id")))
 
+    def design_brief_text(self, limit=6000):
+        """The game's design brief while the game-unity pack is on: its text, '' when the file is missing
+        or empty (the plan then asks for it), None when this is not a game project or no path is set. Only
+        a file inside the repository is read."""
+        rel = str(self.cfg.data.get("design_brief") or "").strip()
+        if not rel or "game-unity" not in self.packs_active():
+            return None
+        path = os.path.normpath(os.path.join(self.repo, rel))
+        if os.path.isabs(rel) or not path.startswith(os.path.normpath(self.repo) + os.sep):
+            return None
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read().strip()
+        except OSError:
+            return ""
+        return text[:limit] + ("\n... (shortened)" if len(text) > limit else "")
+
+    def lane_name(self, task_type):
+        """The Unity lane a task type runs in: its own (lane: true), another type's that it shares (lane:
+        "<type>"), or None. Only letters, digits and hyphens, since it names a folder."""
+        v = (self.cfg["task_types"].get(task_type) or {}).get("lane")
+        if not v:
+            return None
+        name = v if isinstance(v, str) else task_type
+        return name if re.fullmatch(r"[A-Za-z0-9-]{1,40}", name) else task_type
+
     def packs_needed(self):
         """The Needs you card that asks once which packs to turn on, while none were chosen."""
         if self.cfg.data.get("packs") is not None:
@@ -6530,10 +6566,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         type_notes = ("\n## Notes on these task types\nPick a type by what the item delivers, not by what it is "
                       "about.\n" + "\n".join(notes) + "\n") if notes else ""
         active = self.packs_active()
-        web = "\n".join(f"- {packs.PACKS[p]['plan_notes'].strip()}".replace("\n", "\n  ")
-                        for p in packs.ORDER if p in active and packs.PACKS[p].get("plan_notes"))
-        if web:
-            type_notes += "\n## Notes on web work\n" + web + "\n"
+        for p in packs.ORDER:
+            if p in active and packs.PACKS[p].get("plan_notes"):
+                body = packs.PACKS[p]["plan_notes"].strip()
+                type_notes += (f"\n## Notes on {packs.PACKS[p]['label'].split(' (')[0].lower()} work\n"
+                               + f"- {body}".replace("\n", "\n  ") + "\n")
+        game = self.design_brief_text()
+        if game is not None:
+            type_notes += ("\n## The game's design brief (" + self.cfg["design_brief"] + ")\n"
+                           + (game or DESIGN_BRIEF_PLAN_NOTE.format(path=self.cfg["design_brief"])) + "\n")
         ex = self._plan_existing()
         flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
         return providers.PLAN_BRIEF.format(
@@ -6542,7 +6583,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal, existing=ex, files=flist or "(empty)",
             dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
-            reports=self.reports_index() or "(none)")
+            reports=(self.reports_index() or "(none)") + self.findings_section())
 
     def _plan(self, goal, followup=None):
         orch = self.cfg["orchestrator"]
@@ -6569,7 +6610,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     return providers.PLAN_NEXT.format(
                         changes=self._plan_changes(last) if last else "(not recorded)",
                         dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
-                        reports=self.reports_index() or "(none)", existing=self._plan_existing(), goal=goal), snap
+                        reports=(self.reports_index() or "(none)") + self.findings_section(), existing=self._plan_existing(), goal=goal), snap
                 return self._plan_body(goal), snap
 
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
@@ -6603,6 +6644,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "(headless sessions cannot ask for permission)" for d in denied.get("denied_actions", [])][:2]
                 raise ValueError("the orchestrator ended without a plan"
                                  + (": " + "; ".join(why) if why else f" (exit {code})") + f". Log: {log_path}")
+            if isinstance(data.get("dismissed"), list):
+                n = self.dismiss_findings(data["dismissed"])
+                if n:
+                    self.log("orchestrator", f"dismissed {n} finding(s): " + "; ".join(
+                        f"#{str(d.get('id', '')).lstrip('#')} {str(d.get('why', ''))[:60]}"
+                        for d in data["dismissed"][:3] if isinstance(d, dict)))
             qs = [str(q).strip() for q in (data.get("questions") or []) if str(q).strip()][:3]
             if qs:
                 # The asking chapter and its goal go with the questions: answered in the same chapter, the
@@ -7116,6 +7163,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                             if metas:
                                 note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
                                      "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
+                    elif remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
+                        code, out = res
+                        note(out[-20000:])
+                        if code == "timeout":
+                            note("timed out")
+                            return False
                     else:
                         try:
                             p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,

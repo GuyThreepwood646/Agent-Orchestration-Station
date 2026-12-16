@@ -6,6 +6,7 @@ left (and none of its work is stuck behind a dependency that can never finish; t
 limit (waves, spend, waves that merged nothing, plans that kept failing) or when you stop
 it; each end is a Needs you entry (and so a Telegram message). Its state is one kv row, "goal_run"."""
 import json
+import re
 import time
 
 from .deadlock import DEP_DONE
@@ -50,7 +51,8 @@ IDLE_KV = "idle_plan"
 IDLE_GOAL = """Nothing is queued, running or waiting to merge, and the user is away ("Work without me" is on).
 Find this project's next work and plan it, so work goes on without them.
 
-Read the project's own plan: its sprint or story status files, epics, roadmap or backlog, and your records.
+Open findings come first: plan the defects among them (the plan request lists them) before new stories.
+Then read the project's own plan: its sprint or story status files, epics, roadmap or backlog, and your records.
 Take the next epic, stories or steps that are not done yet, in the order those documents give, and check in
 the repository what is already built before you plan on top of it. Name the epic in "next" and plan it wave
 by wave as rule 10 says: this plan is its first wave.
@@ -66,6 +68,54 @@ PROGRESSING = ("queued", "proposed", "running", "review", "ready", "merging", "w
 # The next wave AOS writes itself when a plan lists what is left but gives no next step.
 NEXT_FROM_REMAINING = ("The next wave of {what}: the first whole stories or steps of what is left, in the order "
                        "given: {left}. Read where each is described before you plan it.")
+
+
+# Game projects: the checks AOS adds after a wave that merged work, when the wave did not plan them. Each is
+# (task type, title, description, pass mark); {listing} is the wave's merged work, {checks} the items triage
+# merges.
+GATE_TYPES = ("integration-check", "playtest", "triage")
+GATE_ITEMS = (
+    ("integration-check", "Wave {wave}: is what was built reachable in the game",
+     """Check that what this wave merged is in the running game, as the integration-check brief says: for each
+item below that adds something a player uses, find and prove its route from the boot scene in PlayMode,
+then run the orphan scan and judge what it lists.
+
+This wave merged:
+{listing}""",
+     "Every listed feature is shown reached in PlayMode or its broken route is named, the orphan scan ran, and "
+     "the report ends with the ROUTES and ORPHANS lines."),
+    ("playtest", "Wave {wave}: playtest the core loop",
+     """Play the game as it is after this wave, as the playtest brief says: the first ten minutes, one whole
+core loop and a return session, as two or three personas, judged against the design brief. Give the new
+work below the most attention, but judge the game as a whole.
+
+This wave merged:
+{listing}""",
+     "The report names each journey played and how far it got, ranks the fixes, and ends with the LOOP and FUN "
+     "lines."),
+    ("triage", "Wave {wave}: one fix list from the checks",
+     """Merge the reports of {checks} (and any other check reported in this wave) into one ranked fix list for
+the next wave, as the triage brief says.""",
+     "One de-duplicated list, most-felt first, each fix with its task type and files."),
+)
+_VERDICT = re.compile(r"^\W*(LOOP|FUN|ROUTES|ORPHANS|SCENE|DRIFT)\W*:\s*(.+?)\s*$", re.M | re.I)
+
+
+def _verdicts(report):
+    """The verdict lines a check report ends with: LOOP works|broken, FUN 0 to 10, ROUTES a/b, ORPHANS n."""
+    out = {}
+    for key, val in _VERDICT.findall(report or ""):
+        key, val = key.lower(), val.strip().strip("*`").strip()
+        if key == "loop":
+            b, w = "broken" in val.lower(), "work" in val.lower()
+            out[key] = "broken" if b and not w else "works" if w and not b else val[:20]   # both: the template
+        elif key == "fun":
+            m = re.match(r"(\d+(?:\.\d+)?)", val)
+            if m:
+                out[key] = min(10.0, float(m.group(1)))
+        else:
+            out[key] = val[:20]
+    return out
 
 
 class GoalRunMixin:
@@ -84,6 +134,8 @@ class GoalRunMixin:
         g.setdefault("max_spend_usd", 0)
         g.setdefault("idle_plan_minutes", 5)     # 0: never plan by itself when the queue is empty
         g.setdefault("idle_plan_limit", 2)       # idle plans in a row that queue nothing before AOS stops asking
+        g.setdefault("game_gates", True)         # game projects: check the game after each wave (_wave_gate)
+        g.setdefault("fun_drop_stop", 2)         # stop the run when the playtest's fun score falls this much; 0: never
         return g
 
     # ------------------------------------------------------------------ nothing to do
@@ -296,6 +348,10 @@ class GoalRunMixin:
             if run.get("counted_wave") != run["wave"]:
                 run["counted_wave"] = run["wave"]
                 run["stalls"] = 0 if got else int(run.get("stalls", 0)) + 1
+        if not early and self._wave_gate(run, low):
+            return
+        if run.get("stopped_by_gate"):
+            return self._end_run(run, "stopped", run.pop("stopped_by_gate"))
         if run.get("done"):
             # The last wave is settled, but work of the run that can never start is not done: give the
             # deadlock watchdog its turn (it asks the orchestrator to retry or drop the dependency), and stop
@@ -319,7 +375,7 @@ class GoalRunMixin:
             return self._end_run(run, "stopped", f"it spent ${spent:.2f}, at or over the limit of ${float(g['max_spend_usd']):.2f}")
         text = CONTINUE_GOAL.format(wave=run["wave"] + 1, goal=self._whole_goal(run),
                                     epic=f" (the epic {run['epic']})" if run.get("epic") else "",
-                                    earlier=EARLY_WAVE if early else DONE_WAVES,
+                                    earlier=(EARLY_WAVE if early else DONE_WAVES) + self._gate_note(run),
                                     remaining="\n".join(f"- {r}" for r in run.get("remaining") or []) or "(not listed)",
                                     next_goal=run.get("next_goal") or "(not given)")
         run["state"], run["pending"], run["prev_floor"] = "planning", text, floor
@@ -343,6 +399,92 @@ class GoalRunMixin:
         self.log("orchestrator", f"goal run: wave {run['wave']} is "
                                  + ("still in flight" if early else "merged")
                                  + f"; planning wave {run['wave'] + 1}: {(run.get('next_goal') or '')[:120]}")
+
+    # ------------------------------------------------------------------ game wave gates
+    def _wave_gate(self, run, low):
+        """In a game project, a settled wave that merged work is not done until the game has been checked:
+        AOS adds an integration-check, a playtest and a triage item (those the wave did not plan itself) and
+        the wave waits for them. True when it added some. Once they have reported, their verdicts are kept
+        on the run, and a core loop broken two waves running, or fun dropping by fun_drop_stop or more, stops
+        the run for you (stopped_by_gate)."""
+        g = self.goal_runs_cfg()
+        if not g.get("game_gates", True) or "game-unity" not in self.packs_active():
+            return False
+        if run.get("gated_wave") == run["wave"]:
+            pending = self.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND task_type IN "
+                                       "('integration-check','playtest','triage') AND status NOT IN "
+                                       "('reported','cancelled','failed')", (low,))[0]["n"]
+            if not pending and run.get("judged_wave") != run["wave"]:
+                run["judged_wave"] = run["wave"]
+                self._judge_gate(run, low, g)
+                self._save_run(run)
+            return False
+        types = self.plan_types()
+        if not all(types.get(t, {}).get("in") for t in GATE_TYPES):
+            return False
+        reports = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
+        built = [r for r in self.store.query("SELECT id, title, task_type FROM work_items WHERE id > ? AND "
+                                             "status='merged' ORDER BY id", (low,)) if r["task_type"] not in reports]
+        run["gated_wave"] = run["wave"]
+        if not built:
+            self._save_run(run)
+            return False
+        have = {r["task_type"]: r["id"] for r in self.store.query(
+            "SELECT id, task_type FROM work_items WHERE id > ? AND status NOT IN ('cancelled','failed') "
+            "AND task_type IN ('integration-check','playtest','triage')", (low,))}
+        listing = "\n".join(f"- #{r['id']} {r['title']} ({r['task_type']})" for r in built[:60])
+        status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+        made = []
+        for t, title, desc, mark in GATE_ITEMS:
+            if t in have:
+                continue
+            deps = [have[x] for x in ("integration-check", "playtest") if x in have] if t == "triage" else []
+            iid = self.create_item(title.format(wave=run["wave"]), desc.format(listing=listing,
+                                   checks=", ".join(f"#{i}" for i in deps) or "(none)"),
+                                   t, depends_on=deps, status=status, pass_mark=mark)
+            have[t] = iid
+            made.append(iid)
+        self._save_run(run)
+        if made:
+            self.log("orchestrator", f"goal run: wave {run['wave']} merged {len(built)} item(s); checking the game "
+                                     f"before the next wave (" + ", ".join(f"#{i}" for i in made) + ")")
+        return bool(made)
+
+    def _judge_gate(self, run, low, g):
+        rows = self.store.query("SELECT id, task_type, review FROM work_items WHERE id > ? AND status='reported' "
+                                "AND task_type IN ('integration-check','playtest','triage') ORDER BY id", (low,))
+        got = {"wave": run["wave"], "reports": [r["id"] for r in rows]}
+        for r in rows:
+            for key, val in _verdicts(r["review"] or "").items():
+                got[key] = val
+        gates = (run.get("gates") or [])[-9:] + [got]
+        run["gates"] = gates
+        prev = gates[-2] if len(gates) > 1 else {}
+        if got.get("loop") == "broken" and prev.get("loop") == "broken":
+            run["stopped_by_gate"] = (f"the playtest found the core loop broken after wave {prev['wave']} and again "
+                                      f"after wave {got['wave']}; see the reports " + ", ".join(f"#{i}" for i in got["reports"]))
+        drop = float(g.get("fun_drop_stop") or 0)
+        if drop > 0 and isinstance(got.get("fun"), float) and isinstance(prev.get("fun"), float) \
+                and prev["fun"] - got["fun"] >= drop:
+            run["stopped_by_gate"] = (f"the playtest's fun score fell from {prev['fun']:g} to {got['fun']:g} in wave "
+                                      f"{got['wave']}; see the reports " + ", ".join(f"#{i}" for i in got["reports"]))
+        said = ", ".join(f"{k} {v:g}" if isinstance(v, float) else f"{k} {v}"
+                         for k, v in got.items() if k in ("loop", "fun", "routes", "orphans", "scene", "drift"))
+        self.log("orchestrator", f"goal run: wave {run['wave']} checked" + (f": {said}" if said else
+                                                                            " (the reports gave no verdict lines)"))
+
+    def _gate_note(self, run):
+        """For the next wave's plan: the last checks' verdicts and reports, which it plans from first."""
+        gates = run.get("gates") or []
+        if not gates or gates[-1].get("wave") != run["wave"]:
+            return ""
+        got = gates[-1]
+        said = ", ".join(f"{k.upper()}: {v:g}" if isinstance(v, float) else f"{k.upper()}: {v}"
+                         for k, v in got.items() if k in ("loop", "fun", "routes", "orphans"))
+        return ("\n\nAOS checked the game after this wave (" + (said or "no verdict lines") + "). Read the reports "
+                + ", ".join(f"#{i}" for i in got.get("reports") or []) + " (in the reports list) and plan the triage "
+                "list's must-fix items before new work" + (": the core loop is broken, so fix it first and plan "
+                                                           "nothing else that needs it." if got.get("loop") == "broken" else "."))
 
     def _wave_starved(self, run, floor, held):
         """Whether the wave in flight leaves session slots idle that the next wave could use: fewer sessions run

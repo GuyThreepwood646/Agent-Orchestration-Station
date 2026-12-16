@@ -1,4 +1,4 @@
-# Sources for the story-architect skill
+# Sources for story architecture (narrative-designer)
 What this is: the numbered source list behind every framework, rule and quote in this skill. Tags like [A9] elsewhere point here.
 Evidence quality: **Fetched** = page retrieved and read; **Via search** = from search-result summaries only (page not retrieved); **Unverified** = prior knowledge, no page retrieved. Research date 2026-10-07 unless stated. Every "Check", "fits / does not fit", persona, test and rule in the references is this skill's own inference from these sources unless the line carries a tag.
 
