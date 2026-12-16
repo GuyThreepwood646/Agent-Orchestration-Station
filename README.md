@@ -69,6 +69,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   each task type should use, with the numbers behind it. Reports also show the first-try rate per task
   type and starting tier, with restarts and other hiccup retries left out, and record why each failed
   batch failed. [Reports and cost](docs/reports.md)
+- **Task loadouts.** Save the routing of every task type, the orchestrator and the reviewer as a named
+  loadout, and switch between them in one step, after a preview of what changes.
+  [Task loadouts](docs/configuration.md#task-loadouts)
 - **Role skills included.** General engineering, UX, QA and product review for any project, plus game
   design, balance, art direction, narrative and Unity practice, handed to each agent for its kind of
   work.
