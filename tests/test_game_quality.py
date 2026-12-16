@@ -265,6 +265,42 @@ def test_findings_stay_open_until_work_names_them():
     assert "Open findings" in e._plan_body("next")
 
 
+def test_long_reports_keep_their_findings():
+    from aos.engine import _keep_report, REPORT_KEEP
+    long = "Verdict: not met" + "\n" + "x" * 60000 + "\n" + "FINDING: the shop terminal does not open" + "\n" + "LOOP: broken"
+    kept = _keep_report(long)
+    assert len(kept) <= REPORT_KEEP and kept.startswith("Verdict") and "middle cut" in kept
+    assert _verdicts(kept)["loop"] == "broken" and "FINDING: the shop terminal" in kept
+    assert _keep_report("short") == "short"
+
+
+def test_checkout_on_another_branch_is_raised():
+    repo = make_repo("offbase", UNITY)
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout
+    os.makedirs(os.path.join(repo, "Assets", "Art", "rock"))
+    open(os.path.join(repo, "Assets", "Art", "rock", "rock.fbx"), "w").write("mesh")
+    git("add", "-A"); git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "art on main")
+    e = engine(repo)                                             # base branch: main
+    git("switch", "-q", "-c", "art", "HEAD~1")                  # a branch from before the art landed
+    open(os.path.join(repo, "mine.txt"), "w").write("x")
+    git("add", "-A"); git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "my own work")
+    os.makedirs(os.path.join(repo, "Assets", "Art", "rock"))
+    open(os.path.join(repo, "Assets", "Art", "rock", "rock.fbx"), "w").write("mesh")     # same as on main
+    open(os.path.join(repo, "Assets", "Art", "rock", "new.png"), "w").write("png")       # really new
+    e._offbase_cache = None
+    off = e.checkout_off_base()
+    assert off["branch"] == "art" and off["ahead"] == 1 and off["behind"] == 1, off
+    card = [n for n in e.needs_you() if n["kind"] == "checkout_off_base"]
+    assert card and "merge art into main first" in card[0]["text"] and "my own work" in card[0]["commits"][0], card
+    e.dismiss_checkout_notice()
+    assert not [n for n in e.needs_you() if n["kind"] == "checkout_off_base"]
+    assert e._not_on_base(["Assets/Art/rock/rock.fbx", "Assets/Art/rock/new.png"]) == ["Assets/Art/rock/new.png"]
+    shutil.rmtree(os.path.join(repo, "Assets", "Art"))
+    git("switch", "-q", "main")
+    e._offbase_cache = None
+    assert e.checkout_off_base() is None
+
+
 if __name__ == "__main__":
     import traceback
     failed = 0

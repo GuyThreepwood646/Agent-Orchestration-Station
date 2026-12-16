@@ -1063,6 +1063,11 @@ function needCard(e) {
       btns = (e.command ? `<button class="b" data-req="copy" data-text="${esc(e.command)}">Copy command</button> ` : "")
         + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
     }
+    if (e.kind === "checkout_off_base") {
+      body = (e.commits || []).length ? `<div class="muted" style="margin-top:4px">Its commits the base branch does not have:</div>`
+        + e.commits.map(c => `<div class="mono">${esc(c)}</div>`).join("") : "";
+      btns = `<button class="b" onclick="post('/api/checkout/dismiss').then(() => toast('Hidden until the branch or its commits change.'))">Not now</button>`;
+    }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
