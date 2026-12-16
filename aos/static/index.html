@@ -106,15 +106,16 @@
   tr:last-child td { border-bottom: none; }
   table.ft tr.one td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; vertical-align: middle; }
   table.ft th, table.ft td { padding-left: 6px; padding-right: 6px; }
-  table.ft tr.one td.wide { max-width: 260px; } table.ft tr.one td.mid { max-width: 130px; }
+  table.ft tr.one td.wide { max-width: 220px; } table.ft tr.one td.mid { max-width: 120px; }
   /* Two facts in one cell, one above the other: a date over its time, a value over a detail. */
   .two > span { display: block; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; }
   .two > span + span { color: var(--muted); }
   /* The buttons column stays pinned to the right edge, so it never scrolls out of view, and wraps
      its buttons onto a second line instead of widening the table. */
-  table.ft tr.one td.acts { max-width: 230px; min-width: 60px; white-space: normal; overflow: visible; text-align: right;
+  table.ft tr.one td.acts { max-width: none; white-space: normal; overflow: visible;
     position: sticky; right: 0; background: var(--panel); box-shadow: -8px 0 8px -8px rgba(0,0,0,.35); }
-  table.ft tr.one td.acts .b { margin: 2px 0 2px 2px; }
+  /* As wide as its buttons up to 230px, so the browser cannot squeeze it to one button a line. */
+  table.ft td.acts .actsin { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; width: max-content; max-width: 230px; margin-left: auto; }
   table.ft tr.clickable:hover td.acts, table.ft tr.opened td.acts { background: var(--raised); }
   table.ft tr.clickable { cursor: pointer; }
   table.ft tr.clickable td { transition: background-color .12s var(--ease); }
@@ -2199,13 +2200,13 @@ function ftable(key, cols, rows, opts) {
       const vals = [...new Set(rows.map(r => String(c.v(r) || "")))].filter(Boolean).sort();
       return `<th><select data-ft="${key}" data-col="${i}"><option value="">All</option>${vals.map(v => `<option value="${esc(v)}" ${v === f[i] ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></th>`;
     }
-    if (c.f === "text") return `<th><input data-ft="${key}" data-col="${i}" placeholder="Filter" value="${esc(f[i] || "")}"></th>`;
+    if (c.f === "text") return `<th><input data-ft="${key}" data-col="${i}" placeholder="${c.narrow ? "#" : "Filter"}" value="${esc(f[i] || "")}"${c.narrow ? ` style="min-width:0;width:${c.narrow}px;padding:0 4px"` : ""}></th>`;
     return "<th></th>";
   }).join("")}</tr>`;
   const body = shown.map(r => {
     const k = opts.key ? opts.key(r) : null;
     const open = k != null && opts.open && opts.open.has(k);
-    let tr = `<tr class="one${opts.detail ? " clickable" : ""}${open ? " opened" : ""}"${k != null ? ` data-row="${key}:${k}"` : ""}>${cols.map(c => `<td class="${c.cls || ""}">${c.td(r)}</td>`).join("")}</tr>`;
+    let tr = `<tr class="one${opts.detail ? " clickable" : ""}${open ? " opened" : ""}"${k != null ? ` data-row="${key}:${k}"` : ""}>${cols.map(c => `<td class="${c.cls || ""}">${c.cls === "acts" ? `<div class="actsin">${c.td(r)}</div>` : c.td(r)}</td>`).join("")}</tr>`;
     if (open) tr += `<tr class="detailrow"><td colspan="${cols.length}">${opts.detail(r)}</td></tr>`;
     return tr;
   }).join("");
@@ -2442,7 +2443,7 @@ function renderWork(full, runningS) {
       {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>${depWait(i)}`, cls: "wide"},
       {h: "Files", f: "text", v: i => i.files.join(" "), td: i => `<span class="mono">${esc(i.files[0] || "")}</span>${i.files.length > 1 ? ` <span class="muted">+${i.files.length - 1}</span>` : ""}`, cls: "mid"},
       {h: "Branch", f: "text", v: i => i.branch || "", td: i => `<span class="mono muted" title="${esc(i.branch || "")}">${esc(i.branch || "")}</span>`, cls: "mid"},
-      {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "wide"},
+      {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted" title="${esc((i.notes || "").slice(0, 600))}">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "mid"},
       {h: "Tokens", v: i => "", td: i => i.tokens ? `<span class="mono" title="${i.n_sessions} session(s) for this item, review included${i.look_n ? `, and ${i.look_n} look call(s) (${ktok(i.look_tokens)} tokens)` : ""}${i.cost != null ? "; list price " + usd(i.cost) : ""}">${ktok(i.tokens)}</span>` : ""},
       {h: "Created", v: i => "", td: i => when2(i.created)},
       {h: "Ended", v: i => "", td: i => when2(i.ended)},
@@ -2468,7 +2469,7 @@ function renderSessions() {
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
       {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
       {h: "Type", f: "select", v: s => s.type || "", td: s => esc(s.type || "")},
-      {h: "Item", f: "text", v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
+      {h: "Item", f: "text", narrow: 34, v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
       {h: "Model", f: "select", v: s => `${s.provider}/${s.model}`, td: s => `<div class="mono">${two(esc(s.model), esc(s.provider) + (s.tier ? `, ${esc(s.tier)}` : ""), `${s.provider}/${s.model}${s.tier ? `, ${s.tier} tier` : ""}${s.reason ? ": " + s.reason : ""}`)}</div>`, cls: "mid"},
       {h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
       {h: "Branch", f: "text", v: s => s.branch || "", td: s => `<span class="mono muted" title="${esc([s.branch, s.worktree].filter(Boolean).join("\n"))}">${esc(s.branch || "")}</span>`, cls: "mid"},
