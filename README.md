@@ -223,6 +223,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
+| [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
 | [Contributing](docs/contributing.md) | Dev mode and the test suite |
 

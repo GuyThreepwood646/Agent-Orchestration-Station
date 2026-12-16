@@ -28,7 +28,7 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, optdata, packs, providers, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .goalrun import GoalRunMixin
@@ -6745,6 +6745,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                             if metas:
                                 note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
                                      "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
+                    elif remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
+                        code, out = res
+                        note(out[-20000:])
+                        if code == "timeout":
+                            note("timed out")
+                            return False
                     else:
                         try:
                             p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,

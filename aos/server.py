@@ -295,6 +295,13 @@ def make_handler(app, port):
                 if p == "/api/away":
                     return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
+                if p == "/api/remote/check":
+                    # The form's values, cleaned like a save would clean them, so a check can come before saving.
+                    from . import config, remote
+                    d = config._merge(config.DEFAULTS, {"remote_tests": b if isinstance(b, dict) else {}})
+                    config.tidy(d)
+                    ok, msg = remote.check(d["remote_tests"])
+                    return self._send(200, {"ok": ok, "message": msg})
                 if p == "/api/trust":
                     return self._send(200, eng.trust(str(b.get("sha", "")), bool(b.get("use_defaults"))))
                 if p == "/api/config":

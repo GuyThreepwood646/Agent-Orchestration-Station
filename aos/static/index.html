@@ -733,6 +733,32 @@
           <label class="shrink muted lblw" title="Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it.">Batch checks</label>
           <label class="shrink"><input type="checkbox" id="dsBatch" style="width:auto"> run it around the batch checks</label>
         </div>
+        <h2>Test machine <span class="info" tabindex="0" role="img" aria-label="Run the batch's test command on another computer over SSH, such as a Linux laptop, so this one stays free for agents. AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here." data-tip="Run the batch's test command on another computer over SSH, such as a Linux laptop, so this one stays free for agents. AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here."></span></h2>
+        <div class="row">
+          <label class="shrink muted lblw" title="user@host, or a Host name from your .ssh\config. The login must work with a key and no password prompt: run ssh with it once yourself first, so its host key is known.">Host</label>
+          <label class="shrink"><input type="checkbox" id="rtOn" style="width:auto"> use it</label>
+          <input id="rtHost" class="mono" placeholder="e.g. you@laptop, or a Host from .ssh\config">
+          <span class="shrink muted">port</span><input id="rtPort" type="number" min="1" max="65535" class="shrink" style="width:80px">
+        </div>
+        <div class="row">
+          <label class="shrink muted lblw" title="The private key to log in with. Empty: ssh's own default keys.">Key file</label>
+          <input id="rtKey" class="mono" placeholder="empty = ssh's default, e.g. C:\Users\you\.ssh\id_ed25519">
+          <label class="shrink muted" title="Where projects go on that machine, kept between runs. ~ is the home folder there.">Folder</label>
+          <input id="rtFolder" class="mono shrink" style="width:180px" placeholder="~/aos-remote">
+        </div>
+        <div class="row">
+          <label class="shrink muted lblw" title="Run there, in the project folder, before each test run, through bash. For example the install: python3 -m pip install -q -r requirements.txt, or npm ci. A failure sends the tests back here.">Setup there</label>
+          <input id="rtSetup" class="mono" placeholder="e.g. npm ci   (empty = none)">
+        </div>
+        <div class="row">
+          <label class="shrink muted lblw" title="The test command to run there, when it differs from this machine's (for example python3 instead of python). Empty: the test command above.">Test command there</label>
+          <input id="rtCmd" class="mono" placeholder="empty = the same test command">
+        </div>
+        <div class="row">
+          <label class="shrink muted lblw"></label>
+          <button id="rtCheck" class="b shrink" type="button">Check connection</button>
+          <span id="rtResult" class="muted"></span>
+        </div>
         <div class="row">
           <label class="shrink muted lblw">Base branch</label>
           <input id="baseBranch" class="shrink" style="width:160px">
@@ -1382,6 +1408,7 @@ async function talkAction(btn, ts, id, doIt) {
   } catch (e) { row.querySelectorAll("button").forEach(b => b.disabled = false); }
 }
 $("#orchChatBtn").onclick = () => openChat("orch");
+$("#rtCheck").onclick = checkRemote;
 $("#orchSend").onclick = async () => {
   const box = $("#goal"), t = box.value.trim();
   if (!t) return toast("Write a message first.");
@@ -1828,6 +1855,18 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.displa
 // A request refused that way is held and sent again until the new process takes it (up to 3 minutes),
 // and the page does not reload itself while one is held (devCheck), so nothing typed is lost.
 let holding = 0;
+function remoteForm() {
+  return {enabled: $("#rtOn").checked, host: $("#rtHost").value.trim(), port: +$("#rtPort").value || 22,
+          identity_file: $("#rtKey").value.trim(), folder: $("#rtFolder").value.trim() || "~/aos-remote",
+          setup_command: $("#rtSetup").value.trim(), test_command: $("#rtCmd").value.trim()};
+}
+async function checkRemote() {
+  $("#rtResult").textContent = "Checking...";
+  try {
+    const j = await post("/api/remote/check", remoteForm());
+    $("#rtResult").textContent = (j.ok ? "" : "Not working: ") + (j.message || "");
+  } catch (e) { $("#rtResult").textContent = "Not working: " + e.message; }
+}
 async function post(url, body) {
   if (!url.startsWith("/api/repos") && !url.startsWith("/api/telegram") && !url.startsWith("/api/voice") && url !== "/api/browse" && url !== "/api/browse_file") url = q(url);
   const t0 = Date.now();
@@ -2268,6 +2307,10 @@ function loadCfgForms() {
   $("#dsCmd").value = dv.command || ""; $("#dsUrl").value = dv.url || "http://127.0.0.1:{port}/";
   $("#dsTimeout").value = dv.start_timeout_s || 60; $("#dsTypes").value = (dv.for_types || ["ui", "visual-check", "feature-review"]).join(", ");
   $("#dsBatch").checked = !!dv.for_batch;
+  const rt = c.remote_tests || {};
+  $("#rtOn").checked = !!rt.enabled; $("#rtHost").value = rt.host || ""; $("#rtPort").value = rt.port || 22;
+  $("#rtKey").value = rt.identity_file || ""; $("#rtFolder").value = rt.folder || "~/aos-remote";
+  $("#rtSetup").value = rt.setup_command || ""; $("#rtCmd").value = rt.test_command || "";
   const wprob = (S.worktree_setup || {}).problems || [];
     $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
@@ -2965,6 +3008,7 @@ $("#saveSimple").onclick = async () => {
     start_timeout_s: Math.max(1, +$("#dsTimeout").value || 60), for_types: $("#dsTypes").value.split(",").map(x => x.trim()).filter(Boolean),
     for_batch: $("#dsBatch").checked};
   if (c.dev_server.command) c.worktree_setup.ports = {...c.worktree_setup.ports, enabled: true};
+  c.remote_tests = {...(c.remote_tests || {}), ...remoteForm()};
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;

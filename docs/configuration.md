@@ -88,6 +88,12 @@ server in each worktree whose task type needs the running app. It is off while `
 runs without a shell, and `command` is a trusted setting. What each field does, and what happens when the
 server does not start, is in [The dev server](web-and-software.md#the-dev-server).
 
+## Test machine
+
+`remote_tests` (Settings, **Test machine**) runs the batch's `test_command` on another computer over SSH, such
+as a Linux laptop, and falls back to this PC when that machine does not answer. The keys, and how to set up
+the laptop, are in [A test machine](test-machine.md).
+
 ## Providers
 
 Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`; `effort_args` take

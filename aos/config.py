@@ -261,6 +261,14 @@ DEFAULTS = {
     "dev_server": {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
                    "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False},
     "test_timeout_minutes": 30,
+    # Run the batch's test_command on another machine over SSH (aos/remote.py), such as a Linux laptop.
+    # host: user@host or an alias from ~/.ssh/config; the login must work with a key and no prompt.
+    # folder: where the projects go there (kept between runs, so installs survive). setup_command: run
+    # there before each test run, in the project folder (e.g. pip install -r requirements.txt).
+    # test_command: what runs there; empty = the same test_command. When the machine does not answer
+    # within connect_timeout_s, or anything before the tests fails, they run here instead.
+    "remote_tests": {"enabled": False, "host": "", "port": 22, "identity_file": "", "folder": "~/aos-remote",
+                     "setup_command": "", "test_command": "", "connect_timeout_s": 5},
     "providers": {
         "claude": {
             # agent: the CLI edits files itself. text: the app applies FILE blocks from the reply.
@@ -702,7 +710,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "batch_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
@@ -816,6 +824,18 @@ def tidy(data):
         dv["for_batch"] = bool(dv.get("for_batch", False))
         if dv["command"] and isinstance(ws, dict):
             ws["ports"]["enabled"] = True             # the server gets its own port from the worktree's ports
+    rt = data.get("remote_tests")
+    if isinstance(rt, dict):
+        base = DEFAULTS["remote_tests"]
+        for k in ("host", "identity_file", "folder", "setup_command", "test_command"):
+            rt[k] = rt[k].strip() if isinstance(rt.get(k), str) else base[k]
+        # A host is one word that is not an ssh option, so it can never add options to the ssh command line.
+        if rt["host"].startswith("-") or any(c.isspace() for c in rt["host"]):
+            rt["host"] = ""
+        rt["folder"] = rt["folder"] or base["folder"]
+        rt["enabled"] = bool(rt.get("enabled", False))
+        rt["port"] = _number(rt.get("port"), 22, 1, 65535, int)
+        rt["connect_timeout_s"] = _number(rt.get("connect_timeout_s"), base["connect_timeout_s"], 1, 120, int)
     op = data.get("optimizer")
     if isinstance(op, dict):
         base = DEFAULTS["optimizer"]
