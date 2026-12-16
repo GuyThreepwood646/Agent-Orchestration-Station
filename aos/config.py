@@ -801,6 +801,10 @@ DEFAULTS = {
     # null to let Claude Code decide.
     "session_setting_sources": "project,local",
 }
+# The built-in providers a saved config has been offered. A saved "providers" replaces the built-in list
+# whole, so a provider added to AOS later is added on load unless its name is here: one the user took out
+# stays out.
+DEFAULTS["providers_known"] = sorted(DEFAULTS["providers"])
 
 
 TIERS = ("cheap", "mid", "top")
@@ -1102,6 +1106,7 @@ class Config:
         self._stat = self._file_stat()
         loaded = json.loads(raw.decode("utf-8-sig"))
         self.data = _merge(DEFAULTS, _consult_to_orchestrator(loaded))
+        self._add_new_providers(loaded)
         loaded_version = loaded.get("task_types_version", 1)
         if loaded_version < DEFAULTS["task_types_version"]:
             from . import skills
@@ -1190,6 +1195,18 @@ class Config:
         self._decide(trust.digest(raw), tracked)
         if changed and self.trusted:
             self._write(record=True)
+
+    def _add_new_providers(self, loaded):
+        """Add the built-in providers a saved config has not been offered yet (see providers_known). Only
+        in memory: loading never rewrites the repo's file; the next save from Settings keeps them."""
+        provs = self.data.get("providers")
+        if not isinstance(provs, dict):
+            return
+        known = loaded.get("providers_known")
+        known = set(known) if isinstance(known, list) else set()
+        for name, base in DEFAULTS["providers"].items():
+            if name not in provs and name not in known:
+                provs[name] = copy.deepcopy(base)
 
     def _migrated_packs(self):
         """The packs an existing project gets, so every task type it had stays in plans: software and

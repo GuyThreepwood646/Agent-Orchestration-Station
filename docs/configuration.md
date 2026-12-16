@@ -112,6 +112,10 @@ characters, so the agent does not spend a model call reading the file. `"inline_
 | chatgpt | `codex exec --json --model {model} --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -` (brief on stdin) | agent |
 | ollama | `ollama run --nowordwrap --hidethinking {model}` (brief and current file contents on stdin) | text: the app writes the `=== FILE: ... ===` blocks the model returns |
 
+A saved `providers` list replaces the built-in one whole. A provider that AOS gains later is still added
+to a repo that saved its list earlier: `providers_known` records the built-in providers the repo has
+been offered, so one you take out of the file stays out. The added provider is kept on the next save.
+
 **Reasoning effort.** Claude and ChatGPT models have an effort picker next to the model, for each tier,
 the orchestrator and the reviewer. Claude takes low, medium, high, xhigh or max (`--effort`); ChatGPT
 takes the levels each model lists, up to max (`-c model_reasoning_effort=...`; "ultra" is left out,
