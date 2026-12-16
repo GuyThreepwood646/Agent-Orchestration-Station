@@ -4,6 +4,7 @@
 __pycache__/
 # Read aloud's cloned voice: its environment, downloaded model and your own recordings
 voice/.venv/
+voice/.venv-pocket/
 voice/models/
 voice/reference/
 voice/voices/

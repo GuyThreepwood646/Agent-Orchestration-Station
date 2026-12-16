@@ -1,6 +1,6 @@
 # Installs the optional cloned-voice engine for Read aloud in its own environment (voice\.venv), so
 # the large speech model and PyTorch stay apart from AOS's own small requirements. About 8 GB:
-# PyTorch with CUDA (4.3 GB), the Chatterbox model (3 GB) and its packages.
+# PyTorch with CUDA (4.3 GB), the Chatterbox-Turbo model (~3 GB) and its packages.
 # Settings > Read aloud voice > Install runs this; you can also run it yourself:
 #   powershell -ExecutionPolicy Bypass -File voice\setup.ps1
 $ErrorActionPreference = "Continue"

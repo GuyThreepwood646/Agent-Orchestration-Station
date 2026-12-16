@@ -1,8 +1,8 @@
 """The cloned-voice engine for Read aloud. Runs in its own environment (voice\\.venv, made by
 setup.ps1) because the speech model needs PyTorch, which AOS itself does not.
 
-AOS starts this on demand and talks to it over 127.0.0.1. It loads Chatterbox once, conditions
-it on a voice recording (each one worked out once, then kept), and turns text into a WAV.
+AOS starts this on demand and talks to it over 127.0.0.1. It loads Chatterbox-Turbo once, conditions
+it on a voice recording (each one worked out once and cached to disk), and turns text into a WAV.
 
   POST /speak   {"text": "...", "voice": "<id>"}  -> audio/wav (a recording in --voices)
   GET  /health                   -> {"ready": true, "device": "cuda"}
@@ -21,24 +21,34 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ.get("AOS_VOICE_TOKEN", "")
-MAX_CHARS = 2000
-CHUNK = 280           # Chatterbox keeps its quality best on a sentence or two at a time
+MAX_CHARS = 50000
+CHUNK = 240           # Chatterbox-Turbo keeps prosody tight on a sentence or two at a time
 
 # The model files are fetched at this exact Hugging Face commit, so a later install gets the same weights.
-MODEL_REPO = "ResembleAI/chatterbox"
-MODEL_REVISION = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"
-MODEL_FILES = ["ve.safetensors", "t3_cfg.safetensors", "s3gen.safetensors", "tokenizer.json", "conds.pt"]
+MODEL_REPO = "ResembleAI/chatterbox-turbo"
+MODEL_REVISION = "749d1c1a46eb10492095d68fbcf55691ccf137cd"
+MODEL_FILES = [
+    "ve.safetensors",
+    "t3_turbo_v1.safetensors",
+    "s3gen_meanflow.safetensors",
+    "conds.pt",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer_config.json",
+    "added_tokens.json",
+    "special_tokens_map.json",
+]
 
 
 def load_model(device):
-    """Download (once) the pinned model files and load Chatterbox from them."""
+    """Download (once) the pinned model files and load Chatterbox-Turbo from them."""
     from pathlib import Path
     from huggingface_hub import hf_hub_download
-    from chatterbox.tts import ChatterboxTTS
+    from chatterbox.tts_turbo import ChatterboxTurboTTS
     local = None
     for f in MODEL_FILES:
         local = hf_hub_download(repo_id=MODEL_REPO, filename=f, revision=MODEL_REVISION)
-    return ChatterboxTTS.from_local(Path(local).parent, device)
+    return ChatterboxTurboTTS.from_local(Path(local).parent, device)
 
 
 def chunks(text):
@@ -66,26 +76,36 @@ def chunks(text):
     return out
 
 
-NEEDS_GB = 3.0        # what the model takes on a graphics card (2.4 GB at its peak), with room to work
+NEEDS_GB = 3.0        # what Chatterbox-Turbo takes on a graphics card, with room to work
 
 
 def pick_device(torch):
-    """The graphics card with the most free memory. When none has room, refuse: on a full card the
-    model spills into system memory and runs about 40 times slower, too slow to talk."""
+    """The fastest graphics card with enough free memory. When none has room, refuse: on a full
+    card the model spills into system memory and runs about 40 times slower, too slow to talk."""
     if not torch.cuda.is_available():
         return "cpu"
-    free = [(torch.cuda.mem_get_info(i)[0] / 2**30, i) for i in range(torch.cuda.device_count())]
-    gb, i = max(free)
-    if gb < NEEDS_GB:
-        raise SystemExit(f"voice: no graphics card has {NEEDS_GB:g} GB free (most is {gb:.1f} GB); "
+    cards = []
+    for i in range(torch.cuda.device_count()):
+        gb = torch.cuda.mem_get_info(i)[0] / 2**30
+        sms = torch.cuda.get_device_properties(i).multi_processor_count
+        cards.append((gb, sms, i))
+    eligible = [c for c in cards if c[0] >= NEEDS_GB]
+    if not eligible:
+        most = max(c[0] for c in cards)
+        raise SystemExit(f"voice: no graphics card has {NEEDS_GB:g} GB free (most is {most:.1f} GB); "
                          "close other GPU work, or set AOS_VOICE_DEVICE=cpu to run slowly on the processor")
-    print(f"voice: using graphics card {i} ({gb:.1f} GB free)", flush=True)
+    # Prefer higher compute throughput (SM count), breaking ties by free VRAM.
+    gb, _, i = max(eligible, key=lambda c: (c[1], c[0]))
+    name = torch.cuda.get_device_name(i)
+    print(f"voice: using graphics card {i} ({name}, {gb:.1f} GB free)", flush=True)
     return f"cuda:{i}"
 
 
 class Voice:
     def __init__(self, reference, device, voices_dir=None):
         import torch
+        # Cap OpenMP CPU threads so the GPU token loop doesn't thrash against other workloads.
+        torch.set_num_threads(2)
         self.torch = torch
         if device == "auto":
             device = pick_device(torch)
@@ -141,13 +161,37 @@ class Voice:
         if self.device.startswith("cuda:"):
             self.torch.cuda.set_device(int(self.device.split(":")[1]))
 
+    def _conds_cache_path(self, path, mtime):
+        """Disk cache for precomputed voice conditionals so restarts skip re-encoding WAVs."""
+        base = os.path.splitext(os.path.basename(path))[0]
+        cache_dir = os.path.join(os.path.dirname(path), ".conds")
+        return os.path.join(cache_dir, f"{base}.{int(mtime * 1000)}.turbo.pt")
+
     def use(self, path):
-        """Condition the model on a recording; each recording is worked out once."""
+        """Condition the model on a recording; each recording is worked out once and cached."""
+        from pathlib import Path
+        from chatterbox.tts_turbo import Conditionals
         self._on_card()
-        key = (path, os.path.getmtime(path))
+        mtime = os.path.getmtime(path)
+        key = (path, mtime)
         if key not in self.conds:
-            with self._amp():
-                self.model.prepare_conditionals(path, exaggeration=0.5)
+            disk = self._conds_cache_path(path, mtime)
+            loaded = None
+            if os.path.exists(disk):
+                try:
+                    loaded = Conditionals.load(disk, map_location=self.device).to(self.device)
+                except Exception:
+                    loaded = None
+            if loaded is not None:
+                self.model.conds = loaded
+            else:
+                with self._amp():
+                    self.model.prepare_conditionals(path)
+                try:
+                    os.makedirs(os.path.dirname(disk), exist_ok=True)
+                    self.model.conds.save(Path(disk))
+                except OSError:
+                    pass
             self.conds[key] = self.model.conds
         self.model.conds = self.conds[key]
 
@@ -169,7 +213,7 @@ class Voice:
             if vid:
                 self.use(self.voice_path(vid))
             for c in chunks(text):
-                a = self.model.generate(c, exaggeration=0.5, cfg_weight=0.5, temperature=0.7)
+                a = self.model.generate(c, temperature=0.75)
                 pieces += [a.squeeze(0).detach().cpu().float().numpy(), gap]
         audio = np.concatenate(pieces) if pieces else gap
         pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()

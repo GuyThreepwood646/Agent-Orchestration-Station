@@ -24,6 +24,8 @@ from .hardware import Hardware
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "voice")
 PYTHON = os.path.join(ROOT, ".venv", "Scripts", "python.exe")
 SERVER = os.path.join(ROOT, "server.py")
+POCKET_PYTHON = os.path.join(ROOT, ".venv-pocket", "Scripts", "python.exe")
+POCKET_SERVER = os.path.join(ROOT, "pocket_server.py")
 VOICES = os.path.join(ROOT, "voices")
 INDEX = os.path.join(VOICES, "voices.json")
 OLD_REFERENCE = os.path.join(ROOT, "reference", "me.wav")         # the single voice of the first version
@@ -32,7 +34,8 @@ SETUP = os.path.join(ROOT, "setup.ps1")
 TMP = os.path.join(os.path.dirname(ROOT), ".tmp")
 SETUP_LOG = os.path.join(TMP, "voice-setup.log")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-IDLE_STOP = 20 * 60          # seconds without a request before the model is unloaded
+ABOVE_NORMAL = getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0)
+IDLE_STOP = int(os.environ.get("AOS_VOICE_IDLE_STOP", 2 * 60 * 60))  # seconds without a request before the model is unloaded
 MAX_RECORDING = 8 * 1024 * 1024
 MAX_VOICES = 20
 CACHE = os.path.join(ROOT, "cache")    # speech already made, so a replay never needs the engine
@@ -56,8 +59,14 @@ class Voice:
         self.error = ""
         self.setup_proc = None
         self.setup_error = ""
+        self._streams = {}       # one-time sid -> (vid, text, expires_ts)
+        self._slock = threading.Lock()
         self._migrate()
         threading.Thread(target=self._idle_watch, daemon=True).start()
+
+    @staticmethod
+    def _use_pocket():
+        return os.path.exists(POCKET_PYTHON) and os.path.exists(POCKET_SERVER)
 
     # ---- voices
     @staticmethod
@@ -130,9 +139,9 @@ class Voice:
             os.remove(p)
 
     # ---- engine install
-    @staticmethod
-    def installed():
-        return os.path.exists(READY_MARK) and os.path.exists(PYTHON)
+    @classmethod
+    def installed(cls):
+        return cls._use_pocket() or (os.path.exists(READY_MARK) and os.path.exists(PYTHON))
 
     def available(self):
         return self.installed() and bool(self._load())
@@ -205,10 +214,12 @@ class Voice:
     def status(self):
         return {"available": self.available(), "installed": self.installed(), "installing": self.installing(),
                 "setup_error": self.setup_error, "voices": self.voices(),
-                "running": self._alive(), "ready": self.ready(), "error": self.error}
+                "running": self._alive(), "ready": self.ready(), "error": self.error,
+                "engine": "pocket-tts" if self._use_pocket() else "chatterbox-turbo",
+                "streaming": self._use_pocket()}
 
     def start(self):
-        """Start the engine if it is not running. Returns at once; loading takes a while."""
+        """Start the engine if it is not running. Returns at once; loading takes a few seconds."""
         if not self.installed():
             raise ValueError("the voice engine is not installed: install it in Settings, Read aloud voice")
         if not self._load():
@@ -217,27 +228,32 @@ class Voice:
             if self._alive():
                 return "running"
             self.port = _free_port()
+            use_pocket = self._use_pocket()
+            py = POCKET_PYTHON if use_pocket else PYTHON
+            srv = POCKET_SERVER if use_pocket else SERVER
             env = dict(os.environ, AOS_VOICE_TOKEN=self.token, HF_HOME=os.path.join(ROOT, "models"),
+                       HF_HUB_CACHE=os.path.join(ROOT, "models", "hub"),
                        HF_HUB_OFFLINE="1", PYTHONIOENCODING="utf-8", TEMP=TMP, TMP=TMP)
             os.makedirs(TMP, exist_ok=True)
             log = open(os.path.join(TMP, "voice-server.log"), "w", encoding="utf-8")
-            self.proc = subprocess.Popen([PYTHON, SERVER, "--port", str(self.port), "--voices", VOICES,
+            self.proc = subprocess.Popen([py, srv, "--port", str(self.port), "--voices", VOICES,
                                           "--parent", str(os.getpid())],
                                          cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                         creationflags=NO_WINDOW)
+                                         creationflags=NO_WINDOW | ABOVE_NORMAL)
             self.error = ""
             self.last_used = time.time()
             return "starting"
 
-    @staticmethod
-    def _cache_path(vid, text):
+    @classmethod
+    def _cache_path(cls, vid, text):
         """Where this text in this voice is kept once spoken: a new recording for the voice, or other
         words, give another file."""
         try:
             stamp = os.path.getmtime(os.path.join(VOICES, f"{vid}.wav"))
         except OSError:
             return None
-        key = hashlib.sha256(f"{vid}\n{stamp}\n{text}".encode("utf-8")).hexdigest()[:32]
+        tag = "pocket" if cls._use_pocket() else "turbo"
+        key = hashlib.sha256(f"{tag}\n{vid}\n{stamp}\n{text}".encode("utf-8")).hexdigest()[:32]
         return os.path.join(CACHE, key + ".wav")
 
     @staticmethod
@@ -280,7 +296,7 @@ class Voice:
         p = self._cache_path(vid, text) if vid else None
         return bool(p and os.path.exists(p))
 
-    def _speak(self, text, vid):
+    def _wait_ready(self):
         self.start()
         deadline = time.time() + 180
         while not self.ready():
@@ -289,7 +305,10 @@ class Voice:
                 raise ValueError(self.error)
             if time.time() > deadline:
                 raise ValueError("the voice engine took too long to load")
-            time.sleep(0.5)
+            time.sleep(0.25)
+
+    def _speak(self, text, vid):
+        self._wait_ready()
         self.last_used = time.time()
         try:
             return self._call("POST", "/speak", {"text": text, "voice": vid}, timeout=300)
@@ -297,6 +316,85 @@ class Voice:
             raise ValueError(f"the voice engine failed: {e.read().decode('utf-8', 'replace')[:300]}")
         finally:
             self.last_used = time.time()
+
+    def create_stream(self, text, vid=None):
+        """Issue a one-time stream id for GET /api/voice/stream so <audio> can stream progressively."""
+        text = str(text or "").strip()[:50000]
+        if not text:
+            raise ValueError("no text")
+        voices = self._load()
+        vid = vid if any(v["id"] == vid for v in voices) else (voices[0]["id"] if voices else None)
+        if not vid:
+            raise ValueError("there is no voice yet")
+        is_cached = self.cached(text, vid)
+        if not is_cached:
+            self.start()
+        now = time.time()
+        sid = secrets.token_urlsafe(24)
+        with self._slock:
+            # Prune any expired unused stream tickets.
+            self._streams = {k: v for k, v in self._streams.items() if v[2] > now}
+            self._streams[sid] = (vid, text, now + 60)
+        return {"id": sid, "ready": self.ready(), "cached": is_cached}
+
+    def iter_stream(self, sid):
+        """Yield WAV bytes for a one-time stream id (from cache if present, else live from the engine)."""
+        with self._slock:
+            item = self._streams.pop(sid, None)
+        if not item or item[2] < time.time():
+            raise ValueError("stream expired or unknown")
+        vid, text, _ = item
+        cached = self._cache_path(vid, text)
+        if cached and os.path.exists(cached):
+            with open(cached, "rb") as f:
+                data = f.read()
+            os.utime(cached)
+            yield data
+            return
+        self._wait_ready()
+        self.last_used = time.time()
+        if not self._use_pocket():
+            data = self._speak(text, vid)
+            if cached:
+                os.makedirs(CACHE, exist_ok=True)
+                with open(cached + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(cached + ".tmp", cached)
+                self._prune_cache()
+            yield data
+            return
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/speak-stream",
+            method="POST",
+            data=json.dumps({"text": text, "voice": vid}).encode(),
+            headers={"X-Voice-Token": self.token, "Content-Type": "application/json"},
+        )
+        raw_parts = []
+        completed = False
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                read_fn = getattr(r, "read1", r.read)
+                while True:
+                    chunk = read_fn(4096)
+                    if not chunk:
+                        break
+                    raw_parts.append(chunk)
+                    yield chunk
+            completed = True
+        finally:
+            self.last_used = time.time()
+            if completed and cached and raw_parts:
+                # Fix up the 44-byte RIFF/data sizes so the cached WAV is a standard playable file.
+                import struct
+                blob = b"".join(raw_parts)
+                if len(blob) > 44 and blob[:4] == b"RIFF":
+                    data_len = len(blob) - 44
+                    fixed = b"RIFF" + struct.pack("<I", 36 + data_len) + blob[8:40] + struct.pack("<I", data_len) + blob[44:]
+                    os.makedirs(CACHE, exist_ok=True)
+                    with open(cached + ".tmp", "wb") as f:
+                        f.write(fixed)
+                    os.replace(cached + ".tmp", cached)
+                    self._prune_cache()
 
     def stop(self):
         with self.lock:
@@ -307,5 +405,6 @@ class Voice:
     def _idle_watch(self):
         while True:
             time.sleep(60)
-            if self._alive() and time.time() - self.last_used > IDLE_STOP:
+            # Pocket TTS uses 0 GB VRAM and ~350 MB RAM, so keep it warm to avoid cold starts.
+            if not self._use_pocket() and self._alive() and time.time() - self.last_used > IDLE_STOP:
                 self.stop()

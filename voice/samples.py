@@ -31,7 +31,7 @@ def main():
         if v is None:
             v = Voice(path, "auto")
         else:
-            v.model.prepare_conditionals(path, exaggeration=0.5)
+            v.use(path)
         t = time.time()
         data = v.wav(TEXT)
         with open(os.path.join(out, f), "wb") as fh:

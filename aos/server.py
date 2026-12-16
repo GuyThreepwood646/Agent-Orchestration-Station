@@ -139,9 +139,36 @@ def make_handler(app, port):
 
         def do_GET(self):
             path, q = self._parse()
-            why = self._refused(api=path.startswith("/api/"))
+            # /api/voice/stream authenticates with a single-use cryptographic stream id created by
+            # POST /api/voice/stream (which requires X-AOS-Token), because <audio src=...> cannot
+            # send custom headers.
+            is_stream = path == "/api/voice/stream"
+            why = self._refused(api=path.startswith("/api/") and not is_stream)
             if why:
                 return self._send(403, {"error": why})
+            if is_stream:
+                try:
+                    it = app.voice.iter_stream(q.get("id", ""))
+                    first = next(it, b"")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    if first:
+                        self.wfile.write(first)
+                        self.wfile.flush()
+                    for chunk in it:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    self.close_connection = True
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    self.close_connection = True
+                except ValueError as e:
+                    self._send(404, {"error": str(e)})
+                except Exception as e:
+                    self._send(500, {"error": str(e)})
+                return
             try:
                 if path in ("/", "/index.html"):
                     with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
@@ -276,10 +303,15 @@ def make_handler(app, port):
                     return self._send(200, {"ok": True})
                 if p == "/api/voice/start":
                     return self._send(200, {"result": app.voice.start()})
+                if p == "/api/voice/stop":
+                    app.voice.stop()
+                    return self._send(200, {"result": "stopped"})
                 if p == "/api/voice/speak":
-                    return self._send(200, app.voice.speak(str(b.get("text", ""))[:2000], b.get("voice")), "audio/wav")
+                    return self._send(200, app.voice.speak(str(b.get("text", ""))[:50000], b.get("voice")), "audio/wav")
+                if p == "/api/voice/stream":
+                    return self._send(200, app.voice.create_stream(str(b.get("text", ""))[:50000], b.get("voice")))
                 if p == "/api/voice/cached":
-                    texts = [str(t)[:2000] for t in (b.get("texts") or [])][:50]
+                    texts = [str(t)[:50000] for t in (b.get("texts") or [])][:300]
                     return self._send(200, {"all": bool(texts) and all(app.voice.cached(t, b.get("voice")) for t in texts)})
                 if p == "/api/voice/install":
                     return self._send(200, {"result": app.voice.install()})
