@@ -191,6 +191,13 @@ itself.
   simulated input, and an Editor method that renders the player camera at named points into the session's
   scratch folder. Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
   batch that breaks the loop fails.
+- **Capture only a rendered game.** A game can take a minute or more to stream its world, the player and
+  the HUD, and a capture taken before then shows a half-loaded scene that looks like a bug. The kit's
+  capture waits for the game's own ready signals (world spawned, no asset loads pending, player body and
+  HUD present), then for the picture to settle, with a timeout of about 3 minutes, and logs how long it
+  took. Checks judge a picture only after that ready line. A kit without the wait is itself a finding, and
+  until it gets one, checks take two captures some seconds apart and judge only when `look diff` finds
+  them nearly the same. A game still not ready at the timeout is reported as a finding.
 - **The check types.** They report and change no files.
 
 | Type | What it does | Ends with |

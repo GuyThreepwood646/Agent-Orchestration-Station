@@ -386,7 +386,7 @@ assert BROWSE_HELPER in tts["feature-review"]["report_commands"] and BROWSE_HELP
 assert tts["visual-check"]["report_commands"].count(BROWSE_HELPER) == 1
 deny = old["guard"]["deny_commands"]
 assert all(p in deny for p in config.PLAYWRIGHT_INSTALL_DENY) and r"(gh|ssh|scp)\b" in deny and len(deny) == 5, deny
-assert old["task_types_version"] == config.DEFAULTS["task_types_version"] == 16
+assert old["task_types_version"] == config.DEFAULTS["task_types_version"] == 17
 assert load_old(13)["task_types"]["ui"].get("allow_commands") is None                  # only at the bump
 assert not any(p in load_old(13)["guard"]["deny_commands"] for p in config.PLAYWRIGHT_INSTALL_DENY)
 new = config.DEFAULTS["task_types"]

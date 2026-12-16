@@ -66,6 +66,7 @@ def test_play_types_and_skills():
         assert tt[t]["produces"] == "report" and tt[t]["lane"] == "unity-editor", t
         assert tt[t]["needs_tool"] == "unity" and tt[t]["graphics"] is True, t
         assert "{unity_cmd}" in tt[t]["brief"], t
+        assert "Capture only a rendered game" in tt[t]["brief"] and "look diff" in tt[t]["brief"], t
     assert "{orphans}" in tt["integration-check"]["brief"]
     assert "LOOP:" in tt["playtest"]["brief"] and "FUN:" in tt["playtest"]["brief"]
     for t in ("pillar-review", "triage"):
@@ -226,7 +227,7 @@ def test_migration_to_16():
     json.dump(old, open(os.path.join(repo, ".aos", "config.json"), "w"))
     c = Config(repo)
     tt = c.data["task_types"]
-    assert c.data["task_types_version"] == 16
+    assert c.data["task_types_version"] == 17
     for t in PLAY + ("pillar-review", "triage"):
         assert t in tt, t
     assert tt["playtest"]["skills"] == ["game-playtester", "game-playtest-harness"], tt["playtest"]["skills"]
@@ -335,6 +336,24 @@ def test_checkout_merge_conflict_changes_nothing():
         assert "conflicts in 1 file(s)" in str(err) and "Assets/A.cs" in str(err), err
     assert git("rev-parse", "main").strip() == before and git("branch", "--show-current").strip() == "art"
     assert not os.path.exists(os.path.join(e.cfg.worktree_root, "_checkout-merge"))
+
+
+def test_migration_to_17_updates_untouched_play_briefs():
+    from aos import config as C
+    repo = make_repo("mig17", UNITY)
+    e = engine(repo)
+    d = e.cfg.data
+    d["task_types"]["playtest"]["brief"] = C.PLAY_BRIEF_V16 + C.PLAYTEST_BRIEF
+    d["task_types"]["scene-check"]["brief"] = "my own brief"
+    d["task_types_version"] = 16
+    e.cfg.save()
+    e2 = engine(repo)
+    tt = e2.cfg["task_types"]
+    assert "Capture only a rendered game" in tt["playtest"]["brief"]
+    assert tt["scene-check"]["brief"] == "my own brief"
+    assert e2.cfg["task_types_version"] == 17
+    assert "Capture only a rendered game" not in C.PLAY_BRIEF_V16 and C.PLAY_BRIEF_V16.endswith(
+        C.PLAY_BRIEF[C.PLAY_BRIEF.index("- Judge every picture"):])
 
 
 if __name__ == "__main__":

@@ -84,6 +84,8 @@ Create the report at the profile's path with the header table filled from steps 
 Apply the reset recipe (fresh or veteran) and write down what you set. Open the entry scene from the profile, set the size through the profile's method or the engine's API (`references/engines.md`), read the size back, and capture a first frame as proof of the starting state.
 
 ### 7. Execute the matrix
+Before the first capture, wait until the game has rendered, not a fixed time: poll the game's own ready signals (world or level spawned, no asset loads pending, the player's body and the HUD present), then wait until consecutive low-resolution frames barely change, with a timeout of about 3 minutes. Log how long it took. Large or streamed worlds can take a minute or more, and a capture before that shows a half-loaded scene (flat ground, missing props, no player body) that reads like a bug but is not. A game that is still not ready at the timeout is a finding: name the signal that never came and the time.
+
 Work cell by cell. Each step: one action, wait for the frame to settle, capture, read the console, append a play-log line. When something looks wrong, reproduce it (attempts as a fraction), minimise the steps, trace the cause in code if you can, and append the finding to the report straight away. Update the matrix as you go; when a cell is blocked, write why and move on rather than burning the session on it.
 
 Keeping a long pass affordable: every capture stays in context and is paid for again on every later step, so a 300-step pass full of full-size shots is the most expensive kind of agent run.

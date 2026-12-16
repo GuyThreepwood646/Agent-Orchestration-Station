@@ -234,10 +234,22 @@ PLAY_BRIEF = """## How play checks run here
 - If the kit is missing, or cannot reach a step you must check, that is your first finding: say exactly
   what it lacks (which journey, which capture point, which input), so an item can build it. Then go on by
   reading the scenes, prefabs and code, and label those findings as static.
+- Capture only a rendered game. Games can take a minute or more to stream terrain, props, the player and
+  the HUD, and a capture taken earlier shows a half-loaded scene (flat ground, no props, no player body)
+  that looks like a finding but is not. The kit's capture must wait for the game's own ready signals
+  (world spawned, no asset loads pending, player body and HUD present), then for the picture to settle
+  (consecutive low-resolution frames barely change), with a timeout of about 3 minutes, and must log how
+  long that took. Check the kit's log for that ready line before you judge a picture. If the kit has no
+  such wait, that is your first finding; until an item adds one, take two captures of the same point
+  some seconds apart and judge only when `look diff` finds them nearly the same. A game still not ready
+  at the timeout is itself a finding: say which ready signal never came and after how long.
 - Judge every picture with AOS's look command; never open one unless look says UNSURE.
 - Read the game's design brief (in this brief, or the file the plan names) before you judge anything:
   pillars, core loop, tone and what fun means for this game are the yardstick, not your own taste.
 """
+# PLAY_BRIEF before task_types_version 17, when it did not make captures wait for a rendered game.
+PLAY_BRIEF_V16 = PLAY_BRIEF[:PLAY_BRIEF.index("- Capture only a rendered game.")] + \
+    PLAY_BRIEF[PLAY_BRIEF.index("- Judge every picture with AOS's look command"):]
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -641,7 +653,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 16,
+    "task_types_version": 17,
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -1185,6 +1197,12 @@ class Config:
                     sk = tt.get("skills")
                     if isinstance(sk, list) and "story-architect" in sk:
                         sk[:] = list(dict.fromkeys("narrative-designer" if x == "story-architect" else x for x in sk))
+            if loaded_version < 17:         # play checks capture only once the game has rendered
+                for name, rest in (("integration-check", INTEGRATION_CHECK_BRIEF), ("playtest", PLAYTEST_BRIEF),
+                                   ("scene-check", SCENE_CHECK_BRIEF)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("brief") == PLAY_BRIEF_V16 + rest:
+                        tt["brief"] = PLAY_BRIEF + rest
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
