@@ -40,6 +40,7 @@ MAX_RECORDING = 8 * 1024 * 1024
 MAX_VOICES = 20
 CACHE = os.path.join(ROOT, "cache")    # speech already made, so a replay never needs the engine
 CACHE_MB = 300
+CACHE_MAX_FILES = 10                   # keep only the most recently played messages
 
 
 def _free_port():
@@ -252,18 +253,18 @@ class Voice:
             stamp = os.path.getmtime(os.path.join(VOICES, f"{vid}.wav"))
         except OSError:
             return None
-        tag = "pocket" if cls._use_pocket() else "turbo"
+        tag = "pocket3" if cls._use_pocket() else "turbo"
         key = hashlib.sha256(f"{tag}\n{vid}\n{stamp}\n{text}".encode("utf-8")).hexdigest()[:32]
         return os.path.join(CACHE, key + ".wav")
 
     @staticmethod
     def _prune_cache():
-        """Keep the cache under CACHE_MB, dropping the least recently played first."""
+        """Keep at most CACHE_MAX_FILES and under CACHE_MB, dropping the least recently played first."""
         try:
             files = [os.path.join(CACHE, f) for f in os.listdir(CACHE) if f.endswith(".wav")]
             files.sort(key=os.path.getatime)
             total = sum(os.path.getsize(f) for f in files)
-            while files and total > CACHE_MB * 1024 * 1024:
+            while files and (len(files) > CACHE_MAX_FILES or total > CACHE_MB * 1024 * 1024):
                 f = files.pop(0)
                 total -= os.path.getsize(f)
                 os.remove(f)
@@ -383,6 +384,11 @@ class Voice:
             completed = True
         finally:
             self.last_used = time.time()
+            if not completed and self._use_pocket() and self._alive():
+                try:
+                    self._call("POST", "/cancel", {}, timeout=1)
+                except Exception:
+                    pass
             if completed and cached and raw_parts:
                 # Fix up the 44-byte RIFF/data sizes so the cached WAV is a standard playable file.
                 import struct

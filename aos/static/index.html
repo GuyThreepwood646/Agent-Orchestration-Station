@@ -334,10 +334,12 @@
                  padding: 12px 16px; font-size: 13px; line-height: 1.55; }
   #pauseBanner b { color: var(--warn); font-weight: 600; }
   #toast { position: fixed; bottom: 24px; right: 24px; background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: var(--r); font-size: 13px; display: none; z-index: 7; box-shadow: var(--shadow-float); }
-  #voiceBadge { position: fixed; bottom: 24px; right: 24px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); padding: 8px 14px; border-radius: var(--r); font-size: 13px; display: none; align-items: center; gap: 8px; z-index: 6; box-shadow: var(--shadow-float); }
-  #voiceBadge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); animation: vbPulse 1.1s ease-in-out infinite; }
+  #voiceBadge { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; line-height: 1.25; color: var(--muted); text-align: center; padding: 0 4px; visibility: hidden; }
+  #voiceBadge.show { visibility: visible; }
+  #voiceBadge .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--warn); animation: vbPulse 1.1s ease-in-out infinite; }
   #voiceBadge.ok .dot { background: var(--ok, #3fb950); animation: none; }
   #voiceBadge.off .dot { background: var(--muted); animation: none; }
+  #voiceBadgeMsg { overflow-wrap: anywhere; }
   @keyframes vbPulse { 0%,100% { opacity: 0.35; } 50% { opacity: 1; } }
   #statusBars > div { display: none; padding: 8px 24px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
   #linkBar { color: var(--warn); }
@@ -897,12 +899,11 @@
   <div id="chatMid"><div id="chatThread"></div><button id="chatLatest" title="Go to the latest message" aria-label="Go to the latest message">&#x2193;</button></div>
   <div id="chatStatus" class="muted"></div>
   <div id="chatReply"><textarea id="chatText" placeholder="Your answer. Enter sends, Ctrl+Enter starts a new line."></textarea>
-    <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
+    <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b shrink" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted shrink" style="font-size:12px"></span><span id="voiceBadge"><span class="dot"></span><span id="voiceBadgeMsg"></span></span><button class="b shrink" id="chatCancel">Cancel the item</button> <button class="b primary shrink" id="chatSend">Send</button></div></div>
 </div></div>
 
 <div id="loDlg"><div class="box"><div class="top"><b id="loDlgTitle"></b></div><div class="body" id="loDlgBody"></div><div class="foot"><button class="b" id="loDlgCancel">Close</button> <button class="b primary" id="loDlgOk">OK</button></div></div></div>
 <div id="toast"></div>
-<div id="voiceBadge"><span class="dot"></span><span id="voiceBadgeMsg"></span></div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -1192,11 +1193,10 @@ function showVoiceBadge(msg, cls, hideMs) {
   const b = $("#voiceBadge"), m = $("#voiceBadgeMsg");
   if (!b || !m) return;
   clearTimeout(voiceBadgeTimer);
-  if (!msg) { b.style.display = "none"; return; }
-  b.className = cls || "";
+  if (!msg) { b.className = ""; m.textContent = ""; return; }
+  b.className = "show" + (cls ? " " + cls : "");
   m.textContent = msg;
-  b.style.display = "flex";
-  if (hideMs) voiceBadgeTimer = setTimeout(() => { b.style.display = "none"; }, hideMs);
+  if (hideMs) voiceBadgeTimer = setTimeout(() => { b.className = ""; m.textContent = ""; }, hideMs);
 }
 // Warm up the voice engine as soon as Read aloud is checked (or on page load if already checked),
 // showing a bottom-right status badge until ready.
@@ -1369,24 +1369,32 @@ async function speak(text, always) {
   try {
     const info = await post("/api/voice/stream", {text, voice: vid});
     if (gen !== speechGen) return;
-    if (!info.ready && !info.cached) toast("Starting voice engine (a few seconds); playback begins as soon as it is ready.");
+    if (!info.ready && !info.cached) { badgeShown = true; showVoiceBadge("Loading voice engine...", "", 0); }
     const ctl = new AbortController();
     speechStreamCtl = ctl;
     const resp = await fetch(`/api/voice/stream?id=${encodeURIComponent(info.id)}`, {signal: ctl.signal});
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
     if (gen !== speechGen) { ctl.abort(); return; }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AudioCtx();
+    let ctx;
+    try { ctx = new AudioCtx({sampleRate: 24000}); } catch { ctx = new AudioCtx(); }
     speechCtx = ctx;
     if (ctx.state === "suspended") await ctx.resume();
     const reader = resp.body.getReader();
     let header = new Uint8Array(0), sr = 24000, carry = null;
-    let scaler = null, pending = [], pendingSamples = 0, started = false, nextTime = 0;
-    const PREBUF_SEC = 0.55;                      // 550 ms initial jitter buffer (~0.6s start, smooth under CPU load)
-    const REBUF_SEC = 0.45;                       // if a CPU spike ever causes an underrun, rebuild 450 ms cushion
-    const BATCH_SEC = 0.24;                       // schedule ~240 ms buffers instead of tiny 80 ms fragments
+    let scaler = null, pending = [], pendingSamples = 0, started = false, rebuffering = false, nextTime = 0;
+    let streamStartMs = 0, totalRecvSamples = 0, badgeShown = false;
+    const rate = speechRate();
+    const words = text.split(/\s+/).filter(Boolean).length;
+    const estAudioSec = Math.max(2, words / 2.4);
+    // Word-count baseline cushion (~1.0s for short, up to ~3.0s for long messages) plus adaptive
+    // expansion if live generation speed under CPU load dips near real-time.
+    const basePrebuf = info.cached ? 0.05 : Math.min(3.5, 0.8 + words * 0.015);
+    let targetPrebuf = basePrebuf;
+    let rebufSec = 1.5;
     const flushPending = () => {
       if (!pendingSamples || gen !== speechGen || speechCtx !== ctx) return;
+      if (badgeShown) { badgeShown = false; showVoiceBadge("", "", 0); }
       const total = new Float32Array(pendingSamples);
       let off = 0;
       for (const p of pending) { total.set(p, off); off += p.length; }
@@ -1403,18 +1411,37 @@ async function speak(text, always) {
     };
     const emit = (f32, flush) => {
       const scaled = scaler.push(f32, flush);
-      if (scaled.length) { pending.push(scaled); pendingSamples += scaled.length; }
-      if (flush) { started = true; flushPending(); return; }
+      if (scaled.length) {
+        if (!streamStartMs) streamStartMs = performance.now();
+        totalRecvSamples += scaled.length;
+        pending.push(scaled);
+        pendingSamples += scaled.length;
+      }
+      if (flush) { started = true; rebuffering = false; flushPending(); return; }
       if (!started) {
-        if (pendingSamples >= sr * PREBUF_SEC) { started = true; flushPending(); }
+        if (!info.cached && totalRecvSamples >= sr * 0.8) {
+          const elapsedSec = Math.max(0.15, (performance.now() - streamStartMs) / 1000);
+          const liveRT = (totalRecvSamples / sr) / elapsedSec;
+          if (liveRT < rate * 1.25) {
+            const deficit = Math.max(0, (rate * 1.15) / Math.max(0.45, liveRT) - 1);
+            targetPrebuf = Math.min(18.0, estAudioSec * 0.65, Math.max(basePrebuf, 1.0 + estAudioSec * deficit));
+            rebufSec = Math.min(6.0, Math.max(1.5, targetPrebuf * 0.5));
+          } else {
+            targetPrebuf = basePrebuf;
+          }
+          if (targetPrebuf > 2.2 && !badgeShown) {
+            badgeShown = true;
+            showVoiceBadge("Buffering audio...", "", 0);
+          }
+        }
+        if (pendingSamples >= sr * targetPrebuf) { started = true; flushPending(); }
         return;
       }
-      // If playback caught up to the stream during a CPU spike, rebuild a healthy cushion instead of
-      // chopping every 80 ms frame for the rest of the message.
       const cushion = nextTime - ctx.currentTime;
-      if (cushion <= 0.02) {
-        if (pendingSamples >= sr * REBUF_SEC) flushPending();
-      } else if (pendingSamples >= sr * BATCH_SEC) {
+      if (cushion <= 0.01) rebuffering = true;
+      if (rebuffering) {
+        if (pendingSamples >= sr * rebufSec) { rebuffering = false; flushPending(); }
+      } else if (pendingSamples > 0) {
         flushPending();
       }
     };
@@ -1463,11 +1490,12 @@ async function speak(text, always) {
         setTimeout(() => clearInterval(check), waitMs + 50);
       });
     }
+    if (badgeShown) { badgeShown = false; showVoiceBadge("", "", 0); }
     if (speechStreamCtl === ctl) speechStreamCtl = null;
     if (speechCtx === ctx) { speechCtx = null; try { ctx.close(); } catch {} }
   } catch (e) {
-    if (gen !== speechGen || (e && e.name === "AbortError")) return;
-    toast(`Your voice could not read this (${e.message}). Press Play on the message to try again.`);
+    if (gen !== speechGen || (e && e.name === "AbortError")) { if (gen === speechGen) showVoiceBadge("", "", 0); return; }
+    showVoiceBadge("Voice error: " + e.message, "off", 4500);
   }
 }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;

@@ -23,32 +23,27 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ.get("AOS_VOICE_TOKEN", "")
 MAX_CHARS = 50000
-PARA_MAX = 400       # Keep Pocket TTS chunks at paragraph/sentence scale for steady prosody
 
 
-def split_paragraphs(text):
-    """Split text into natural paragraphs/sentences up to PARA_MAX chars."""
-    out = []
-    for para in re.split(r"\n+", text):
-        para = para.strip()
-        if not para:
-            continue
-        if len(para) <= PARA_MAX:
-            out.append(para)
-            continue
-        cur = ""
-        for s in re.split(r"(?<=[.!?])\s+", para):
-            s = s.strip()
-            if not s:
-                continue
-            if cur and len(cur) + 1 + len(s) > PARA_MAX:
-                out.append(cur)
-                cur = s
-            else:
-                cur = f"{cur} {s}".strip()
-        if cur:
-            out.append(cur)
-    return out
+def clean_for_speech(text):
+    """Make code/CLI/technical prose easy for Pocket TTS to read smoothly without stumbling."""
+    # Line-number references: unity_cmd.py:58-59 -> unity_cmd.py lines 58 to 59
+    text = re.sub(r":(\d+)-(\d+)\b", r" lines \1 to \2", text)
+    text = re.sub(r":(\d+)\b", r" line \1", text)
+    # CLI flags: --no-quit -> no quit, -executeMethod -> executeMethod
+    text = re.sub(r"(?<!\w)--?([A-Za-z][A-Za-z0-9-]*)", lambda m: m.group(1).replace("-", " "), text)
+    # Split CamelCase / PascalCase identifiers: OfflineFallbackSteamBackend -> Offline Fallback Steam Backend
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", text)
+    # Replace underscores in snake_case identifiers with spaces
+    text = re.sub(r"(?<=\w)_(?=\w)", " ", text)
+    # Pronounce dotted identifiers cleanly (Capture.Run -> Capture dot Run, Unity.exe -> Unity dot exe)
+    text = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z])", " dot ", text)
+    # Pronounce parenthesized list items cleanly: (a) -> a, and (1) -> 1,
+    text = re.sub(r"\(([a-zA-Z0-9]{1,2})\)", r"\1,", text)
+    # Collapse excess whitespace while keeping paragraph newlines
+    text = re.sub(r"[ \t]+", " ", text)
+    return text.strip()
 
 
 def streaming_wav_header(sr, channels=1, bits=16):
@@ -81,6 +76,14 @@ class PocketVoice:
             )
         self.states = {}        # (path, mtime) -> pocket-tts voice state
         self.lock = threading.Lock()
+        self._cancel_lock = threading.Lock()
+        self._active_cancel = None
+
+    def cancel_active(self):
+        """Immediately signal any in-flight generation to stop on its next 80 ms frame."""
+        with self._cancel_lock:
+            if self._active_cancel is not None:
+                self._active_cancel.set()
 
     def warm(self):
         """Pre-compute voice states for every saved voice so the first request starts in ~200 ms."""
@@ -110,26 +113,28 @@ class PocketVoice:
         return self.states[key]
 
     def stream_pcm(self, text, vid, cancel_event=None):
-        """Yield 16-bit mono PCM byte chunks as Pocket TTS generates them."""
+        """Yield 16-bit mono PCM byte chunks directly from Pocket TTS's native sentence streamer.
+        Preempts any previous in-flight generation so a new play request never waits behind an old one."""
         import numpy as np
 
-        paras = split_paragraphs(text)
-        if not paras:
+        cleaned = clean_for_speech(text)
+        if not cleaned:
             return
-        gap = (np.zeros(int(self.sr * 0.22), dtype=np.int16)).tobytes()
+        my_cancel = cancel_event or threading.Event()
+        with self._cancel_lock:
+            if self._active_cancel is not None:
+                self._active_cancel.set()
+            self._active_cancel = my_cancel
         with self.lock:
+            if my_cancel.is_set():
+                return
             state = self.state_for(self.voice_path(vid))
-            for idx, para in enumerate(paras):
-                if cancel_event and cancel_event.is_set():
+            for chunk in self.model.generate_audio_stream(state, cleaned, copy_state=True, stop=my_cancel):
+                if my_cancel.is_set():
                     return
-                for chunk in self.model.generate_audio_stream(state, para, copy_state=True):
-                    if cancel_event and cancel_event.is_set():
-                        return
-                    samples = chunk.detach().cpu().numpy().reshape(-1)
-                    pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
-                    yield pcm
-                if idx + 1 < len(paras):
-                    yield gap
+                samples = chunk.detach().cpu().numpy().reshape(-1)
+                pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+                yield pcm
 
     def wav(self, text, vid):
         pcm = b"".join(self.stream_pcm(text, vid))
@@ -175,8 +180,12 @@ def make_handler(voice, port):
         def do_POST(self):
             if self._refused():
                 return self._send(403, {"error": "refused"})
+            if self.path == "/cancel":
+                voice.cancel_active()
+                return self._send(200, {"ok": True})
             if self.path not in ("/speak", "/speak-stream"):
                 return self._send(404, {"error": "not found"})
+            cancel = threading.Event()
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -188,7 +197,7 @@ def make_handler(voice, port):
                 if self.path == "/speak":
                     return self._send(200, voice.wav(text, vid), "audio/wav")
 
-                # Streaming WAV response: audio starts playing in ~200 ms.
+                # Streaming WAV response: audio starts playing immediately.
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/wav")
                 self.send_header("Cache-Control", "no-store")
@@ -196,11 +205,12 @@ def make_handler(voice, port):
                 self.end_headers()
                 self.wfile.write(streaming_wav_header(voice.sr))
                 self.wfile.flush()
-                for pcm in voice.stream_pcm(text, vid):
+                for pcm in voice.stream_pcm(text, vid, cancel_event=cancel):
                     self.wfile.write(pcm)
                     self.wfile.flush()
                 self.close_connection = True
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                cancel.set()
                 self.close_connection = True
             except ValueError as e:
                 self._send(400, {"error": str(e)})
