@@ -624,7 +624,7 @@
           <select id="optModel" class="modelSel"></select>
           <select id="optEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
           <label class="shrink muted" title="How far back the data it reads goes">Reads</label>
-          <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option></select>
+          <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="2880">Last 120 days</option></select>
         </div>
         <div class="row pm">
           <label class="shrink lblw"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
@@ -823,8 +823,10 @@
         <div class="row">
           <label class="shrink muted" title="Finished work older than this is cleared (hidden) automatically. 0 = never">Clear finished after</label>
           <input id="hkClear" type="number" min="0" class="shrink" style="width:60px">
-          <span class="shrink muted">days, delete cleared after</span>
-          <input id="hkDelete" type="number" min="0" class="shrink" style="width:60px" title="Cleared work older than this is deleted for good, with its logs and leftover worktrees. 0 = never">
+          <span class="shrink muted">days, delete its files after</span>
+          <input id="hkDeleteFiles" type="number" min="0" class="shrink" style="width:60px" title="Cleared work older than this loses its logs, prompts, evidence and leftover worktrees and branches. Its database rows stay. 0 = never">
+          <span class="shrink muted">days and its records after</span>
+          <input id="hkDelete" type="number" min="0" class="shrink" style="width:60px" title="Cleared work older than this is deleted for good, rows included. Reports and the optimizer read these rows. 0 = never">
           <span class="shrink muted">days.</span>
         </div>
         <div class="row">
@@ -2603,7 +2605,8 @@ function loadCfgForms() {
   $("#unityShards").value = (tl.unity || {}).shards || 1;
   $("#hkClear").value = (c.housekeeping || {}).clear_after_days ?? 7;
   $("#allowCmds").value = ((c.guard || {}).allow_commands || []).join(", ");
-  $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 30;
+  $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 120;
+  $("#hkDeleteFiles").value = (c.housekeeping || {}).delete_files_after_days ?? 30;
   $("#blenderExe").value = (tl.blender || {}).exe || "";
   $("#unityEditors").value = (tl.unity || {}).editors_dir || "";
   $("#pwPath").value = (tl.playwright || {}).browsers_path || "";
@@ -3319,7 +3322,7 @@ $("#saveSimple").onclick = async () => {
                    shards: Math.max(1, +$("#unityShards").value || 1)};
   c.tools.blender = {...(c.tools.blender || {}), exe: $("#blenderExe").value.trim()};
   c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
-  c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
+  c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_files_after_days: Math.max(0, +$("#hkDeleteFiles").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
   c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
   c.worktree_setup = {...(c.worktree_setup || {}),
     copy_files: $("#wsCopy").value.split("\n").map(x => x.trim()).filter(Boolean),

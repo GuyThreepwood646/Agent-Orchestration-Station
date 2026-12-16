@@ -715,10 +715,12 @@ DEFAULTS = {
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
-    # Housekeeping, checked hourly. Finished work older than clear_after_days is cleared (hidden);
-    # cleared work older than delete_after_days is deleted for good, with its logs, any worktree or
-    # branch left behind, and activity entries that old. 0 turns a step off.
-    "housekeeping": {"clear_after_days": 7, "delete_after_days": 30},
+    # Housekeeping, checked hourly. Finished work older than clear_after_days is cleared (hidden).
+    # Cleared work older than delete_files_after_days loses its files (logs, prompts, evidence, any
+    # worktree or branch left behind); older than delete_after_days its database rows go too, with
+    # activity entries that old. The rows are small and feed Reports and the optimizer, so they are
+    # kept longer than the files. 0 turns a step off.
+    "housekeeping": {"clear_after_days": 7, "delete_files_after_days": 30, "delete_after_days": 120},
     # Working on its own. A failed attempt is retried up the tier ladder; a hiccup (app restart, a git
     # lock, a session that could not start) is retried on the same tier up to infra_retries times. When
     # the ladder is used up, a review and its implementer keep disagreeing, or an agent asks a question,

@@ -11,6 +11,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+from aos import logview  # noqa: E402
 from aos.engine import Engine  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "fixes")
@@ -187,6 +188,16 @@ assert e.clear_finished()["items"] == 3                    # settled now: the at
 assert e.store.get("sessions", cs)["archived"], "consult not cleared with its item"
 logs = [s_["log_path"] for s_ in e.store.query("SELECT log_path FROM sessions WHERE archived=1") if s_["log_path"]]
 live_child = e.create_item("child of an old item", "", "t", ["zz.py"], [fin[0]["id"]], status="proposed")
+# The file stage deletes logs and the prompts beside them but keeps the rows (Reports and the optimizer read them).
+for p_ in logs:
+    open(logview.prompt_path(p_), "w").close()
+n_rows = len(e.store.query("SELECT id FROM sessions WHERE archived=1"))
+fres = e.delete_cleared_files(older_than_days=30)
+assert fres["sessions"] >= 1, fres
+assert len(e.store.query("SELECT id FROM sessions WHERE archived=1")) == n_rows, "file stage deleted rows"
+assert e.store.get("work_items", fin[1]["id"]), "file stage deleted an item"
+assert not any(os.path.exists(p_) or os.path.exists(logview.prompt_path(p_)) for p_ in logs[1:]), "logs or prompts kept"
+assert e.delete_cleared_files(older_than_days=30)["sessions"] == 0, "file stage redoes finished work"
 res = e.delete_cleared(older_than_days=30)
 assert res["items"] == len(fin) and res["batches"] >= 1, res      # fin[0] kept (a live item depends on it); the old attempt goes
 assert e.store.get("work_items", fin[0]["id"]) and not e.store.get("work_items", fin[1]["id"])

@@ -336,9 +336,12 @@ sit in the top bar. "Clear finished" hides finished items, finished sessions and
 and "Show cleared" brings them back. A session stays while it runs, while it is the latest session
 of an item still shown, or while it is a consult about an item waiting on you; earlier sessions of a
 live item are cleared, and the item keeps their count and cost. Housekeeping runs hourly: finished work
-older than `housekeeping.clear_after_days` (default 7) is cleared, and cleared work older than
-`housekeeping.delete_after_days` (default 30) is deleted for good, with its log files, any worktree
-or branch it left, and activity entries that old. "Delete cleared" does the deletion now. Anything a
+older than `housekeeping.clear_after_days` (default 7) is cleared. Cleared work older than
+`housekeeping.delete_files_after_days` (default 30) loses its files: logs, the prompts beside them,
+evidence, and any worktree or branch it left. Older than `housekeeping.delete_after_days` (default
+120) its database rows are deleted too, with activity entries that old. The rows are small and are
+what Reports and the optimizer read, so they outlive the files. "Delete cleared" deletes all cleared
+work, files and rows, now. Anything a
 live item still depends on, descends from or starts from is kept. Both day counts are in Settings
 (0 turns a step off). The orchestrator's "tried and dropped" list only sees items not yet deleted;
 what earlier work learned stays in the records (`.aos/records`: `LESSONS.md` and `knowledge/`), which

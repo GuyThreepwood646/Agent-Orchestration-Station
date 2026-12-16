@@ -4992,7 +4992,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         with self._critical():
             self._need_open()
             self.optimizing = True
-            threading.Thread(target=self._optimize, args=(max(1, min(hours, 24 * 90)), o), daemon=True).start()
+            threading.Thread(target=self._optimize, args=(max(1, min(hours, 24 * 120)), o), daemon=True).start()
         return "started"
 
     def _batch_failure_counts(self, start):
@@ -5400,7 +5400,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Spend and tokens per hour and by session type, plus a tuning table (task type x model) and how
         reviewers did. A session's tokens and cost are spread evenly over the hours it ran."""
         now = now or time.time()
-        hours = max(1, min(int(hours or 24), 24 * 90))
+        hours = max(1, min(int(hours or 24), 24 * 120))
         end = (int(now // 3600) + 1) * 3600
         start = end - hours * 3600
         consult_sids = {r["session_id"] for r in self.store.query("SELECT session_id FROM consults")}
@@ -7481,21 +7481,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     # ------------------------------------------------------------------ view
     def housekeeping(self):
-        """Hourly: clear finished work past clear_after_days, delete cleared work past delete_after_days."""
+        """Hourly: clear finished work past clear_after_days, delete the files of cleared work past
+        delete_files_after_days, and its database rows past delete_after_days."""
         hk = self.cfg["housekeeping"]
         if hk.get("clear_after_days"):
             self.clear_finished(older_than_days=hk["clear_after_days"])
+        if hk.get("delete_files_after_days"):
+            self.delete_cleared_files(older_than_days=hk["delete_files_after_days"])
         if hk.get("delete_after_days"):
             self.delete_cleared(older_than_days=hk["delete_after_days"])
 
-    def delete_cleared(self, older_than_days=0):
-        """Delete cleared items, sessions and batches whose work ended more than older_than_days ago
-        (0: all cleared work), with their log files and any worktree or branch they left. Kept: an item
-        another live item depends on, descends from or starts from, and a session such an item needs."""
-        cutoff = time.time() - older_than_days * 86400
+    def _deletable_cleared(self, cutoff):
+        """Cleared items, sessions and batches whose work ended before cutoff, less what live work needs:
+        an item another live item depends on, descends from or starts from, and a session such an item
+        needs. Returns (items, ids of those items, sessions, batches)."""
         live = self.store.query("SELECT id, parent_id, depends_on, start_from FROM work_items WHERE archived=0")
         keep = {i["parent_id"] for i in live if i["parent_id"]} | {d for i in live for d in i["depends_on"]}
-        needed_branches = self._branches_in_use()
         items = [i for i in self.store.query(
             "SELECT id FROM work_items WHERE archived=1 AND COALESCE(ended, updated, created) < ?", (cutoff,))
             if i["id"] not in keep]
@@ -7507,20 +7508,65 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if (s["work_item_id"] is None or s["work_item_id"] in gone) and s["about_item"] not in live_ids]
         batches = self.store.query("SELECT * FROM batches WHERE archived=1 AND COALESCE(ended, started, 0) < ?",
                                    (cutoff,))
+        return items, gone, sessions, batches
+
+    def _remove_cleared_files(self, sessions, gone, batches):
+        """Delete what cleared work left on disk: each session's log, the prompt beside it, its guard
+        files, any worktree and the branch no live item needs; each item's evidence; each batch's log.
+        The rows stay, without the paths. Returns how many sessions, items and batches had files."""
+        needed_branches = self._branches_in_use()
+        n_sess = n_items = n_batch = 0
         for s in sessions:
-            if s["worktree"] or (s["branch"] and s["branch"] not in needed_branches):
-                git_ops.remove_worktree(self.repo, s["worktree"],
-                                        s["branch"] if s["branch"] not in needed_branches else None, s["branch"])
-            for p in (s["log_path"], os.path.join(self.guard_dir, f"s{s['id']}.json"),
-                      os.path.join(self.guard_dir, f"s{s['id']}-claude.json"),
-                      os.path.join(self.guard_dir, f"s{s['id']}-mcp.json")):
-                if p:
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
+            drop_branch = bool(s["branch"]) and s["branch"] not in needed_branches
+            files = [p for p in (s["log_path"], s["log_path"] and logview.prompt_path(s["log_path"]),
+                                 os.path.join(self.guard_dir, f"s{s['id']}.json"),
+                                 os.path.join(self.guard_dir, f"s{s['id']}-claude.json"),
+                                 os.path.join(self.guard_dir, f"s{s['id']}-mcp.json")) if p and os.path.exists(p)]
+            if not (s["worktree"] or drop_branch or files or s["log_path"]):
+                continue
+            if s["worktree"] or drop_branch:
+                git_ops.remove_worktree(self.repo, s["worktree"], s["branch"] if drop_branch else None, s["branch"])
+            for p in files:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            self.store.update("sessions", s["id"], log_path=None, worktree=None,
+                              **({"branch": None} if drop_branch else {}))
+            n_sess += 1
         for iid in gone:
-            shutil.rmtree(os.path.join(self.evidence_dir, f"item{iid}"), ignore_errors=True)
+            d = os.path.join(self.evidence_dir, f"item{iid}")
+            if os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+                n_items += 1
+        for b in batches:
+            if b["log_path"]:
+                try:
+                    os.remove(b["log_path"])
+                except OSError:
+                    pass
+                self.store.update("batches", b["id"], log_path=None)
+                n_batch += 1
+        return {"sessions": n_sess, "items": n_items, "batches": n_batch}
+
+    def delete_cleared_files(self, older_than_days=0):
+        """Delete the files of cleared work that ended more than older_than_days ago (0: all cleared
+        work): logs, prompts, guard files, worktrees, branches and evidence. The database rows stay for
+        Reports and the optimizer until delete_cleared removes them."""
+        _, gone, sessions, batches = self._deletable_cleared(time.time() - older_than_days * 86400)
+        res = self._remove_cleared_files(sessions, gone, batches)
+        if any(res.values()):
+            self.log("engine", f"deleted the files of {res['items']} cleared item(s), {res['sessions']} "
+                               f"session(s) and {res['batches']} batch(es)")
+        return res
+
+    def delete_cleared(self, older_than_days=0):
+        """Delete cleared items, sessions and batches whose work ended more than older_than_days ago
+        (0: all cleared work), with their files and activity entries that old. Kept: an item another
+        live item depends on, descends from or starts from, and a session such an item needs."""
+        cutoff = time.time() - older_than_days * 86400
+        items, gone, sessions, batches = self._deletable_cleared(cutoff)
+        self._remove_cleared_files(sessions, gone, batches)
         with self.store.lock:
             for col, ids in (("session_id", [x["id"] for x in sessions]), ("work_item_id", list(gone))):
                 for k in range(0, len(ids), 500):
@@ -7528,12 +7574,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.store.db.execute(f"DELETE FROM look_calls WHERE {col} IN ({','.join('?' * len(chunk))})",
                                           chunk)
             self.store.db.commit()
-        for b in batches:
-            if b["log_path"]:
-                try:
-                    os.remove(b["log_path"])
-                except OSError:
-                    pass
         with self.store.lock:
             db = self.store.db
             for table, rows in (("sessions", sessions), ("work_items", items), ("batches", batches)):
