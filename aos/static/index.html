@@ -1035,7 +1035,10 @@ function needCard(e) {
     if (e.kind === "checkout_off_base") {
       body = (e.commits || []).length ? `<div class="muted" style="margin-top:4px">Its commits the base branch does not have:</div>`
         + e.commits.map(c => `<div class="mono">${esc(c)}</div>`).join("") : "";
-      btns = `<button class="b" onclick="post('/api/checkout/dismiss').then(() => toast('Hidden until the branch or its commits change.'))">Not now</button>`;
+      const base = e.base || "main";
+      const go = e.ahead ? `Merge it into ${base} and switch` : `Switch to ${base}`;
+      btns = `<button class="b primary" onclick="toBase(${e.ahead || 0}, '${esc(e.branch)}', '${esc(base)}')">${esc(go)}</button> `
+        + `<button class="b" onclick="post('/api/checkout/dismiss').then(() => toast('Hidden until the branch or its commits change.'))">Not now</button>`;
     }
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
@@ -1367,6 +1370,13 @@ async function setClearUntracked(on) {
   const j = await post("/api/checkout/clear_untracked", {on});
   toast(on ? "Batches now clear untracked files in their way by themselves." + (j.result ? " Now: " + j.result + "." : "")
            : "Batches wait for you when untracked files are in their way.");
+}
+async function toBase(ahead, branch, base) {
+  const what = ahead
+    ? `Merge ${branch}'s ${ahead} commit(s) into ${base}, then switch your checkout to ${base}? If the merge conflicts, nothing changes and AOS says which files.`
+    : `Switch your checkout from ${branch} to ${base}? It has no commits ${base} lacks. Files only ${branch} tracks leave the folder (they stay in git history).`;
+  if (!confirm(what + " Close the Unity Editor on this project first.")) return;
+  const j = await post("/api/checkout/to_base", {}); toast("Done: " + j.result + ".");
 }
 async function settle(action) {
   if (action === "clear") {

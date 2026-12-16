@@ -2439,9 +2439,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return paths
         base = self.cfg["base_branch"]
         on_base = {}
-        for line in git_ops.git(self.repo, "ls-tree", "-r", base, "--", *paths, check=False).stdout.splitlines():
-            meta, _, path = line.partition("\t")
-            on_base[path] = meta.split()[-1]
+        for i in range(0, len(paths), 150):                # Windows caps a command line at 32,767 characters
+            for line in git_ops.git(self.repo, "ls-tree", "-r", base, "--", *paths[i:i + 150],
+                                    check=False).stdout.splitlines():
+                meta, _, path = line.partition("\t")
+                on_base[path] = meta.split()[-1]
         if not on_base:
             return paths
         check = [p for p in paths if p in on_base and os.path.isfile(os.path.join(self.repo, p))]
@@ -6111,7 +6113,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         f"merge {off['branch']} into {base} first.") if off["ahead"] else \
                     f" It has no commits {base} lacks, so switching to {base} loses nothing committed."
                 out.append({"who": "your checkout", "key": key, "kind": "checkout_off_base", "ts": time.time(),
-                            "branch": off["branch"], "ahead": off["ahead"], "behind": off["behind"],
+                            "branch": off["branch"], "base": base, "ahead": off["ahead"], "behind": off["behind"],
                             "commits": off["commits"],
                             "text": f"Your checkout ({self.repo}) is on {off['branch']}, {off['behind']} commit(s) behind "
                                     f"{base}. AOS merges work into {base} and checks VGAC files in only there, so here "
@@ -6218,6 +6220,90 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.kv_set("req_dismissed", json.dumps(dismissed))
             self.store.kv_set("req_since", json.dumps(since))
         return out
+
+    def _unity_open_on_repo(self):
+        """Whether a Unity Editor (not a batch run) has the main checkout's project open."""
+        rel = self.tools.unity_project() or ""
+        want = os.path.normcase(os.path.normpath(os.path.join(self.repo, rel)))
+        for proc in psutil.process_iter(["name", "cmdline"]):
+            try:
+                if (proc.info["name"] or "").lower() != "unity.exe":
+                    continue
+                cmd = proc.info["cmdline"] or []
+                if "-batchmode" in cmd:
+                    continue
+                for i, a in enumerate(cmd):
+                    if a.lower() == "-projectpath" and i + 1 < len(cmd) and \
+                            os.path.normcase(os.path.normpath(cmd[i + 1])) == want:
+                        return True
+            except (psutil.Error, OSError):
+                continue
+        return False
+
+    def checkout_to_base(self):
+        """The checkout notice's action: bring the main checkout onto the base branch. Its own commits are
+        merged into the base branch first, in a temporary worktree, and the base branch moves only if nothing
+        else moved it meanwhile; then the checkout switches. Refuses, changing nothing, when a Unity Editor
+        has the project open, a batch is merging, the merge conflicts (it says which files), or the switch
+        would overwrite local changes (git's own check)."""
+        off = self.checkout_off_base()
+        if not off:
+            return f"the checkout is already on {self.cfg['base_branch']}"
+        base, cur = self.cfg["base_branch"], off["branch"]
+        if self._unity_open_on_repo():
+            raise ValueError("the Unity Editor has this project open: close it first, so it does not reimport "
+                             "half-switched files")
+        if not self.batch_lock.acquire(blocking=False):
+            raise ValueError("a batch is merging into the base branch: try again once it is done")
+        merged = ""
+        try:
+            if off["ahead"]:
+                wt = os.path.join(self.cfg.worktree_root, "_checkout-merge")
+                tmp = f"aos/checkout-merge-{int(time.time())}"
+                old = git_ops.rev(self.repo, base)
+                if os.path.exists(wt):
+                    git_ops.remove_worktree(self.repo, wt)
+                git_ops.git(self.repo, "worktree", "add", "-q", "-b", tmp, wt, old)
+                try:
+                    p = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge {cur} into {base}", cur,
+                                    check=False, ident=not git_ops.has_identity(self.repo))
+                    if p.returncode != 0:
+                        clash = git_ops.git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+                        git_ops.git(wt, "merge", "--abort", check=False)
+                        if clash:
+                            raise ValueError(f"merging {cur} into {base} conflicts in {len(clash)} file(s), for "
+                                             f"example {', '.join(clash[:4])}: nothing was changed. Merge it by hand "
+                                             "or in a session, then switch.")
+                        raise ValueError(f"git merge failed: {(p.stderr or p.stdout).strip()[:300]}")
+                    new = git_ops.rev(wt, "HEAD")
+                    if git_ops.git(self.repo, "update-ref", f"refs/heads/{base}", new, old,
+                                   check=False).returncode != 0:
+                        raise ValueError(f"{base} moved while merging: nothing was changed, try again")
+                    merged = f"merged {off['ahead']} commit(s) from {cur} into {base}, then "
+                finally:
+                    git_ops.remove_worktree(self.repo, wt, tmp)
+            # Untracked files the base branch has with the same content would block the switch; the switch puts
+            # the same bytes back, so they go first. Ones that differ stay, and git refuses with their names.
+            loose = git_ops.git(self.repo, "ls-files", "--others", "--exclude-standard", "-z",
+                                check=False).stdout.split("\0")
+            loose = [x for x in loose if x]
+            keep = set(self._not_on_base(loose)) if loose else set()
+            same = [x for x in loose if x not in keep]
+            for x in same:
+                try:
+                    os.remove(os.path.join(self.repo, x))
+                except OSError:
+                    pass
+            p = git_ops.git(self.repo, "switch", base, check=False)
+            if p.returncode != 0:
+                raise ValueError((merged or "") + f"could not switch to {base}: "
+                                 + (p.stderr or p.stdout).strip()[:400])
+        finally:
+            self.batch_lock.release()
+            self._offbase_cache = self._unclaimed_cache = None
+        msg = f"{merged}switched the checkout from {cur} to {base}"
+        self.log("git", msg)
+        return msg
 
     def dismiss_checkout_notice(self):
         """Hide the checkout notice until the branch, or either side's commits, change."""

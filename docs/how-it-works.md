@@ -280,8 +280,13 @@ phone: reply commit or stash).
 - **A checkout on another branch.** AOS merges work into the base branch and checks VGAC files in only
   there. When your checkout is on another branch, Needs you says so: which branch, how many commits it
   is behind, and the commits it has that the base branch does not (merge those first, or agents never
-  see them). **Not now** hides the notice until the branch or either side's commits change. VGAC files
-  that are already on the base branch with the same content no longer count as unclaimed.
+  see them). **Switch to main**, or **Merge it into main and switch** when the branch has commits of its
+  own, does it for you: the merge runs in a temporary worktree and moves the base branch only if nothing
+  else moved it meanwhile, untracked files the base branch has with the same content are cleared, and the
+  checkout switches. It changes nothing, and says why, while a Unity Editor has the project open, a batch is
+  merging, the merge conflicts (naming the files), or local changes would be overwritten. **Not now** hides
+  the notice until the branch or either side's commits change. VGAC files that are already on the base
+  branch with the same content no longer count as unclaimed.
 - **Questions.** An implementer that cannot finish without a decision only you can make keeps its
   work and ends with `QUESTION: ...`. The item waits as `needs_input` (its files stay claimed). The
   orchestrator is consulted first and may answer from the code, the goal or your earlier answers; only

@@ -295,10 +295,46 @@ def test_checkout_on_another_branch_is_raised():
     e.dismiss_checkout_notice()
     assert not [n for n in e.needs_you() if n["kind"] == "checkout_off_base"]
     assert e._not_on_base(["Assets/Art/rock/rock.fbx", "Assets/Art/rock/new.png"]) == ["Assets/Art/rock/new.png"]
-    shutil.rmtree(os.path.join(repo, "Assets", "Art"))
-    git("switch", "-q", "main")
-    e._offbase_cache = None
+    card = [n for n in e.needs_you() if n["kind"] == "checkout_off_base"]
+    # Go for it: refused while the Editor has the project open, then merged and switched.
+    e._unity_open_on_repo = lambda: True
+    try:
+        e.checkout_to_base()
+        raise AssertionError("switched with the Editor open")
+    except ValueError as err:
+        assert "Unity Editor" in str(err)
+    e._unity_open_on_repo = lambda: False
+    main_before = git("rev-parse", "main").strip()
+    msg = e.checkout_to_base()
+    assert "merged 1 commit(s) from art into main" in msg and "switched" in msg, msg
+    assert git("branch", "--show-current").strip() == "main"
+    assert git("rev-parse", "main^1").strip() == main_before                   # main moved by the merge only
+    assert os.path.isfile(os.path.join(repo, "mine.txt"))                      # the branch's own work is on main
+    assert open(os.path.join(repo, "Assets", "Art", "rock", "rock.fbx")).read() == "mesh"
+    assert os.path.isfile(os.path.join(repo, "Assets", "Art", "rock", "new.png"))   # loose, kept
     assert e.checkout_off_base() is None
+
+
+def test_checkout_merge_conflict_changes_nothing():
+    repo = make_repo("offbase-clash", UNITY)
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout
+    commit = lambda m: (git("add", "-A"), git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", m))
+    e = engine(repo)
+    git("switch", "-q", "-c", "art")
+    open(os.path.join(repo, "Assets", "A.cs"), "w").write("class A { int art; }\n"); commit("art side")
+    git("switch", "-q", "main")
+    open(os.path.join(repo, "Assets", "A.cs"), "w").write("class A { int main; }\n"); commit("main side")
+    git("switch", "-q", "art")
+    e._offbase_cache = None
+    e._unity_open_on_repo = lambda: False
+    before = git("rev-parse", "main").strip()
+    try:
+        e.checkout_to_base()
+        raise AssertionError("a conflicting merge went through")
+    except ValueError as err:
+        assert "conflicts in 1 file(s)" in str(err) and "Assets/A.cs" in str(err), err
+    assert git("rev-parse", "main").strip() == before and git("branch", "--show-current").strip() == "art"
+    assert not os.path.exists(os.path.join(e.cfg.worktree_root, "_checkout-merge"))
 
 
 if __name__ == "__main__":
