@@ -33,6 +33,8 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_vgac_wait.py` checks the `VGAC_WAIT` hand-off, waiting without a session, the build cap, resuming on a stop and when all finish, and waiting while VGAC does not answer.
 `tests\test_vgac_project.py` checks one VGAC project per game, sorted landing folders, relinking, claiming, the automatic check-in and the wire-and-test item.
 `tests\test_dependency_gating.py` checks inferred dependencies (shared files, titles, VGAC output), waiting across retries, split chaining and cancelled dependencies.
+`tests\test_game_quality.py` checks the game checks: the play-check task types and their skills, the Unity lane they share, the design brief in plans, the wave gate (the checks it adds, the verdict lines, the stop on a broken loop), the orphan scan, the move to task types version 16, and findings staying open until an item names them.
+
 `tests\test_goal_runs.py` checks goal runs: the next wave planned by itself inside the goal, the epic following the run, the stop rules, stop, carry on and dismiss, a done that still lists what is left, planning the next work when the queue sits empty, and planning the next wave beside one that leaves slots idle.
 `tests\test_chapters.py` checks records, the knowledge fold-in, rule proposals, close-out and read-back, and the chapter triggers.
 `tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions, the chapter conversation and the chat reply shown as it is written.

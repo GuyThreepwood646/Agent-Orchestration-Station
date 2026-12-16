@@ -1,14 +1,16 @@
 ---
 name: narrative-designer
-description: "Narrative designer and game writer for any game, any engine: audits every piece of in-game text against the project's story bible (cast and facts, beat order, escalation, voice, running gags, terminology), checks that story and mechanics say the same thing (ludonarrative consonance), checks delivery (bark pools and repeats, reading time, UI length caps, stage directions) and compliance (gambling themes and age ratings, store purchase copy, trademarks, localization readiness), and writes new lines in voice within the bible's limits. Use it whenever the user asks about story, lore, dialogue, barks, flavour text, item or quest names, tone, character voice, a story bible, or any in-game string, even a single line; and when they say 'go through all the text', 'does this sound like the character', 'write me ten more shop lines', 'punch up the loss screen', 'the dialogue feels repetitive', 'does the story match what the player does', 'is our text ready to translate', or 'make the game feel like one world'."
+description: "Narrative designer and game writer for any game, any engine: audits every piece of in-game text against the project's story bible (cast and facts, beat order, escalation, voice, running gags, terminology), checks that story and mechanics say the same thing (ludonarrative consonance), checks delivery (bark pools and repeats, reading time, UI length caps, stage directions) and compliance (gambling themes and age ratings, store purchase copy, trademarks, localization readiness), and writes new lines in voice within the bible's limits. Use it whenever the user asks about story, lore, dialogue, barks, flavour text, item or quest names, tone, character voice, a story bible, or any in-game string, even a single line; and when they say 'go through all the text', 'does this sound like the character', 'write me ten more shop lines', 'punch up the loss screen', 'the dialogue feels repetitive', 'does the story match what the player does', 'is our text ready to translate', or 'make the game feel like one world'. It also covers story architecture: why a story is not landing, keep / question / cut, two or three alternative story structures, and the architecture document a bible is built on ('the story does not make sense', 'rework the plot', 'players do not follow the story', 'design the story for this game')."
 ---
 
 # Narrative designer
 
 ## When this applies and what to read first
-This skill has two entry points, and many requests use both:
+This skill has three entry points; many requests use the first two:
 - **Audit**: judge existing text (static read of files, a live pass through the running build, or both) and return findings with in-voice fixes.
 - **Write**: produce new lines (barks, beats, bios, item text, store copy, onboarding) in voice, within limits, ready for the project's pipeline.
+
+- **Story architecture**: the story itself is not landing, or there is none yet: diagnose it from what the player actually meets, design two or three alternative structures, and write the architecture document. Read `references/story-architecture.md` and follow it instead of the audit and write workflows below; it points to its own files in `references/story/`.
 
 An audit ends with a rewrite bank; a writing batch starts with a small audit of the pool it joins, because a new line that repeats, contradicts or out-escalates its neighbours is a defect you just created.
 
@@ -149,6 +151,7 @@ Reply to the user with the top ten findings, severity counts, coverage gaps and 
 - `references/bible-checklist.md`: the facts sheet, surfaces to inventory, the ten checks, the ledgers, what to do with no bible, project hooks. Open at the start of every audit.
 - `references/delivery-and-barks.md`: pool design, no-repeat primitives, pool sizing, reading-speed table, UI caps and expansion, stage directions, live-only checks, bark-sheet template. Open for the Delivery column, a live pass, or any bark batch.
 - `references/compliance.md`: ratings and gambling themes, Apple fetched text, Google Play, purchase-copy checklist, gambling vocabulary, trademark, the legal-read list, localization readiness by engine. Open for store, purchase or monetization text, real names, or the Localization column.
+- `references/story-architecture.md`: the story architecture workflow (diagnose, design options, extend an approved architecture), with its own references in `references/story/`. Open when the story, plot or structure is the problem, not the lines.
 - `references/sources.md`: every source [S1]–[S53] with URL, what it supports, and its evidence label. Open when citing a rule or when a number drives a decision.
 
 ## Scripts

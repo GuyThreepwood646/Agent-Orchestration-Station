@@ -153,6 +153,8 @@ UNITY_HELPER = helper_pattern("unity_cmd.py")
 LOOK_HELPER = helper_pattern("look.py")
 # AOS's browse command: drives a headless browser against the session's own local app only (aos/browse.py).
 BROWSE_HELPER = helper_pattern("browse.py")
+# AOS's orphan scan of a Unity project (aos/unity_orphans.py): reads files only.
+ORPHANS_HELPER = helper_pattern("unity_orphans.py")
 # Agents may not download browsers themselves: AOS installs Playwright's (Settings, Requirements).
 PLAYWRIGHT_INSTALL_DENY = [r"npx\s+(-y\s+)?playwright\s+install", r"playwright\s+install",
                            r"(py|python3?)(\.exe)?\s+(-X\s+\S+\s+)?-m\s+playwright\s+install"]
@@ -214,6 +216,94 @@ UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + """- Evidence (renders, screenshots, a
   those, so they never reach review). AOS keeps that folder with the item and shows it to the reviewer.
   Save an audit's output there as a .txt file and name each file in your report.
 """
+
+# Play checks: report types that run the built game in the Unity lane (shared with unity-editor, so the
+# Library is imported once) and judge it as a player would. They change no files: what drives the game
+# is the project's playtest kit, which ordinary items build and keep (GAME_PLAN_NOTES).
+PLAY_BRIEF = """## How play checks run here
+- Your worktree is the Unity lane, shared with unity-editor items (one item at a time). You read, run the
+  game and report; you change no files yourself.
+- Run Unity only like this (Unity.exe itself and the Unity MCP tools are refused):
+    python -X utf8 "{unity_cmd}" -runTests -testPlatform PlayMode -testResults .aos-scratch/evidence/playmode.xml
+  (add -testFilter <name> for one journey), or `-executeMethod Namespace.Class.Method` for the kit's capture
+  and probe methods. Unity runs with a graphics device, so cameras can render.
+- What you drive is the project's playtest kit: PlayMode journey tests that start from the boot scene and
+  play through the core loop with simulated input, and a capture method that renders the player camera at
+  named points into the folder in the environment variable AOS_SCRATCH. Find it first (the playtest profile
+  from game-playtest-harness names it; otherwise search for the journeys and the capture method).
+- If the kit is missing, or cannot reach a step you must check, that is your first finding: say exactly
+  what it lacks (which journey, which capture point, which input), so an item can build it. Then go on by
+  reading the scenes, prefabs and code, and label those findings as static.
+- Judge every picture with AOS's look command; never open one unless look says UNSURE.
+- Read the game's design brief (in this brief, or the file the plan names) before you judge anything:
+  pillars, core loop, tone and what fun means for this game are the yardstick, not your own taste.
+"""
+INTEGRATION_CHECK_BRIEF = """## What this check proves
+Is what the wave built actually in the game? For every feature the item lists, find the route a player
+takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
+or show where the route breaks. Then run the orphan scan:
+    python -X utf8 "{orphans}" <the Unity project folder>
+It lists components no scene or prefab uses and classes only tests use. Judge each: dead, unfinished
+wiring, or fine (and why). End the report with exactly these two lines:
+ROUTES: <features reached>/<features listed>
+ORPHANS: <orphans that are unfinished wiring>
+"""
+PLAYTEST_BRIEF = """## What this check proves
+Is the game fun to play, as the design brief means fun? Play timed journeys with the kit as the
+game-playtester skill says (first ten minutes, one whole core loop, a return session), as two or three
+of its personas. Score what you saw, not what the code promises. Name the moments where a player would
+stop, get lost, wait or feel nothing, and the smallest change that fixes each, ranked.
+End the report with exactly these two lines:
+LOOP: works | broken  (works: a player can go round the core loop from the boot scene unaided)
+FUN: <0 to 10>  (against the design brief's fun bar; give the reason in the report)
+"""
+SCENE_CHECK_BRIEF = """## What this check proves
+Does the game look right where the player sees it? Capture the scenes the item lists from the player
+camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
+Judge scale against the player, composition, readability of what matters, lighting and mood against the
+art bible and the design brief's tone, with the art-director skill. Single-asset sheets do not count.
+End the report with exactly this line:
+SCENE: <problems a player would notice>
+"""
+PILLAR_REVIEW_BRIEF = """## What this check proves
+Does the game still say what the design means it to say? Read the design brief, the GDD's pillars and
+tone, the latest playtest and scene-check reports, and what changed since the last pillar review. For
+each pillar: held, weakened or broken, with the evidence. Then the tone: where the game reads unlike the
+design (copy, names, art, music, pacing). Rank the drifts by how much a player would feel them.
+End the report with exactly this line:
+DRIFT: <pillars weakened or broken>
+"""
+TRIAGE_BRIEF = """## What this check proves
+Turn the wave's check reports into one fix list, with the release-triage skill. The reports are files
+under {repo}/.aos/reports; the item names the ones to merge. De-duplicate, rank by what a player feels
+(a broken loop or an unreachable feature first, then fun, then looks, then polish), and give each fix
+the task type that should do it and the files it touches. This list is what the next wave plans first.
+"""
+
+# Notes for the planner on game projects (the game-unity pack's plan_notes).
+GAME_PLAN_NOTES = """Build the core loop first. Until the playtest reports LOOP: works, plan only what makes the
+loop playable end to end from the boot scene (the design brief names the loop), in the real scenes, with
+placeholder art where art is not ready. Breadth (more systems, content, polish) comes after.
+Every feature, unity-scene and unity-editor item that adds something a player uses says in its pass_mark
+how a player reaches it in PlayMode: from which scene, with which input, and what they see. Unit tests
+alone do not pass it: a service that nothing in the game calls is not done.
+The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
+that start from the boot scene and drive the loop with simulated input (Input System test fixtures), and
+an Editor method that renders the player camera at named points into the AOS_SCRATCH folder; a
+unity-editor item then runs them once. Extend the kit whenever a new step joins the loop.
+Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
+Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
+single assets). Any change to numbers (prices, yields, damage, timers, costs) gets a balance item.
+AOS adds an integration-check, a playtest and a triage item when a wave's work has settled, if the wave
+planned none: you need not plan those, but plan the fixes their reports and the triage list ask for
+before new work."""
+# The game's design brief: one page the planner and every session read (pillars, core loop, tone, the
+# first ten minutes, the fun bar). Planned as a design item when the file is missing.
+DESIGN_BRIEF_PLAN_NOTE = """This game has no design brief yet ({path}). Make the first item of this plan a design
+item that writes it, one page from the game's own design documents (GDD, narrative design, pillars): the
+pillars in a line each, the core loop in one paragraph, the tone with three examples of right and wrong,
+what a player must feel in the first ten minutes, and the fun bar (what a playtest must see to call it
+fun). Its files: that path. Every other item of the plan depends on it."""
 
 
 # Placeholders available in provider command templates:
@@ -506,9 +596,50 @@ DEFAULTS = {
                                 about="Numbers, tuning and simulations"),
         "copy":             _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5",
                                 about="UI text, labels and localization strings"),
+        # Game checks (game-unity pack). The three that run the game share unity-editor's lane, so the
+        # project's Library is imported once; they report and change no files.
+        "integration-check": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                 cpu=4, ram=8,
+                                 about="Is what was built reachable in the running game: walks each feature's route "
+                                       "from the boot scene in PlayMode and scans for code nothing uses",
+                                 lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
+                                 report_commands=[UNITY_HELPER, LOOK_HELPER, ORPHANS_HELPER], timeout_minutes=180,
+                                 brief=PLAY_BRIEF + INTEGRATION_CHECK_BRIEF, plan_needs=["unity_project"],
+                                 plan_notes="proves what a wave built is in the game. List the features to reach in "
+                                            "the description."),
+        "playtest":         _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                cpu=4, ram=8,
+                                about="Plays timed journeys through the built game and judges fun, pacing and "
+                                      "feedback against the design brief",
+                                lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
+                                report_commands=[UNITY_HELPER, LOOK_HELPER], timeout_minutes=180,
+                                brief=PLAY_BRIEF + PLAYTEST_BRIEF, plan_needs=["unity_project"],
+                                plan_notes="after gameplay work: depends on the items it plays. Say which loop steps "
+                                           "and journeys to play."),
+        "scene-check":      _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                cpu=4, ram=8,
+                                about="Judges scenes as the player sees them: scale against the player, composition, "
+                                      "readability and mood",
+                                lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
+                                report_commands=[UNITY_HELPER, LOOK_HELPER], timeout_minutes=120,
+                                brief=PLAY_BRIEF + SCENE_CHECK_BRIEF, plan_needs=["unity_project"],
+                                plan_notes="after art or level work lands in a scene: name the scenes and places to "
+                                           "capture."),
+        "pillar-review":    _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                about="Checks the game against its pillars and tone from the play reports and changes",
+                                brief=PILLAR_REVIEW_BRIEF,
+                                plan_notes="once per epic, after its playtest and scene-check items."),
+        "triage":           _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+                                about="Merges check reports into one ranked fix list for the next wave",
+                                brief=TRIAGE_BRIEF,
+                                plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 15,
+    "task_types_version": 16,
+    # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
+    # the repository. While the game-unity pack is on, the planner and every session read it; when it is
+    # missing, the next plan starts with a design item that writes it.
+    "design_brief": "docs/design-brief.md",
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -1017,6 +1148,13 @@ class Config:
                     dv["for_types"].append("e2e")
             if loaded_version < 15 and ue is not None and ue.get("brief") == UNITY_EDITOR_BRIEF_V14:
                 ue["brief"] = UNITY_EDITOR_BRIEF        # say where evidence goes, so the reviewer sees it
+            if loaded_version < 16 and ue is not None and not ue.get("skills") and "unity-engineer" in installed:
+                ue["skills"] = ["unity-engineer"]       # Unity work had no Unity skill before
+            if loaded_version < 16:         # story-architect became part of narrative-designer
+                for tt in self.data["task_types"].values():
+                    sk = tt.get("skills")
+                    if isinstance(sk, list) and "story-architect" in sk:
+                        sk[:] = list(dict.fromkeys("narrative-designer" if x == "story-architect" else x for x in sk))
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

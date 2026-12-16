@@ -160,8 +160,8 @@ to the `unity-editor` type instead, and the orchestrator splits stories that way
 writes the code and the editor generator, then a `unity-editor` item that depends on it runs the
 generator and the audit and commits what they make.
 
-- **The lane.** `unity-editor` items run in one persistent copy of the project
-  (`<worktrees>/_lane-unity-editor`). It is switched to each item's branch and cleaned, but keeps its
+- **The lane.** `unity-editor` items, and the game checks that run the game, share one persistent copy of
+  the project (`<worktrees>/_lane-unity-editor`; a task type's `lane` names the lane it uses). It is switched to each item's branch and cleaned, but keeps its
   Library, so Unity imports only what changed. On its first run it copies the main checkout's Library
   once. One item uses the lane at a time: while it runs, is in review or waits for your answer.
 - **Starting Unity.** The session may run Unity only through AOS's wrapper:
@@ -172,6 +172,44 @@ generator and the audit and commits what they make.
   Unity starts with a graphics device (still batch mode, no window), so Editor code can render
   pictures to check with the look command; set the task type's `graphics` to false for `-nographics`.
 - It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.
+
+## Game checks: did it get built, is it fun, does it look right
+
+Unit tests prove the parts; they do not prove a player can reach them, that the game is fun, or that it
+looks right from the player's camera. With the Game (Unity) pack on, plans and goal runs check the game
+itself.
+
+- **The design brief.** `design_brief` (default `docs/design-brief.md`) is one page: the pillars, the core
+  loop, the tone, what a player must feel in the first ten minutes, and the fun bar. The planner and every
+  session read it. When the file is missing, the next plan starts with a `design` item that writes it from
+  the game's own design documents.
+- **Planning rules for games.** The core loop is made playable from the boot scene before breadth; every
+  item that adds something a player uses says in its pass mark how a player reaches it in PlayMode; numbers
+  get `balance` items; art in a scene gets a `scene-check`.
+- **The playtest kit.** The checks drive the game through the project's own kit, built by ordinary items
+  and kept in the repository: PlayMode journey tests that start from the boot scene and play the loop with
+  simulated input, and an Editor method that renders the player camera at named points into the session's
+  scratch folder. Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
+  batch that breaks the loop fails.
+- **The check types.** They report and change no files.
+
+| Type | What it does | Ends with |
+|---|---|---|
+| `integration-check` | Walks each feature's route from the boot scene in PlayMode, and runs the orphan scan (`aos/unity_orphans.py`): components on no scene or prefab, classes only tests use | `ROUTES: a/b`, `ORPHANS: n` |
+| `playtest` | Plays timed journeys as two or three personas and judges fun against the design brief | `LOOP: works` or `broken`, `FUN: 0-10` |
+| `scene-check` | Judges scenes from the player camera with the player in frame: scale, composition, readability, mood | `SCENE: n` |
+| `pillar-review` | Reads the play reports and changes against the pillars and tone; text only | `DRIFT: n` |
+| `triage` | Merges the check reports into one ranked fix list for the next wave | |
+
+  `integration-check`, `playtest` and `scene-check` run in the Unity lane, shared with `unity-editor`
+  (one item at a time, one Library), through the same wrapper with PlayMode tests and `-executeMethod`.
+- **Wave gates.** In a goal run, once a wave that merged work has settled, AOS adds an `integration-check`,
+  a `playtest` and a `triage` item (those the wave did not plan) and the wave waits for them. The next
+  wave's plan gets their verdicts and is told to plan the triage list's must-fix items first. A core loop
+  broken two waves running, or a fun score that falls by `goal_runs.fun_drop_stop`, stops the run and asks
+  you. `goal_runs.game_gates` false turns the gates off.
+
+The orphan scan also runs by hand: `python -X utf8 aos/unity_orphans.py <Unity project folder>`.
 
 ## Headless Unity and Blender
 

@@ -28,7 +28,7 @@ Re-read this section, and in a long orchestration the state file, after every co
 
 - This skill and the project's orchestrator training document (if it has one; a blank one is in `templates/training.md`) are the top authority, above memory files and older documents. The user's own words in chat still win.
 - The training document may override a default here only through its one table of overrides.
-- **Add-ons.** The training document may name add-on skills for its kind of project (for example `model-router-media` for image, video, audio or 3D pipelines). Read each one right after this skill: open its SKILL.md from the skills folder, since add-ons do not load on their own. Their rules join this skill's; where they differ, follow the stricter.
+- **Media pipelines.** For a project that generates or processes images, video, audio or 3D (local GPU pipelines, render and picture checks), read `references/media.md` right after this skill. Its rules join this skill's; where they differ, follow the stricter.
 - Any other contradiction (skill against training document, or either against a memory file): follow the stricter, safer reading for now, and raise it with the user in your next message so one of the two can be changed. Never silently pick one.
 
 ## 3. Pick the mode

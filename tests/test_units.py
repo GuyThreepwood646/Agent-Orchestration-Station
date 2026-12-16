@@ -492,11 +492,18 @@ _e.store.update("work_items", _other, status="merged")
 assert _e._why_waiting(_ue, set(), {}) == ""
 # The wrapper fixes the project and drops the session's own -projectPath.
 _proj = tempfile.mkdtemp(dir=TMP); os.makedirs(os.path.join(_proj, "ProjectSettings"))
-_bat = os.path.join(_proj, "fake_unity.bat"); open(_bat, "w").write("@echo ARGS %*\n@exit /b 3\n")
+# The fake Unity writes its arguments to the -logFile it is given, and leaves a child process holding the
+# console handles behind (as Unity's shader compiler does): the wrapper must not wait for that child.
+_bat = os.path.join(_proj, "fake_unity.bat")
+open(_bat, "w").write('@echo off\nset ALL=%*\n:loop\nif "%~1"=="" goto done\n'
+                      'if "%~1"=="-logFile" echo ARGS %ALL%>"%~2"\nshift\ngoto loop\n:done\n'
+                      'start "" /b ping -n 30 127.0.0.1 >nul\nexit /b 3\n')
+_t0 = _time0 = __import__("time").time()
 _r = _sp.run([sys.executable, os.path.join(os.path.dirname(HERE), "aos", "unity_cmd.py"), "-projectPath", "F:/main",
               "-executeMethod", "A.B"], capture_output=True, text=True,
              env=dict(os.environ, AOS_UNITY_EXE=_bat, AOS_UNITY_PROJECT=_proj, AOS_UNITY_LOG_DIR=_proj))
 assert _r.returncode == 3 and "F:/main" not in _r.stdout and _proj in _r.stdout and "-quit" in _r.stdout, _r.stdout
+assert __import__("time").time() - _t0 < 20, "the wrapper waited on Unity's leftover child process"
 # Graphics: only the coordinator's AOS_UNITY_GRAPHICS=1 drops -nographics; the session's own flags never do.
 _args = lambda r: next(l for l in r.stdout.splitlines() if l.startswith("ARGS"))
 assert "-nographics" in _args(_r) and "no graphics device" in _r.stdout, _r.stdout

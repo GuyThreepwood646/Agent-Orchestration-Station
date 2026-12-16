@@ -175,6 +175,9 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |
 | `goal_runs.idle_plan_minutes` | `5` | With Work without me on and no run going, minutes the queue may sit empty before AOS asks the orchestrator for the project's next work; `0` means never |
 | `goal_runs.idle_plan_limit` | `2` | Plans for the next work in a row that queue nothing before AOS stops asking and tells you in Needs you |
+| `goal_runs.game_gates` | `true` | Game projects: after a wave that merged work, check the game (integration-check, playtest, triage) before the next wave ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)) |
+| `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
+| `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
 
 ## Skills per task type
 
@@ -218,25 +221,25 @@ type follows the packs that are on:
 |---|---|---|
 | senior-fullstack-engineer | software | feature, bugfix, refactor, tests, debugging, code-review, migration, dependency |
 | senior-ux-engineer | software, web | ui (software); visual-check (web) |
-| qa-engineer | web | e2e |
+| qa-engineer | web, game-unity | e2e (web); integration-check (game) |
 | product-reviewer | web | feature-review: whether a finished feature does what its intent and the user need, judged from evidence such as screenshots |
-| unity-engineer | game-unity | unity-scene, build-config |
-| game-mechanics-designer | game-unity | design |
+| unity-engineer | game-unity | unity-scene, unity-editor, build-config |
+| game-mechanics-designer | game-unity | design, pillar-review |
 | systems-balance-analyst | game-unity | balance |
-| art-director | game-unity | visual-check (with Game (Unity) on) |
-| game-playtester | game-unity | feature-review |
-| narrative-designer | narrative | creative-writing, copy |
-| story-architect | narrative | storyboard |
+| art-director | game-unity | visual-check (with Game (Unity) on), scene-check |
+| game-playtester | game-unity | feature-review, playtest |
+| game-playtest-harness | game-unity | integration-check, playtest, scene-check: drives the game in the Unity lane |
+| release-triage | game-unity | triage |
+| narrative-designer | narrative, game-unity | creative-writing, copy, storyboard (its story architecture workflow, once the story-architect skill), pillar-review |
 | vgac-unity-assets | game-3d | vgac (needs the Video Game Asset Creator app running locally) |
 
 These also ship, for other uses:
 
 | Skill | Used for |
 |---|---|
-| model-router | The orchestrator's planning, routing, briefing and review rules |
-| model-router-media | Add-on rules for image, video, audio and 3D pipelines, read when the training document names it |
+| model-router | The orchestrator's planning, routing, briefing and review rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
-| qa-engineer, release-triage, game-playtest-harness | Hand-offs the skills above point to (`qa-engineer` is also suggested for `e2e` on a web project) |
+| product-reviewer, qa-engineer, release-triage | Hand-offs the skills above point to |
 
 Claude Code sessions get each skill's text in their brief (with `lean_sessions` off, they get the
 plugin with `--plugin-dir` and load skills as `aos-skills:<name>`); Antigravity and ChatGPT (Codex)

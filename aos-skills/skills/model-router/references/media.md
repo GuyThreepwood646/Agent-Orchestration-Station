@@ -1,12 +1,6 @@
----
-name: model-router-media
-description: Add-on to the model-router skill for projects that generate or process images, video, audio or 3D (local GPU pipelines, render and picture checks). Read when a project's training document names it.
-disable-model-invocation: true
----
-
 # Model Router: media pipeline add-on
 
-Read after the model-router skill when the project's training document names this add-on. These rules add to the skill; where they differ, the stricter one applies. Section numbers refer to the skill and its `references/review-and-trials.md`.
+Read after the model-router skill for any project that generates or processes images, video, audio or 3D (this file was the model-router-media skill). These rules add to the skill; where they differ, the stricter one applies. Section numbers refer to the skill and its `references/review-and-trials.md`.
 
 ## 1. GPUs and job queues
 
