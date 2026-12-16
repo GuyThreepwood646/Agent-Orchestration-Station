@@ -365,6 +365,9 @@ def make_handler(app, port):
                     return self._send(200, {"ok": True})
                 if p == "/api/requirements/check":
                     return self._send(200, {"requirements": eng.check_requirement(b.get("name") or None)})
+                if p == "/api/checkout/dismiss":
+                    eng.dismiss_checkout_notice()
+                    return self._send(200, {"ok": True})
                 if p == "/api/requirements/dismiss":
                     eng.dismiss_requirement(str(b.get("name", "")))
                     return self._send(200, {"ok": True})

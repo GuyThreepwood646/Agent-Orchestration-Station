@@ -277,6 +277,11 @@ phone: reply commit or stash).
 
 ## When agents need you
 
+- **A checkout on another branch.** AOS merges work into the base branch and checks VGAC files in only
+  there. When your checkout is on another branch, Needs you says so: which branch, how many commits it
+  is behind, and the commits it has that the base branch does not (merge those first, or agents never
+  see them). **Not now** hides the notice until the branch or either side's commits change. VGAC files
+  that are already on the base branch with the same content no longer count as unclaimed.
 - **Questions.** An implementer that cannot finish without a decision only you can make keeps its
   work and ends with `QUESTION: ...`. The item waits as `needs_input` (its files stay claimed). The
   orchestrator is consulted first and may answer from the code, the goal or your earlier answers; only

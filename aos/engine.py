@@ -2426,9 +2426,50 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 claimed |= set(it["vgac_files"])
             try:
                 out = sorted(p for p in self._vgac_state() if p not in claimed and self._vgac_owned(p))
-            except git_ops.GitError:
+                out = self._not_on_base(out)
+            except (git_ops.GitError, OSError):
                 out = []
         self._unclaimed_cache = (time.time(), out)
+        return out
+
+    def _not_on_base(self, paths):
+        """The paths whose file in the main checkout is not on the base branch with the same content. A file
+        that is (the checkout is on another branch that lacks it) is not loose: the game already has it."""
+        if not paths:
+            return paths
+        base = self.cfg["base_branch"]
+        on_base = {}
+        for line in git_ops.git(self.repo, "ls-tree", "-r", base, "--", *paths, check=False).stdout.splitlines():
+            meta, _, path = line.partition("\t")
+            on_base[path] = meta.split()[-1]
+        if not on_base:
+            return paths
+        check = [p for p in paths if p in on_base and os.path.isfile(os.path.join(self.repo, p))]
+        hashes = git_ops.git(self.repo, "hash-object", "--stdin-paths", input="\n".join(check) + "\n",
+                             check=False).stdout.split() if check else []
+        same = {p for p, h in zip(check, hashes) if on_base.get(p) == h}
+        return [p for p in paths if p not in same]
+
+    def checkout_off_base(self):
+        """When the main checkout is on another branch than the base branch: {"branch", "ahead", "behind",
+        "commits"} (ahead: its commits the base branch lacks). AOS merges into the base branch and commits VGAC
+        files only there, so a checkout left on another branch hides agents' work from you and yours from them.
+        None when it is on the base branch or detached. Cached for 30 s."""
+        hit = self.__dict__.get("_offbase_cache")
+        if hit and time.time() - hit[0] < 30:
+            return hit[1]
+        base, out = self.cfg["base_branch"], None
+        try:
+            cur = git_ops.current_branch(self.repo)
+            if cur and cur not in (base, "HEAD"):
+                count = lambda rng: int(git_ops.git(self.repo, "rev-list", "--count", rng, check=False).stdout.strip() or 0)
+                ahead, behind = count(f"{base}..{cur}"), count(f"{cur}..{base}")
+                commits = git_ops.git(self.repo, "log", "--format=%h %s", "-5", f"{base}..{cur}",
+                                      check=False).stdout.splitlines()
+                out = {"branch": cur, "ahead": ahead, "behind": behind, "commits": commits}
+        except (git_ops.GitError, OSError, ValueError):     # no git, or a repo git cannot read: no notice
+            out = None
+        self._offbase_cache = (time.time(), out)
         return out
 
     def stash_vgac_unclaimed(self):
@@ -6061,6 +6102,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 f"({len(folders)} folder(s)). They are not committed and nothing wires them into "
                                 "the game. Plan a vgac item to adopt them (sort them into the game's VGAC folders, "
                                 "then wire and test them), or remove the ones you do not want."})
+        off = self.checkout_off_base()
+        if off:
+            key = f"cb{off['branch']}-{off['ahead']}-{off['behind']}"
+            if self.store.kv_get("checkout_dismissed") != key:
+                base = self.cfg["base_branch"]
+                mine = (f" It has {off['ahead']} commit(s) {base} does not have, so agents do not see that work: "
+                        f"merge {off['branch']} into {base} first.") if off["ahead"] else \
+                    f" It has no commits {base} lacks, so switching to {base} loses nothing committed."
+                out.append({"who": "your checkout", "key": key, "kind": "checkout_off_base", "ts": time.time(),
+                            "branch": off["branch"], "ahead": off["ahead"], "behind": off["behind"],
+                            "commits": off["commits"],
+                            "text": f"Your checkout ({self.repo}) is on {off['branch']}, {off['behind']} commit(s) behind "
+                                    f"{base}. AOS merges work into {base} and checks VGAC files in only there, so here "
+                                    f"you do not see the agents' latest work, and VGAC files cannot be committed by "
+                                    f"themselves.{mine}"})
         for it, pend, deps in self._vgac_waiting_items():
             out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
                         "ts": it["updated"], "paths": pend, "dependents": deps,
@@ -6162,6 +6218,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.kv_set("req_dismissed", json.dumps(dismissed))
             self.store.kv_set("req_since", json.dumps(since))
         return out
+
+    def dismiss_checkout_notice(self):
+        """Hide the checkout notice until the branch, or either side's commits, change."""
+        off = self.checkout_off_base()
+        if off:
+            self.store.kv_set("checkout_dismissed", f"cb{off['branch']}-{off['ahead']}-{off['behind']}")
 
     def dismiss_requirement(self, name):
         """Hide a requirement's card until its status changes."""
