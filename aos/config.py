@@ -657,6 +657,10 @@ DEFAULTS = {
     # "tool:<name>" (a tool under "tools" that is enabled and found), "skill:<name>" (that skill is on
     # the type). include forces types in, exclude forces them out (exclude wins).
     "plan_types": {"include": [], "exclude": []},
+    # Task loadouts (aos/loadouts.py): named snapshots of the routing settings, and the one last applied or
+    # saved ("" for none). Built-in loadouts are computed, never stored here.
+    "loadouts": {},
+    "loadout_active": "",
     # Headless tools that checks can call by name: a check starting with "unity" or "blender" runs
     # that program headless. exe empty means "find it". where: "batch" runs the tool only in the
     # integration worktree (Unity: each worktree is a separate project that would reimport everything);
@@ -934,6 +938,10 @@ def tidy(data):
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
             s.pop("effort")
     data.pop("consult", None)            # see _consult_to_orchestrator
+    if "loadouts" in data and not isinstance(data["loadouts"], dict):
+        data["loadouts"] = {}
+    if "loadout_active" in data and not isinstance(data["loadout_active"], str):
+        data["loadout_active"] = ""
     ws = data.get("worktree_setup")
     if isinstance(ws, dict):
         base = DEFAULTS["worktree_setup"]
@@ -1298,17 +1306,19 @@ class Config:
 
     BACKUP_NAME = "config.json.before-defaults"
 
-    def _keep_copy(self, data):
-        """Write data to .aos/config.json.before-defaults, or a timestamped name if that is taken. Returns
-        the path relative to the repo."""
+    LOADOUT_BACKUP_NAME = "config.json.before-loadout"
+
+    def _keep_copy(self, data, name=BACKUP_NAME):
+        """Write data to .aos/<name>, or a timestamped name if that is taken. Returns the path relative to
+        the repo."""
         import time
-        path = os.path.join(self.dir, self.BACKUP_NAME)
+        path = os.path.join(self.dir, name)
         if os.path.exists(path):
             stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
-            path = os.path.join(self.dir, f"{self.BACKUP_NAME}-{stamp}")
+            path = os.path.join(self.dir, f"{name}-{stamp}")
             while os.path.exists(path):
                 n += 1
-                path = os.path.join(self.dir, f"{self.BACKUP_NAME}-{stamp}-{n}")
+                path = os.path.join(self.dir, f"{name}-{stamp}-{n}")
         with open(path, "xb") as f:
             f.write(data)
         return os.path.relpath(path, self.repo).replace("\\", "/")
@@ -1357,6 +1367,126 @@ class Config:
             if self.packs_active() != before:
                 self._fill_skills(self.packs_active())
             self.save()
+
+    # ------------------------------------------------------------------ task loadouts (aos/loadouts.py)
+    def _check_loadout_call(self, base_rev):
+        """Every loadout action: notice an outside edit, then refuse an untrusted or stale config."""
+        self.recheck()
+        if not self.trusted:
+            raise ValueError(UNTRUSTED)
+        if base_rev is not None and base_rev != self.rev:
+            raise StaleConfig("The settings changed after this page loaded them (another tab, the optimizer "
+                              "or AOS saved since). Press Reload and try again.")
+
+    def _stored_loadout(self, name):
+        from . import loadouts
+        if isinstance(name, str) and loadouts.builtin(name):
+            raise ValueError("built-in loadouts are read-only: save it under a new name instead")
+        if not isinstance(name, str) or not isinstance(self.data["loadouts"].get(name), dict):
+            raise ValueError(f"there is no loadout named '{name}'")
+        return self.data["loadouts"][name]
+
+    def _loadout_settings(self, name):
+        from . import loadouts
+        built = loadouts.builtin(name) if isinstance(name, str) else None
+        return built[1] if built else self._stored_loadout(name).get("settings")
+
+    def _resolve(self, settings):
+        """loadouts.apply against this config: (new data, changes, warnings)."""
+        from . import loadouts, skills
+        return loadouts.apply(self.data, settings, skills.discover(self.repo), self.data["providers"])
+
+    def _store_loadout(self, name, about, settings, overwrite, active, base_rev):
+        import time
+        from . import loadouts
+        data = copy.deepcopy(self.data)
+        old = loadouts.same_name(data["loadouts"], name)
+        if old is not None:
+            if not overwrite:
+                raise ValueError(f"a loadout named '{old}' already exists")
+            del data["loadouts"][old]
+            if data["loadout_active"] == old:
+                data["loadout_active"] = name
+        data["loadouts"][name] = {"about": about, "saved": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                  "settings": settings}
+        if active:
+            data["loadout_active"] = name
+        self.update(data, base_rev=base_rev)
+
+    def loadout_save(self, name, about="", overwrite=False, base_rev=None):
+        from . import loadouts
+        with _SAVE_LOCK:
+            self._check_loadout_call(base_rev)
+            name = loadouts.check_name(name)
+            about = about.strip()[:loadouts.MAX_ABOUT] if isinstance(about, str) else ""
+            self._store_loadout(name, about, loadouts.capture(self.data), overwrite, True, base_rev)
+            return {"name": name}
+
+    def loadout_import(self, loadout, name=None, overwrite=False, base_rev=None):
+        from . import loadouts
+        with _SAVE_LOCK:
+            self._check_loadout_call(base_rev)
+            name, about, settings, ignored = loadouts.parse_import(loadout, name)
+            warnings = [f"ignored: {p} (a loadout does not hold it)" for p in ignored]
+            warnings += self._resolve(settings)[2]
+            self._store_loadout(name, about, settings, overwrite, False, base_rev)
+            return {"name": name, "warnings": warnings}
+
+    def loadout_apply(self, name, dry_run=False, base_rev=None):
+        """{changes, warnings, backup}. A dry run writes nothing; backup is then ""."""
+        with _SAVE_LOCK:
+            self._check_loadout_call(base_rev)
+            new, changes, warnings = self._resolve(self._loadout_settings(name))
+            backup = ""
+            if not dry_run:
+                try:
+                    with open(self.path, "rb") as f:
+                        original = f.read()
+                except FileNotFoundError:
+                    original = None
+                if original is not None:
+                    backup = self._keep_copy(original, self.LOADOUT_BACKUP_NAME)
+                new["loadout_active"] = name
+                self.update(copy.deepcopy(new), base_rev=base_rev)
+            return {"changes": copy.deepcopy(changes), "warnings": warnings, "backup": backup}
+
+    def loadout_rename(self, name, new_name, base_rev=None):
+        from . import loadouts
+        with _SAVE_LOCK:
+            self._check_loadout_call(base_rev)
+            self._stored_loadout(name)
+            new_name = loadouts.check_name(new_name)
+            data = copy.deepcopy(self.data)
+            clash = loadouts.same_name(data["loadouts"], new_name)
+            if clash is not None and clash != name:
+                raise ValueError(f"a loadout named '{clash}' already exists")
+            data["loadouts"][new_name] = data["loadouts"].pop(name)
+            if data["loadout_active"] == name:
+                data["loadout_active"] = new_name
+            self.update(data, base_rev=base_rev)
+
+    def loadout_delete(self, name, base_rev=None):
+        with _SAVE_LOCK:
+            self._check_loadout_call(base_rev)
+            self._stored_loadout(name)
+            data = copy.deepcopy(self.data)
+            del data["loadouts"][name]
+            if data["loadout_active"] == name:
+                data["loadout_active"] = ""
+            self.update(data, base_rev=base_rev)
+
+    def loadout_state(self):
+        """What the dashboard shows. Modified: applying the active loadout again would change something, so
+        types it does not mention and parts this project cannot use never count."""
+        from . import loadouts
+        data = self.data
+        active = data.get("loadout_active") or ""
+        try:
+            modified = bool(active) and bool(self._resolve(self._loadout_settings(active))[1])
+        except ValueError:                          # the active one is gone (a hand edit)
+            active, modified = "", False
+        return {"loadouts": loadouts.listing(data.get("loadouts") or {}), "loadout_active": active,
+                "loadout_modified": modified}
 
     def route(self, task_type, tier=None):
         """(provider, model, tier) for a task type on a tier; the task type's default tier if none."""

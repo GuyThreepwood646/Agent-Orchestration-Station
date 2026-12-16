@@ -292,3 +292,80 @@ part of the gated `guard` block, so a repo's own config cannot raise it until yo
   or by test count until there are times; derived test classes are included. Results are combined
   into one pass/fail with the failing tests named. Headless tool runs reserve hardware but never take
   a session slot, and Unity runs one at a time per project folder, not one at a time overall.
+
+## Task loadouts
+
+A loadout is a named set of routing settings. Save the way work is routed now, then switch back to it
+later in one step. Settings, **Loadouts** (at the top of the page) holds the list, and the top bar shows
+the active loadout.
+
+**What a loadout holds.** Only routing:
+
+- each task type's `default_tier`, its `tiers` (provider, model and effort of each tier) and its `skills`;
+- the orchestrator's provider, model and effort;
+- the reviewer's `enabled` flag, provider, model and effort;
+- `plan_types.include` and `plan_types.exclude`.
+
+It leaves out everything that describes the project or the machine: packs, providers and their commands,
+worktree and test settings, resources (CPU, RAM and VRAM), each task type's `about` text and the report flags.
+An import that contains any of these is accepted, and the import result lists them as ignored.
+
+**Built-in loadouts.** Three are always listed. They are computed from the shipped defaults and are never
+stored, so they cannot be updated, renamed or deleted. They can be applied, and saved under a new name.
+
+| Name | What it does |
+|---|---|
+| `AOS: Defaults` | The shipped routing |
+| `AOS: Budget` | Every task type starts on its `cheap` tier, at `low` effort where the provider takes an effort setting |
+| `AOS: Quality` | Every task type starts on at least its `mid` tier, at `high` effort where the provider takes an effort setting |
+
+**Save.** Save current as... stores the current routing under a name you give, with an optional About
+text (up to 500 characters), and makes it the active loadout. A name is 1 to 40 characters, is trimmed,
+cannot hold control characters, and cannot start with `AOS: `. Names are unique ignoring case. Saving under
+a name that exists asks first, then replaces it.
+
+**Update.** Update saves the current routing over the selected user loadout. Its name and About text stay.
+
+**Apply.** Apply first shows a table of each change (the setting, its value now and its value after), with
+the warnings. Nothing is written until you confirm. If nothing would change, there is nothing to confirm.
+On confirm:
+
+- AOS copies the current `.aos/config.json` to `.aos/config.json.before-loadout` first. If that name is
+  taken, the copy gets a timestamp in its name.
+- Each task type named in the loadout is changed. A task type the project does not have is skipped.
+  Task types the loadout does not mention keep their routing.
+- A skill that is not installed is left out of its task type.
+- A provider that is not configured leaves that tier as it is.
+
+Skipped items and left-out skills are listed as warnings, and apply still goes ahead. Apply refuses while
+the Settings form has unsaved edits, and says so. Save the edits or reload first.
+
+**Rename and delete.** Both work on user loadouts only. Renaming the active loadout keeps it active under
+the new name. Deleting the active loadout leaves no loadout active. Delete asks first.
+
+**Export and import.** Export copies the loadout as JSON to the clipboard (a loadout's JSON holds
+`aos_loadout: 1`, its name, About text and settings). Import takes pasted JSON of that shape, with an
+optional new name. An import that would replace an existing loadout asks first. Importing does not make
+the loadout active.
+
+**Changed since applied.** When the current routing no longer matches the active loadout, Settings shows
+"changed since applied" next to it. The top-bar chip then reads "(changed)" after the name. Applying
+the loadout again puts the routing back.
+
+**The top-bar chip.** It shows the active loadout's name, and "(changed)" when the routing has changed.
+Its full text is in its tooltip. Clicking it opens Loadouts in Settings. The chip is hidden when no
+loadout is active.
+
+**Running and queued work.** Items already running keep the routing they started with. A queued item
+takes the new routing when it starts: its tier stays the one it was given, and the provider, model and
+effort are read from the tier as applied.
+
+**Config keys.** Stored in `<repo>\.aos\config.json`:
+
+| Key | What it is |
+|---|---|
+| `loadouts` | The user's loadouts, by name. Each holds `about`, `saved` (UTC time) and `settings` |
+| `loadout_active` | The name last applied or saved, or `""` for none |
+
+Loadouts travel between repositories by export and import, not by a shared file, so one repository's
+config never changes another's.

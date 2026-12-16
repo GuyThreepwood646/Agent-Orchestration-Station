@@ -261,6 +261,16 @@
   #modal .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
   #modal .top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #modal .top > span { display: flex; gap: 8px; flex: none; }
+  #loChip { display: inline-block; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+  #loDlg { position: fixed; inset: 0; background: rgba(8,8,10,.5); display: none; align-items: center; justify-content: center; z-index: 6; }
+  #loDlg .box { background: var(--panel); width: min(640px, 94vw); max-height: 84vh; border-radius: 16px; display: flex; flex-direction: column; border: 1px solid var(--line2); box-shadow: var(--shadow-float); overflow: hidden; }
+  #loDlg .top { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  #loDlg .top b { font-weight: 600; }
+  #loDlg .body { overflow: auto; padding: 14px 16px; font-size: 13px; display: grid; gap: 10px; }
+  #loDlg .body table { width: 100%; border-collapse: collapse; }
+  #loDlg .body td, #loDlg .body th { text-align: left; padding: 4px 8px 4px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+  #loDlg .body ul { margin: 4px 0 0 18px; padding: 0; }
+  #loDlg .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
   #modalSteps { display: none; flex: 1; overflow: auto; padding: 16px; }
   #modalSteps .st { margin: 0 0 8px; }
   #modalSteps .msg { max-width: 92%; white-space: pre-wrap; }
@@ -355,6 +365,8 @@
   <span class="spacer"></span>
   <select id="repoSel" title="Open repositories" style="width:auto;max-width:240px"></select>
   <button class="b" id="repoBtn">Repositories</button>
+<span class="chip" id="loChip" role="button" tabindex="0" style="display:none;cursor:pointer" title="The loadout these settings came from. Click to open Loadouts in Settings."></span>
+  
   <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
   <button class="b" id="awayBtn" title="For every repository: the orchestrator stands in for you. Batches merge, plans are queued, failed items get one more try, and questions and stuck reviews are settled by the orchestrator. Trust, command grants, protected files and sign-ins still wait for you.">Work without me</button>
   <button class="b" id="pauseBtn" title="Running sessions finish; no new session, review or automatic batch starts">Pause</button>
@@ -523,6 +535,24 @@
       <div id="recHistory" class="tablewrap"></div></section>
   </div>
   <div data-pane="settings" class="hidden">
+    <section id="loadoutSec">
+      <h2>Loadouts <span class="info" tabindex="0" role="img" aria-label="A loadout is a named set of routing: the provider, model, effort and skills of each task type, and the orchestrator and review settings. Apply switches them all in one step, and shows what would change first. AOS: loadouts are built in and read-only." data-tip="A loadout is a named set of routing: the provider, model, effort and skills of each task type, and the orchestrator and review settings. Apply switches them all in one step, and shows what would change first. AOS: loadouts are built in and read-only."></span></h2>
+      <div class="form">
+        <div class="row"><label class="shrink muted lblw">Loadout</label>
+          <select id="loPick" style="width:auto;min-width:280px"></select>
+          <span id="loState" class="muted"></span></div>
+        <div class="row"><label class="shrink muted lblw">About</label><span id="loAbout" class="muted" style="flex:1"></span></div>
+        <div class="row"><label class="shrink muted lblw">Actions</label>
+          <button class="b primary shrink" id="loApply">Apply</button>
+          <button class="b shrink" id="loSaveAs">Save current as...</button>
+          <button class="b shrink" id="loUpdate">Update</button>
+          <button class="b shrink" id="loRename">Rename</button>
+          <button class="b shrink" id="loDelete">Delete</button>
+          <button class="b shrink" id="loExport">Export</button>
+          <button class="b shrink" id="loImport">Import</button></div>
+        <div class="muted" id="loNote" style="white-space:pre-wrap"></div>
+      </div>
+    </section>
     <section>
       <h2>Phone (Telegram) <span class="info" tabindex="0" role="img" aria-label="Get a Telegram message when something needs you, and answer from your phone. Make a free bot once, then pair it with the code AOS gives you. AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories." data-tip="Get a Telegram message when something needs you, and answer from your phone. Make a free bot once, then pair it with the code AOS gives you. AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories."></span></h2>
       
@@ -855,6 +885,7 @@
     <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="b" id="chatMic" title="Dictate your answer (click again to stop)">Speak</button><span id="chatMicState" class="muted" style="font-size:12px"></span><span style="flex:1"></span><button class="b" id="chatCancel">Cancel the item</button> <button class="b primary" id="chatSend">Send</button></div></div>
 </div></div>
 
+<div id="loDlg"><div class="box"><div class="top"><b id="loDlgTitle"></b></div><div class="body" id="loDlgBody"></div><div class="foot"><button class="b" id="loDlgCancel">Close</button> <button class="b primary" id="loDlgOk">OK</button></div></div></div>
 <div id="toast"></div>
 
 <script>
@@ -2049,6 +2080,7 @@ function render(force) {
   const full = force !== false || drawnFrom[curTab] !== S.hash;
   drawnFrom[curTab] = S.hash;
   $("#repo").textContent = S.repo;
+  loChipView();
   const tr = S.tool_runs || [];
   renderMeters(h, r, S.sessions.filter(s => s.status === "running").concat(S.other_repo_sessions || [], tr),
                tr.length ? `<div class="muted" style="font-size:12px">Running headless: ${tr.map(t => esc(t.model)).join(", ")}</div>` : "");
@@ -2290,6 +2322,7 @@ function loadCfgForms() {
   $("#revResumeLimit").value = c.review.resume_limit ?? 120000;
   $("#revEscOn").value = (c.review.escalate_on || ["bug", "tests", "other"]).join(", ");
   $("#revSpecRounds").value = c.review.spec_rounds ?? 2;
+  loDirty = false; loadoutsView();
   $("#maxSess").value = c.limits.max_sessions;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
     `<label class="muted" style="margin-right:8px;white-space:nowrap">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
@@ -2461,7 +2494,7 @@ function busy() {
   // A filter text box keeps working through a redraw (render restores it); an open dropdown would close.
   if (a && a.tagName === "INPUT" && a.dataset.ft) return false;
   if (a && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName) && a.closest("#itemsBody, #sessionsBody, #batchesBody, #eventsBody")) return true;
-  if ($("#modal").style.display === "flex") return true;
+  if ($("#modal").style.display === "flex" || $("#loDlg").style.display === "flex") return true;
   return String(window.getSelection() || "").length > 0;
 }
 const _renderAll = render;
@@ -3061,6 +3094,169 @@ $("#saveRaw").onclick = async () => {
 };
 $("#reloadRaw").onclick = () => { cfgLoaded = false; refresh(); };
 
+// Task loadouts (Settings, top of the page). The list, the active name and whether the active one was
+// changed come from the state payload (S.loadouts, S.loadout_active, S.loadout_modified); the settings
+// of a user loadout come from the config (S.config.loadouts[name].settings). Every change sends _base_rev.
+let loSel = null, loDirty = false;
+const loList = () => (S && Array.isArray(S.loadouts) ? S.loadouts : []);
+const loClash = name => loList().find(l => l.name.toLowerCase() === name.toLowerCase());
+const loCur = () => loList().find(l => l.name === loSel) || null;
+const loFmt = v => v === undefined ? "(none)" : typeof v === "string" ? v : JSON.stringify(v);
+const loShowNote = (msg, warnings) => { $("#loNote").textContent = [msg, ...(warnings || []).map(w => "- " + w)].join("\n"); };
+// A small dialog in the page's modal style. Resolves true for OK, false for Close.
+function loDialog(title, html, okLabel) {
+  $("#loDlgTitle").textContent = title;
+  $("#loDlgBody").innerHTML = html;
+  const ok = $("#loDlgOk"), cancel = $("#loDlgCancel");
+  ok.textContent = okLabel || ""; ok.style.display = okLabel ? "" : "none";
+  cancel.textContent = okLabel ? "Cancel" : "Close";
+  $("#loDlg").style.display = "flex";
+  return new Promise(res => {
+    const done = v => { $("#loDlg").style.display = "none"; ok.onclick = null; cancel.onclick = null; res(v); };
+    ok.onclick = () => done(true); cancel.onclick = () => done(false);
+  });
+}
+// Settings edits not yet saved. The Settings form keeps no dirty state of its own, so any edit made in
+// Settings (outside this section, and outside the view-only Show all filter) counts until the form is
+// reloaded from the saved config.
+const loNoteEdit = e => {
+  if (e.target.closest && e.target.closest('[data-pane="settings"]') && !e.target.closest("#loadoutSec") && e.target.id !== "ttShowAll") loDirty = true;
+};
+document.addEventListener("input", loNoteEdit);
+document.addEventListener("change", loNoteEdit);
+function loRefuseIfEdited() {
+  if (!loDirty) return false;
+  toast("Save or reload your Settings edits first: a loadout cannot be saved or applied over unsaved changes.");
+  return true;
+}
+function loadoutsView() {
+  const list = loList(), active = (S && S.loadout_active) || "", has = !!(S && Array.isArray(S.loadouts));
+  const pick = $("#loPick");
+  if (!list.length) { pick.innerHTML = `<option value="">No loadouts yet</option>`; pick.disabled = true; loSel = null; }
+  else {
+    if (!loSel || !list.some(l => l.name === loSel)) loSel = list.some(l => l.name === active) ? active : list[0].name;
+    const ordered = [...list.filter(l => !l.builtin), ...list.filter(l => l.builtin)];
+    pick.innerHTML = ordered.map(l => `<option value="${esc(l.name)}" ${l.name === loSel ? "selected" : ""}>${esc(l.name)}${l.name === active ? " (active)" : ""}${l.builtin ? " (built in)" : ""}</option>`).join("");
+    pick.disabled = false;
+  }
+  const cur = loCur(), user = !!cur && !cur.builtin;
+  $("#loAbout").textContent = cur ? cur.about || "" : "";
+  $("#loAbout").closest(".row").style.display = cur && cur.about ? "" : "none";
+  $("#loState").textContent = active ? `Active: ${active}${S.loadout_modified ? " (changed since applied)" : ""}` : (has && list.length ? "No loadout applied" : "");
+  $("#loApply").disabled = !cur;
+  $("#loSaveAs").disabled = !has;
+  $("#loUpdate").disabled = !user; $("#loRename").disabled = !user; $("#loDelete").disabled = !user; $("#loExport").disabled = !user;
+  $("#loImport").disabled = !has;
+}
+function loChipView() {
+  const chip = $("#loChip"), a = S && S.loadout_active;
+  chip.style.display = a ? "" : "none";
+  const text = a + (S.loadout_modified ? " (changed)" : "");
+  if (a) {
+    chip.textContent = text;
+    chip.title = "Loadout: " + text + ". Click to open Loadouts in Settings.";
+    chip.setAttribute("aria-label", chip.title);
+  }
+}
+// Mutating calls: send _base_rev, then reload the Settings forms whether or not the call worked.
+async function loPost(url, body) {
+  try { return await post(url, {...body, _base_rev: cfgRev}); }
+  finally { cfgLoaded = false; refresh(); }
+}
+async function loApply() {
+  const name = loSel;
+  if (!name || loRefuseIfEdited()) return;
+  let j;
+  try { j = await post("/api/loadouts/apply", {name, dry_run: true, _base_rev: cfgRev}); } catch (e) { return; }
+  const ch = j.changes || [], w = j.warnings || [];
+  const table = ch.length
+    ? `<table><tr><th>Setting</th><th>Now</th><th>After</th></tr>${ch.map(c => `<tr><td class="mono">${esc(c.path)}</td><td class="mono">${esc(loFmt(c.before))}</td><td class="mono">${esc(loFmt(c.after))}</td></tr>`).join("")}</table>`
+    : `<div class="muted">Applying it changes nothing: the settings already match.</div>`;
+  const warn = w.length ? `<div><b>Not applied, or changed differently</b><ul>${w.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
+  if (!(await loDialog(`Apply "${name}"`, table + warn, ch.length ? "Apply" : ""))) return;
+  try {
+    const r = await loPost("/api/loadouts/apply", {name, dry_run: false});
+    loShowNote(`Applied ${name}.`, r.warnings || w); toast(`Applied ${name}.`);
+  } catch (e) {}
+}
+async function loSaveAs() {
+  if (loRefuseIfEdited()) return;
+  const go = await loDialog("Save current as", `<div class="row"><label class="shrink muted lblw">Name</label><input id="loInName" maxlength="40" style="flex:1"></div><div class="row"><label class="shrink muted lblw">About</label><input id="loInAbout" maxlength="200" style="flex:1"></div>`, "Save");
+  if (!go) return;
+  const name = $("#loInName").value.trim(), about = $("#loInAbout").value.trim();
+  if (!name) return toast("Give the loadout a name.");
+  const clash = loClash(name);
+  if (clash && clash.builtin) return toast("Names starting with AOS: are for the built-in loadouts. Pick another name.");
+  let overwrite = false;
+  if (clash) {
+    if (!confirm(`A loadout named "${clash.name}" exists. Replace it with the current settings?`)) return;
+    overwrite = true;
+  }
+  try { await loPost("/api/loadouts/save", {name: clash ? clash.name : name, about, overwrite}); loSel = clash ? clash.name : name; toast(`Saved ${name}.`); } catch (e) {}
+}
+async function loUpdate() {
+  const cur = loCur();
+  if (!cur || cur.builtin || loRefuseIfEdited()) return;
+  if (!confirm(`Replace the saved settings of "${cur.name}" with the current settings?`)) return;
+  try { await loPost("/api/loadouts/save", {name: cur.name, about: cur.about || "", overwrite: true}); toast(`Updated ${cur.name}.`); } catch (e) {}
+}
+async function loRename() {
+  const cur = loCur();
+  if (!cur || cur.builtin) return;
+  const go = await loDialog(`Rename "${cur.name}"`, `<div class="row"><label class="shrink muted lblw">New name</label><input id="loInName" maxlength="40" value="${esc(cur.name)}" style="flex:1"></div>`, "Rename");
+  if (!go) return;
+  const nn = $("#loInName").value.trim();
+  if (!nn || nn === cur.name) return;
+  const clash = loClash(nn);
+  if (clash && clash.name !== cur.name) return toast(`A loadout named "${clash.name}" exists. Pick another name.`);
+  try { await loPost("/api/loadouts/rename", {name: cur.name, new_name: nn}); loSel = nn; toast(`Renamed to ${nn}.`); } catch (e) {}
+}
+async function loDelete() {
+  const cur = loCur();
+  if (!cur || cur.builtin) return;
+  if (!confirm(`Delete the loadout "${cur.name}"? Export it first if you may want it back.`)) return;
+  try { await loPost("/api/loadouts/delete", {name: cur.name}); loSel = null; toast(`Deleted ${cur.name}.`); } catch (e) {}
+}
+async function loExport() {
+  const cur = loCur();
+  if (!cur || cur.builtin) return;
+  const stored = ((S.config || {}).loadouts || {})[cur.name];
+  if (!stored || !stored.settings) return toast("Nothing is stored for that loadout.");
+  const text = JSON.stringify({aos_loadout: 1, name: cur.name, about: cur.about || "", settings: stored.settings}, null, 2);
+  try { await navigator.clipboard.writeText(text); toast("Copied the loadout JSON."); }
+  catch (e) { toast("Could not copy: the browser blocked the clipboard."); }
+}
+async function loImport() {
+  const go = await loDialog("Import a loadout", `<div class="muted">Paste the JSON of a loadout exported from AOS.</div><textarea id="loImpText" style="width:100%;min-height:180px;font-family:var(--mono);font-size:12px"></textarea><div class="row"><label class="shrink muted lblw">New name</label><input id="loImpName" maxlength="40" placeholder="Empty keeps the name in the JSON" style="flex:1"></div>`, "Import");
+  if (!go) return;
+  let obj;
+  try { obj = JSON.parse($("#loImpText").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
+  if (!obj || obj.aos_loadout !== 1) return toast("That is not an AOS loadout export (aos_loadout must be 1).");
+  const name = $("#loImpName").value.trim() || String(obj.name || "").trim();
+  if (!name) return toast("Give the loadout a name.");
+  const clash = loClash(name);
+  if (clash && clash.builtin) return toast("Names starting with AOS: are for the built-in loadouts. Pick another name.");
+  let overwrite = false;
+  if (clash) {
+    if (!confirm(`A loadout named "${clash.name}" exists. Replace it with this one?`)) return;
+    overwrite = true;
+  }
+  try {
+    const r = await loPost("/api/loadouts/import", {loadout: obj, name, overwrite});
+    loSel = r.name || name; loShowNote(`Imported ${loSel}.`, r.warnings); toast(`Imported ${loSel}.`);
+  } catch (e) {}
+}
+$("#loPick").onchange = () => { loSel = $("#loPick").value; loadoutsView(); };
+$("#loApply").onclick = loApply;
+$("#loSaveAs").onclick = loSaveAs;
+$("#loUpdate").onclick = loUpdate;
+$("#loRename").onclick = loRename;
+$("#loDelete").onclick = loDelete;
+$("#loExport").onclick = loExport;
+$("#loImport").onclick = loImport;
+const loOpen = () => { document.querySelector('nav button[data-tab="settings"]').click(); $("#loadoutSec").scrollIntoView({behavior: "smooth"}); };
+$("#loChip").onclick = loOpen;
+$("#loChip").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loOpen(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh(); setInterval(refresh, 2000);
 </script>
