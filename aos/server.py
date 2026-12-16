@@ -308,6 +308,20 @@ def make_handler(app, port):
                     base_rev = b.pop("_base_rev", None)     # pages send the revision their form was loaded at
                     eng.cfg.update(b, base_rev=base_rev)
                     return self._send(200, {"ok": True})
+                m = re.match(r"^/api/loadouts/(save|apply|rename|delete|import)$", p)
+                if m:
+                    cfg, rev, act = eng.cfg, b.get("_base_rev"), m.group(1)
+                    if act == "save":
+                        r = cfg.loadout_save(b.get("name"), b.get("about", ""), bool(b.get("overwrite")), rev)
+                    elif act == "apply":
+                        r = cfg.loadout_apply(b.get("name"), bool(b.get("dry_run")), rev)
+                    elif act == "rename":
+                        r = cfg.loadout_rename(b.get("name"), b.get("new_name"), rev)
+                    elif act == "delete":
+                        r = cfg.loadout_delete(b.get("name"), rev)
+                    else:
+                        r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev)
+                    return self._send(200, dict(r or {}, ok=True))
                 if p == "/api/plan":
                     eng.plan(b["goal"])
                     return self._send(200, {"ok": True})
