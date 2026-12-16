@@ -261,6 +261,7 @@
   #modal .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
   #modal .top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #modal .top > span { display: flex; gap: 8px; flex: none; }
+  #loChip { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
   #loDlg { position: fixed; inset: 0; background: rgba(8,8,10,.5); display: none; align-items: center; justify-content: center; z-index: 6; }
   #loDlg .box { background: var(--panel); width: min(640px, 94vw); max-height: 84vh; border-radius: 16px; display: flex; flex-direction: column; border: 1px solid var(--line2); box-shadow: var(--shadow-float); overflow: hidden; }
   #loDlg .top { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -3125,6 +3126,7 @@ function loadoutsView() {
   }
   const cur = loCur(), user = !!cur && !cur.builtin;
   $("#loAbout").textContent = cur ? cur.about || "" : "";
+  $("#loAbout").closest(".row").style.display = cur && cur.about ? "" : "none";
   $("#loState").textContent = active ? `Active: ${active}${S.loadout_modified ? " (changed since applied)" : ""}` : (has && list.length ? "No loadout applied" : "");
   $("#loApply").disabled = !cur;
   $("#loSaveAs").disabled = !has;
@@ -3134,7 +3136,8 @@ function loadoutsView() {
 function loChipView() {
   const chip = $("#loChip"), a = S && S.loadout_active;
   chip.style.display = a ? "" : "none";
-  if (a) chip.textContent = "Loadout: " + a + (S.loadout_modified ? " (changed)" : "");
+  const text = "Loadout: " + a + (S.loadout_modified ? " (changed)" : "");
+  if (a) { chip.textContent = text; chip.title = text + ". Click to open Loadouts in Settings."; }
 }
 // Mutating calls: send _base_rev, then reload the Settings forms whether or not the call worked.
 async function loPost(url, body) {
