@@ -1,0 +1,73 @@
+{
+  "last_node_id": 3,
+  "last_link_id": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadAudio",
+      "pos": [40, 120],
+      "size": [320, 140],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {"name": "AUDIO", "type": "AUDIO", "links": [1], "slot_index": 0}
+      ],
+      "title": "Voice to copy (upload a clip here)",
+      "properties": {"Node name for S&R": "LoadAudio"},
+      "widgets_values": ["me.wav", null, ""]
+    },
+    {
+      "id": 2,
+      "type": "FL_ChatterboxTTS",
+      "pos": [420, 80],
+      "size": [420, 360],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {"name": "audio_prompt", "type": "AUDIO", "link": 1}
+      ],
+      "outputs": [
+        {"name": "AUDIO", "type": "AUDIO", "links": [2], "slot_index": 0},
+        {"name": "STRING", "type": "STRING", "links": null}
+      ],
+      "title": "Chatterbox text to speech",
+      "properties": {"Node name for S&R": "FL_ChatterboxTTS"},
+      "widgets_values": [
+        "Type the text to read aloud here. Keep each run to a sentence or two for the best quality.",
+        0.5,
+        0.5,
+        0.7,
+        0,
+        "fixed",
+        false,
+        true
+      ]
+    },
+    {
+      "id": 3,
+      "type": "SaveAudio",
+      "pos": [900, 120],
+      "size": [320, 120],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {"name": "audio", "type": "AUDIO", "link": 2}
+      ],
+      "outputs": [],
+      "properties": {"Node name for S&R": "SaveAudio"},
+      "widgets_values": ["audio/read-aloud"]
+    }
+  ],
+  "links": [
+    [1, 1, 0, 2, 0, "AUDIO"],
+    [2, 2, 0, 3, 0, "AUDIO"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}
