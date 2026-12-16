@@ -375,6 +375,17 @@ def _loopback(url):
     return "" if guard.is_aos_url(base) else base
 
 
+REPORT_KEEP = 30000          # characters of a report AOS keeps; a longer one keeps its start and its end
+
+
+def _keep_report(report):
+    """A report as AOS keeps it: whole up to REPORT_KEEP, else its start and its last 6000 characters, so the
+    verdict at the top and the FINDING:, IDEA: and verdict lines at the end both survive."""
+    if len(report) <= REPORT_KEEP:
+        return report
+    return report[:REPORT_KEEP - 6100] + "\n\n... (middle cut: the report was too long) ...\n\n" + report[-6000:]
+
+
 def _needs(report, denials=()):
     """What a session says it needs from the coordinator: NEEDS_GPU: <GB> and NEEDS_SERVICE: <url> lines,
     plus local addresses the guard refused it. Returns {"gpu_gb": float, "services": [base url]}."""
@@ -3641,7 +3652,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("error", f"#{item['id']} could not list the VGAC files it wrote: {e}")
         self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
                           exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
-        self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=report[:8000],
+        self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=_keep_report(report),
                           notes="Report ready." if ok else f"No report (exit {code}).")
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))

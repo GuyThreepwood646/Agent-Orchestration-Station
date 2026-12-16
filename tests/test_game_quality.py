@@ -265,6 +265,15 @@ def test_findings_stay_open_until_work_names_them():
     assert "Open findings" in e._plan_body("next")
 
 
+def test_long_reports_keep_their_findings():
+    from aos.engine import _keep_report, REPORT_KEEP
+    long = "Verdict: not met" + "\n" + "x" * 60000 + "\n" + "FINDING: the shop terminal does not open" + "\n" + "LOOP: broken"
+    kept = _keep_report(long)
+    assert len(kept) <= REPORT_KEEP and kept.startswith("Verdict") and "middle cut" in kept
+    assert _verdicts(kept)["loop"] == "broken" and "FINDING: the shop terminal" in kept
+    assert _keep_report("short") == "short"
+
+
 if __name__ == "__main__":
     import traceback
     failed = 0
