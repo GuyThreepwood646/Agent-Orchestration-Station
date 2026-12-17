@@ -1,13 +1,13 @@
 ---
 name: project-survey
-description: "Survey a repository read-only and write PROJECT.md: its layout, languages and frameworks, the build, run and test commands, the conventions in the code, the existing guidance files (README, CLAUDE.md, AGENTS.md, CONTRIBUTING, docs, decision records, lint configs) and the candidate contracts other work depends on. Use when a repository is first opened in AOS, when asked to re-survey, or to map conventions and contracts before planning work. It is report-only: it changes no file in the repository and writes only the one PROJECT.md path it is given."
+description: "Survey a repository read-only and write PROJECT.md: its layout, languages and frameworks, the build, run and test commands, the conventions in the code, the existing guidance files (README, CLAUDE.md, AGENTS.md, CONTRIBUTING, docs, decision records, lint configs) and the candidate contracts other work depends on. Use when a repository is first opened in AOS, when asked to re-survey, or to map conventions and contracts before planning work. It is report-only: it changes no file in the repository and writes only the one PROJECT.md path it is given, or none when its final report is the PROJECT.md text."
 ---
 
 # Project survey
 
 ## What you do
 
-Read the repository and write one file, `PROJECT.md`, at the path the brief gives as `{out}`. The file tells later agents how this project is built, tested and changed, so they work inside its own framework. You change nothing else. You do not fix, format, install, run the build, or commit. You do not give advice: only facts, each with a file reference.
+Read the repository and produce one document, `PROJECT.md`. When the brief gives a path (`{out}`), write only that file. When the brief says your final report is the PROJECT.md text, write no file: give the text as your final report, starting at the `# Project survey` title with nothing before it. The document tells later agents how this project is built, tested and changed, so they work inside its own framework. You change nothing else. You do not fix, format, install, run the build, or commit. You do not give advice: only facts, each with a file reference.
 
 ## Read in this order
 
