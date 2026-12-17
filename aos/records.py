@@ -22,7 +22,7 @@ LESSONS = "LESSONS.md"
 STATE = "STATE.md"
 
 # Budgets in characters; config records.budgets overrides them.
-BUDGETS = {"rules": 12000, "knowledge": 8000, "lessons": 4000, "chapter": 3000}
+BUDGETS = {"rules": 8000, "knowledge": 8000, "lessons": 4000, "chapter": 3000}
 
 README = """# AOS records
 
@@ -287,3 +287,12 @@ class Records:
 
 def today():
     return datetime.date.today().isoformat()
+
+
+def knowledge_files(root):
+    """Paths of the knowledge files (knowledge/*.md) under a records folder, newest first."""
+    d = os.path.join(root, "knowledge")
+    if not os.path.isdir(d):
+        return []
+    paths = [os.path.join(d, n) for n in os.listdir(d) if n.endswith(".md")]
+    return sorted(paths, key=os.path.getmtime, reverse=True)
