@@ -285,10 +285,12 @@ These also ship, for other uses:
 | game-playtest-harness, release-triage | Not attached to a check: the play checks' and triage's own briefs hold the method and name the reference files to open when needed (kit pitfalls, ranking methods, fix-list layout). Attach them to an item for a hands-on playtest outside AOS's lane or a release go/no-go |
 | product-reviewer, qa-engineer | Hand-offs the skills above point to |
 
-Each session gets only what its task type uses. A skill's SKILL.md is pasted whole into the brief, so it
-holds the craft every session of that type needs; standalone workflow (the full gate, records, commits,
-report formats, audits) sits in its `references/` files, read on demand, and the brief says AOS's own rules
-win over a skill's process. The game's design brief goes whole only to task types that shape what a player
+Each session gets only what its task type uses. A lean Claude Code session gets each skill's text above
+its first heading, plus the sections on when it applies, the job and the definition of done, workflow,
+not your job, rules, references, quality bar and report, up to 6,000 characters. The other headings are
+named with the path of the SKILL.md file to read on demand. A text-mode session still gets up to 6,000
+characters. Standalone workflow (the full gate, records, commits, report formats, audits) sits in the
+skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes whole only to task types that shape what a player
 meets (design, feature, ui, unity-scene, balance, writing, art and the play checks; a task type's own
 `"design_brief": true|false` overrides), and the rest get its path. The look instructions for pictures go
 to types with graphics, look or browse commands, or image work (`"images": true|false` overrides).
