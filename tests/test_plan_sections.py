@@ -126,6 +126,19 @@ out = Policy(Cfg(aos, repo, training_doc=doc2)).training()
 assert len(out) <= 6000 + 300, len(out)
 assert doc2 in out, out
 
+# 4b. A real-style RULES.md: a long preamble, a Rules section that matches, and so many other headings
+# that naming them alone is longer than the limit. The whole text must still stay within the limit.
+repo, aos = new_repo("real")
+doc4 = os.path.join(WORK, "real", "RULES.md")
+pre = "Preamble line about the project and its rules, kept for every plan.\n" * 60
+rules = "## Rules\n" + "- A plan rule that applies to every item in the goal.\n" * 40
+others = "".join(f"## Area {i}: a long heading naming one more part of the game and its records\n"
+                 f"Body of area {i}.\n" for i in range(300))
+write(doc4, pre + "\n" + rules + "\n" + others)
+out = Policy(Cfg(aos, repo, training_doc=doc4)).training(limit=6000)
+assert len(out) <= 6000, len(out)
+assert "A plan rule that applies" in out, out[:300]
+
 # 5. The rules budget is 8,000 characters, in both the records and the config default.
 assert BUDGETS["rules"] == 8000, BUDGETS
 assert DEFAULTS["records"]["budgets"]["rules"] == 8000, DEFAULTS["records"]

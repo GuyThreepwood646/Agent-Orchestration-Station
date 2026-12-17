@@ -148,14 +148,20 @@ class Policy:
         # The text above the first heading goes first and counts toward the limit.
         lines = text.splitlines()
         first = next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))
-        pre = "\n".join(lines[:first]).strip()
+        pre = cut_section("\n".join(lines[:first]).strip(), limit // 3)   # a long preamble leaves room for the sections
         keep = {h: b for h, b in secs.items() if PLAN_HEADINGS.search(h)}
         parts = ([pre] if pre else []) + [f"## {h}\n{b}" for h, b in keep.items()]
         others = [h for h in secs if h not in keep]
         tail = (f"Other sections (read {path} when the goal concerns them): " + ", ".join(others)) if others else ""
-        # The named headings stay within the limit with the tail line after them.
-        body = cut_section("\n\n".join(parts), limit - (len(tail) + 2 if tail else 0), path)
-        return body + ("\n\n" if body and tail else "") + tail
+        # The list of other headings takes at most a third of the limit (a document with very many headings
+        # names the first ones and says where the rest are); the kept sections take the rest, with the tail
+        # line after them, so the whole text never goes over the limit.
+        if tail:
+            tail = cut_section(tail, limit // 3)
+        room = max(0, limit - (len(tail) + 2 if tail else 0))
+        body = cut_section("\n\n".join(parts), room, path)
+        out = body + ("\n\n" if body and tail else "") + tail
+        return out if len(out) <= limit else cut_section(body, limit, path)
 
     def brief_background(self, limit=4000):
         """The training document's Briefs section: pasted, not paraphrased, into every brief."""
