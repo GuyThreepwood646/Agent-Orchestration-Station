@@ -397,6 +397,14 @@ DEFAULTS = {
     "dev_server": {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
                    "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False},
     "test_timeout_minutes": 30,
+    # Tickets named in a goal (aos/trackers/jira.py): AOS fetches them and hands the planner a text file. Off until
+    # Jira is set up in Settings (the site, email and token are app settings, not repo config).
+    #   project_keys: a bare ABC-123 counts only when it starts with one of these; empty = full links only
+    #   acceptance_field: the custom field with acceptance criteria, such as customfield_10035
+    #   comments: newest comments included; children: most child issues listed for an epic
+    #   budget_chars: most characters of ticket text in the plan prompt, across all tickets of one goal
+    "jira": {"enabled": True, "project_keys": [], "acceptance_field": "", "comments": 5, "children": 25,
+             "budget_chars": 8000},
     # Run the batch's test_command on another machine over SSH (aos/remote.py), such as a Linux laptop.
     # host: user@host or an alias from ~/.ssh/config; the login must work with a key and no prompt.
     # folder: where the projects go there (kept between runs, so installs survive). setup_command: run
@@ -1086,6 +1094,9 @@ def tidy(data):
     orch = data.get("orchestrator")
     if isinstance(orch, dict) and "max_turns" in orch:
         orch["max_turns"] = _number(orch["max_turns"], DEFAULTS["orchestrator"]["max_turns"], 0, 500, int)
+    if "jira" in data:
+        from .trackers.jira import normalize_project
+        data["jira"] = normalize_project(data["jira"])
     rv = data.get("review")
     if isinstance(rv, dict) and "max_concurrent" in rv:
         rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)

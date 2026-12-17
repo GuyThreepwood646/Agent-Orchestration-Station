@@ -79,6 +79,9 @@ class App:
                     self.settings.update(json.load(f))
             except ValueError:
                 pass
+        if "jira" in self.settings:        # the Jira section keeps three strings (aos/trackers/jira.py)
+            from .trackers.jira import normalize_app
+            self.settings["jira"] = normalize_app(self.settings["jira"])
 
     def _save(self):
         with self._save_lock:
