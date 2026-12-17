@@ -178,10 +178,15 @@ class ChapterMixin:
         run = self.goal_run_line()
         if run:
             chap += f"\n- Goal run: {run}"
-        rows = self.store.query("SELECT id, title, status, task_type, tier, files FROM work_items WHERE archived=0 "
-                                "AND status NOT IN ('merged','cancelled','reported','retried') ORDER BY id")
+        rows = self.store.query("SELECT id, title, status, task_type, tier, files, depends_on FROM work_items "
+                                "WHERE archived=0 AND status NOT IN ('merged','cancelled','reported','retried') "
+                                "ORDER BY id")
         items = "\n".join(f"- #{r['id']} [{r['status']}] {r['title']} ({r['task_type']}, {r['tier'] or '?'} tier; "
-                          f"{', '.join(r['files'][:4])})" for r in rows) or "(none)"
+                          f"{', '.join(r['files'][:4])}){self._retried_note(r)}{self._dep_note(r)}"
+                          for r in rows) or "(none)"
+        if rows:
+            items += ("\n\nA dependency counts once the item or a retry of it merges: AOS follows retries itself. "
+                      f"Every item's full brief, cancelled ones included, is in {self.briefs_dir}{os.sep}<id>.md.")
         try:
             needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}" for n in self.needs_you()) or "(nothing)"
         except Exception:

@@ -248,6 +248,30 @@ def test_waiting_reason_lists_dependencies():
     assert why(w).startswith(f"waits for #{a}, #{b}"), why(w)
 
 
+def test_orchestrator_sees_retries_and_cancelled_briefs():
+    """What the orchestrator reads names the retry that decides a dependency, and every item's brief,
+    a cancelled one's too, is a file it can read (it cannot read state.db)."""
+    a = item("Sent back first try", files=["sb.py"], description="Do the sent-back thing.", status="sent_back")
+    r = item("Sent back first try", files=["sb.py"], description="Do the sent-back thing.", status="merged",
+             parent_id=a)
+    w = item("Waits on the first try", files=["wt.py"], depends_on=[a])
+    assert not held_by_deps(why(w)), why(w)
+    listed = e._plan_existing()
+    assert f"#{a} via retry #{r} [merged]" in listed, listed
+    state = e.write_state_view()
+    if state:
+        assert f"retried as #{r} [merged]" in state, state
+    snap = e._plan_snapshot()
+    c = item("To be cancelled", files=["cx.py"], description="The full brief of the cancelled one.")
+    snap["items"][str(c)] = "queued"
+    e.item_action(c, "cancel")
+    path = e.brief_path(c)
+    assert os.path.exists(path)
+    assert "The full brief of the cancelled one." in open(path, encoding="utf-8").read()
+    assert "Status: cancelled" in open(path, encoding="utf-8").read()
+    assert f"(its brief: {path})" in e._plan_changes(snap)
+
+
 if __name__ == "__main__":
     import traceback
     failed = 0

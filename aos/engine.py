@@ -1205,6 +1205,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
                                 start_from=start_from, resume=resume)
         self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
+        self.write_brief_file(iid)
         return iid
 
     def item_action(self, iid, action, text=None):
@@ -1226,6 +1227,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
             if item["status"] in ("merging",):
                 raise ValueError("item is in a running batch")
             self.store.update("work_items", iid, status="cancelled")
+            self.write_brief_file(iid)
         elif action == "set_tier" and item["status"] in ("proposed", "queued"):
             if text not in TIERS:
                 raise ValueError("tier must be cheap, mid or top")
@@ -1245,6 +1247,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
             if ch.get("task_type") in self.cfg["task_types"]:
                 upd["task_type"] = ch["task_type"]
             self.store.update("work_items", iid, **upd)
+            self.write_brief_file(iid)
         elif action in ("allow_commands", "deny_commands") and item["status"] == "needs_input" \
                 and json.loads(item.get("wants") or "{}"):
             want = json.loads(item["wants"])
@@ -1581,6 +1584,62 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
         if guessed:
             why += "; inferred, not stated by the planner: " + ", ".join(guessed) + ". Edit the item to remove a wrong one"
         return why
+
+    def _dep_note(self, item):
+        """What an item waits for, read through retries: a dependency counts once it or a later attempt
+        at it merges, so name the attempt that decides it ("#855 via retry #869 [merged]")."""
+        out = []
+        for d in item["depends_on"]:
+            last = self._latest_attempt(d)
+            if last is None:
+                out.append(f"#{d} [missing]")
+            elif last["id"] != d:
+                out.append(f"#{d} via retry #{last['id']} [{last['status']}]")
+            else:
+                out.append(f"#{d} [{last['status']}]")
+        return ("; after " + ", ".join(out)) if out else ""
+
+    def _retried_note(self, item):
+        """' -> retried as #N [status]' for an attempt that a later one took over, else ''."""
+        last = self._latest_attempt(item["id"])
+        if last and last["id"] != item["id"]:
+            return f" -> retried as #{last['id']} [{last['status']}]"
+        return ""
+
+    @property
+    def briefs_dir(self):
+        return os.path.join(self.cfg.dir, "briefs")
+
+    def brief_path(self, iid):
+        return os.path.join(self.briefs_dir, f"{int(iid)}.md")
+
+    def write_brief_file(self, iid):
+        """Write item iid's brief to briefs/<id>.md, which orchestrators read with their file tools (they
+        cannot read state.db): a replacement for a cancelled item is written from it. Returns the path,
+        or None when the item does not exist."""
+        it = self.store.get("work_items", iid)
+        if not it:
+            return None
+        lines = [f"# Item #{it['id']}: {it['title']}", "",
+                 f"Status: {it['status']}. Type: {it['task_type']}, {it.get('tier') or '?'} tier."
+                 + (f" Attempt after #{it['parent_id']}." if it["parent_id"] else ""),
+                 f"Files: {', '.join(it['files']) or '(anywhere)'}",
+                 f"Depends on: {self._dep_note(it)[8:] or '(nothing)'}"]
+        if it.get("pass_mark"):
+            lines.append(f"Pass mark: {it['pass_mark']}")
+        if it.get("tests"):
+            lines.append(f"Tests: {it['tests']}")
+        lines += ["", "## Brief", "", it["description"] or "(empty)"]
+        last = (it.get("review") or it["notes"] or "").strip()
+        if last:
+            lines += ["", "## Last review or notes", "", last]
+        try:
+            os.makedirs(self.briefs_dir, exist_ok=True)
+            with open(self.brief_path(iid), "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError:
+            return None
+        return self.brief_path(iid)
 
     def _repoint_deps(self, old, new_ids):
         """Items not yet finished that depend on old (or on an earlier attempt that led to it) depend
@@ -6709,7 +6768,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if it["id"] > top and now_in:
                 lines.append(f"- new: #{it['id']} [{it['status']}] {it['title']} ({', '.join(it['files'][:6])})")
             elif was and not now_in:
-                lines.append(f"- #{it['id']} {it['title']} is no longer in flight: {it['status']}")
+                more = self._retried_note(it)
+                if it["status"] not in ("merged", "reported"):
+                    path = self.write_brief_file(it["id"])
+                    more += f" (its brief: {path})" if path else ""
+                lines.append(f"- #{it['id']} {it['title']} is no longer in flight: {it['status']}{more}")
             elif was and was != it["status"]:
                 lines.append(f"- #{it['id']} {it['title']}: {was} -> {it['status']}")
         old = set(seen.get("reports") or [])
@@ -6828,10 +6891,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _plan_existing(self):
         """Work still going (or waiting to go): only that can be duplicated or collide on files."""
-        existing = self.store.query(f"SELECT id,title,status,files FROM work_items WHERE archived=0 AND status IN "
-                                    f"{IN_FLIGHT} ORDER BY id")
+        existing = self.store.query(f"SELECT id,title,status,files,depends_on FROM work_items WHERE archived=0 AND "
+                                    f"status IN {IN_FLIGHT} ORDER BY id")
+        for i in existing:
+            self.write_brief_file(i["id"])
         listed = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
-                           for i in existing) or "(none)"
+                           + self._dep_note(i) for i in existing) or "(none)"
+        if existing:
+            listed += (f"\nEach item's full brief is in {self.briefs_dir}{os.sep}<id>.md (cancelled items' too). "
+                       "A dependency counts once the item or a retry of it merges: AOS follows retries itself.")
         busy = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
         return (listed + f"\nAOS can run {self.session_capacity()} implementer sessions at once; {busy} run now. "
                 "Plan so that many items can start side by side.")
