@@ -116,7 +116,7 @@ JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged"
 
 
 # Statuses an item does not leave by itself.
-FINAL_ITEM = ("merged", "cancelled", "reported", "failed", "no_changes", "conflict", "test_failed", "sent_back",
+FINAL_ITEM = ("merged", "applied", "cancelled", "reported", "failed", "no_changes", "conflict", "test_failed", "sent_back",
               "retried")
 
 class Store:

@@ -40,6 +40,8 @@ def _part(cfg, key):
 
 def wanted(cfg, cmd):
     """True when this batch check should run on the other machine."""
+    if _part(cfg, "local_mode"):
+        return False                   # Local Mode never pushes: the batch's tests run on this PC
     r = _part(cfg, "remote_tests") or {}
     if not (r.get("enabled") and (r.get("host") or "").strip()):
         return False
