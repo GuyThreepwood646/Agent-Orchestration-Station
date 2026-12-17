@@ -168,6 +168,11 @@ assert "--resume" in close_call["argv"], "the close-out runs in the outgoing con
 rb_call = [x for x in calls() if "You take over as the orchestrator" in x["brief"]][-1]
 assert "--resume" not in rb_call["argv"] and "## Your role" in rb_call["brief"], rb_call["argv"]
 assert f"chapters{os.sep}{ch1['id']}.md" in rb_call["brief"] or f"chapters/{ch1['id']}.md" in rb_call["brief"]
+# The read-back names RULES.md and STATE.md to read with the file tools, and lists the records by size and
+# path; it does not paste their text (RULES.md holds RULES-MARK).
+rb_tail = rb_call["brief"][rb_call["brief"].index("## Project records"):]
+assert "Read RULES.md and STATE.md with your file tools" in rb_tail and "RULES.md (" in rb_tail, rb_tail[:600]
+assert "RULES-MARK" not in rb_tail and "chars" in rb_tail, rb_tail[:600]
 p = e.readback_pending()
 assert "#999 does not exist" in p["mismatches"], p
 assert any(n["kind"] == "readback" for n in e.needs_you())
@@ -296,6 +301,22 @@ ov = e.records_overview()
 assert any(f["path"] == "RULES.md" for f in ov["files"]) and ov["history"] and len(ov["chapters"]) >= 5, ov["chapters"]
 cfg2 = Config(repo)
 assert cfg2["records"]["budgets"]["knowledge"] == 8000
+
+# The read-back's records part stays within 2,000 characters however many files there are: 60 knowledge
+# files and 40 archived ones. RULES.md and STATE.md are named, and each folder is one line with its count.
+for i in range(60):
+    write_file = os.path.join(rec.root, "knowledge", f"big-{i}.md")
+    os.makedirs(os.path.dirname(write_file), exist_ok=True)
+    open(write_file, "w", encoding="utf-8").write(f"# Big knowledge {i}\n" + "Fact with evidence. " * 30)
+for i in range(40):
+    write_file = os.path.join(rec.root, "archive", f"old-{i}.md")
+    os.makedirs(os.path.dirname(write_file), exist_ok=True)
+    open(write_file, "w", encoding="utf-8").write(f"# Old {i}\nClosed work.\n")
+records_text = e.readback_records_text(e.chapter())
+assert len(records_text) <= 2000, len(records_text)
+assert "RULES.md (" in records_text and "STATE.md (" in records_text, records_text
+assert "- archive/: " in records_text.replace("\\", "/"), records_text
+assert "knowledge/: " in records_text.replace("\\", "/"), records_text
 
 print("OK")
 sys.stdout.flush()

@@ -15,6 +15,7 @@ import threading
 import time
 
 from . import providers
+from .policy import cut_section
 from .records import RULES, Records, slug, today
 
 MODES = ("epics", "goals", "auto")
@@ -95,6 +96,17 @@ Then give your read-back, so the user (or AOS) can correct it before you act:
 Reply with ONLY a JSON object: {{"rules_at_risk": ["..."], "state": "...", "first_actions": ["...", "...", "..."],
  "items": [item ids you mention]}}
 """
+
+# The read-back's records part: the files with their sizes and paths, not their text. RULES.md and STATE.md
+# are read first with the file tools (step 1 and 2 above). Capped at READBACK_RECORDS_CAP characters.
+READBACK_RECORDS = """
+## Project records
+Curated records live in {root}. Read RULES.md and STATE.md with your file tools before the read-back.
+This chapter's knowledge file: {knowledge}
+The other files, with their sizes; read the ones the work in flight concerns:
+{index}
+"""
+READBACK_RECORDS_CAP = 2000
 
 STATE_TEMPLATE = """# State ({now})
 
@@ -464,6 +476,14 @@ class ChapterMixin:
             self.log("records", f"the chapter summary was not written: {res['refused'][0]['why']}")
 
     # ------------------------------------------------------------------ the read-back
+    def readback_records_text(self, ch):
+        """The read-back's records part: the top-level files, this chapter's knowledge file and the most recent
+        other knowledge files, with sizes and paths; the other folders as counts. At most READBACK_RECORDS_CAP."""
+        r = self.records
+        know = self.knowledge_file(ch)
+        text = READBACK_RECORDS.format(root=r.root, knowledge=r.path(know), index=r.readback_index(know))
+        return cut_section(text, READBACK_RECORDS_CAP, r.root)
+
     def readback_pending(self):
         return json.loads(self.store.kv_get("readback_pending") or "null")
 
@@ -481,10 +501,8 @@ class ChapterMixin:
                     text = READBACK_BRIEF.format(
                         title=ch["title"], rules=self.records.path(RULES), state=self.records.path("STATE.md"),
                         summary_path=self.records.path(path) if path else "(no summary: this is the first chapter)")
-                    text += RECORDS_BRIEF.format(root=self.records.root, index=self.records.index(),
-                                                 state=self.records.path("STATE.md"),
-                                                 knowledge=self.records.path(self.knowledge_file(ch)),
-                                                 rules=self.records.path(RULES))
+                    if self.records_on():
+                        text += self.readback_records_text(ch)
                     return text, None
                 r = self._orch_call("readback", make_text, "read-back", log_name="readback",
                                     max_turns=self.cfg["orchestrator"].get("max_turns", 15))

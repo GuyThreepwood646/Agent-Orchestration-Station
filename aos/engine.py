@@ -35,7 +35,8 @@ from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
 from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
-from .policy import Policy
+from .findings import FILE_NAME as FINDINGS_FILE
+from .policy import Policy, cut_section
 from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
@@ -605,7 +606,7 @@ def repo_overview(files, limit=4000, list_under=1500):
     return "\n".join(out)
 
 
-REVIEW_DIFF_CAP = 20_000
+REVIEW_DIFF_CAP = 8_000
 
 
 def review_diff(diff, claimed, cap=REVIEW_DIFF_CAP, base="<base>"):
@@ -7000,15 +7001,47 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if game is not None:
             type_notes += ("\n## The game's design brief (" + self.cfg["design_brief"] + ")\n"
                            + (game or DESIGN_BRIEF_PLAN_NOTE.format(path=self.cfg["design_brief"])) + "\n")
-        ex = self._plan_existing()
+        parts = self._plan_parts(goal)
         flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
         return providers.PLAN_BRIEF.format(
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
-            training=self.policy.training() or "(none: no training document for this project)",
+            training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
-            goal=goal, existing=ex, files=flist or "(empty)",
-            dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
-            reports=(self.reports_index(goal) or "(none)") + self.findings_section())
+            goal=goal, existing=parts["existing"], files=flist or "(empty)",
+            dropped=parts["dropped"] or "(nothing yet)",
+            reports=(parts["reports"] or "(none)") + parts["findings"])
+
+    def _plan_parts(self, goal):
+        """The sections of a whole plan request that vary from plan to plan, each cut to its plan_budgets
+        limit: tried and dropped, the reports, the open findings, the work in flight and the training document.
+        A cut section names the file that holds the rest."""
+        b = self.cfg["plan_budgets"]
+        return {
+            "dropped": cut_section(self.policy.tried_and_dropped(self.store), b["dropped"]),
+            "reports": cut_section(self.reports_index(goal), b["reports"],
+                                   os.path.join(self.reports_dir, "INDEX.md")),
+            "findings": cut_section(self.findings_section(), b["findings"],
+                                    os.path.join(self.cfg.dir, FINDINGS_FILE)),
+            "existing": cut_section(self._plan_existing(), b["existing"], self.briefs_dir),
+            "training": self.policy.training(limit=b["training"]),
+        }
+
+    def _next_parts(self, last):
+        """The sections of a continuation plan: what changed since the plan whose snapshot is last, the
+        tried and dropped and findings added since, and the work in flight, each cut to its plan_budgets limit."""
+        b = self.cfg["plan_budgets"]
+        if last and "dropped" in last:
+            dropped = self._lines_since(self.policy.tried_and_dropped(self.store), last["dropped"])
+            found = self._lines_since(self.findings_section(), last.get("findings") or [])
+        else:
+            dropped = self.policy.tried_and_dropped(self.store)
+            found = self.findings_section()
+        return {
+            "changes": cut_section(self._plan_changes(last) if last else "(not recorded)", b["changes"]),
+            "dropped": cut_section(dropped, b["dropped"]),
+            "findings": cut_section(found, b["findings"], os.path.join(self.cfg.dir, FINDINGS_FILE)),
+            "existing": cut_section(self._plan_existing(), b["existing"], self.briefs_dir),
+        }
 
     def _plan(self, goal, followup=None):
         orch = self.cfg["orchestrator"]
@@ -7033,16 +7066,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))), snap
                 if seen:
                     index, total = self.write_reports_index()
-                    if last and "dropped" in last:
-                        dropped = self._lines_since(self.policy.tried_and_dropped(self.store), last["dropped"])
-                        found = self._lines_since(self.findings_section(), last.get("findings") or [])
-                    else:
-                        dropped = self.policy.tried_and_dropped(self.store)
-                        found = self.findings_section()
+                    parts = self._next_parts(last)
                     return providers.PLAN_NEXT.format(
-                        changes=self._plan_changes(last) if last else "(not recorded)",
-                        dropped=dropped or "(none added)", findings=found or "(none added)",
-                        index=index, total=total, existing=self._plan_existing(), goal=goal), snap
+                        changes=parts["changes"], dropped=parts["dropped"] or "(none added)",
+                        findings=parts["findings"] or "(none added)", index=index, total=total,
+                        existing=parts["existing"], goal=goal), snap
                 return self._plan_body(goal), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
