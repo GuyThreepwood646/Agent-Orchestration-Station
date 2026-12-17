@@ -12,6 +12,7 @@ Every plan request lists the open ones, so a finding no plan has acted on keeps 
 sitting in a report file nobody reads.
 """
 import json
+import os
 import re
 import time
 
@@ -20,7 +21,9 @@ TAG = re.compile(r"^\W*(FINDING|IDEA)\s*:\s*(.+?)\s*$", re.M | re.I)
 # Report types whose report is itself a finding to act on. vgac and research report what they made or
 # learned, not problems.
 NOT_FINDINGS = {"vgac", "research"}
-MAX_LISTED = 40
+SECTION_CAP = 2500      # characters for the whole Open findings section in the plan prompt
+TEXT_CAP = 160          # characters of text per listed finding
+FILE_NAME = "findings.md"   # every open finding in full, in the engine's .aos folder
 
 PLAN_SECTION = """
 ## Open findings (reported, and no work item has acted on them yet)
@@ -98,11 +101,45 @@ class FindingsMixin:
         return out
 
     def findings_section(self):
-        """The plan request's open findings, or '' when there are none."""
+        """The plan request's open findings, or '' when there are none.
+
+        Lists the newest first, one line each, until the section would pass SECTION_CAP. The last
+        line then says how many are left and where the full list is. Every call also rewrites
+        .aos/findings.md with all open findings in full."""
         found = self.open_findings()
+        path = os.path.join(self.cfg.dir, FILE_NAME)
+        try:
+            os.makedirs(self.cfg.dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("# Open findings\n\n")
+                if not found:
+                    fh.write("None open.\n")
+                for f in found:
+                    fh.write(f"## #{f['id']} {f['kind']}\n{f['text']}\n\n")
+        except OSError as e:
+            # The plan still goes out with the capped section; only the full list is missing.
+            if hasattr(self, "log"):
+                self.log("findings", f"could not write {path}: {e}")
         if not found:
             return ""
-        lines = [f"- #{f['id']} {f['kind']}: {f['text']}" for f in found[:MAX_LISTED]]
-        if len(found) > MAX_LISTED:
-            lines.append(f"- and {len(found) - MAX_LISTED} older ones")
+        budget = SECTION_CAP - len(PLAN_SECTION.format(lines=""))
+        lines = []
+        for f in found:
+            line = f"- #{f['id']} {f['kind']}: {_one_line(f['text'])[:TEXT_CAP]}"
+            more = f"- and {len(found) - len(lines) - 1} more in {path}"
+            if len("\n".join(lines + [line, more])) > budget:
+                break
+            lines.append(line)
+        while len(lines) < len(found):
+            more = f"- and {len(found) - len(lines)} more in {path}"
+            if len("\n".join(lines + [more])) <= budget:
+                lines.append(more)
+                break
+            lines.pop()      # the pointer line needs room: drop the last listed finding
         return PLAN_SECTION.format(lines="\n".join(lines))
+
+
+def _one_line(text):
+    """The first non-empty line of a text, with runs of spaces made into one."""
+    first = next((l for l in (text or "").splitlines() if l.strip()), "")
+    return " ".join(first.split())

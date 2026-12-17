@@ -507,7 +507,7 @@ DEFAULTS = {
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.
-    "records": {"enabled": True, "budgets": {"rules": 12000, "knowledge": 8000, "lessons": 4000, "chapter": 3000},
+    "records": {"enabled": True, "budgets": {"rules": 8000, "knowledge": 8000, "lessons": 4000, "chapter": 3000},
                 "idle_curate_hours": 6},
     # The agent behind Reports > "Draw inferences and suggest optimizations". It reads the usage data and
     # suggests cheaper or better models and effort per session type. same_as_orchestrator: use the
