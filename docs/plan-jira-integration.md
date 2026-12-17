@@ -38,10 +38,9 @@ App settings, `jira`:
 
 | Key | Meaning |
 |---|---|
-| `base_url` | The site, such as `https://example.atlassian.net`. Only `https`. |
-| `email` | The account the API token belongs to (Jira Cloud). Empty for a Data Center personal access token. |
+| `base_url` | The site, such as `https://example.atlassian.net`. Only `https`. Jira Cloud only. |
+| `email` | The account the API token belongs to. |
 | `token` | The API token. If empty, the `AOS_JIRA_TOKEN` environment variable is used. |
-| `auth` | `basic` (Cloud: email plus API token) or `bearer` (Data Center personal access token). |
 
 Project config, `jira` (optional, follows the existing trust gate):
 
@@ -69,8 +68,7 @@ set (as Telegram does), a Test button that fetches `/rest/api/3/myself`, and the
    (`aos/telegram.py:563`) both get it.
 2. **Fetch.** `GET {base_url}/rest/api/3/issue/{key}` with
    `fields=summary,description,status,issuetype,priority,labels,parent,subtasks,issuelinks,attachment,comment,<acceptance_field>`
-   using `urllib` (no new dependency), with a 15-second timeout. Data Center uses `/rest/api/2/` and
-   plain-text descriptions. For an epic, the children come from
+   using `urllib` (no new dependency), with a 15-second timeout. For an epic, the children come from
    `/rest/api/3/search/jql?jql=parent={key}` (titles, status and keys only), up to `children`.
 3. **Convert.** Jira Cloud's rich text (ADF) becomes plain Markdown: paragraphs, headings, lists, code
    blocks, tables as pipes, mentions as display names, media as `[attachment: name]`. Anything unknown
@@ -112,11 +110,11 @@ is hard to undo.
 
 | Id | Package | Files | Depends on |
 |---|---|---|---|
-| J1 | `aos/jira.py`: detection, fetch, ADF to Markdown, ticket files, budgeted block, fencing; settings keys and normalization; tests against a fake Jira server (`tests/fake_jira.py`) | `aos/jira.py` (new), `aos/config.py`, `tests/fake_jira.py` (new), `tests/test_jira.py` (new) | this plan |
+| J1 | `aos/trackers/`: a small tracker interface, Jira Cloud detection and fetch, ADF to Markdown, ticket files, budgeted block, fencing; settings keys and normalization; tests against a fake Jira server (`tests/fake_jira.py`) | `aos/trackers/` (new), `aos/config.py`, `aos/app.py`, `tests/fake_jira.py` (new), `tests/test_jira.py` (new) | this plan |
 | J2 | Wiring: call J1 from `Engine.plan`, the ticket block in the first and next plan prompts, keys on items and goal runs, refetch per wave, Needs you on 401 or 403 | `aos/engine.py`, `aos/goalrun.py`, `aos/providers.py` (prompt text), tests | J1 merged |
 | J3 | Dashboard: Jira section in Settings with Test, ticket links on item cards | `aos/static/index.html`, `aos/server.py` (test route, settings save) | J1's settings keys; merged after J1 |
 | J4 | Docs: a "Jira tickets" section in `docs/configuration.md`, a line in `docs/how-it-works.md` step 1, the README feature list | docs | J2 and J3 merged |
-| J5 | Phase 2 write-back | `aos/jira.py`, `aos/engine.py`, `aos/static/index.html`, tests | J1 to J4 merged, and a go-ahead |
+| J5 | Phase 2 write-back | `aos/trackers/jira.py`, `aos/engine.py`, `aos/static/index.html`, tests | J1 to J4 merged, and a go-ahead |
 
 J2 and J3 can run in parallel once J1 is merged.
 
@@ -133,10 +131,12 @@ J2 and J3 can run in parallel once J1 is merged.
 7. Off: with no Jira settings, a goal containing `ABC-12` is passed through unchanged and no request is
    made.
 
-## Open questions
+## Decisions
 
-1. Jira Data Center support in the first version, or Cloud only? Cloud only halves J1's conversion work.
-2. Should a ticket's comments be included by default, or only when asked? They are often noise, and
-   they are the text most likely to be written by people outside the team.
-3. Are other trackers worth the same treatment later (GitHub issues, Linear)? If so, J1 should put
-   detection and fetch behind a small tracker interface from the start.
+1. Jira Cloud only: REST v3, ADF descriptions, basic auth with an email and an API token. There is no
+   Data Center option (no `auth: bearer`, no `/rest/api/2`).
+2. A ticket's newest comments are included by default (`comments`, default 5). Set it to 0 to leave them
+   out. Comment text is fenced like the rest of the ticket.
+3. Detection and fetch sit behind a small tracker interface (`aos/trackers/__init__.py`: `Tracker`, `Ref`,
+   `Ticket`, `trackers_for`, `gather`), so GitHub issues or Linear can be added later as another
+   `Tracker`. Jira is the only implementation.
