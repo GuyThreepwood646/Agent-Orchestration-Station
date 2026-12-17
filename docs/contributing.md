@@ -61,6 +61,14 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\live_check.py` runs real Claude and Antigravity sessions on a throwaway repo (costs a few cents).
 `tests\live_ollama.py` runs two real Ollama text-mode items and a batch; `tests\live_question.py` a real question and answer resuming the same conversation.
 
+## Prompt size
+
+Every text pasted into a prompt has a character limit and names the file that holds the rest. Prefer a path the agent reads over pasted text.
+
+Text the orchestrator writes (item descriptions, records, rule proposals) has limits that AOS enforces: a description is cut at 4,000 characters, a records edit that leaves a file over 1.5 times its budget is refused, and a rule proposal over twice the rules budget is refused. Do not add a new kind of orchestrator-written text without a limit.
+
+After you change what a prompt sends, check its size in its `.prompt.md` file.
+
 ## Licence of contributions
 
 By contributing you agree that your work is released under the project's licence, the GNU General

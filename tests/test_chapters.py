@@ -52,12 +52,16 @@ assert know.startswith("# Knowledge: a") and "## Tried and dropped" in know and 
 res = r.apply([{"file": "knowledge/a.md", "op": "replace", "old": "fact one", "text": "fact 1"},
                {"file": "knowledge/a.md", "op": "replace", "old": "not there", "text": "y"}])
 assert len(res["applied"]) == 1 and "exactly once" in res["refused"][0]["why"], res
-res = r.apply([{"file": "knowledge/a.md", "op": "append", "text": "- padding " * 80}])
+res = r.apply([{"file": "knowledge/a.md", "op": "append", "text": "- padding " * 55}])
 assert res["over"] == ["knowledge/a.md"] and r.over_budget() == ["knowledge/a.md"], res
 res = r.apply([{"file": "knowledge/a.md", "op": "move", "to": "archive/a.md"}])
 assert res["applied"] and os.path.isfile(r.path("archive/a.md")) and not r.over_budget(), res
 assert r.history()[0]["message"].startswith("the orchestrator:") and len(r.history()) >= 4
 assert "archive" in r.index() and "LESSONS.md" in r.index()
+# An edit that leaves a file over 1.5 times its budget (600 here) is refused with a reason.
+res = r.apply([{"file": "knowledge/big.md", "op": "write", "text": "x" * 1000}])
+assert not res["applied"] and "over 1.5 times its budget" in res["refused"][0]["why"], res
+assert not os.path.exists(r.path("knowledge/big.md"))
 r2 = Records(os.path.join(WORK, "solo")).ensure()            # opening again changes nothing
 assert len(r2.history()) == len(r.history())
 
@@ -148,6 +152,30 @@ assert "Always run the linter" not in rec.read("RULES.md")
 e.decide_proposal(props[0]["id"], True)
 assert "- Always run the linter." in rec.read("RULES.md") and not e.records_proposals()
 assert any(h["message"].startswith("you (approved proposal)") for h in rec.history())
+
+# 5b. A proposal is stored whole, never cut: a rewrite of the whole file (7,700 characters) applies as the
+# whole file; a replace whose old text is missing is refused; one over twice the budget is not stored.
+whole = "# Rewritten rules\n" + ("- A rule with its reason.\n" * 295)
+assert 7500 < len(whole) < 8000
+e._take_records({"proposals": [{"text": whole, "whole": True, "why": "tidy"}]}, "talk", [])
+props = e.records_proposals()
+assert len(props) == 1 and props[0]["text"] == whole and props[0]["whole"], [len(p["text"]) for p in props]
+e.decide_proposal(props[0]["id"], True)
+assert rec.read("RULES.md") == whole, len(rec.read("RULES.md"))
+e._take_records({"proposals": [{"text": "new", "old": "text that is not there", "why": "x"}]}, "talk", [])
+try:
+    e.decide_proposal(e.records_proposals()[0]["id"], True)
+    raise AssertionError("a replace whose old text is missing must be refused")
+except ValueError as err:
+    assert "exactly once" in str(err), err
+e.decide_proposal(e.records_proposals()[0]["id"], False)
+e._take_records({"proposals": [{"text": "y" * 16001, "whole": True, "why": "too long"}]}, "talk", [])
+assert not e.records_proposals()
+# A refused records edit is named in the next curation call's reason.
+e._take_records({"records": [{"file": "knowledge/chapter-1.md", "op": "write", "text": "z" * 13000}]}, "talk", [])
+assert "AOS refused" in e.store.kv_get("records_curate") and "chapter-1.md" in e.store.kv_get("records_curate")
+e.store.kv_set("records_curate", "")
+rec.apply([{"file": "RULES.md", "op": "write", "text": "# Test rules\n\n## 7. Briefs\nRULES-MARK\n"}], rules_too=True)
 
 # 6. Auto mode: the merged-item weight ends the chapter at a quiet point; the outgoing orchestrator
 # writes its summary and a lesson, and the new one's read-back waits for approval.
@@ -263,7 +291,7 @@ assert not e.plan_overflow(lambda: 5000)
 fold_it = merged_item("excerpt check item")
 e.store.update("work_items", fold_it, notes="EXCERPT-MARK should not be sent")
 e.store.kv_set("records_fold", json.dumps([{"id": fold_it, "title": "x", "ts": time.time()}]))
-rec.apply([{"file": "knowledge/fat.md", "op": "write", "text": "- padding " * 1200}])
+rec.apply([{"file": "knowledge/fat.md", "op": "write", "text": "- padding " * 1100}])
 assert "knowledge/fat.md" in rec.over_budget()
 fold_text = e.records_section(True, "talk")
 assert f"#{fold_it} [merged] excerpt check item" in fold_text and "EXCERPT-MARK" not in fold_text, fold_text

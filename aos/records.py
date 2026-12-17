@@ -24,6 +24,9 @@ STATE = "STATE.md"
 # Budgets in characters; config records.budgets overrides them.
 BUDGETS = {"rules": 8000, "knowledge": 8000, "lessons": 4000, "chapter": 3000}
 
+# An orchestrator edit that leaves a file over this many times its budget is refused.
+HARD_FACTOR = 1.5
+
 README = """# AOS records
 
 Written by AOS and its orchestrator; read by the orchestrator and the agents. Edit RULES.md yourself
@@ -292,6 +295,10 @@ class Records:
                         raise ValueError(f"unknown op {op!r}")
                     if old_text is None and rel.startswith("knowledge/") and op == "append":
                         new = KNOWLEDGE_TEMPLATE.format(title=os.path.basename(rel)[:-3]) + "\n" + new
+                    budget = 0 if rules_too else self.budget_of(rel)
+                    if budget and len(new) > budget * HARD_FACTOR and len(new) > len(old_text or ""):
+                        raise ValueError(f"the file would be {len(new)} characters, over {HARD_FACTOR} times its budget "
+                                         f"of {budget}; shorten the edit or move closed parts to archive/ first")
                     os.makedirs(os.path.dirname(full), exist_ok=True)
                     with open(full, "w", encoding="utf-8", newline="\n") as f:
                         f.write(new)

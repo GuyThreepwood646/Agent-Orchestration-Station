@@ -286,6 +286,17 @@ def _vgac_base(task_type, setting=""):
     return re.sub(r"/api/health/?$", "", url).rstrip("/")
 
 
+DESCRIPTION_LIMIT = 4000
+
+
+def _cap_description(text):
+    """An orchestrator-written item description within DESCRIPTION_LIMIT characters; a longer one is cut
+    and says so."""
+    if len(text) <= DESCRIPTION_LIMIT:
+        return text
+    return text[:DESCRIPTION_LIMIT].rstrip() + f"\n... (cut by AOS at {DESCRIPTION_LIMIT} characters)"
+
+
 def _latest_section(description):
     """The last '## ' section of an item's description: what was added for this attempt (the previous
     attempt's findings, or a question and its answer). The whole description when it has none."""
@@ -7141,8 +7152,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
                 tier, reason = self._planned_tier(tt, w)
                 title = str(w.get("title", "untitled"))[:200]
-                pass_mark, added = self._game_pass_mark(tt, title, str(w.get("description", "")),
-                                                        str(w.get("pass_mark", "")))
+                desc = _cap_description(str(w.get("description", "")))
+                if desc != str(w.get("description", "")):
+                    self.log("orchestrator", f"warning: '{title[:80]}': its description was cut to "
+                                             f"{DESCRIPTION_LIMIT} characters")
+                    w["description"] = desc
+                pass_mark, added = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
                 if added:
                     self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
                 iid = self.create_item(title, str(w.get("description", "")), tt,

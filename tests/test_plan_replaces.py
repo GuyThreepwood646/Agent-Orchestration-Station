@@ -246,6 +246,18 @@ def test_plan_without_replaces_changes_nothing_else():
     assert not any("replaced" in m or "not replaced" in m for m in lines), lines
 
 
+def test_a_long_description_is_cut_at_4000_characters_and_logged():
+    lines = capture_log()
+    try:
+        (new,) = plan([{"title": "Long description", "task_type": "feature", "files": ["long.py"],
+                        "description": "d" * 6000, "independent": True, "independent_reason": "x"}])
+    finally:
+        stop_log()
+    desc = new["description"]
+    assert len(desc) < 4100 and desc.endswith("(cut by AOS at 4000 characters)"), len(desc)
+    assert any("Long description" in m and "cut" in m for m in lines), lines
+
+
 def test_bad_replaces_values_are_ignored():
     from aos.engine import _replace_ids
     assert _replace_ids([3, "#4", " 5 ", 3, True, None, "x", -2, 0, 1.5, {"id": 6}]) == [3, 4, 5]
