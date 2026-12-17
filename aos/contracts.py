@@ -321,6 +321,37 @@ def user_part(contracts, files):
     return "\n".join(lines)
 
 
+def split_ref(ref, roles):
+    """("backend", "src/x.py") for "backend:src/x.py" when "backend" is one of the roles (any case), else ("", ref).
+    A bare role gives (role, ""). A drive letter or a "file.py:12" line suffix is not a role."""
+    ref = ref.strip() if isinstance(ref, str) else ""
+    head, _sep, rest = ref.partition(":")
+    role = {r.lower(): r for r in _strs(roles)}.get(head.strip().lower())
+    return (role, rest.strip()) if role else ("", ref)
+
+
+def member_view(contracts, role, roles):
+    """Contracts between workspace members as one member sees them: [(contract, files, uses)] for those that
+    name the role. files are the member's own paths that define it; uses are the member's paths that rely on it
+    ("**" when used_by names the whole member). A file with no "role:" prefix belongs to the owner."""
+    mine = role.lower()
+    out = []
+    for c in _each(contracts):
+        owns = str(c.get("owner") or "").strip().lower() == mine
+        files, uses = [], []
+        for ref in _strs(c.get("files")):
+            r, path = split_ref(ref, roles)
+            if path and (r.lower() == mine or (not r and owns)):
+                files.append(path)
+        for ref in _strs(c.get("used_by")):
+            r, path = split_ref(ref, roles)
+            if r.lower() == mine:
+                uses.append(path or "**")
+        if files or uses:
+            out.append((c, files, uses))
+    return out
+
+
 def drift(contracts, changed_files, planned_files):
     """Contracts the changed files touch where none of those touching files is covered by a planned path.
     Each is {"name", "files": [the touching changed files]}."""

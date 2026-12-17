@@ -81,6 +81,46 @@ def sections_of(report):
 class ContractMixin:
     """Engine methods for contracts."""
 
+    workspace = None          # set by App while this repository is a working member of an open, trusted workspace
+
+    # ---------------------------------------------------------------- contracts between workspace members
+    def _workspace_views(self):
+        """(owned, used): the workspace's contracts rewritten in this repository's own paths. owned are those
+        defined here, used those this repository relies on. Both empty outside a workspace."""
+        ws = self.workspace
+        me = ws.role_of(self.repo) if ws else ""
+        if not me:
+            return [], []
+
+        def name(role):
+            path = ws.path_of(role)
+            return f"the {role} member ({path})" if path else f"the {role} member"
+
+        owned, used = [], []
+        for c, files, uses in C.member_view(ws.contracts_list(), me, ws.roles):
+            owner = name(c["owner"]) if c.get("owner") else ""
+            doc = os.path.join(ws.folder, *c["doc"].split("/")) if c.get("doc") else ""
+            if files:
+                others = [name(r) for r in ws.user_roles(c) if r.lower() != me.lower()]
+                owned.append(dict(c, files=files, used_by=others, doc=doc, owner=owner))
+            if uses:
+                if not os.path.isfile(doc):
+                    doc = ", ".join(c.get("files") or []) or "the contract's files"
+                used.append(dict(c, files=files, used_by=uses, doc=doc, owner=owner))
+        return owned, used
+
+    def _workspace_brief(self, files, role):
+        owned, used = self._workspace_views()
+        parts = []
+        mine = C.brief_part(owned, files, "implementer")
+        if mine:
+            parts.append("Between the members of this workspace:\n" + mine)
+            if role == "reviewer":
+                parts.append("Check that the change still agrees with how the other members named above use it.")
+        if role == "implementer":
+            parts.append(C.user_part(used, files))
+        return "\n\n".join(p for p in parts if p)
+
     # ---------------------------------------------------------------- storage
     def contracts_path(self):
         return os.path.join(self.cfg.dir, CONTRACTS_FILE)
@@ -269,7 +309,7 @@ class ContractMixin:
     # ---------------------------------------------------------------- approval
     def _approve_needed(self, item):
         """The names of the approve contracts the item's claim touches that the user has not approved for it."""
-        items = self.contracts_list()
+        items = self.contracts_list() + self._workspace_views()[0]
         if not items:
             return []
         ok = set(self._kv_json(f"contract_ok:{item['id']}", []))
@@ -315,7 +355,7 @@ class ContractMixin:
                         "act": "contracts_accept", "decline": "contracts_drop",
                         "text": f"{len(cands)} candidate contracts from the survey: " + ", ".join(names)
                                 + ". Accepted ones are kept in .aos/contracts.json and shown to planners and agents."})
-        items = self.contracts_list()
+        items = self.contracts_list() + self._workspace_views()[0]
         if items:
             for it in self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY id"):
                 need = self._approve_needed(it)
@@ -331,6 +371,11 @@ class ContractMixin:
 
     # ---------------------------------------------------------------- briefs
     def contracts_brief_text(self, item, role):
+        """The repository's contracts for this item, then those between workspace members."""
+        parts = [self._repo_brief_text(item, role), self._workspace_brief(item["files"] or [], role)]
+        return "\n\n".join(p for p in parts if p)
+
+    def _repo_brief_text(self, item, role):
         """For an implementer or reviewer brief: the contracts the item touches, those it only uses, and (for the
         reviewer) the items of the same plan that cover the users. '' when the item touches none."""
         items = self.contracts_list()

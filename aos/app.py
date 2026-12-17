@@ -72,6 +72,7 @@ class App:
         self.settings = {"open": [], "recent": [], "away": False, "workspaces_open": [], "workspaces_recent": []}
         self.workspaces = {}       # normalized folder -> Workspace
         self._ws_opened = {}       # normalized folder -> member keys that workspace opened itself
+        self._joining = {}         # member key -> the Workspace now opening it
         from . import migrate
         self.settings_file = settings_path()
         migrate.app_settings(self.settings_file)
@@ -124,6 +125,15 @@ class App:
             raise ValueError("that workspace is not open")
         return ws
 
+    def _workspace_of(self, key):
+        """The open, trusted workspace (or the one opening) that holds this repository as a working member."""
+        if key in self._joining:
+            return self._joining[key]
+        for ws in self.workspaces.values():
+            if ws.trusted and any(_key(m["path"]) == key for m in ws.working):
+                return ws
+        return None
+
     def open_workspace(self, folder):
         """Load a workspace and open its working members (only when its file is trusted). A member that
         another open workspace holds is refused before anything opens."""
@@ -139,14 +149,21 @@ class App:
                 raise ValueError(f"{sorted(held)[0]} already belongs to the open workspace {other.name}")
         opened = []
         if ws.trusted:
+            # Known before its engines start, so no item starts without the workspace's approval holds.
+            self._joining.update({k: ws for k in mine})
             for m in ws.working:
                 k = _key(m["path"])
                 was_open = k in self.engines
                 try:
                     eng = self.open(m["path"])
+                    eng.workspace = ws
                     if ws.local_mode and not eng.cfg["local_mode"] and eng.cfg.trusted:
                         eng.cfg.update(dict(eng.cfg.data, local_mode=True))
                 except Exception:
+                    for k2 in mine:
+                        self._joining.pop(k2, None)
+                        if k2 in self.engines:
+                            self.engines[k2].workspace = None
                     for k2 in opened:        # leave nothing half open
                         try:
                             self.close(k2)
@@ -158,6 +175,8 @@ class App:
         with self.lock:
             self.workspaces[fkey] = ws
             self._ws_opened[fkey] = opened
+            for k in mine:
+                self._joining.pop(k, None)
             for lst in ("workspaces_open", "workspaces_recent"):
                 self.settings[lst] = [p for p in self.settings.get(lst, []) if _key(p) != fkey]
             self.settings["workspaces_open"].append(ws.folder)
@@ -176,7 +195,11 @@ class App:
         for k in mine:
             self.close(self.engines[k].repo)
         with self.lock:
-            self.workspaces.pop(fkey, None)
+            ws = self.workspaces.pop(fkey)
+            for m in ws.working:
+                eng = self.engines.get(_key(m["path"]))
+                if eng:
+                    eng.workspace = None
             self._ws_opened.pop(fkey, None)
             self.settings["workspaces_open"] = [p for p in self.settings["workspaces_open"] if _key(p) != fkey]
             self._save()
@@ -203,6 +226,7 @@ class App:
                 if getattr(self, "reload_state", ""):
                     self.engines[key].begin_drain()     # opened during a reload: it starts no work either
             eng = self.engines[key]
+            eng.workspace = self._workspace_of(key)
             eng.away = bool(self.settings.get("away"))
             eng.recheck_config()           # opened again: a change to its config since asks for trust again
             for lst in ("open", "recent"):

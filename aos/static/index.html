@@ -443,6 +443,18 @@
   </section>
 
   <div id="wsView" class="hidden"></div>
+  <section id="wsContractForm" style="display:none">
+    <h2>Contract between members</h2>
+    <input type="hidden" id="wcfOld">
+    <div class="row"><label class="shrink muted lblw">Name</label><input id="wcfName" placeholder="save-api"></div>
+    <div class="row"><label class="shrink muted lblw">Kind</label><select id="wcfKind"><option>api</option><option>types</option><option>schema</option><option>spec</option><option>tokens</option><option>golden</option><option>env</option></select></div>
+    <div class="row"><label class="shrink muted lblw">Owner</label><input id="wcfOwner" placeholder="the role of the member that defines it"></div>
+    <div class="row"><label class="shrink muted lblw">Used by</label><input id="wcfUsers" placeholder="roles, or role:path, comma separated"></div>
+    <div class="row"><label class="shrink muted lblw">Files</label><input id="wcfFiles" placeholder="role:path or role:glob, comma separated"></div>
+    <div class="row"><label class="shrink muted lblw">Change rule</label><select id="wcfChange"><option value="">default for the kind</option><option>with-users</option><option>approve</option><option>free</option></select></div>
+    <div class="row"><label class="shrink muted lblw">Doc</label><input id="wcfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div>
+    <div class="row"><button class="b primary shrink" onclick="wsContractSave()">Save</button> <button class="b shrink" onclick="$('#wsContractForm').style.display='none'">Cancel</button></div>
+  </section>
   <div data-pane="work">
     <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
     <div id="remoteLine" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"></div>
@@ -1147,6 +1159,13 @@ function needCard(e) {
     if (e.kind === "contract_candidates") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
       btns = `<button class="b primary" onclick="contractsPost('accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="contractsPost('drop', {}, 'Dismissed.')">Dismiss</button>`;
+    }
+    if (e.kind === "ws_map") {
+      btns = `<button class="b primary" onclick="wsPost('map', {}, 'Map item queued.')">Map</button> <button class="b" onclick="wsPost('map_dismiss', {}, 'Done.')">Not now</button>`;
+    }
+    if (e.kind === "ws_candidates") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
+      btns = `<button class="b primary" onclick="wsPost('contracts/accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="wsPost('contracts/drop', {}, 'Dismissed.')">Dismiss</button>`;
     }
     if (e.kind === "contract_approve") {
       btns = `<button class="b primary" onclick="contractsPost('approve', {item: ${e.item}}, 'Approved.')">Approve</button> <button class="b" onclick="contractsPost('refuse', {item: ${e.item}}, 'Item cancelled.')">Refuse</button> <button class="b" onclick="showItems(${e.item})">Details</button>`;
@@ -3117,6 +3136,7 @@ function showPanes() {
   const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
   document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
   $("#wsView").classList.toggle("hidden", none || !wsOn);
+  if (none || !wsOn) $("#wsContractForm").style.display = "none";
 }
 // Rebuilding the tables every 2 seconds would close an open dropdown or clear selected text, so
 // wait while the user is in a control or has text selected.
@@ -3242,7 +3262,7 @@ async function closeRepo(p) {
 }
 // Workspaces: a folder of several repositories, chosen in the picker. While one is chosen its view replaces
 // the Work tab; repository views do not change.
-function switchWorkspace(folder) { wsFolder = folder; WS = null; panelForced = false; refresh(); }
+function switchWorkspace(folder) { $("#wsContractForm").style.display = "none"; wsFolder = folder; WS = null; panelForced = false; refresh(); }
 function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
 async function refreshWorkspace() {
   const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder));
@@ -3260,7 +3280,7 @@ function renderWorkspace() {
     + `<td>${m.reference ? '<span class="muted">Context only</span>' : m.open ? "Yes" : "No"}</td><td>${m.busy ? "Busy" : ""}</td>`
     + `<td style="white-space:nowrap">${m.open && !m.reference ? `<button class="b" onclick="switchRepo(${J(m.path)})">View</button>` : ""}</td></tr>`).join("");
   const needs = W.needs_you.length
-    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member))}</div>${needCard(e)}</div>`).join("")
+    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member) || W.name)}</div>${needCard(e)}</div>`).join("")
     : `<div class="empty">Nothing needs you right now.</div>`;
   const opts = `<option value="">All members</option>` + W.members.map(m => `<option value="${esc(m.path)}" ${m.path === wsItemMember ? "selected" : ""}>${esc(wsLabel(m.path))}</option>`).join("");
   const items = W.items.filter(i => !wsItemMember || i.member === wsItemMember)
@@ -3270,8 +3290,35 @@ function renderWorkspace() {
     <h3>Needs you (${W.needs_you.length})</h3><div id="wsNeeds">${needs}</div>
     <h3>Items</h3><div class="row"><select id="wsItemSel" onchange="wsItemFilter(this.value)" style="width:auto">${opts}</select></div>
     <table><thead><tr><th>#</th><th>Member</th><th>Title</th><th>Status</th><th>Type</th></tr></thead><tbody>${items}</tbody></table>
-    <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label></section>`);
+    <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label>
+    <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.map.running ? `A workspace map is waiting or running (item #${esc(W.map.running)}).` : W.map.exists ? "MAP.md is in the workspace records." : "No workspace map yet."}</span><button class="b shrink" onclick="wsPost('map', {}, 'Map item queued.')" ${W.trusted && !W.map.running ? "" : "disabled"}>Map the workspace</button></div>
+    <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.contracts.items.length ? `${W.contracts.items.length} contract(s) between members.` : "No contracts between members yet."} <span class="warn">${esc(W.contracts.warnings.join(" "))}</span></span><button class="b shrink" onclick="wsContractForm()">Add a contract</button></div>
+    ${W.contracts.items.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), change: ${esc(c.change)}<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc(c.used_by.join(", ") || "none")}; files: ${esc(c.files.join(", ") || "none")}; doc: ${esc(c.doc || "none")}</div></div><button class="b shrink" onclick="wsContractForm(${n})">Edit</button> <button class="b shrink" onclick="wsContractRemove(${n})">Remove</button></div>`).join("")}
+    </section>`);
   renderNeeds();
+}
+async function wsPost(what, body, msg) {
+  try { await post(`/api/workspaces/${what}`, {folder: WS.folder, ...body}); toast(msg); } catch (e) {}
+  refresh();
+}
+function wsContractForm(n) {
+  const c = n === undefined ? {name: "", kind: "api", owner: "", used_by: [], files: [], change: "", doc: ""} : WS.contracts.items[n];
+  $("#wcfOld").value = n === undefined ? "" : c.name;
+  $("#wcfName").value = c.name; $("#wcfKind").value = c.kind; $("#wcfOwner").value = c.owner || "";
+  $("#wcfUsers").value = c.used_by.join(", "); $("#wcfFiles").value = c.files.join(", ");
+  $("#wcfChange").value = n === undefined ? "" : c.change; $("#wcfDoc").value = c.doc || "";
+  $("#wsContractForm").style.display = "";
+}
+async function wsContractSave() {
+  const list = id => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
+  const contract = {name: $("#wcfName").value.trim(), kind: $("#wcfKind").value, owner: $("#wcfOwner").value.trim(),
+    used_by: list("#wcfUsers"), files: list("#wcfFiles"), change: $("#wcfChange").value, doc: $("#wcfDoc").value.trim()};
+  await wsPost("contracts/save", {contract, old: $("#wcfOld").value}, "Contract saved.");
+  $("#wsContractForm").style.display = "none";
+}
+function wsContractRemove(n) {
+  const c = WS.contracts.items[n];
+  if (confirm(`Remove contract ${c.name}? Its doc stays in the records.`)) wsPost("contracts/remove", {name: c.name}, "Contract removed.");
 }
 function wsItemFilter(v) { wsItemMember = v; renderWorkspace(); }
 async function wsTrust() { try { await post("/api/workspaces/trust", {folder: WS.folder}); } catch (e) {} refresh(); }
