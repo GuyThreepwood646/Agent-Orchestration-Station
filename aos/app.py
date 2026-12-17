@@ -69,7 +69,9 @@ class App:
         self.engines = {}          # normalized path -> Engine
         self.lock = threading.Lock()
         self._save_lock = threading.Lock()
-        self.settings = {"open": [], "recent": [], "away": False}
+        self.settings = {"open": [], "recent": [], "away": False, "workspaces_open": [], "workspaces_recent": []}
+        self.workspaces = {}       # normalized folder -> Workspace
+        self._ws_opened = {}       # normalized folder -> member keys that workspace opened itself
         from . import migrate
         self.settings_file = settings_path()
         migrate.app_settings(self.settings_file)
@@ -99,6 +101,13 @@ class App:
     def reopen_last(self):
         """Open the repos that were open when the app last stopped. Returns any that failed."""
         failed = []
+        for f in list(self.settings.get("workspaces_open", [])):
+            try:
+                self.open_workspace(f)
+            except Exception as e:
+                failed.append(f"{f}: {e}")
+                if "already open" not in str(e):
+                    self.settings["workspaces_open"] = [x for x in self.settings["workspaces_open"] if _key(x) != _key(f)]
         for p in list(self.settings["open"]):
             try:
                 self.open(p)
@@ -108,6 +117,69 @@ class App:
                     self.settings["open"].remove(p)
         self._save()
         return failed
+
+    def workspace(self, folder):
+        ws = self.workspaces.get(_key(folder or ""))
+        if not ws:
+            raise ValueError("that workspace is not open")
+        return ws
+
+    def open_workspace(self, folder):
+        """Load a workspace and open its working members (only when its file is trusted). A member that
+        another open workspace holds is refused before anything opens."""
+        from .workspace import Workspace
+        ws = Workspace(folder)
+        fkey = _key(ws.folder)
+        if fkey in self.workspaces:
+            raise ValueError("this workspace is already open")
+        mine = [_key(m["path"]) for m in ws.working]
+        for ok, other in self.workspaces.items():
+            held = {_key(m["path"]) for m in other.working} & set(mine)
+            if held:
+                raise ValueError(f"{sorted(held)[0]} already belongs to the open workspace {other.name}")
+        opened = []
+        if ws.trusted:
+            for m in ws.working:
+                k = _key(m["path"])
+                was_open = k in self.engines
+                try:
+                    eng = self.open(m["path"])
+                    if ws.local_mode and not eng.cfg["local_mode"] and eng.cfg.trusted:
+                        eng.cfg.update(dict(eng.cfg.data, local_mode=True))
+                except Exception:
+                    for k2 in opened:        # leave nothing half open
+                        try:
+                            self.close(k2)
+                        except Exception:
+                            pass
+                    raise
+                if not was_open:
+                    opened.append(k)
+        with self.lock:
+            self.workspaces[fkey] = ws
+            self._ws_opened[fkey] = opened
+            for lst in ("workspaces_open", "workspaces_recent"):
+                self.settings[lst] = [p for p in self.settings.get(lst, []) if _key(p) != fkey]
+            self.settings["workspaces_open"].append(ws.folder)
+            self.settings["workspaces_recent"] = [ws.folder] + self.settings["workspaces_recent"][:14]
+            self._save()
+        return ws
+
+    def close_workspace(self, folder):
+        fkey = _key(folder)
+        with self.lock:
+            if fkey not in self.workspaces:
+                return
+            mine = [k for k in self._ws_opened.get(fkey, []) if k in self.engines]
+            if any(self.engines[k].busy() for k in mine):
+                raise ValueError("a member of this workspace still has running sessions, a batch or a plan; stop them first")
+        for k in mine:
+            self.close(self.engines[k].repo)
+        with self.lock:
+            self.workspaces.pop(fkey, None)
+            self._ws_opened.pop(fkey, None)
+            self.settings["workspaces_open"] = [p for p in self.settings["workspaces_open"] if _key(p) != fkey]
+            self._save()
 
     def _peers_of(self, key):
         def peers():
@@ -280,7 +352,11 @@ class App:
                           "running": len(eng.live_sessions()), "ready": counts.get("ready", 0),
                           "queued": counts.get("queued", 0), "proposed": counts.get("proposed", 0)})
         open_keys = {_key(r["path"]) for r in repos}
-        return {"repos": repos, "recent": [p for p in self.settings["recent"] if _key(p) not in open_keys],
+        wss = [{"name": w.name, "folder": w.folder, "trusted": w.trusted, "local_mode": w.local_mode,
+                "members": len(w.members)} for w in list(self.workspaces.values())]
+        return {"repos": repos, "workspaces": wss,
+                "workspaces_recent": [p for p in self.settings.get("workspaces_recent", []) if _key(p) not in self.workspaces],
+                "recent": [p for p in self.settings["recent"] if _key(p) not in open_keys],
                 "hardware": self.hw.snapshot(), "services": self.services.status(),
                 "away": bool(self.settings.get("away"))}
 
