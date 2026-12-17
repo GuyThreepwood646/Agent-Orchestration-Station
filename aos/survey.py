@@ -240,6 +240,9 @@ def guidance_for(parsed, task_type):
 def stale(surveyed_commit, commits_since, age_days):
     """'' when the survey is fresh, else one line saying why it is stale."""
     where = surveyed_commit or "an unknown commit"
+    if commits_since is None and age_days is not None:
+        return (f"PROJECT.md was surveyed at {where}, a commit this repository no longer has; "
+                "offer a re-survey.")
     if commits_since is None or age_days is None:
         return f"PROJECT.md (surveyed at {where}) has an unknown age; offer a re-survey."
     if commits_since > STALE_COMMITS or age_days > STALE_DAYS:
