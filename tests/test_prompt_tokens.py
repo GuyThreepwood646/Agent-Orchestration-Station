@@ -415,7 +415,10 @@ sb = second[0]["brief"]
 head = sb.split("## Tried and dropped")[0]
 tail = sb.split("## Reports from earlier work items")[1].split("## Work already")[0]
 assert head.count(f"#{late_rep} ") == 1 and "new report" in head and f"#{late_rep} " not in tail, sb   # once
-assert f"#{new_rep} " not in sb and f"#{old_rep} " not in sb, sb          # the earlier list is not sent again
+# The records' fold-in list is its own section and may name the report, depending on whether the background
+# chapter tick scanned before this plan; it is not the reports list, so leave it out of the check.
+sb_no_fold = re.sub(r"\n## Accepted work to fold into the records\n.*?(?=\n## |\Z)", "", sb, flags=re.S)
+assert f"#{new_rep} " not in sb_no_fold and f"#{old_rep} " not in sb_no_fold, sb   # the earlier list is not sent again
 assert "INDEX.md" in sb and not PLACEHOLDER.search(sb), sb
 
 # The next prompt would push the conversation past the cost limit: a fresh chapter conversation starts
