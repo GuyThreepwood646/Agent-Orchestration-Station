@@ -245,6 +245,11 @@ class GoalRunMixin:
                "state": "running", "pending": "", "started": time.time(), "stalls": 0, "failures": 0,
                "retry_at": 0, "why": "", "done": False, "goal_file": os.path.join(self.cfg.dir, GOAL_FILE)}
         self._take_next(run, nxt)
+        named = self._plan_jira or {}
+        if named.get("tickets"):              # a goal that named tickets: later waves fetch them again
+            run["tickets"] = named["tickets"]
+            if not run["epic"] and named.get("epic"):
+                run["epic"] = named["epic"]
         self._save_run(run)
         self._write_goal_file(run)
         self.log("orchestrator", f"goal run started: wave 1 planned with {len(made)} item(s); left after it: "
@@ -275,6 +280,8 @@ class GoalRunMixin:
     def _write_goal_file(self, run):
         """The run's starting request, whole, with its epic and the date. Later waves read it by path."""
         head = f"# Goal run started {time.strftime('%Y-%m-%d')}\n\nEpic: {run['epic'] or '(none named)'}\n\n"
+        if run.get("tickets"):
+            head += "Tickets: " + ", ".join(f"{t['key']} ({t['url']})" for t in run["tickets"]) + "\n\n"
         try:
             with open(run["goal_file"], "w", encoding="utf-8") as f:
                 f.write(head + run["goal"] + "\n")

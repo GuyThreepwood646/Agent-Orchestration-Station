@@ -794,7 +794,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
         self._install_guard = threading.Lock()
         self.install_runner = self._run_install_step
         self.services = services     # None (tests, embedding): treat every provider as available
-        self.reviewing = set()     # item ids with a review in progress
+        self.app_settings = None     # a callable returning the app settings dict; None: read .aos-app.json
+        self._plan_jira = {}         # what the plan under way gathered: {"tickets": [{key,url}], "epic": str}
+        self.reviewing = set()    # item ids with a review in progress
         self.consulting = set()    # item ids the orchestrator is being consulted on
         # Plans, consults and the chat resume one conversation (the chapter's), so they take turns:
         # two calls resuming one conversation at once would fork it. orch_busy says whose turn it is.
@@ -6239,6 +6241,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "who": self._who(role="orchestrator", sid=q["sid"], about="planning: " + q["goal"]),
                         "text": "The orchestrator has questions before planning the rest", "questions": q["questions"],
                         "goal": q["goal"]})
+        ja = self.jira_auth_card()
+        if ja:
+            out.append(ja)
         # Plans only: consults, chat answers and record keeping are orchestrator sessions too.
         last = self.store.query("SELECT * FROM sessions WHERE role='orchestrator' AND (reason='' OR reason LIKE "
                                 "'plan:%') ORDER BY id DESC LIMIT 1")
@@ -6988,10 +6993,78 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         lim = int(self.cfg["limits"].get("max_sessions") or 0)
         return min(cap, lim) if lim else cap
 
-    def _plan_body(self, goal):
+    def _app_settings(self):
+        """The app settings dict (.aos-app.json): the getter an embedding gave, else the file as it is now."""
+        try:
+            if self.app_settings:
+                d = self.app_settings()
+            else:
+                from .app import settings_path
+                with open(settings_path(), encoding="utf-8") as f:
+                    d = json.load(f)
+        except (OSError, ValueError, ImportError):
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def _gather_tickets(self, goal, followup):
+        """Fetch the tickets the goal names (a goal run's later waves: the run's own keys) and remember them
+        for the items and the run. Returns the text to put after the goal in the plan prompt: "" when no
+        ticket is named or no tracker is set up, in which case nothing was requested. Never raises."""
+        self._plan_jira = {}
+        try:
+            from . import trackers
+            run = self.goal_run() if self.goal_run_continues(goal) else None
+            if run is not None:
+                text = " ".join(t["url"] or t["key"] for t in run.get("tickets") or [])
+            else:
+                text = (followup or {}).get("goal") or goal
+            app = self._app_settings()
+            if not text.strip() or not isinstance(app.get("jira"), dict):
+                return ""
+            res = trackers.gather(text, app, self.cfg.data, self.cfg.dir)
+        except Exception as e:                      # a ticket never stops a plan; say what, not the token
+            self.log("orchestrator", f"tickets: could not be gathered ({type(e).__name__})")
+            return ""
+        if not res.keys:
+            return ""
+        base = str((app.get("jira") or {}).get("base_url") or "").rstrip("/")
+        urls = {t.key: t.url for t in res.tickets}
+        tickets = [{"key": k, "url": urls.get(k) or f"{base}/browse/{k}"} for k in res.keys[:10]]
+        epic = next((f"{t.key}: {t.summary}"[:120] for t in res.tickets if t.type.lower() == "epic"), "")
+        self._plan_jira = {"tickets": tickets, "epic": epic}
+        self.log("orchestrator", "tickets: fetched " + (", ".join(t.key for t in res.tickets) or "none")
+                 + ("; failed: " + ", ".join(f"{k} ({why})" for k, why, _ in res.failures) if res.failures else "")
+                 + ("; not fetched: " + ", ".join(res.unfetched) if res.unfetched else ""))
+        auth = [(k, why) for k, why, st in res.failures if st in (401, 403)]
+        if auth:
+            self.store.kv_set("jira_auth", json.dumps({"key": auth[0][0], "reason": auth[0][1], "ts": time.time(),
+                                                       "goal": goal[:2000]}))
+        else:
+            self.store.kv_set("jira_auth", "")        # fetched again without a refusal: the card is stale
+        return ("\n\n### Tickets named in the goal (fetched by AOS)\n" + res.block) if res.block else ""
+
+    def jira_auth_card(self):
+        """The Needs you card for a Jira refusal (401 or 403) of the last plan, or None."""
+        raw = self.store.kv_get("jira_auth")
+        if not raw:
+            return None
+        a = json.loads(raw)
+        return {"key": f"ja{a['key']}-{int(a['ts'])}", "kind": "jira_auth", "ts": a["ts"], "who": "Jira",
+                "text": f"Jira refused {a['key']}: {a['reason']}. The plan went ahead without its text. Check the "
+                        "site, email and token in Settings, then plan again.",
+                "actions": [{"id": "open_settings", "label": "Open Settings", "primary": True},
+                            {"id": "dismiss", "label": "Dismiss"}]}
+
+    def dismiss_jira_auth(self):
+        """Hide the jira_auth card until the next auth failure."""
+        self.store.kv_set("jira_auth", "")
+        return {"ok": True}
+
+    def _plan_body(self, goal, tickets=""):
         """A whole plan request: the rules, task types, guidance, training document and reply format first
         (the same for every plan of this project, so the prompt cache can share them), then the
-        repository overview, what was dropped, the reports, the work in flight and the goal."""
+        repository overview, what was dropped, the reports, the work in flight and the goal (and the tickets
+        it names, when there are any)."""
         use = [k for k, v in self.plan_types().items() if v["in"]]
         types = {k: self.cfg["task_types"][k] for k in use}
         tts = "\n".join(
@@ -7018,7 +7091,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
-            goal=goal, existing=parts["existing"], files=flist or "(empty)",
+            goal=goal + tickets, existing=parts["existing"], files=flist or "(empty)",
             dropped=parts["dropped"] or "(nothing yet)",
             reports=(parts["reports"] or "(none)") + parts["findings"])
 
@@ -7061,6 +7134,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         try:
             prov = self.cfg["providers"][pname]
             taken = {}
+            tickets = self._gather_tickets(goal, followup)      # may wait on Jira (15 s at most): here, in the plan thread
 
             def make_text(resumed, seen):
                 # The chapter's conversation goes on from plan to plan. One that has planned before holds the
@@ -7073,7 +7147,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 last = ch["state"].get("plan_seen")
                 if seen and followup and followup.get("chapter") == ch["id"]:
                     return providers.PLAN_FOLLOWUP.format(
-                        goal=followup.get("goal") or goal, questions=followup["questions"],
+                        goal=(followup.get("goal") or goal) + tickets, questions=followup["questions"],
                         answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))), snap
                 if seen:
                     index, total = self.write_reports_index()
@@ -7081,8 +7155,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     return providers.PLAN_NEXT.format(
                         changes=parts["changes"], dropped=parts["dropped"] or "(none added)",
                         findings=parts["findings"] or "(none added)", index=index, total=total,
-                        existing=parts["existing"], goal=goal), snap
-                return self._plan_body(goal), snap
+                        existing=parts["existing"], goal=goal + tickets), snap
+                return self._plan_body(goal, tickets), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
             if not self.chapter_before_plan(
@@ -7164,6 +7238,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                        [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
                                        notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
                                        pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
+                if self._plan_jira.get("tickets"):
+                    self.store.kv_set(f"tickets:{iid}", json.dumps(self._plan_jira["tickets"]))
                 by_title[title.strip().lower()] = iid
                 made.append(iid)
                 wanted.append(w.get("depends_on") or [])
@@ -7911,6 +7987,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 for k in range(0, len(ids), 500):
                     chunk = ids[k:k + 500]
                     db.execute(f"DELETE FROM {table} WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+                    if table == "work_items":            # the tickets a plan named for these items
+                        db.execute(f"DELETE FROM kv WHERE k IN ({','.join('?' * len(chunk))})",
+                                   [f"tickets:{i}" for i in chunk])
             n_events = db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount if older_than_days else 0
             db.commit()
         if items or sessions or batches or n_events:
@@ -8026,7 +8105,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "+COALESCE(tok_cache_write,0)+COALESCE(tok_out,0)) AS tokens, SUM(cost_usd) AS cost "
             "FROM sessions WHERE work_item_id IS NOT NULL GROUP BY work_item_id")}
         look_item, look_sess = self._look_per("work_item_id"), self._look_per("session_id")
+        linked = {r["k"][len("tickets:"):]: r["v"] for r in self.store.query(
+            "SELECT k, v FROM kv WHERE k LIKE 'tickets:%'")}       # the tickets a plan named, per item
         for i in items:
+            i["tickets"] = json.loads(linked.get(str(i["id"])) or "[]")
             slim_row(i, ITEM_TEXT)
             # The chat thread comes with the full row (full_row); the list only needs its length.
             i["chat_n"] = len(json.loads(i.pop("chat", None) or "[]"))
