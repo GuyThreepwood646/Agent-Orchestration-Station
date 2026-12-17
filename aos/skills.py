@@ -17,6 +17,8 @@ import re
 import shutil
 import time
 
+from .policy import sections
+
 COPY_DIR = ".agents/plugins/aos-guard/skills"      # inside a worktree; git-ignored
 BUNDLED_PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aos-skills")
 BUNDLED = os.path.join(BUNDLED_PLUGIN, "skills")
@@ -67,11 +69,37 @@ def suggested_for(task_type, installed, packs=None):
             if s in installed]
 
 
+INLINE_CAP = 6000
+KEEP_HEADINGS = ("rules", "never", "always", "not your job", "definition of done", "quality bar", "report",
+                 "when this applies", "workflow", "references")
+
+
+def inline_text(text, folder):
+    """The part of a SKILL.md an inline brief pastes. Keeps the text above the first '## ' heading and the
+    sections whose heading matches KEEP_HEADINGS, cut at INLINE_CAP characters. Then one line names the
+    other headings and the file to read for them. A file with no '## ' headings is cut at INLINE_CAP."""
+    path = f"{folder}/SKILL.md"
+    secs = sections(text)
+    if not secs:
+        if len(text) <= INLINE_CAP:
+            return text
+        return text[:INLINE_CAP] + f"\n...(shortened; the rest is in {path})"
+    head = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0].strip()
+    keep = [h for h in secs if any(k in h.lower() for k in KEEP_HEADINGS)]
+    body = "\n\n".join(p for p in [head] + [f"## {h}\n{secs[h]}" for h in keep] if p).strip()
+    if len(body) > INLINE_CAP:
+        body = body[:INLINE_CAP] + f"\n...(shortened; the rest is in {path})"
+    other = [h for h in secs if h not in keep]
+    if not other:
+        return body
+    return body + f"\n\nOther sections of this skill (read {path} when the task needs them): " + ", ".join(other)
+
+
 def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):
     """The '## Skills' part of a brief, plus copying skills into the worktree for Antigravity.
-    inline: a Claude Code session started without skills (lean_sessions) gets each SKILL.md whole, with
-    its folder, so it reads the files the skill points to from there. Returns '' when the task type
-    names no skills that exist."""
+    inline: a Claude Code session started without skills (lean_sessions) gets each SKILL.md cut down by
+    inline_text, with its folder, so it reads the files the skill points to from there.
+    Returns '' when the task type names no skills that exist."""
     found = discover(repo)
     use = [found[n] for n in names if n in found]
     missing = [n for n in names if n not in found]
@@ -89,7 +117,7 @@ def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
             folder = s["dir"].replace("\\", "/")
             lines.append(f"\n### Skill: {s['name']}\nIts folder is {folder}: paths in it such as scripts/ or "
-                         f"references/ are under that folder (the skill dir).\n\n{body}")
+                         f"references/ are under that folder (the skill dir).\n\n{inline_text(body, folder)}")
         elif text_mode:
             body = open(os.path.join(s["dir"], "SKILL.md"), encoding="utf-8", errors="replace").read()
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
