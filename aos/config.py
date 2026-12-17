@@ -263,6 +263,12 @@ PLAY_BRIEF = """## How play checks run here
 PLAY_BRIEF_V16 = PLAY_BRIEF[:PLAY_BRIEF.index("- Capture only a rendered game.")] + \
     PLAY_BRIEF[PLAY_BRIEF.index("- Judge every picture with AOS's look command"):]
 PLAY_BRIEF = PLAY_BRIEF.replace(PLAY_NO_QUIT_AFTER, PLAY_NO_QUIT_AFTER + UNITY_NO_QUIT)
+# Before task_types_version 19, when the play checks also carried the game-playtest-harness skill.
+PLAY_BRIEF_V18 = PLAY_BRIEF
+PLAY_PITFALLS = """- When a run looks wrong (missing models or ground, a half-loaded scene, a compile or input error), read
+  {aos_skills}/game-playtest-harness/references/engines.md section 11 before you call it a game bug.
+"""
+PLAY_BRIEF = PLAY_BRIEF.replace("- Judge every picture with AOS's look command", PLAY_PITFALLS + "- Judge every picture with AOS's look command")
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -299,11 +305,21 @@ End the report with exactly this line:
 DRIFT: <pillars weakened or broken>
 """
 TRIAGE_BRIEF = """## What this check proves
-Turn the wave's check reports into one fix list, with the release-triage skill. The reports are files
-under {repo}/.aos/reports; the item names the ones to merge. De-duplicate, rank by what a player feels
+Turn the wave's check reports into one fix list. The reports are files under {repo}/.aos/reports; the
+item names the ones to merge. De-duplicate, rank by what a player feels
 (a broken loop or an unreachable feature first, then fun, then looks, then polish), and give each fix
 the task type that should do it and the files it touches. This list is what the next wave plans first.
+If you need a ranking method or a fix-list layout, read {aos_skills}/release-triage/references/triage-models.md
+or fix-plan-template.md; its store go/no-go gates are for a release check, not this list.
 """
+# Before task_types_version 19, when triage ran with the release-triage skill.
+TRIAGE_BRIEF_V18 = TRIAGE_BRIEF.replace(
+    "Turn the wave's check reports into one fix list. The reports are files under {repo}/.aos/reports; the\n"
+    "item names the ones to merge.",
+    "Turn the wave's check reports into one fix list, with the release-triage skill. The reports are files\n"
+    "under {repo}/.aos/reports; the item names the ones to merge.").replace(
+    "If you need a ranking method or a fix-list layout, read {aos_skills}/release-triage/references/triage-models.md\n"
+    "or fix-plan-template.md; its store go/no-go gates are for a release check, not this list.\n", "")
 
 # Notes for the planner on game projects (the game-unity pack's plan_notes).
 GAME_PLAN_NOTES = """Build the core loop first. Until the playtest reports LOOP: works, plan only what makes the
@@ -671,7 +687,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 18,
+    "task_types_version": 19,
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -1232,6 +1248,22 @@ class Config:
                         if br.count(after) == 1:
                             tt["brief"] = br.replace(after, after + UNITY_NO_QUIT)
                             break
+            if loaded_version < 19:         # each check carries only the skills its own work uses
+                for name, drop in (("integration-check", ("qa-engineer", "game-playtest-harness")),
+                                   ("playtest", ("game-playtest-harness",)), ("scene-check", ("game-playtest-harness",)),
+                                   ("pillar-review", ("narrative-designer",)), ("triage", ("release-triage",))):
+                    tt = self.data["task_types"].get(name)
+                    sk = tt.get("skills") if isinstance(tt, dict) else None
+                    if isinstance(sk, list):
+                        sk[:] = [x for x in sk if x not in drop]
+                for name, rest in (("integration-check", INTEGRATION_CHECK_BRIEF), ("playtest", PLAYTEST_BRIEF),
+                                   ("scene-check", SCENE_CHECK_BRIEF)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("brief") == PLAY_BRIEF_V18 + rest:
+                        tt["brief"] = PLAY_BRIEF + rest
+                tt = self.data["task_types"].get("triage")
+                if tt is not None and tt.get("brief") == TRIAGE_BRIEF_V18:
+                    tt["brief"] = TRIAGE_BRIEF
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

@@ -72,10 +72,11 @@ def test_play_types_and_skills():
     for t in ("pillar-review", "triage"):
         assert tt[t]["produces"] == "report" and not tt[t].get("lane"), t
     on = ["software", "game-unity", "narrative"]
-    assert packs.suggested("playtest", on) == ["game-playtester", "game-playtest-harness"]
-    assert packs.suggested("integration-check", on) == ["qa-engineer", "game-playtest-harness"]
-    assert packs.suggested("scene-check", on) == ["art-director", "game-playtest-harness"]
-    assert packs.suggested("triage", on) == ["release-triage"]
+    assert packs.suggested("playtest", on) == ["game-playtester"]
+    assert packs.suggested("integration-check", on) == []
+    assert packs.suggested("scene-check", on) == ["art-director"]
+    assert packs.suggested("triage", on) == []
+    assert packs.suggested("pillar-review", on) == ["game-mechanics-designer"]
     assert packs.suggested("unity-editor", on) == ["unity-engineer"]
     assert packs.suggested("storyboard", on) == ["narrative-designer"]
     assert packs.gate("playtest", ["software"]) and not packs.gate("playtest", on)
@@ -230,7 +231,7 @@ def test_migration_to_16():
     assert c.data["task_types_version"] == DEFAULTS["task_types_version"]
     for t in PLAY + ("pillar-review", "triage"):
         assert t in tt, t
-    assert tt["playtest"]["skills"] == ["game-playtester", "game-playtest-harness"], tt["playtest"]["skills"]
+    assert tt["playtest"]["skills"] == ["game-playtester"], tt["playtest"]["skills"]
     assert tt["unity-editor"]["skills"] == ["unity-engineer"]
     assert tt["storyboard"]["skills"] == ["narrative-designer"]
     assert tt["copy"]["skills"] == ["narrative-designer"]
@@ -434,6 +435,47 @@ def test_planner_leaves_work_under_way_elsewhere():
     from aos import providers
     assert "built outside AOS" in providers.PLAN_BRIEF and "Never plan it or a copy of it" in providers.PLAN_BRIEF
     assert "11. next:" in providers.PLAN_BRIEF and "ask (rule 10)" in providers.PLAN_BRIEF
+
+
+def test_migration_to_19_trims_check_skills_and_briefs():
+    from aos import config as C
+    repo = make_repo("mig19", UNITY)
+    e = engine(repo)
+    d = e.cfg.data
+    tt = d["task_types"]
+    tt["integration-check"]["skills"] = ["qa-engineer", "game-playtest-harness"]
+    tt["playtest"]["skills"] = ["game-playtester", "game-playtest-harness"]
+    tt["playtest"]["brief"] = C.PLAY_BRIEF_V18 + C.PLAYTEST_BRIEF
+    tt["pillar-review"]["skills"] = ["game-mechanics-designer", "narrative-designer", "my-own"]
+    tt["triage"]["skills"] = ["release-triage"]
+    tt["triage"]["brief"] = C.TRIAGE_BRIEF_V18
+    d["task_types_version"] = 18
+    e.cfg.save()
+    t2 = engine(repo).cfg["task_types"]
+    assert t2["integration-check"]["skills"] == [] and t2["playtest"]["skills"] == ["game-playtester"]
+    assert t2["pillar-review"]["skills"] == ["game-mechanics-designer", "my-own"] and t2["triage"]["skills"] == []
+    assert "engines.md section 11" in t2["playtest"]["brief"] and "{aos_skills}" in t2["triage"]["brief"]
+
+
+def test_sessions_get_only_the_context_their_type_uses():
+    from aos import skills
+    repo = make_repo("targeted", dict(UNITY, **{"docs/design-brief.md": "# Brief\nPillar: scrap is life.\n"}))
+    e = engine(repo)
+    tt = e.cfg["task_types"]
+    whole = e._design_brief_part("unity-scene", tt["unity-scene"])
+    assert "Pillar: scrap is life." in whole
+    line = e._design_brief_part("dependency", tt["dependency"])
+    assert "Pillar" not in line and "docs/design-brief.md" in line
+    assert "Pillar" in e._design_brief_part("dependency", dict(tt["dependency"], design_brief=True))
+    assert e._images_likely("playtest", tt["playtest"]) and e._images_likely("ui", tt["ui"])
+    assert not e._images_likely("feature", tt["feature"]) and not e._images_likely("unity-scene", tt["unity-scene"])
+    assert "or Unity" in e._never_run(tt["feature"])                        # a Unity project
+    assert "Run Unity only the way your brief" in e._never_run(tt["unity-editor"])
+    web = engine(make_repo("targeted-web", {"package.json": "{}"}))
+    assert "Unity" not in web._never_run(web.cfg["task_types"]["feature"])
+    assert web._design_brief_part("feature", web.cfg["task_types"]["feature"]) == ""
+    sec = skills.brief_section(["unity-engineer"], repo, repo, "claude", False, inline=True)
+    assert "this brief wins" in sec and "Check first in an unfamiliar Unity project" not in sec
 
 
 if __name__ == "__main__":

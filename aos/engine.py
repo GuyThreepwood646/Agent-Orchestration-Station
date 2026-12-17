@@ -33,7 +33,7 @@ from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
-from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, TIERS, UNTRUSTED, Config
+from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
 from .policy import Policy
 from .store import FINAL_ITEM, Store
@@ -664,6 +664,16 @@ def argv_starts_with(argv, prefix):
     if not argv or not prefix or len(argv) < len(prefix):
         return False
     return _prog(argv[0]) == _prog(prefix[0]) and argv[1:len(prefix)] == prefix[1:]
+
+
+# Task types that make or judge pictures by their nature, beyond those with graphics or look/browse commands.
+IMAGE_TYPES = frozenset({"asset-3d", "vgac", "storyboard", "ui", "visual-check", "feature-review"})
+
+# Task types whose work shapes what a player meets get the game's design brief whole; the rest get its path.
+# A task type's own "design_brief": true or false overrides this.
+DESIGN_BRIEF_TYPES = frozenset({"design", "feature", "ui", "unity-scene", "balance", "copy", "creative-writing",
+                                "storyboard", "asset-3d", "vgac", "visual-check", "feature-review", "playtest",
+                                "scene-check", "pillar-review", "triage"})
 
 
 def split_command(cmd):
@@ -2612,20 +2622,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 rules += "\n\n" + providers.TEXT_MODE_HOW
                 tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
         shared = [static_card, use, rules]
-        game = self.design_brief_text()
-        if game:
-            # The same page for every session of a game, so the work keeps the design's pillars and tone.
-            shared.append(f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: the pillars, the "
-                          f"core loop and the tone it gives decide anything the item leaves open.\n\n{game}")
+        shared.append(self._design_brief_part(item["task_type"], tt))
         if tt.get("brief"):
             here = os.path.dirname(os.path.abspath(__file__))
             shared.append(tt["brief"].replace("{repo}", self.repo)
                           .replace("{unity_cmd}", os.path.join(here, "unity_cmd.py"))
-                          .replace("{orphans}", os.path.join(here, "unity_orphans.py")))
+                          .replace("{orphans}", os.path.join(here, "unity_orphans.py"))
+                          .replace("{aos_skills}", os.path.join(skills.BUNDLED_PLUGIN, "skills").replace("\\", "/")))
         if prep_line:
             session += "\n" + prep_line
         if prov.get("kind") != "text":
-            shared.append(providers.SCRATCH_BRIEF.format(look=LOOK_SCRIPT))
+            if self._images_likely(item["task_type"], tt):
+                shared.append(providers.SCRATCH_BRIEF.format(no_images=""))
+                shared.append(providers.SCRATCH_IMAGES.format(look=LOOK_SCRIPT))
+            else:
+                shared.append(providers.SCRATCH_BRIEF.format(
+                    no_images=providers.SCRATCH_NO_IMAGES.format(look=LOOK_SCRIPT)))
             if self._browse_brief_on(tt):
                 shared.append(self._browse_brief())
             session += "\n" + self._scratch_where(item, scratch, report)
@@ -2724,7 +2736,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                       + (inv or "(none found by name; search the test folders before adding one)"))
         bg = self.policy.brief_background() + self.worker_records_note()
         rules = providers.IMPLEMENTER_RULES.format(
-            brief=providers.BRIEF_NAME, writing_tests=writing,
+            brief=providers.BRIEF_NAME, writing_tests=writing, never_run=self._never_run(self.cfg["task_types"].get(item["task_type"]) or {}),
             background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
         item_text = providers.IMPLEMENTER_ITEM.format(
             id=item["id"], title=item["title"], task_type=item["task_type"], model=model, tier=tier,
@@ -3079,6 +3091,41 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             tmp = os.path.join(scratch, "tmp")
             env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
         return env
+
+    def _design_brief_part(self, name, tt):
+        """The game's design brief for a session: whole for work that shapes what a player meets
+        (DESIGN_BRIEF_TYPES, or the type's own "design_brief"), else one line with its path. "" for no game."""
+        game = self.design_brief_text()
+        if not game:
+            return ""
+        want = tt.get("design_brief")
+        if want if isinstance(want, bool) else name in DESIGN_BRIEF_TYPES:
+            return (f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: the pillars, the core "
+                    f"loop and the tone it gives decide anything the item leaves open.\n\n{game}")
+        return (f"The game's design brief is {self.cfg['design_brief']}: read it only if the item leaves open "
+                "something a player will see or feel.")
+
+    def _never_run(self, tt):
+        """Rule 2's limit, for this task type: Unity is named only in a Unity project, and a type whose brief
+        runs Unity through AOS's wrapper is told to run it only that way."""
+        base = "Never run the full test suite: the coordinator merges finished items in batches and tests each batch once."
+        cmds = list(tt.get("allow_commands") or []) + list(tt.get("report_commands") or [])
+        if "{unity_cmd}" in (tt.get("brief") or "") or UNITY_HELPER in cmds:
+            return base + " Run Unity only the way your brief below says."
+        if self.tools.unity_project() is not None:
+            return ("Never run the full test suite or Unity: the coordinator merges finished items in batches, "
+                    "tests each batch once, and runs Unity.")
+        return base
+
+    def _images_likely(self, name, tt):
+        """Whether sessions of this task type make or judge pictures, so they get the look instructions whole.
+        A task type's own "images": true or false overrides this."""
+        own = tt.get("images")
+        if isinstance(own, bool):
+            return own
+        cmds = list(tt.get("allow_commands") or []) + list(tt.get("report_commands") or [])
+        return (bool(tt.get("graphics")) or name in IMAGE_TYPES or self._browse_brief_on(tt)
+                or any(c in (LOOK_HELPER, BROWSE_HELPER) for c in cmds))
 
     def _scratch_where(self, item, scratch, report):
         """This session's scratch and evidence folders, for the "This session" block. The rest of the

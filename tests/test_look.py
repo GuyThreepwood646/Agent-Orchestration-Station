@@ -99,7 +99,7 @@ def scratch_folder():
     cfg["providers"]["fake"] = {"kind": "agent", "cmd": [sys.executable, os.path.join(HERE, "fake_scratch_agent.py")],
                                 "prompt_via": "stdin", "local": False, "max_concurrent": 2, "hooks": ""}
     fake = {"provider": "fake", "model": "fake"}
-    cfg["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
+    cfg["task_types"] = {"t": {"images": True, "default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
                                "tiers": {"cheap": fake, "mid": fake, "top": fake}}}
     cfg["review"]["enabled"] = False
     cfg["routing_log"] = ""

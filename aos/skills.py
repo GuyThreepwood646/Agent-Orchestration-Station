@@ -78,7 +78,10 @@ def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):
     if not use:
         return ""
     lines = ["## Skills for this work",
-             "These skills hold the practice this kind of work should follow. Use them before you start."]
+             "These skills hold the practice this kind of work should follow. Use them before you start.",
+             "Where a skill's own workflow differs from this brief (running the full gate, committing, updating "
+             "story or status records, writing report files, drafting a profile), this brief wins: take the "
+             "skill's craft, not its process."]
     for s in use:
         desc = s["description"][:300]
         if inline and hooks_kind == "claude" and not text_mode:

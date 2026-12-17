@@ -244,16 +244,14 @@ type follows the packs that are on:
 |---|---|---|
 | senior-fullstack-engineer | software | feature, bugfix, refactor, tests, debugging, code-review, migration, dependency |
 | senior-ux-engineer | software, web | ui (software); visual-check (web) |
-| qa-engineer | web, game-unity | e2e (web); integration-check (game) |
+| qa-engineer | web | e2e |
 | product-reviewer | web | feature-review: whether a finished feature does what its intent and the user need, judged from evidence such as screenshots |
 | unity-engineer | game-unity | unity-scene, unity-editor, build-config |
 | game-mechanics-designer | game-unity | design, pillar-review |
 | systems-balance-analyst | game-unity | balance |
 | art-director | game-unity | visual-check (with Game (Unity) on), scene-check |
 | game-playtester | game-unity | feature-review, playtest |
-| game-playtest-harness | game-unity | integration-check, playtest, scene-check: drives the game in the Unity lane |
-| release-triage | game-unity | triage |
-| narrative-designer | narrative, game-unity | creative-writing, copy, storyboard (its story architecture workflow, once the story-architect skill), pillar-review |
+| narrative-designer | narrative, game-unity | creative-writing, copy, storyboard (its story architecture workflow, once the story-architect skill) |
 | vgac-unity-assets | game-3d | vgac (needs the Video Game Asset Creator app running locally) |
 
 These also ship, for other uses:
@@ -262,7 +260,16 @@ These also ship, for other uses:
 |---|---|
 | model-router | The orchestrator's planning, routing, briefing and review rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
-| product-reviewer, qa-engineer, release-triage | Hand-offs the skills above point to |
+| game-playtest-harness, release-triage | Not attached to a check: the play checks' and triage's own briefs hold the method and name the reference files to open when needed (kit pitfalls, ranking methods, fix-list layout). Attach them to an item for a hands-on playtest outside AOS's lane or a release go/no-go |
+| product-reviewer, qa-engineer | Hand-offs the skills above point to |
+
+Each session gets only what its task type uses. A skill's SKILL.md is pasted whole into the brief, so it
+holds the craft every session of that type needs; standalone workflow (the full gate, records, commits,
+report formats, audits) sits in its `references/` files, read on demand, and the brief says AOS's own rules
+win over a skill's process. The game's design brief goes whole only to task types that shape what a player
+meets (design, feature, ui, unity-scene, balance, writing, art and the play checks; a task type's own
+`"design_brief": true|false` overrides), and the rest get its path. The look instructions for pictures go
+to types with graphics, look or browse commands, or image work (`"images": true|false` overrides).
 
 Claude Code sessions get each skill's text in their brief (with `lean_sessions` off, they get the
 plugin with `--plugin-dir` and load skills as `aos-skills:<name>`); Antigravity and ChatGPT (Codex)

@@ -82,8 +82,7 @@ item, its pass mark, the files you are cleared to change and its checks are at t
    NEEDS_FILE: <path in the repo> - <why you need it>. The coordinator adds the file to your claim
    when no other item holds it (or once the holder has merged) and runs you again with it.
 2. You can run commands in your worktree: the project's scripts and tools, read-only git (log, show,
-   diff, blame), the targeted check. Never run the full test suite or Unity: the coordinator merges
-   finished items in batches, tests each batch once, and runs Unity. AOS's guard refuses what is not
+   diff, blame), the targeted check. {never_run} AOS's guard refuses what is not
    yours to do (commits and branches, installs, downloads, system changes).
 3. Do not commit, push, switch branches or create worktrees. The coordinator commits after review.
 4. Do not edit {brief}.
@@ -1208,10 +1207,18 @@ When you finish, end with the report the rules above describe."""
 # Added to every brief of a session that can run commands. Images cost a lot of context: each one a
 # session opens stays in its conversation and is read again on every later step, so sessions hand
 # images to look.py (a separate one-off call to a cheap vision model) and keep only its text answer.
-SCRATCH_BRIEF = """## Screenshots, images and bulky output
+SCRATCH_BRIEF = """## Scratch folder and bulky output
 - Your scratch folder is named under "This session" (it is also in AOS_SCRATCH; TEMP and TMP point
   inside it). Save screenshots, renders, logs, dumps and other bulky output there, never among the
   project files. It is not committed, and it is deleted when this session ends.
+- Long logs and dumps: write them to a file in the scratch folder and search it (grep, Select-String)
+  instead of printing them whole.{no_images}"""
+SCRATCH_NO_IMAGES = """
+- Do not open an image yourself (each one stays in your context); if you must know what one shows, ask:
+  python -X utf8 {look} ask <image> "<question>"
+"""
+# Added for sessions that make or judge pictures (graphics, look or browse commands, image task types).
+SCRATCH_IMAGES = """## Screenshots and images
 - Do not open screenshots or renders yourself: every image you open stays in your context and is paid
   for again on every later step. Ask about them with AOS's look command instead, which sends the image
   to a separate cheap vision model and gives you only its text answer:
@@ -1225,9 +1232,7 @@ SCRATCH_BRIEF = """## Screenshots, images and bulky output
 - Read state as text first where you can (a UI hierarchy dump, the console or log, test output, page
   text) and use look for what only the picture shows.
 - Open an image yourself only when look answers UNSURE or contradicts other evidence, and then open
-  the smaller copy `python -X utf8 {look} shrink <image>` prints, never the full-size file.
-- Long logs and dumps: write them to a file in the scratch folder and search it (grep, Select-String)
-  instead of printing them whole."""
+  the smaller copy `python -X utf8 {look} shrink <image>` prints, never the full-size file."""
 
 # Checking web work in a browser (the web pack's ui, visual-check and feature-review types), with AOS's browse command.
 BROWSE_BRIEF = """## Checking your work in the browser

@@ -191,6 +191,8 @@ want = ["Assets/Game/Art/Fauna/Fox_1234abcd.meta", "Assets/Game/Art/Fauna/Fox_12
 assert it["vgac_files"] == want, it["vgac_files"]
 # The check-in and the follow-up item come right after the report, on the session's thread.
 wait(e, lambda: e.store.query("SELECT id FROM work_items WHERE task_type='unity-editor'"))
+# The check-in runs on its own thread beside the follow-up item: wait for it rather than race it.
+wait(e, lambda: all(w in git("ls-files", "Assets").split() for w in want))
 tracked = git("ls-files", "Assets").split()
 assert all(w in tracked for w in want), tracked
 assert not any("Owl" in t for t in tracked), tracked

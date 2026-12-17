@@ -131,11 +131,11 @@ PACKS = {
                    "balance": ["systems-balance-analyst"], "design": ["game-mechanics-designer"],
                    "ui": ["senior-ux-engineer"], "visual-check": ["art-director"],
                    "feature-review": ["game-playtester"],
-                   "integration-check": ["qa-engineer", "game-playtest-harness"],
-                   "playtest": ["game-playtester", "game-playtest-harness"],
-                   "scene-check": ["art-director", "game-playtest-harness"],
-                   "pillar-review": ["game-mechanics-designer", "narrative-designer"],
-                   "triage": ["release-triage"]},
+                   # The play checks' own briefs carry the method (PLAY_BRIEF and the check's brief); the harness,
+                   # QA and release-triage skills stay on demand through the reference files those briefs name.
+                   "playtest": ["game-playtester"],
+                   "scene-check": ["art-director"],
+                   "pillar-review": ["game-mechanics-designer"]},
         # Added to the orchestrator's brief while this pack is on (Engine._plan_body).
         "plan_notes": GAME_PLAN_NOTES,
         "sections": ["unity"],

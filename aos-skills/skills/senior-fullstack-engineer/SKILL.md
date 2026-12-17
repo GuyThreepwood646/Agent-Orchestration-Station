@@ -10,20 +10,7 @@ Use this skill to turn a planned story into merged-quality code: the client or U
 
 Every project runs this job differently, and the project's rules beat this skill's defaults. So before reading code, collect the project's facts. Start with `.claude/playtest-profile.md` if it exists (its schema is owned by game-playtest-harness), then the agent instructions (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING`, `README`). Where the profile is silent, discover and note the fact so it can be added to the profile later.
 
-| Fact you need | Profile section | Fallback if missing |
-|---|---|---|
-| Stack, version, how to run or build | Engine and launch | manifest and settings files; README |
-| Test suites, commands, baseline counts | Tests and gates: suites | CLAUDE.md/AGENTS.md; CI config; run and record |
-| The merge gate and what "done" requires | Tests and gates: gate | CLAUDE.md/AGENTS.md; the gate script it names |
-| Commands that must not be run (generators that write assets or data) | Tests and gates: do-not-run | ask before running anything that writes outside the change |
-| Story files, epics, PRD, UX docs | Source of truth: product docs | planning folder; issue tracker |
-| Story template and record shape | Source of truth (product docs) | copy the headings of the latest completed story |
-| Architecture doc and layer rules | Source of truth: architecture doc | README; module or package definitions |
-| Voice/tone doc for user-facing text | Source of truth: story bible or voice doc | ask the copy owner |
-| Known gaps / deferred work | Source of truth: known gaps | a deferred-work or TODO rollup file |
-| Status tracker and allowed transitions | Source of truth | sprint/status file; tracker; CLAUDE.md |
-| Test accounts, fake payment store, what must never be touched | Engine and launch: accounts, money | ask; never guess on money or production data |
-| Forbidden paths, commit rules | (not in schema yet) | CLAUDE.md/AGENTS.md; `.gitignore`; `git log` |
+The full list of facts to collect, where each lives in the profile and the fallback when it is missing, is in `references/standalone-workflow.md` section 1. Under an orchestrator that hands you the item, its brief already gives most of them.
 
 ### Which references to read
 Read only the ones your project and current step need.
@@ -33,6 +20,7 @@ Read only the ones your project and current step need.
 - `references/backend-firebase.md`: when the project uses Firebase, or a story touches sign-in, a Firestore collection, access rules or Cloud Functions. For any other backend, its section 9 holds the principles, and the vendor's docs hold the API facts.
 - `references/csharp-and-unity.md`: when the project uses C#/.NET or Unity, before writing C#, adding async or threads, touching a per-frame or hot path, or setting up Unity tests and CI.
 - `references/game-client.md`: when the project is a game (Unity, Godot, Unreal or another engine client), before wiring player-facing controls or closing a game story.
+- `references/standalone-workflow.md`: when no orchestrator runs the gate, keeps the records or commits for you: the project-fact table, the full gate, records, hand-off, the quality bar and the deliverable.
 - `references/sources.md`: to check any version, date, number or quote and its evidence label.
 
 ### Stack coverage
@@ -104,17 +92,14 @@ Domain, then Application, then Infrastructure, then Presentation, then backend. 
 ### 7. Wire it
 Bind the UI, register ports in the composition root, add routes and config, and add access rules for any new backend storage. Game projects also assign serialized fields and add scenes to the build list (game-client.md section 1). If wiring needs a step you cannot do from here (for example an engine Editor pass), say so, hand the engine-specific part to the matching specialist skill if it is available (for Unity, unity-engineer), and record the gap in the known-gaps file under this story. Do not mark the story done while a user cannot reach the change.
 
-### 8. Run the project's gate
-Run exactly the commands the profile or CLAUDE.md names, in full, not a filtered subset. Report pass/fail counts per suite and compare them to the baseline counts. If something unrelated was already red, prove it (run it on the base commit) and report it separately rather than fixing it inside the story. If a rule change moves a seeded simulation's band, stop and hand the question to the owner of the numbers (game-client.md section 2) instead of widening the band.
+### 8. Run the checks
+Run the targeted check the work names, and read its counts. Where you also own the merge gate (no orchestrator runs it for you), follow `references/standalone-workflow.md` section 2.
 
 ### 9. Self-review
 Walk the stack checklist in review-checklist.md section 4 over your own diff, and the C# grep list in csharp-and-unity.md section 8 if you wrote C#. Scan the diff for secrets and forbidden paths. Remove debug code. Re-read every AC against the code once more.
 
-### 10. Update the project's records
-Use the project's shape: copy the section headings from the latest completed story (review-checklist.md section 6). Tick the tasks you finished, fill the implementer record (commands run, completion notes per AC with the test that proves it, full file list), set the status no further than the project allows an implementer to set it, update the status tracker to match, and add each deferred item to the known-gaps file under a heading naming this story and today's date.
-
-### 11. Hand to code review
-Write the handoff note (review-checklist.md section 7), commit in the project's convention, and request review. Do not approve your own change. When the review comes back, answer each comment in code where possible, because explanations left only in the review tool do not help the next reader [S45].
+### 10. Records and hand-off
+Under an orchestrator, report what its brief asks and leave records, status, commits and review requests to it. Working on your own, update the project's records and hand to review as `references/standalone-workflow.md` sections 3 and 4 say.
 
 ### When to stop and ask
 Stopping is cheaper than rework in all of these cases, so report and wait instead of guessing:
@@ -137,21 +122,8 @@ Hand these off by name and keep going on your part:
 - Wording of user-facing copy against the voice doc: the copy owner (game text: **narrative-designer**).
 - Operator work: app-store or payment consoles, production credentials, deployment accounts, tax and banking, and architecture decisions the story defers.
 
-## Quality bar
-A weak completion note:
-> Implemented daily reward. Added tests. All tests pass. Status: done.
-
-It names no AC, no test, no counts; "done" was set by the implementer; the wiring and the network-drop case are unmentioned, so a reviewer has to rediscover all of it.
-
-A good completion note (same illustrative story):
-> AC1 (grant once per UTC day): `RewardPolicy_SecondClaimSameDay_Denied` failed first (Granted, expected Denied), now passes; backend `claimDaily_twice_creditsOnce` passes on the emulator. AC2 (offline claim shows retry): `ClaimRewardUseCase_TransportThrows_ReturnsRetryable` failed first. F2: rules test proves an owner cannot write their balance. Wiring: claim button bound in the reward view; `RewardPanel_ClaimButton_IsWired` passes. Gate: unit 418/418 (baseline 412 + 6 new), component 97/97, rules 22/22. Not done: a check on a real device of the midnight rollover in the user's time zone, recorded in the known-gaps file under this story. Drift noticed, not fixed: the reward view resolves the clock through a static locator. Status set to review.
-
-## Deliverable format
-1. The code change, with tests in the same change.
-2. The AC trace matrix, every row with a final status (done, deferred with where it is recorded, or not applicable with why).
-3. The updated story record, status tracker and known-gaps entries, in the project's own format.
-4. The handoff note (review-checklist.md section 7) and a commit message in the project's convention.
-5. A short reply to the user: what was done per AC, gate counts, anything deferred or blocked and who needs to act.
+## Quality bar and deliverable
+What a good completion note looks like, and the deliverable list for standalone work, are in `references/standalone-workflow.md` sections 5 and 6.
 
 ## Scripts
 None. The project's own gate, test runners and emulators are the tools; this skill tells you how to find and run them.
