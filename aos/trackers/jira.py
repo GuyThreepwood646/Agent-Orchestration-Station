@@ -26,8 +26,14 @@ MAX_BODY = 8 * 1024 * 1024         # a reply bigger than this is a bad reply
 FIELDS = ("summary", "description", "status", "issuetype", "priority", "labels", "parent", "subtasks",
           "issuelinks", "attachment", "comment")
 
+# source "mcp" fetches through Atlassian's MCP server instead (aos/trackers/jira_mcp.py): mcp_server is the
+# name of a server the user added to Claude Code, mcp_tools the read tools a fetch session may call there.
+# The default tool names are from memory of Atlassian's Rovo MCP server and are UNVERIFIED against a live one.
+DEFAULT_MCP_TOOLS = ["getAccessibleAtlassianResources", "getJiraIssue", "searchJiraIssuesUsingJql"]
+WRITE_WORDS = re.compile(r"create|edit|update|add|transition|delete|comment", re.I)
 PROJECT_DEFAULTS = {"enabled": True, "project_keys": [], "acceptance_field": "", "comments": 5, "children": 25,
-                    "budget_chars": 8000}
+                    "budget_chars": 8000, "source": "api", "mcp_server": "atlassian",
+                    "mcp_tools": DEFAULT_MCP_TOOLS, "mcp_model": "", "mcp_timeout_s": 120}
 APP_DEFAULTS = {"base_url": "", "email": "", "token": ""}
 
 KEY = r"[A-Z][A-Z0-9_]+-[0-9]+"
@@ -49,6 +55,27 @@ def _num(v, default, lo, hi):
     return int(n) if n == n and lo <= n <= hi else default
 
 
+def default_mcp_model():
+    """The model of the config's cheap tier for a Claude provider (a model id the config already uses)."""
+    try:
+        from .. import config
+        for name in ("trivial", "docs", "feature"):
+            tier = config.DEFAULTS["task_types"][name]["tiers"]["cheap"]
+            if tier.get("provider") == "claude" and tier.get("model"):
+                return tier["model"]
+    except Exception:
+        pass
+    return "haiku"
+
+
+PROJECT_DEFAULTS["mcp_model"] = default_mcp_model()
+
+
+def read_tool_ok(name):
+    """A tool name that may be allowed to a fetch session: plain characters, and nothing that writes."""
+    return isinstance(name, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name)) and not WRITE_WORDS.search(name)
+
+
 def normalize_project(raw):
     """The project config's jira section with every value of the right type and within bounds."""
     raw = raw if isinstance(raw, dict) else {}
@@ -57,7 +84,20 @@ def normalize_project(raw):
     keys = [str(k).strip().upper() for k in keys] if isinstance(keys, list) else []
     af = raw.get("acceptance_field")
     af = af.strip() if isinstance(af, str) else ""
+    src = raw.get("source")
+    srv = raw.get("mcp_server")
+    srv = srv.strip() if isinstance(srv, str) else ""
+    tools = raw.get("mcp_tools")
+    tools = [t.strip() for t in tools if isinstance(t, str)] if isinstance(tools, list) else []
+    tools = [t for t in dict.fromkeys(tools) if read_tool_ok(t)] or list(DEFAULT_MCP_TOOLS)
+    model = raw.get("mcp_model")
+    model = model.strip() if isinstance(model, str) else ""
     return {"enabled": bool(raw.get("enabled", d["enabled"])),
+            "source": "mcp" if src == "mcp" else "api",
+            "mcp_server": srv if re.fullmatch(r"[A-Za-z0-9_-]+", srv) else d["mcp_server"],
+            "mcp_tools": tools,
+            "mcp_model": model if re.fullmatch(r"[A-Za-z0-9._:/\-]{1,80}", model) else default_mcp_model(),
+            "mcp_timeout_s": _num(raw.get("mcp_timeout_s"), d["mcp_timeout_s"], 30, 600),
             "project_keys": [k for k in dict.fromkeys(keys) if re.fullmatch(r"[A-Z][A-Z0-9_]+", k)],
             "acceptance_field": af if re.fullmatch(r"customfield_\d{1,9}", af) else "",
             "comments": _num(raw.get("comments"), d["comments"], 0, 50),
@@ -71,6 +111,40 @@ def normalize_app(raw):
     out = {k: (raw.get(k).strip() if isinstance(raw.get(k), str) else "") for k in APP_DEFAULTS}
     out["base_url"] = out["base_url"].rstrip("/")
     return out
+
+
+def detect_refs(text, host_ok, prefixes, url_for):
+    """The Jira tickets text names, in order of appearance, without repeats: links on a host host_ok accepts
+    (/browse/KEY, or selectedIssue=KEY in the query) and, when prefixes is not empty, bare keys of those
+    projects outside code. url_for(origin, key): the ticket's address (origin is "scheme://host" of the link
+    it came from, "" for a bare key). Shared by the API and MCP trackers."""
+    found = []                                   # (position, key, origin)
+    masked = text
+    for m in _URL.finditer(text):
+        masked = masked[:m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
+        url = m.group(0).rstrip(".,;:!?")
+        u = urllib.parse.urlsplit(url)
+        if not host_ok((u.hostname or "").lower()):
+            continue                             # a link on another site: its keys are not ours
+        origin = f"{u.scheme}://{u.netloc}"
+        hit = _BROWSE.match(u.path)
+        if hit:
+            found.append((m.start(), hit.group(1).upper(), origin))
+        for sel in urllib.parse.parse_qs(u.query).get("selectedIssue", []):
+            if _KEY_FULL.match(sel.upper()):
+                found.append((m.start(), sel.upper(), origin))
+    if prefixes:
+        for m in _CODE.finditer(masked):         # keys written as code are not tickets named for AOS
+            masked = masked[:m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
+        for m in _BARE.finditer(masked):
+            if m.group(1).rsplit("-", 1)[0] in prefixes:
+                found.append((m.start(), m.group(1), ""))
+    seen, refs = set(), []
+    for _, key, origin in sorted(found):
+        if key not in seen:
+            seen.add(key)
+            refs.append(Ref("jira", key, url_for(origin, key)))
+    return refs
 
 
 def default_project():
@@ -113,33 +187,9 @@ class JiraTracker(Tracker):
         if not self.configured() or not isinstance(text, str):
             return []
         base = urllib.parse.urlsplit(self.app["base_url"])
-        found = []                                   # (position, key)
-        masked = text
-        for m in _URL.finditer(text):
-            masked = masked[:m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
-            url = m.group(0).rstrip(".,;:!?")
-            u = urllib.parse.urlsplit(url)
-            if (u.hostname or "").lower() != (base.hostname or "").lower():
-                continue                             # a link on another site: its keys are not ours
-            hit = _BROWSE.match(u.path)
-            if hit:
-                found.append((m.start(), hit.group(1).upper()))
-            for sel in urllib.parse.parse_qs(u.query).get("selectedIssue", []):
-                if _KEY_FULL.match(sel.upper()):
-                    found.append((m.start(), sel.upper()))
-        prefixes = self.project["project_keys"]
-        if prefixes:
-            for m in _CODE.finditer(masked):         # keys written as code are not tickets named for AOS
-                masked = masked[:m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
-            for m in _BARE.finditer(masked):
-                if m.group(1).rsplit("-", 1)[0] in prefixes:
-                    found.append((m.start(), m.group(1)))
-        seen, refs = set(), []
-        for _, key in sorted(found):
-            if key not in seen:
-                seen.add(key)
-                refs.append(Ref("jira", key, f"{self.app['base_url']}/browse/{key}"))
-        return refs
+        host = (base.hostname or "").lower()
+        return detect_refs(text, lambda h: h == host, self.project["project_keys"],
+                           lambda origin, key: f"{self.app['base_url']}/browse/{key}")
 
     # -- check (Settings' Test button)
     def check(self):

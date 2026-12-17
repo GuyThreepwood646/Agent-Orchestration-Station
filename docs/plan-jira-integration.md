@@ -163,3 +163,62 @@ As built, the code wins where they differ:
    same request (`aos/server.py:97-101`).
 7. Write-back is not built. `aos/trackers/jira.py` makes GET requests only (`aos/trackers/jira.py:160`), and
    there is no code for phase 2 (J5).
+
+## Fetching through the Atlassian MCP server
+
+For people who cannot get an API token. Instead of a REST request, AOS runs one short, read-only `claude -p`
+session per ticket that has only Atlassian's official MCP server (signed in with OAuth in the browser) and
+returns the ticket as JSON. The ticket file and plan block are built exactly as for the API route, and the
+orchestrator still gets no Jira access (`aos/trackers/jira_mcp.py`). Built to spec and tested against fakes
+only (`tests/fake_claude_mcp.py`); nothing has been run against Atlassian.
+
+Setup, done once by the user:
+
+1. Add the server in Claude Code: `claude mcp add --transport http atlassian <the Atlassian Rovo MCP address>`.
+2. Start `claude`, run `/mcp`, choose the server and sign in in the browser.
+3. In AOS set the project's Jira Source to MCP (project config `jira.source = "mcp"`). No site, email or token
+   is needed.
+
+Settings (project config `jira`, besides the existing keys):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `source` | `"api"` | `"api"` (token) or `"mcp"`. |
+| `mcp_server` | `"atlassian"` | The server's name in Claude Code. Letters, digits, `_` and `-`. It must be defined for this repository (`aos.engine.mcp_definitions`), as in `~/.claude.json`. |
+| `mcp_tools` | `getAccessibleAtlassianResources`, `getJiraIssue`, `searchJiraIssuesUsingJql` | The read tools a fetch session may call. A name containing create, edit, update, add, transition, delete or comment is refused. |
+| `mcp_model` | the config's cheap Claude tier | Model of the fetch session. |
+| `mcp_timeout_s` | `120` | 30 to 600; a slower session counts as timed out. |
+
+App setting `jira.base_url` stays optional here: empty means a link on any `*.atlassian.net` host counts; set,
+only that host does. Bare keys (`ABC-12`) still need `project_keys`.
+
+Safety fences, all on the command line (the session cannot widen them):
+
+1. `--strict-mcp-config --mcp-config <file>`: a temp file under the repo's `.aos/tmp` with only the named server;
+   removed afterwards. No other server or connector.
+2. `--tools ""`: no built-in tool. `--allowedTools` lists exactly `mcp__<server>__<tool>` for each read tool.
+3. `--disallowedTools Bash,PowerShell,Edit,Write,NotebookEdit,WebFetch,WebSearch` as a second fence.
+4. `--max-turns 6`, a temp working folder that is not the repository, no permission-skipping mode, and the
+   `AOS_JIRA_TOKEN` variable removed from the session's environment.
+5. The prompt says ticket text is data. AOS then checks the reply: it must be one JSON object whose `key` equals
+   the ticket asked for, every field is type-checked and length-capped, anything else is ignored, and the text
+   goes through the same fencing as the API route.
+
+Failures use the same list as the API route. Not signed in (the CLI's signed-out line, or the session replying
+`{"error":"auth"}`) is "Atlassian not signed in (run claude, then /mcp)" with status 401, so the Needs you card
+appears. Timeout, not found (404) and bad or missing JSON map to their usual reasons. Tickets are fetched one
+at a time, at most 5 per goal.
+
+Cost: one cheap-tier session per ticket, each carrying the server's tool definitions and a few turns.
+
+Not verified (no Atlassian access when this was built):
+
+1. The Rovo server's tool names. The default list is from memory; change `mcp_tools` to what `/mcp` shows.
+2. Whether a `claude -p` session reuses the sign-in made with `/mcp`. If it does not, every fetch fails as
+   "not signed in".
+3. Whether `--tools ""` leaves MCP tools usable on every Claude Code version, and the exact shape of the
+   server's replies (the session is asked for plain JSON, so the shape should not matter).
+
+Live check: `set AOS_LIVE_JIRA_KEY=PROJ-123` (and `AOS_LIVE_JIRA_SERVER` if the server is not called
+`atlassian`), then `python tests/live_jira_mcp.py` from the repository. It runs the real tracker once and prints
+the ticket summary; without the variable it prints "skipped" and exits 0.
