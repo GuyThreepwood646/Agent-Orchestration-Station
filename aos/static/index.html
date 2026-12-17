@@ -592,6 +592,35 @@
       </div>
     </section>
     <section>
+      <h2>Jira tickets <span class="info" tabindex="0" role="img" aria-label="Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only. Your API token is kept in this PC's app settings file, is never shown again, and is never sent anywhere but your Jira site." data-tip="Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only. Your API token is kept in this PC's app settings file, is never shown again, and is never sent anywhere but your Jira site."></span></h2>
+      <div class="form">
+        <div class="row"><label class="shrink muted lblw" for="jiraBase">Site</label>
+          <input id="jiraBase" class="shrink" style="width:320px" placeholder="https://example.atlassian.net" autocomplete="off"></div>
+        <div class="row"><label class="shrink muted lblw" for="jiraEmail">Email</label>
+          <input id="jiraEmail" class="shrink" style="width:320px" placeholder="The account the token belongs to" autocomplete="off"></div>
+        <div class="row"><label class="shrink muted lblw" for="jiraToken">API token</label>
+          <input id="jiraToken" type="password" class="shrink" style="width:320px" autocomplete="off" placeholder="Paste the API token">
+          <span id="jiraTokenNote" class="muted"></span></div>
+        <div class="row"><label class="shrink muted lblw">Connection</label>
+          <button class="b shrink" id="jiraSave">Save</button> <button class="b shrink" id="jiraTest">Test</button>
+          <button class="b shrink" id="jiraClear">Remove token</button>
+          <span id="jiraStatus" class="muted"></span></div>
+        <div class="row"><label class="shrink muted lblw">This repository</label>
+          <label class="shrink"><input type="checkbox" id="jiraOn" style="width:auto"> Fetch tickets named in goals</label></div>
+        <div class="row"><label class="shrink muted lblw" for="jiraKeys" title="Keys a bare ABC-123 must start with to count. Empty: only full links count.">Project keys</label>
+          <input id="jiraKeys" class="shrink" style="width:320px" placeholder="PROJ, OPS (empty: only links count)"></div>
+        <div class="row"><label class="shrink muted lblw" for="jiraAcc" title="The custom field that holds acceptance criteria, such as customfield_10035. Empty: none.">Acceptance field</label>
+          <input id="jiraAcc" class="shrink" style="width:220px" placeholder="customfield_10035 (optional)"></div>
+        <div class="row"><label class="shrink muted lblw" for="jiraComments">Comments</label>
+          <input id="jiraComments" type="number" min="0" max="50" class="shrink" style="width:70px">
+          <label class="shrink muted" for="jiraChildren">Epic children</label>
+          <input id="jiraChildren" type="number" min="0" max="100" class="shrink" style="width:70px">
+          <label class="shrink muted" for="jiraBudget">Characters</label>
+          <input id="jiraBudget" type="number" min="1000" max="100000" class="shrink" style="width:90px"></div>
+        <div class="muted">Name a ticket in a goal, by link or key, and AOS gives the planner its text. The project fields are saved with Save in the project settings below.</div>
+      </div>
+    </section>
+    <section>
       <h2>Read aloud voice <span class="info" tabindex="0" role="img" aria-label="Optional. The chat can read questions aloud in the Windows voice, or in a voice copied on this PC from a short recording. Nothing leaves this PC. Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone&#x27;s who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly." data-tip="Optional. The chat can read questions aloud in the Windows voice, or in a voice copied on this PC from a short recording. Nothing leaves this PC. Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone&#x27;s who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly."></span></h2>
       
       <div class="form">
@@ -1103,6 +1132,7 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="toBase(${e.ahead || 0}, '${esc(e.branch)}', '${esc(base)}')">${esc(go)}</button> `
         + `<button class="b" onclick="post('/api/checkout/dismiss').then(() => toast('Hidden until the branch or its commits change.'))">Not now</button>`;
     }
+    if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
@@ -1764,7 +1794,46 @@ $("#tgPair").onclick = async () => tgRender(await post("/api/telegram/pair"));
 $("#tgTest").onclick = async () => { tgRender(await post("/api/telegram/test")); toast("Test message sent."); };
 $("#tgUnpair").onclick = async () => { if (confirm("Stop messaging this phone?")) tgRender(await post("/api/telegram/unpair")); };
 $("#tgClear").onclick = async () => { if (confirm("Remove the bot token and unpair?")) tgRender(await post("/api/telegram/token", {token: ""})); };
-document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => { tgRender(); vcRender(); });
+// ---- Jira tickets: the site, email and token (never shown back), a Test, and the project's jira fields.
+async function jiraRender(st) {
+  st = st || await (await fetch("/api/jira")).json();
+  $("#jiraBase").value = st.base_url || "";
+  $("#jiraEmail").value = st.email || "";
+  $("#jiraToken").placeholder = st.token_set ? "saved" : "Paste the API token";
+  $("#jiraTokenNote").textContent = st.token_set ? "Saved." : st.token_from_env ? "From AOS_JIRA_TOKEN." : "Not set.";
+  $("#jiraClear").disabled = !st.token_set;
+}
+$("#jiraSave").onclick = async () => {
+  const body = {base_url: $("#jiraBase").value.trim(), email: $("#jiraEmail").value.trim(), token: $("#jiraToken").value};
+  let st; try { st = await post("/api/jira", body); } catch (e) { return toast(e.message); }
+  $("#jiraToken").value = ""; jiraRender(st); $("#jiraStatus").textContent = st.note || "Saved.";
+};
+$("#jiraTest").onclick = async () => {
+  $("#jiraStatus").textContent = "Testing...";
+  try {
+    const r = await post("/api/jira/test");
+    $("#jiraStatus").textContent = r.ok ? `Connected as ${r.name || "your account"}.` : `Not connected: ${r.reason}.`;
+  } catch (e) { $("#jiraStatus").textContent = "Test failed: " + e.message; }
+};
+$("#jiraClear").onclick = async () => {
+  if (!confirm("Remove the Jira API token? Tickets will not be fetched until a new one is saved.")) return;
+  jiraRender(await post("/api/jira", {base_url: $("#jiraBase").value.trim(), email: $("#jiraEmail").value.trim(), clear_token: true}));
+  $("#jiraStatus").textContent = "Token removed.";
+};
+function jiraProjectRender(c) {
+  const j = c.jira || {};
+  $("#jiraOn").checked = j.enabled !== false;
+  $("#jiraKeys").value = (j.project_keys || []).join(", ");
+  $("#jiraAcc").value = j.acceptance_field || "";
+  $("#jiraComments").value = j.comments ?? 5; $("#jiraChildren").value = j.children ?? 25; $("#jiraBudget").value = j.budget_chars ?? 8000;
+}
+function jiraProjectSave(c) {
+  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked,
+            project_keys: $("#jiraKeys").value.split(",").map(x => x.trim().toUpperCase()).filter(Boolean),
+            acceptance_field: $("#jiraAcc").value.trim(), comments: Math.max(0, Math.round(+$("#jiraComments").value || 0)),
+            children: Math.max(0, Math.round(+$("#jiraChildren").value || 0)), budget_chars: Math.max(1000, Math.round(+$("#jiraBudget").value || 8000))};
+}
+document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => { tgRender(); vcRender(); jiraRender(); });
 // ---- Read aloud voices: install the engine, add voices from a recording or a clip, hear samples.
 let vcRec = null, vcShown = "";
 const vcUrls = {};
@@ -2379,6 +2448,19 @@ function render(force) {
   else if (curTab === "files") renderFiles(full, runningS);
 }
 
+// A work item's Jira tickets (item.tickets = [{key, url}]). Keys and URLs are escaped text; only http and
+// https addresses become links, and each opens in a new tab.
+function ticketLinks(i) {
+  const ts = Array.isArray(i.tickets) ? i.tickets : [];
+  if (!ts.length) return "";
+  const one = t => {
+    const key = esc(t.key), url = String(t.url || "");
+    return /^https?:\/\//i.test(url)
+      ? `<a class="mono" href="${esc(url)}" target="_blank" rel="noopener noreferrer" style="font-size:12px">${key}</a>`
+      : `<span class="mono" style="font-size:12px">${key}</span>`;
+  };
+  return ` <span class="tickets">${ts.map(one).join(" ")}</span>`;
+}
 function renderWork(full, runningS) {
   // Sessions show live use and running time, and events show their age, so those two redraw on
   // every poll (setHTML still skips the write when nothing visible changed).
@@ -2485,7 +2567,7 @@ function renderWork(full, runningS) {
       {h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
       {h: "Tier", f: "select", v: i => routeOf(i).tier, td: i => esc(routeOf(i).tier) + (i.round > 1 ? ` <span class="muted">#${i.round}</span>` : "")},
       {h: "Model", f: "select", v: i => routeOf(i).model, td: i => { const [p, ...m] = routeOf(i).model.split("/"); return `<div class="mono">${two(esc(m.join("/")), esc(p), routeOf(i).model)}</div>`; }, cls: "mid"},
-      {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>${depWait(i)}`, cls: "wide"},
+      {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>${depWait(i)}${ticketLinks(i)}`, cls: "wide"},
       {h: "Files", f: "text", v: i => i.files.join(" "), td: i => `<span class="mono">${esc(i.files[0] || "")}</span>${i.files.length > 1 ? ` <span class="muted">+${i.files.length - 1}</span>` : ""}`, cls: "mid"},
       {h: "Branch", f: "text", v: i => i.branch || "", td: i => `<span class="mono muted" title="${esc(i.branch || "")}">${esc(i.branch || "")}</span>`, cls: "mid"},
       {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted" title="${esc((i.notes || "").slice(0, 600))}">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "mid"},
@@ -2713,6 +2795,7 @@ function loadCfgForms() {
   $("#grIdle").value = gr.idle_plan_minutes ?? 5; $("#grIdleLimit").value = gr.idle_plan_limit ?? 2;
   $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
   $("#recBRules").value = rb.rules ?? 12000; $("#recBKnow").value = rb.knowledge ?? 8000; $("#recBLess").value = rb.lessons ?? 4000;
+  jiraProjectRender(c);
   $("#rawCfg").value = JSON.stringify(c, null, 2);
   if (modelsFor !== repo) loadModels(false); else refreshModelSelects();   // relabel rebuilt rows
 }
@@ -3410,6 +3493,7 @@ $("#saveSimple").onclick = async () => {
   c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
                  max_stalled_waves: Math.max(1, Math.round(+$("#grStalls").value || 2)), max_spend_usd: Math.max(0, +$("#grSpend").value || 0),
                  idle_plan_minutes: Math.max(0, +$("#grIdle").value || 0), idle_plan_limit: Math.max(1, Math.round(+$("#grIdleLimit").value || 2))};
+  jiraProjectSave(c);
   c.records = {...(c.records || {}), enabled: $("#recOn").checked, idle_curate_hours: +$("#recIdle").value || 6,
                budgets: {...((c.records || {}).budgets || {}), rules: +$("#recBRules").value || 12000,
                          knowledge: +$("#recBKnow").value || 8000, lessons: +$("#recBLess").value || 4000}};

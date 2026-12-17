@@ -73,6 +73,41 @@ def dev_status(app):
     return fn() if fn else None
 
 
+def jira_status(app):
+    """Jira's settings for the page. The token itself is never sent: only whether one is set, and where."""
+    from .trackers.jira import normalize_app
+    j = normalize_app(app.settings.get("jira"))
+    return {"base_url": j["base_url"], "email": j["email"], "token_set": bool(j["token"]),
+            "token_from_env": not j["token"] and bool(os.environ.get("AOS_JIRA_TOKEN", "").strip())}
+
+
+def save_jira(app, b):
+    """Save the site, email and token (an empty token keeps the saved one; clear_token removes it)."""
+    from urllib.parse import urlsplit
+    from .trackers.jira import normalize_app
+    cur = normalize_app(app.settings.get("jira"))
+    new = normalize_app({"base_url": b.get("base_url"), "email": b.get("email")})
+    u = urlsplit(new["base_url"])
+    if u.scheme != "https" or not u.hostname:
+        raise ValueError("the site must start with https:// and name a host, such as https://example.atlassian.net")
+    token, note = cur["token"], ""
+    old_host = (urlsplit(cur["base_url"]).hostname or "").lower()
+    if b.get("clear_token"):
+        token = ""
+    elif isinstance(b.get("token"), str) and b["token"].strip():
+        token = b["token"].strip()
+    elif old_host and old_host != u.hostname.lower() and token:
+        # The saved token goes only to the site it was made for: a changed host (a typo, say) gets none.
+        token = ""
+        note = "Token removed because the site changed; paste it again."
+    app.settings["jira"] = {"base_url": new["base_url"], "email": new["email"], "token": token}
+    app._save()
+    st = jira_status(app)
+    if note:
+        st["note"] = note
+    return st
+
+
 def state_reply(st, since=""):
     """The full state with its hash, or, when nothing but the volatile part changed since the hash
     the page sent, only the volatile part with `same: true`."""
@@ -174,6 +209,8 @@ def make_handler(app, port):
                     with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
                         page = f.read().replace("__AOS_TOKEN__", TOKEN)
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                if path == "/api/jira":
+                    return self._send(200, jira_status(app))
                 if path == "/api/telegram":
                     tg = getattr(app, "telegram", None)
                     return self._send(200, tg.status() if tg else {"off": True})
@@ -277,6 +314,11 @@ def make_handler(app, port):
                     result = svc.start(m.group(1)) if m.group(2) == "start" else svc.stop(m.group(1))
                     app.models.cache.pop(m.group(1), None)      # list its models afresh
                     return self._send(200, {"result": result})
+                if p == "/api/jira":
+                    return self._send(200, save_jira(app, b))
+                if p == "/api/jira/test":
+                    from .trackers.jira import JiraTracker
+                    return self._send(200, JiraTracker(app.settings, None).check())
                 if p.startswith("/api/telegram/"):
                     tg = getattr(app, "telegram", None)
                     if not tg:
@@ -327,6 +369,13 @@ def make_handler(app, port):
                 if p == "/api/away":
                     return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
+                if p == "/api/jira/dismiss":
+                    # The Needs you card's Dismiss: the engine records it (J2 adds dismiss_jira_auth).
+                    fn = getattr(eng, "dismiss_jira_auth", None)
+                    if not fn:
+                        return self._send(200, {"ok": False})
+                    fn()
+                    return self._send(200, {"ok": True})
                 if p == "/api/remote/check":
                     # The form's values, cleaned like a save would clean them, so a check can come before saving.
                     from . import config, remote
