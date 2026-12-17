@@ -88,15 +88,15 @@ def request(port, method, path, body=None):
 
 
 app = FakeApp()
-app.settings["jira"] = {"base_url": "https://example.atlassian.net", "email": "me@example.com", "token": SAVED_TOKEN}
+app.settings["jira"] = {"use": True, "base_url": "https://example.atlassian.net", "email": "me@example.com", "token": SAVED_TOKEN}
 httpd, port = start(app)
 try:
     # 1. GET returns the flags, never the token.
     status, raw, st = request(port, "GET", "/api/jira")
     assert status == 200, status
     assert SAVED_TOKEN not in raw, "GET /api/jira returned the token"
-    assert st == {"base_url": "https://example.atlassian.net", "email": "me@example.com", "token_set": True,
-                  "token_from_env": False}, st
+    assert st == {"use": True, "base_url": "https://example.atlassian.net", "email": "me@example.com", "token_set": True,
+                  "token_from_env": False, "source": "api", "mcp_server": "", "mcp_defined": False}, st
     print("GET never returns the token: ok")
 
     # 2. POST with an empty token keeps the saved one.
@@ -138,7 +138,7 @@ try:
     fj_srv, fj_base = fake_jira.start()
     os.environ["AOS_JIRA_API"] = fj_base
     try:
-        app.settings["jira"] = {"base_url": "https://example.atlassian.net", "email": fake_jira.EMAIL,
+        app.settings["jira"] = {"use": True, "base_url": "https://example.atlassian.net", "email": fake_jira.EMAIL,
                                 "token": fake_jira.TOKEN}
         status, raw, res = request(port, "POST", "/api/jira/test")
         assert status == 200, (status, raw)
@@ -154,17 +154,25 @@ try:
         print("test 401 reported as signed out: ok")
 
         # 8. Nothing set: not set up, and no request is made.
-        app.settings["jira"] = {"base_url": "", "email": "", "token": ""}
+        app.settings["jira"] = {"use": True, "base_url": "", "email": "", "token": ""}
         os.environ.pop("AOS_JIRA_TOKEN", None)
         n = len(fake_jira.REQUESTS)
         status, raw, res = request(port, "POST", "/api/jira/test")
         assert res == {"ok": False, "reason": "not set up"}, res
         assert len(fake_jira.REQUESTS) == n, "a request was sent with nothing set up"
+        # 8b. Use Jira off: Test does nothing, even with everything set and a good token.
+        app.settings["jira"] = {"use": False, "base_url": "https://example.atlassian.net", "email": fake_jira.EMAIL,
+                                "token": fake_jira.TOKEN}
+        n = len(fake_jira.REQUESTS)
+        status, raw, res = request(port, "POST", "/api/jira/test")
+        assert status == 200 and res["ok"] is False and "off" in res["reason"], res
+        assert len(fake_jira.REQUESTS) == n, "Test sent a request with Use Jira off"
+        print("use off: test does nothing: ok")
     finally:
         fj_srv.shutdown()
         os.environ.pop("AOS_JIRA_API", None)
     # 10. A changed host drops the saved token unless a new one is given, and the page is told why.
-    app.settings["jira"] = {"base_url": "https://example.atlassian.net", "email": "me@example.com", "token": SAVED_TOKEN}
+    app.settings["jira"] = {"use": True, "base_url": "https://example.atlassian.net", "email": "me@example.com", "token": SAVED_TOKEN}
     status, raw, st = request(port, "POST", "/api/jira", {"base_url": "https://exmple.atlassian.net",
                                                           "email": "me@example.com", "token": ""})
     assert status == 200 and st["token_set"] is False, st
@@ -188,6 +196,91 @@ try:
     status, raw, res = request(port, "POST", "/api/jira/dismiss", {})
     assert status == 200 and res == {"ok": False}, res
     print("dismiss route: ok with and without the engine method")
+
+    # 12. The switch: saved, returned, kept by later saves; no site is needed to turn it on or off.
+    app.settings["jira"] = {"base_url": "", "email": "", "token": ""}
+    status, raw, st = request(port, "GET", "/api/jira")
+    assert st["use"] is False, st
+    status, raw, st = request(port, "POST", "/api/jira", {"use": True})
+    assert status == 200 and st["use"] is True and app.settings["jira"]["use"] is True, (status, raw)
+    with open(app.file, encoding="utf-8") as f:
+        assert json.load(f)["jira"]["use"] is True
+    status, raw, st = request(port, "POST", "/api/jira", {"base_url": "https://example.atlassian.net", "email": "a@b.c", "token": "tok-DDDD"})
+    assert status == 200 and st["use"] is True and app.settings["jira"]["token"] == "tok-DDDD", "a connection save lost the switch"
+    status, raw, st = request(port, "POST", "/api/jira", {"use": False})
+    assert st["use"] is False and app.settings["jira"]["base_url"] == "https://example.atlassian.net" \
+        and app.settings["jira"]["token"] == "tok-DDDD", "turning the switch off lost the connection"
+    status, raw, st = request(port, "POST", "/api/jira", {"use": "yes"})
+    assert st["use"] is False, "a non-bool use changed the switch"
+    status, raw, st = request(port, "POST", "/api/jira", {"base_url": "", "email": "", "clear_token": True})
+    assert status == 200 and st["token_set"] is False, (status, raw)
+    status, raw, st = request(port, "POST", "/api/jira", {"base_url": "", "email": "", "token": "x"})
+    assert status == 400, "a token was saved with no site"
+    print("use switch saved and returned, no site needed: ok")
+
+    # 13. source and mcp_defined come from the repo's config and a fake ~/.claude.json; never the definition.
+    HOME = os.path.join(WORK, "home")
+    os.makedirs(HOME)
+    os.environ["HOME"] = os.environ["USERPROFILE"] = HOME
+    SECRET_URL = "https://mcp.example.invalid/secret-path-ZZZ"
+
+    class _Cfg:
+        def __init__(self, jira):
+            self.data = {"jira": jira}
+            self.dir = os.path.join(WORK, "aos")
+
+        def __getitem__(self, k):
+            return {}
+
+    class RepoEngine:
+        repo = os.path.join(WORK, "repo")
+
+        def __init__(self, jira):
+            self.cfg = _Cfg(jira)
+    os.makedirs(RepoEngine.repo)
+    app.engine = RepoEngine({"source": "mcp", "mcp_server": "atlassian"})
+    app.settings["jira"] = {"use": True, "base_url": "", "email": "", "token": ""}
+    with open(os.path.join(HOME, ".claude.json"), "w", encoding="utf-8") as f:
+        json.dump({"mcpServers": {"atlassian": {"type": "http", "url": SECRET_URL}}}, f)
+    status, raw, st = request(port, "GET", "/api/jira?repo=r")
+    assert st["source"] == "mcp" and st["mcp_server"] == "atlassian" and st["mcp_defined"] is True, st
+    assert SECRET_URL not in raw and "secret-path" not in raw, "the server definition was returned"
+    with open(os.path.join(HOME, ".claude.json"), "w", encoding="utf-8") as f:
+        json.dump({"mcpServers": {"other": {"type": "http", "url": SECRET_URL}}}, f)
+    status, raw, st = request(port, "GET", "/api/jira?repo=r")
+    assert st["mcp_defined"] is False and SECRET_URL not in raw, st
+    os.remove(os.path.join(HOME, ".claude.json"))
+    status, raw, st = request(port, "GET", "/api/jira?repo=r")
+    assert st["mcp_defined"] is False, st
+    app.engine = RepoEngine({"source": "api"})
+    status, raw, st = request(port, "GET", "/api/jira?repo=r")
+    assert st["source"] == "api" and st["mcp_defined"] is False, st
+    app.settings["jira"]["use"] = False
+    app.engine = RepoEngine({"source": "mcp"})
+    with open(os.path.join(HOME, ".claude.json"), "w", encoding="utf-8") as f:
+        json.dump({"mcpServers": {"atlassian": {"type": "http", "url": SECRET_URL}}}, f)
+    status, raw, st = request(port, "GET", "/api/jira?repo=r")
+    assert st["use"] is False and st["mcp_defined"] is False, "~/.claude.json was read with Use Jira off"
+    print("source and mcp_defined, never the definition: ok")
+
+    # 14. Test with source mcp uses the MCP tracker; with use off no session starts.
+    RAN = []
+    import aos.trackers.jira_mcp as jm
+    real_check = jm.JiraMcpTracker.check
+    jm.JiraMcpTracker.check = lambda self: RAN.append(self.project["mcp_server"]) or {"ok": True, "name": "Fake Site"}
+    try:
+        status, raw, res = request(port, "POST", "/api/jira/test?repo=r")
+        assert res["ok"] is False and RAN == [], (res, RAN)
+        app.settings["jira"]["use"] = True
+        status, raw, res = request(port, "POST", "/api/jira/test?repo=r")
+        assert res == {"ok": True, "name": "Fake Site"} and RAN == ["atlassian"], (res, RAN)
+        app.engine = RepoEngine({"source": "api"})
+        RAN.clear()
+        status, raw, res = request(port, "POST", "/api/jira/test?repo=r")
+        assert RAN == [] and res == {"ok": False, "reason": "not set up"}, (res, RAN)
+    finally:
+        jm.JiraMcpTracker.check = real_check
+    print("test route picks the MCP check for source mcp: ok")
 finally:
     httpd.shutdown()
 
@@ -201,6 +294,12 @@ assert 'rel="noopener noreferrer"' in body and 'target="_blank"' in body
 assert "/^https?:\\/\\//i.test(url)" in body, "only http and https urls may become links"
 assert "${ticketLinks(i)}" in page, "item titles do not show ticket links"
 print("index.html escapes ticket keys and urls: ok")
+jira_js = page[page.index("let jiraSt = {}"):page.index("document.querySelector('nav button[data-tab=\"settings\"]').addEventListener(\"click\", () => { tgRender()")]
+assert 'id="jiraUse"' in page and "Off: AOS never looks for Jira tickets and never asks about Jira." in page
+assert "mcp_tools" not in page[page.index('id="jiraBody"'):page.index('id="jiraBody"') + 9000].replace("jiraMcpTools", ""), "mcp_tools is an input"
+assert "mcp_tools" not in jira_js.split("function jiraProjectSave")[1], "the page saves mcp_tools"
+assert "$(\"#jiraBody\").hidden = !on" in jira_js, "the other Jira controls are not hidden when off"
+print("settings page: switch, hidden body, read-only tools: ok")
 
 shutil.rmtree(WORK, ignore_errors=True)
 print("test_jira_ui: all ok")

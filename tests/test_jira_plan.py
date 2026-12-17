@@ -55,8 +55,8 @@ os.environ["AOS_TEST_CALLS"] = CALLS
 srv, BASE = fake_jira.start()
 os.environ["AOS_JIRA_API"] = BASE            # every request goes to 127.0.0.1
 os.environ.pop("AOS_JIRA_TOKEN", None)
-GOOD = {"jira": {"base_url": SITE, "email": fake_jira.EMAIL, "token": fake_jira.TOKEN}}
-BAD = {"jira": {"base_url": SITE, "email": fake_jira.EMAIL, "token": "not-the-token"}}
+GOOD = {"jira": {"use": True, "base_url": SITE, "email": fake_jira.EMAIL, "token": fake_jira.TOKEN}}
+BAD = {"jira": {"use": True, "base_url": SITE, "email": fake_jira.EMAIL, "token": "not-the-token"}}
 
 e = Engine(repo)
 e.goal_run_tick = lambda: None
@@ -135,6 +135,28 @@ b = calls()[-1]["brief"]
 check("jira set up, no ticket named: no request and no block",
       not fake_jira.REQUESTS and "Tickets named" not in b
       and b[b.rindex("## Goal\n"):].startswith("## Goal\nFix ABC-12 in the parser\n\nReply with ONLY"), b[-200:])
+
+# 1c. Use Jira off, every other setting full: the named ticket is never looked for, no request is made, no
+# card shows even with a stale row, and the plan is the plain one.
+settings.clear()
+settings.update({"jira": {**GOOD["jira"], "use": False}})
+fake_jira.REQUESTS.clear()
+n = len(calls())
+plain = e._plan_body(f"Do {LINK1} first")
+plan(f"Do {LINK1} first")
+b = calls()[-1]["brief"]
+check("use off: the plan goes on with the goal as plain text, no ticket section",
+      len(calls()) == n + 1 and "Tickets named" not in b and "Text from a ticket" not in b and plain in b, b[-300:])
+check("use off: no request left the machine", not fake_jira.REQUESTS, fake_jira.REQUESTS)
+check("use off: nothing gathered, no card row written", e._plan_jira == {} and not e.store.kv_get("jira_auth"))
+check("use off: _gather_tickets returns at once", e._gather_tickets(f"Do {LINK1} first", None) == "" and not fake_jira.REQUESTS)
+e.store.kv_set("jira_auth", json.dumps({"key": "PROJ-1", "reason": "signed out (401)", "ts": time.time(), "goal": "x"}))
+check("use off: a stale jira_auth row shows no card", e.jira_auth_card() is None
+      and not [x for x in e.needs_you() if x["kind"] == "jira_auth"])
+settings.update(GOOD)
+check("use on again: the same row shows the card", e.jira_auth_card() is not None)
+e.dismiss_jira_auth()
+fake_jira.REQUESTS.clear()
 
 # 2. A ticket named: the first plan (or a continuing chapter's plan) carries the block right after the goal.
 plan(f"Please do {LINK1} soon")

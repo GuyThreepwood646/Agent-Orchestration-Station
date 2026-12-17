@@ -103,6 +103,8 @@ def trackers_for(app_cfg, project_cfg, ctx=None):
     """The trackers that are set up (and on for this repository), in a fixed order. ctx (repo, provider,
     aos_dir) is what the MCP route needs; with jira.source "mcp" it stands in for the API route."""
     from . import jira
+    if not jira.normalize_app((app_cfg or {}).get("jira"))["use"]:
+        return []                                  # the Use Jira switch is off: no detection, no request, no session
     if jira.normalize_project((project_cfg or {}).get("jira"))["source"] == "mcp":
         from . import jira_mcp
         first = jira_mcp.JiraMcpTracker(app_cfg, project_cfg, ctx)

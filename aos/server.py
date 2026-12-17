@@ -73,22 +73,55 @@ def dev_status(app):
     return fn() if fn else None
 
 
-def jira_status(app):
-    """Jira's settings for the page. The token itself is never sent: only whether one is set, and where."""
-    from .trackers.jira import normalize_app
+def jira_status(app, eng=None):
+    """Jira's settings for the page. The token itself is never sent: only whether one is set, and where.
+    With a repo's engine: the project's source, and for the MCP source whether the named server is defined
+    (a yes or no; the server's definition is never sent)."""
+    from .trackers.jira import normalize_app, normalize_project
     j = normalize_app(app.settings.get("jira"))
-    return {"base_url": j["base_url"], "email": j["email"], "token_set": bool(j["token"]),
-            "token_from_env": not j["token"] and bool(os.environ.get("AOS_JIRA_TOKEN", "").strip())}
+    out = {"use": j["use"], "base_url": j["base_url"], "email": j["email"], "token_set": bool(j["token"]),
+           "token_from_env": not j["token"] and bool(os.environ.get("AOS_JIRA_TOKEN", "").strip()),
+           "source": "api", "mcp_server": "", "mcp_defined": False}
+    cfg = getattr(getattr(eng, "cfg", None), "data", None)
+    if isinstance(cfg, dict):
+        p = normalize_project(cfg.get("jira"))
+        out["source"], out["mcp_server"] = p["source"], p["mcp_server"]
+        if p["source"] == "mcp" and j["use"]:
+            from .engine import mcp_definitions
+            out["mcp_defined"] = p["mcp_server"] in mcp_definitions([p["mcp_server"]], getattr(eng, "repo", "") or "")
+    return out
 
 
-def save_jira(app, b):
-    """Save the site, email and token (an empty token keeps the saved one; clear_token removes it)."""
+def jira_test(app, eng=None):
+    """Settings' Test button. Nothing is tried with Use Jira off. The project's source picks the check:
+    the MCP route runs its one short read-only session, anything else asks the API."""
+    from .trackers.jira import JiraTracker, normalize_app, normalize_project
+    if not normalize_app(app.settings.get("jira"))["use"]:
+        return {"ok": False, "reason": "Use Jira is off"}
+    cfg = getattr(getattr(eng, "cfg", None), "data", None)
+    if isinstance(cfg, dict) and normalize_project(cfg.get("jira"))["source"] == "mcp":
+        from .trackers.jira_mcp import JiraMcpTracker
+        ctx = {"repo": eng.repo, "provider": eng.cfg["providers"].get("claude") or {}, "aos_dir": eng.cfg.dir}
+        return JiraMcpTracker(app.settings, cfg, ctx).check()
+    return JiraTracker(app.settings, None).check()
+
+
+def save_jira(app, b, eng=None):
+    """Save the Use Jira switch, and the site, email and token (an empty token keeps the saved one;
+    clear_token removes it). Choice: the https check applies only to a site that is given, and a token cannot
+    be saved without one; so the switch, Remove token and a body of just {use} never need a site."""
     from urllib.parse import urlsplit
     from .trackers.jira import normalize_app
     cur = normalize_app(app.settings.get("jira"))
+    use = b["use"] if isinstance(b.get("use"), bool) else cur["use"]
+    if "base_url" not in b and "email" not in b and not b.get("clear_token") and not b.get("token"):
+        app.settings["jira"] = {"base_url": cur["base_url"], "email": cur["email"], "token": cur["token"], "use": use}
+        app._save()
+        return jira_status(app, eng)
     new = normalize_app({"base_url": b.get("base_url"), "email": b.get("email")})
     u = urlsplit(new["base_url"])
-    if u.scheme != "https" or not u.hostname:
+    given = isinstance(b.get("token"), str) and b["token"].strip()
+    if (new["base_url"] or given) and (u.scheme != "https" or not u.hostname):
         raise ValueError("the site must start with https:// and name a host, such as https://example.atlassian.net")
     token, note = cur["token"], ""
     old_host = (urlsplit(cur["base_url"]).hostname or "").lower()
@@ -100,9 +133,9 @@ def save_jira(app, b):
         # The saved token goes only to the site it was made for: a changed host (a typo, say) gets none.
         token = ""
         note = "Token removed because the site changed; paste it again."
-    app.settings["jira"] = {"base_url": new["base_url"], "email": new["email"], "token": token}
+    app.settings["jira"] = {"base_url": new["base_url"], "email": new["email"], "token": token, "use": use}
     app._save()
-    st = jira_status(app)
+    st = jira_status(app, eng)
     if note:
         st["note"] = note
     return st
@@ -210,7 +243,7 @@ def make_handler(app, port):
                         page = f.read().replace("__AOS_TOKEN__", TOKEN)
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
                 if path == "/api/jira":
-                    return self._send(200, jira_status(app))
+                    return self._send(200, jira_status(app, app.get(q["repo"]) if q.get("repo") else None))
                 if path == "/api/telegram":
                     tg = getattr(app, "telegram", None)
                     return self._send(200, tg.status() if tg else {"off": True})
@@ -315,10 +348,9 @@ def make_handler(app, port):
                     app.models.cache.pop(m.group(1), None)      # list its models afresh
                     return self._send(200, {"result": result})
                 if p == "/api/jira":
-                    return self._send(200, save_jira(app, b))
+                    return self._send(200, save_jira(app, b, app.get(q["repo"]) if q.get("repo") else None))
                 if p == "/api/jira/test":
-                    from .trackers.jira import JiraTracker
-                    return self._send(200, JiraTracker(app.settings, None).check())
+                    return self._send(200, jira_test(app, app.get(q["repo"]) if q.get("repo") else None))
                 if p.startswith("/api/telegram/"):
                     tg = getattr(app, "telegram", None)
                     if not tg:
