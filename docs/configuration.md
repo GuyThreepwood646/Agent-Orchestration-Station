@@ -19,6 +19,14 @@ cannot be closed. Everything the app stores for a repo is in `<repo>\.aos\`
 (config, SQLite state, logs), which it adds to the repo's local git exclude list. Worktrees go next
 to the repo, in `<repo>.worktrees\`.
 
+## Local Mode
+
+`local_mode` (default `false`) turns on Local Mode for the repository: AOS never commits, merges, stashes
+or pushes in it, and accepted work lands as uncommitted changes in your checkout. It is a trusted setting,
+so a repository's own `.aos\config.json` cannot turn it on until you trust that file. In Settings it is the
+**Local Mode** checkbox beside "Hold items whose files another agent holds". What the mode does, and what
+it costs, is in [How AOS works](how-it-works.md#local-mode).
+
 ## Packs
 
 A project turns on packs for the kinds of work it does: `software` (always on), `web`, `game-unity`,

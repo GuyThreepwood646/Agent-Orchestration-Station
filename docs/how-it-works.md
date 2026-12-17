@@ -84,6 +84,53 @@ if it is missing, built-in rules are used. The training document is `training_do
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
 
+## Local Mode
+
+Local Mode is for one-off ticket work that you commit yourself. With the `local_mode` setting on
+([Configuration](configuration.md#local-mode)), AOS never commits, merges, stashes or pushes in your
+repository. Agents still work one item to a worktree, and review and the batch test run as usual.
+
+What AOS does instead of committing:
+
+- **An item's result is a patch.** When its session ends, AOS writes the item's whole change, from the
+  snapshot it started at, to `.aos/patches/<item>.patch`, new files included. Its worktree is removed
+  once its batch applies it.
+- **A batch applies the patches and tests them.** The accepted patches are applied in order to a
+  detached integration worktree, and your test command runs there once, as in a normal batch.
+- **The tested result is applied to your checkout.** If the combined patch passes, AOS applies it with
+  `git apply` (no `--index`). Nothing is staged, and your branch, index and HEAD do not move. The changes
+  show as uncommitted in your IDE.
+- **Later items start from a snapshot of your checkout.** A new item's worktree starts from your checkout
+  as it is then, uncommitted changes included, so it builds on earlier applied work. The snapshot is a
+  commit object made with a private temporary index: your index, refs and stash list are not touched.
+- **A hold when your edits are in the way.** If the batch's patch does not apply cleanly over your own
+  uncommitted edits, nothing in your checkout is changed and the batch is held. Needs you shows the batch
+  and the files in the way, with **Retry** (checks again once you have cleared the way) and **Drop**.
+  Dropped items go back to review.
+- **The Ticket summary.** The Work tab lists every batch AOS applied, grouped by item, with each item's
+  files, the reviewer's summary and a suggested commit message you can copy.
+- **Revert.** An applied batch has a **Revert** button. It runs `git apply -R`, but only if the files
+  still match what AOS applied; otherwise it refuses and changes nothing. Reverted items go back to review.
+- **Mark ticket done.** Press it after you have committed the changes yourself. Applied items become
+  `merged`, and AOS removes their patches and any worktrees still left. Held batches stay. AOS does not
+  read your commits to decide this; the button is what marks items done.
+- **Status.** Applied items show `applied` ("applied, not committed") until you mark the ticket done.
+
+What is off in Local Mode:
+
+- **Stash.** AOS never stashes your changes, so a batch does not set them aside and VGAC files are not
+  stashed either.
+- **VGAC autocommit.** Imported assets are left uncommitted and listed for you.
+- **Remote tests.** Nothing is pushed to an SSH test machine; tests run on this PC.
+- **Pushing.** Nothing is pushed.
+
+What it costs:
+
+- Your branch records nothing about which item or model wrote which change. Reports take item history
+  from AOS's database only.
+- If you commit part of a ticket and edit the rest by hand, AOS cannot tell which items you kept.
+- A file you edit by hand while a batch runs can make that batch hold.
+
 ## Goals bigger than one plan
 
 Every plan says in `next` what is left of its goal. When the goal is bigger than one plan should hold (an
