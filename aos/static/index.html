@@ -427,9 +427,22 @@
       </div>
       <div id="openList"></div>
       <div id="recentList"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="wsPath" placeholder="Folder of a workspace (holds workspace.json)">
+        <button class="b primary shrink" id="wsOpenBtn">Open workspace</button>
+        <button class="b shrink" id="wsNewBtn">New workspace</button>
+      </div>
+      <div id="wsList"></div>
+      <div id="wsNewForm" class="hidden" style="margin-top:8px">
+        <div class="row"><input id="wsNewFolder" placeholder="Folder for the new workspace"><input id="wsNewName" placeholder="Name"></div>
+        <div class="muted" style="margin:6px 0 4px">Each member is a git repository. A reference member is read only: AOS reads it for context and changes nothing there.</div>
+        <div id="wsMembers"></div>
+        <div class="row"><button class="b shrink" id="wsAddMember">Add member</button><button class="b primary shrink" id="wsCreateBtn">Create workspace</button></div>
+      </div>
     </div>
   </section>
 
+  <div id="wsView" class="hidden"></div>
   <div data-pane="work">
     <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
     <div id="remoteLine" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"></div>
@@ -1002,7 +1015,8 @@ const _fetch = window.fetch.bind(window);
 window.fetch = (url, opts = {}) => _fetch(url, {...opts, headers: {...(opts.headers || {}), "X-AOS-Token": TOKEN}});
 let S = null, A = null, cfgLoaded = false, cfgRev = null, modalSrc = null, panelForced = false;
 let repo = localStorage.getItem("aos.repo") || "";
-const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repo);
+let wsFolder = "", WS = null, wsItemMember = "", repoOverride = null;   // workspace view (see renderWorkspace)
+const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repoOverride || repo);
 // Full item rows. The state lists carry only a preview of long text (the fields cut short are named
 // in "cut") and the chat's length (chat_n). Where the page shows or edits the whole text it uses the
 // full row from /api/row, kept per item until the item's "updated" stamp changes.
@@ -1036,10 +1050,16 @@ function withText(i, then) {
 // ---- Needs you: a count in the header and the tab title, a list with answer boxes, desktop alerts.
 const seenNeeds = new Set(JSON.parse(localStorage.getItem("aos.seenNeeds") || "[]"));
 let needsPrimed = false;
-function openNeeds() { $("#needsPanel").style.display = ""; document.querySelector('nav button[data-tab="work"]').click(); $("#needsPanel").scrollIntoView({behavior: "smooth"}); }
+function openNeeds() {
+  if (wsFolder && WS) { $("#wsNeeds").scrollIntoView({behavior: "smooth"}); return; }
+  $("#needsPanel").style.display = ""; document.querySelector('nav button[data-tab="work"]').click(); $("#needsPanel").scrollIntoView({behavior: "smooth"}); }
 function renderNeeds() {
-  const n = S.needs_you || [];
+  // In a workspace view the button counts the workspace's combined needs; that view draws its own list.
+  const wsOn = !!wsFolder && !!WS;
+  const n = (wsOn ? WS.needs_you : S && S.needs_you) || [];
   $("#needsBtn").textContent = n.length ? `Needs you (${n.length})` : "Needs you";
+  $("#needsBtn").classList.toggle("on", n.length > 0);
+  if (wsOn) return;
   // Shown whenever something waits on you; hidden when nothing does (or you closed it until the next new entry).
   const panel = $("#needsPanel"), sig = n.map(e => e.key).join("|");
   if (!n.length) panel.style.display = "none";
@@ -2488,15 +2508,22 @@ function renderRepos() {
     return;
   }
   const sel = $("#repoSel");
-  const opts = A.repos.map(r => `<option value="${esc(r.path)}" ${r.path === repo ? "selected" : ""}>${esc(r.name)}${r.running ? ` (${r.running} running)` : ""}</option>`).join("");
+  const wsOn = !!wsFolder, wss = A.workspaces || [];
+  const opts = wss.map(w => `<option value="ws:${esc(w.folder)}" ${wsOn && w.folder === wsFolder ? "selected" : ""}>Workspace: ${esc(w.name)}</option>`).join("")
+    + A.repos.map(r => `<option value="${esc(r.path)}" ${!wsOn && r.path === repo ? "selected" : ""}>${esc(r.name)}${r.running ? ` (${r.running} running)` : ""}</option>`).join("");
   if (sel.innerHTML !== opts) sel.innerHTML = opts;
-  sel.classList.toggle("hidden", !A.repos.length);
-  const none = !A.repos.length;
+  const none = !A.repos.length && !wss.length;
+  sel.classList.toggle("hidden", none);
   $("#repoPanel").classList.toggle("hidden", !(none || panelForced));
-  $("#tabs").classList.toggle("hidden", none);
-  $("#batchBtn").classList.toggle("hidden", none);
+  $("#tabs").classList.toggle("hidden", none || wsOn);
+  $("#batchBtn").classList.toggle("hidden", none || wsOn);
   document.querySelectorAll("[data-pane]").forEach(p => { if (none) p.classList.add("hidden"); });
-  setHTML("#openList", A.repos.length ? `<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
+  setHTML("#wsList", wss.length ? `<table><thead><tr><th>Workspace</th><th>Folder</th><th>Members</th><th>Trusted</th><th></th></tr></thead><tbody>` +
+    wss.map(w => `<tr><td>${esc(w.name)}</td><td class="mono">${esc(w.folder)}</td><td>${w.members}</td><td>${w.trusted ? "Yes" : '<span class="warn">No</span>'}</td>
+      <td style="white-space:nowrap"><button class="b" onclick="switchWorkspace(${esc(JSON.stringify(w.folder))})">Show</button> <button class="b" onclick="closeWorkspace(${esc(JSON.stringify(w.folder))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "")
+    + ((A.workspaces_recent || []).length ? `<div class="muted" style="margin:6px 0 4px">Recent workspaces</div>` +
+      A.workspaces_recent.map(p => `<div class="row" style="padding:2px 0"><span class="mono">${esc(p)}</span><button class="b shrink" onclick="openWorkspace(${esc(JSON.stringify(p))})">Open</button></div>`).join("") : "");
+  setHTML("#openList", A.repos.length ?`<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
     A.repos.map(r => `<tr><td class="mono">${esc(r.path)}</td><td>${r.running}</td><td>${r.queued}</td><td>${r.proposed}</td><td>${r.ready}</td>
       <td style="white-space:nowrap"><button class="b" onclick="switchRepo(${esc(JSON.stringify(r.path))})">Show</button> <button class="b" onclick="closeRepo(${esc(JSON.stringify(r.path))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "");
   setHTML("#recentList", A.recent.length ? `<div class="muted" style="margin:6px 0 4px">Recent</div>` +
@@ -3087,8 +3114,9 @@ function ttRow(k, t, provs) {
 
 let curTab = "work";
 function showPanes() {
-  const none = !A || !A.repos.length;
-  document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || p.dataset.pane !== curTab));
+  const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
+  document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
+  $("#wsView").classList.toggle("hidden", none || !wsOn);
 }
 // Rebuilding the tables every 2 seconds would close an open dropdown or clear selected text, so
 // wait while the user is in a control or has text selected.
@@ -3096,7 +3124,7 @@ function busy() {
   const a = document.activeElement;
   // A filter text box keeps working through a redraw (render restores it); an open dropdown would close.
   if (a && a.tagName === "INPUT" && a.dataset.ft) return false;
-  if (a && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName) && a.closest("#itemsBody, #sessionsBody, #batchesBody, #eventsBody")) return true;
+  if (a && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName) && a.closest("#itemsBody, #sessionsBody, #batchesBody, #eventsBody, #wsView")) return true;
   if ($("#modal").style.display === "flex" || $("#loDlg").style.display === "flex") return true;
   return String(window.getSelection() || "").length > 0;
 }
@@ -3169,6 +3197,9 @@ async function refresh() {
     }
     if (!ra.ok) throw Object.assign(new Error("app " + ra.status), {status: ra.status});
     A = await ra.json();
+    // A workspace that is no longer open is dropped; with no repository open, the first open workspace shows.
+    if (!(A.workspaces || []).some(w => w.folder === wsFolder)) wsFolder = "";
+    if (!wsFolder && !A.repos.length && (A.workspaces || []).length) wsFolder = A.workspaces[0].folder;
     linkBar(false); devCheck(A);
     if (!A.repos.some(r => r.path === repo)) { repo = A.repos.length ? A.repos[0].path : ""; cfgLoaded = false; }
     localStorage.setItem("aos.repo", repo);
@@ -3176,6 +3207,7 @@ async function refresh() {
     $("#awayBtn").textContent = A.away ? "Working without you" : "Work without me";
     $("#awayBtn").classList.toggle("primary", !!A.away);
     renderServices();
+    if (wsFolder) { await refreshWorkspace(); return; }
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
@@ -3199,7 +3231,7 @@ async function refresh() {
     else linkBar(false);                    // AOS answered, so it is up
   }
 }
-function switchRepo(p) { if (p !== repo) chatQueue.length = 0; repo = p; cfgLoaded = false; panelForced = false; refresh(); }
+function switchRepo(p) { if (p !== repo) chatQueue.length = 0; wsFolder = ""; repo = p; cfgLoaded = false; panelForced = false; refresh(); }
 async function openRepo(p) {
   p = (p || "").trim(); if (!p) return toast("Type or browse to a repository folder.");
   try { const j = await post("/api/repos/open", {path: p}); $("#repoPath").value = ""; switchRepo(j.path); toast("Opened " + j.path); } catch (e) {}
@@ -3207,6 +3239,75 @@ async function openRepo(p) {
 async function closeRepo(p) {
   if (!confirm(`Close ${p}? Its work items and history stay in its .aos folder and come back when you reopen it.`)) return;
   await post("/api/repos/close", {path: p});
+}
+// Workspaces: a folder of several repositories, chosen in the picker. While one is chosen its view replaces
+// the Work tab; repository views do not change.
+function switchWorkspace(folder) { wsFolder = folder; WS = null; panelForced = false; refresh(); }
+function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
+async function refreshWorkspace() {
+  const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder));
+  if (!r.ok) throw Object.assign(new Error("workspace " + r.status), {status: r.status});
+  WS = await r.json();
+  renderWorkspace();
+}
+function renderWorkspace() {
+  const W = WS;
+  if (!W) return;
+  $("#repo").textContent = "Workspace: " + W.name;
+  const J = v => esc(JSON.stringify(v));
+  const trust = W.trusted ? "" : `<div class="need"><b>Trust this workspace?</b> Its workspace.json is new or changed outside AOS. No member opens until you trust it, and its integration commands are not used.<div style="margin-top:6px"><button class="b primary" onclick="wsTrust()">Trust</button> <button class="b" onclick="wsNotNow()">Not now</button></div></div>`;
+  const members = W.members.map(m => `<tr><td>${esc(wsLabel(m.path))}</td><td class="mono">${esc(m.path)}</td><td>${esc(m.role)}</td><td>${m.reference ? "Reference" : "Working"}</td>`
+    + `<td>${m.reference ? '<span class="muted">Context only</span>' : m.open ? "Yes" : "No"}</td><td>${m.busy ? "Busy" : ""}</td>`
+    + `<td style="white-space:nowrap">${m.open && !m.reference ? `<button class="b" onclick="switchRepo(${J(m.path)})">View</button>` : ""}</td></tr>`).join("");
+  const needs = W.needs_you.length
+    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member))}</div>${needCard(e)}</div>`).join("")
+    : `<div class="empty">Nothing needs you right now.</div>`;
+  const opts = `<option value="">All members</option>` + W.members.map(m => `<option value="${esc(m.path)}" ${m.path === wsItemMember ? "selected" : ""}>${esc(wsLabel(m.path))}</option>`).join("");
+  const items = W.items.filter(i => !wsItemMember || i.member === wsItemMember)
+    .map(i => `<tr><td>${esc(i.id)}</td><td>${esc(wsLabel(i.member))}</td><td>${esc(i.title)}</td><td>${esc(i.status)}</td><td>${esc(i.task_type)}</td></tr>`).join("");
+  setHTML("#wsView", `<section><h2>${esc(W.name)} <span class="muted mono">${esc(W.folder)}</span></h2>${trust}
+    <h3>Members</h3><table><thead><tr><th>Member</th><th>Path</th><th>Role</th><th>Kind</th><th>Open</th><th>Busy</th><th></th></tr></thead><tbody>${members}</tbody></table>
+    <h3>Needs you (${W.needs_you.length})</h3><div id="wsNeeds">${needs}</div>
+    <h3>Items</h3><div class="row"><select id="wsItemSel" onchange="wsItemFilter(this.value)" style="width:auto">${opts}</select></div>
+    <table><thead><tr><th>#</th><th>Member</th><th>Title</th><th>Status</th><th>Type</th></tr></thead><tbody>${items}</tbody></table>
+    <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label></section>`);
+  renderNeeds();
+}
+function wsItemFilter(v) { wsItemMember = v; renderWorkspace(); }
+async function wsTrust() { try { await post("/api/workspaces/trust", {folder: WS.folder}); } catch (e) {} refresh(); }
+function wsNotNow() { wsFolder = ""; WS = null; refresh(); }
+async function wsLocalMode(on) {
+  try { await post("/api/workspaces/local_mode", {folder: WS.folder, on}); }
+  catch (e) { const c = $("#wsLocal"); if (c) c.checked = !on; }
+  refresh();
+}
+async function openWorkspace(folder) {
+  folder = (folder || "").trim(); if (!folder) return toast("Type or browse to a workspace folder.");
+  try { const j = await post("/api/workspaces/open", {folder}); $("#wsPath").value = ""; switchWorkspace(j.folder); toast("Opened " + j.folder); } catch (e) {}
+}
+async function closeWorkspace(folder) {
+  if (!confirm(`Close workspace ${folder}? Members that it opened close too; a member with running work keeps the workspace open.`)) return;
+  try { await post("/api/workspaces/close", {folder}); if (wsFolder === folder) { wsFolder = ""; WS = null; } } catch (e) {}
+  refresh();
+}
+function addWsMemberRow() {
+  const row = document.createElement("div");
+  row.className = "row ws-member";
+  row.innerHTML = `<input class="wm-path" placeholder="Path to a git repository, e.g. F:\\Projects\\mygame"><input class="wm-role" placeholder="Role" style="max-width:140px">`
+    + `<label class="shrink"><input type="checkbox" class="wm-ref" style="width:auto"> Reference</label><button type="button" class="b shrink">Remove</button>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("#wsMembers").appendChild(row);
+}
+async function createWorkspace() {
+  const members = [...document.querySelectorAll("#wsMembers .ws-member")].map(r => ({
+    path: r.querySelector(".wm-path").value.trim(), role: r.querySelector(".wm-role").value.trim(), reference: r.querySelector(".wm-ref").checked
+  })).filter(m => m.path);
+  try {
+    const j = await post("/api/workspaces/create", {folder: $("#wsNewFolder").value.trim(), name: $("#wsNewName").value.trim(), members});
+    $("#wsNewFolder").value = ""; $("#wsNewName").value = ""; $("#wsMembers").replaceChildren(); addWsMemberRow();
+    $("#wsNewForm").classList.add("hidden");
+    toast("Created workspace " + j.folder); switchWorkspace(j.folder);
+  } catch (e) {}
 }
 async function act(id, a, text) { await post(`/api/items/${id}/${a}`, text ? {text} : {}); }
 async function trustRepo(sha, useDefaults) {
@@ -3381,8 +3482,25 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   if (S) render(false);                     // this tab's lists may be older than the state
 });
 $("#modelsRefresh").onclick = async () => { toast("Asking each CLI for its models..."); await loadModels(true); toast("Model lists updated."); };
-$("#repoSel").onchange = e => switchRepo(e.target.value);
+$("#repoSel").onchange = e => e.target.value.startsWith("ws:") ? switchWorkspace(e.target.value.slice(3)) : switchRepo(e.target.value);
 $("#repoBtn").onclick = () => { panelForced = !panelForced; renderRepos(); };
+$("#wsOpenBtn").onclick = () => openWorkspace($("#wsPath").value);
+$("#wsNewBtn").onclick = () => $("#wsNewForm").classList.toggle("hidden");
+$("#wsAddMember").onclick = addWsMemberRow;
+$("#wsCreateBtn").onclick = createWorkspace;
+// Card buttons in the workspace view act on the member that owns the card (q() reads repoOverride when the
+// request is built, which happens inside the click). Chat and detail buttons use the open repository's own
+// state, so for those the card opens its member's repository instead.
+$("#wsView").addEventListener("click", e => {
+  const card = e.target.closest("[data-member]");
+  if (!card) return;
+  const btn = e.target.closest("button"), member = card.dataset.member;
+  if (btn && /openChat|showItems|showDiff|sendBack|openNeeds/.test(btn.getAttribute("onclick") || "")) {
+    e.stopPropagation(); e.preventDefault(); switchRepo(member); return;
+  }
+  repoOverride = member; setTimeout(() => repoOverride = null, 0);
+}, true);
+addWsMemberRow();
 $("#openBtn").onclick = () => openRepo($("#repoPath").value);
 $("#repoPath").onkeydown = e => { if (e.key === "Enter") openRepo($("#repoPath").value); };
 $("#browseBtn").onclick = async () => {

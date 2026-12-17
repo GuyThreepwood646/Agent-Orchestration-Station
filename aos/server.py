@@ -261,6 +261,8 @@ def make_handler(app, port):
                     provs = cfg["providers"] if cfg is not None and cfg.trusted else None
                     from .config import DEFAULTS
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
+                if path == "/api/workspace":
+                    return self._send(200, app.workspace(q.get("folder", "")).state(app))
                 if path == "/api/state":
                     st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
                     st["boot_id"] = BOOT_ID
@@ -336,6 +338,25 @@ def make_handler(app, port):
             p, q = self._parse()
             try:
                 b = self._body()
+                if p == "/api/workspaces/open":
+                    return self._send(200, {"folder": app.open_workspace(b["folder"]).folder})
+                if p == "/api/workspaces/close":
+                    app.close_workspace(b["folder"])
+                    return self._send(200, {"ok": True})
+                if p == "/api/workspaces/create":
+                    from .workspace import Workspace
+                    Workspace.create(b["folder"], b.get("name", ""), b.get("members") or [])
+                    return self._send(200, {"folder": app.open_workspace(b["folder"]).folder})
+                if p == "/api/workspaces/trust":
+                    # Members open only for a trusted workspace, so reopen it once trusted.
+                    ws = app.workspace(b["folder"])
+                    ws.trust()
+                    folder = ws.folder
+                    app.close_workspace(folder)
+                    return self._send(200, {"folder": app.open_workspace(folder).folder})
+                if p == "/api/workspaces/local_mode":
+                    app.workspace(b["folder"]).set_local_mode(bool(b.get("on")), app)
+                    return self._send(200, {"ok": True})
                 if p == "/api/repos/open":
                     return self._send(200, {"path": app.open(b["path"]).repo})
                 if p == "/api/repos/close":
