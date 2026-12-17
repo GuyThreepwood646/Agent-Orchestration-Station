@@ -445,7 +445,7 @@ DEFAULTS = {
             "max_concurrent": 3,
         },
         "chatgpt": {
-            # OpenAI's Codex CLI (npm i -g @openai/codex, then `codex login` with a ChatGPT account or API key).
+            # OpenAI's Codex CLI (its installer or npm i -g @openai/codex, then `codex login` with a ChatGPT account or API key).
             # The brief is piped in ("-" reads stdin); --json prints JSON Lines events.
             "kind": "agent",
             # approval_policy=never: commands inside the sandbox run, and nothing waits for a person.

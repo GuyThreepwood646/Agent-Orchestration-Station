@@ -30,7 +30,7 @@ SOFTWARE = "software"
 #   when                 {"file": "package.json"}: only when the repo has that file (root or one level down)
 #   open                 {"key": "vgac.exe", "label": "Open VGAC"}: a program the user may start from here
 # Links are official download pages. A link left empty is shown without one rather than guessed.
-CLAUDE_DOCS = "https://docs.anthropic.com/en/docs/claude-code"
+CLAUDE_DOCS = "https://code.claude.com/docs/en/setup"
 PLAYWRIGHT_DOCS = "https://playwright.dev/python/docs/intro"
 
 
@@ -47,8 +47,8 @@ PROVIDER_REQUIREMENTS = {
     "claude": _req("claude-code", "Claude Code",
                    "Runs the orchestrator, the reviewer and the work sessions that are set to the claude provider.",
                    {"kind": "provider", "provider": "claude"}, link=CLAUDE_DOCS,
-                   command="npm install -g @anthropic-ai/claude-code",
-                   after="Open a terminal and run claude once to sign in, then press Check again.",
+                   command="irm https://claude.ai/install.ps1 | iex",
+                   after="Open a new terminal and run claude auth login to sign in, then press Check again.",
                    holds=["every task type set to a claude tier"]),
     "antigravity": _req("antigravity", "Antigravity",
                         "Runs the roles and tiers that are set to the antigravity provider (the agy command).",
@@ -59,7 +59,7 @@ PROVIDER_REQUIREMENTS = {
     "chatgpt": _req("codex-cli", "Codex CLI",
                     "Runs the roles and tiers that are set to the chatgpt provider (the codex command).",
                     {"kind": "provider", "provider": "chatgpt"}, link="https://github.com/openai/codex",
-                    command="npm i -g @openai/codex",
+                    command="irm https://chatgpt.com/codex/install.ps1 | iex",
                     after="Sign in with codex login, then press Check again.",
                     holds=["every task type set to a chatgpt tier"]),
     "ollama": _req("ollama", "Ollama",

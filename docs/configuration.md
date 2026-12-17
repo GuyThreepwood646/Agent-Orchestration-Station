@@ -123,7 +123,7 @@ since it hands work to sub-agents of its own). "Default effort" leaves it to the
 CLI. Reports show the effort next to the model, so you can compare, for example, Sonnet on high
 against Opus on medium.
 
-**ChatGPT.** Install OpenAI's Codex CLI (`npm i -g @openai/codex`) and sign in with `codex login`
+**ChatGPT.** Install OpenAI's Codex CLI (`irm https://chatgpt.com/codex/install.ps1 | iex`, or `npm i -g @openai/codex`) and sign in with `codex login`
 (a ChatGPT account or an API key). No default tier uses it. Settings lists the models Codex offers
 (`codex debug models --bundled`), without the ones it marks hidden. Tested with codex-cli 0.175: implementer,
 reviewer and orchestrator all ran on it, and the work merged through a tested batch. Codex runs in its own workspace-write

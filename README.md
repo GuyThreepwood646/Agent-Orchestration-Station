@@ -115,37 +115,76 @@ The full story, with every rule and setting, is in [How AOS works](docs/how-it-w
 
 ## Quick start
 
-**Every project needs:**
+### The fast way: Setup.cmd
 
-1. Windows 10 or 11 with PowerShell (AOS is built and tested on Windows).
-2. Python 3 on your PATH (tested with 3.13) and Git.
-3. At least one coding agent CLI, installed and signed in. The defaults use
-   [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`) for every role; Antigravity
-   (`agy`), the Codex CLI (`codex`) and Ollama are optional.
-4. A git repository with at least one commit, and ideally a test command (for example
-   `python -m pytest -q`).
+1. **Get AOS.** Either clone it, if you already have Git:
+
+   ```powershell
+   git clone https://github.com/GuyThreepwood646/Agent-Orchestration-Station.git
+   ```
+
+   or, without Git, open the [repository page](https://github.com/GuyThreepwood646/Agent-Orchestration-Station),
+   press **Code, Download ZIP**, and extract it to a folder of your own (not inside a synced OneDrive folder).
+2. **Double-click `Setup.cmd`** in the AOS folder. It checks this PC and, for anything missing, asks
+   before installing it with winget or opening its download page:
+   - Python 3.10 or later
+   - Git, and your git name and email if they are not set
+   - a coding agent CLI (Claude Code by default), and signing in to it
+   - AOS's own Python packages, in a `.venv` inside the AOS folder
+
+   Run it again at any time; it only offers what is still missing. Files from a downloaded ZIP carry
+   Windows' internet mark, so Windows may ask whether to run it: choose **Run** (or **More info, Run
+   anyway**). Setup.cmd and setup.ps1 are plain text you can read first.
+3. When it says everything is there, let it start AOS, or **double-click `AOS.cmd`** from then on. The
+   dashboard opens at http://127.0.0.1:8877.
+
+`AOS.cmd` also runs the setup checks on its first start, so double-clicking it first works too.
+
+### What you need, if you install by hand
+
+| What | Why | Get it |
+|---|---|---|
+| Windows 10 or 11 with PowerShell 5.1 or later | AOS is built and tested on Windows. PowerShell comes with Windows. | |
+| [winget](https://apps.microsoft.com/detail/9NBLGGH4NNS1) (optional) | Lets Setup.cmd install the rest for you. Comes with Windows 11 as App Installer. | Microsoft Store, "App Installer" |
+| [Python](https://www.python.org/downloads/windows/) 3.10 or later (tested with 3.13) | AOS itself is a Python program. In the installer, tick **Add python.exe to PATH**. The Microsoft Store "python" shortcut that only opens the Store does not count. | `winget install Python.Python.3.13` |
+| [Git for Windows](https://git-scm.com/downloads/win) | Each agent works on its own branch in its own worktree. Set your name and email once: `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`. | `winget install Git.Git` |
+| At least one coding agent CLI, signed in | Does the actual work. The default settings use Claude Code for every role. | See below |
+
+**Coding agent CLIs** (install one or more, then sign in; open a new terminal afterwards so it is on PATH):
+
+| CLI | Install | Sign in |
+|---|---|---|
+| [Claude Code](https://code.claude.com/docs/en/setup) (`claude`), the default | `irm https://claude.ai/install.ps1 \| iex` or `winget install Anthropic.ClaudeCode` | `claude`, then `/login` |
+| [Codex CLI](https://github.com/openai/codex) (`codex`), for ChatGPT models | `irm https://chatgpt.com/codex/install.ps1 \| iex` | `codex login` |
+| [Antigravity](https://antigravity.google/download/) (`agy`) | Download page | `agy login` |
+| [Ollama](https://ollama.com/download) (`ollama`), free local models | `winget install Ollama.Ollama` | none |
+
+To check a machine without installing anything, run `.\setup.ps1 -CheckOnly` in PowerShell.
+
+**For each project you open with AOS:** a git repository with at least one commit, and ideally a test
+command (for example `python -m pytest -q` or `npm test`).
 
 **Each pack adds its own needs.** AOS shows them in **Settings, Requirements** once the pack is on, as
 found or missing, with the download link, the command to run and a **Check again** button. It never
 installs a program on its own. Playwright for screenshots, the one exception, has an **Install** button
 that asks for a folder first.
 
-- Web: Node.js and npm if the project has a `package.json`; Playwright for AOS (optional, for
-  screenshots).
-- Game (Unity): the Unity Editor version in `ProjectVersion.txt`.
-- 3D art: Blender, and VGAC running.
+- Web: [Node.js](https://nodejs.org/en/download) and npm if the project has a `package.json`;
+  [Playwright](https://playwright.dev/python/docs/intro) for AOS (optional, for screenshots).
+- Game (Unity): the [Unity Editor](https://unity.com/download) version in `ProjectVersion.txt`.
+- 3D art: [Blender](https://www.blender.org/download/), and VGAC running.
 - Story and text: nothing.
 
 **Then:**
 
-1. Start AOS from this folder. The first run makes a `.venv` and installs its two packages (psutil and
-   Pillow); the dashboard opens at http://127.0.0.1:8877.
+1. Start AOS: double-click `AOS.cmd` (if AOS is already running, it just opens the dashboard), or from
+   PowerShell in the AOS folder:
 
    ```powershell
    .\run.ps1
    ```
 
-   Or double-click `AOS.cmd`, which also just opens the dashboard if AOS is already running.
+   The dashboard opens at http://127.0.0.1:8877.
 2. **Open your repository**: type its path or use Browse. Several can be open at once.
 3. **Check Settings**: the packs (accept or change what AOS suggests), the models for each task type, the
    orchestrator and the reviewer, your test command, how many sessions may run at once, and the
@@ -205,6 +244,9 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 
 ## Troubleshooting
 
+- **Setup or AOS.cmd says Python, Git or an agent is missing right after installing it.** Close the window
+  and double-click it again: installers update PATH for new windows only. Setup lists what it found and
+  the link for each thing still missing.
 - **An agent CLI is signed out.** Needs you shows **Sign in**, which opens the CLI's own sign-in; work
   for that provider waits and carries on once you are back.
 - **A provider shows "(not installed)".** Install its CLI, make sure it is on your PATH, and press

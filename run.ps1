@@ -24,10 +24,27 @@ $env:PIP_CACHE_DIR = Join-Path $here ".pipcache"
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 $py = Join-Path $here ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) {
-    python -m venv (Join-Path $here ".venv")
+    # A real Python 3.10 or later: the py launcher first, then python. The Microsoft Store's python
+    # stub prints nothing and fails, so it is skipped.
+    $base = $null
+    foreach ($c in @(@('py', '-3'), @('python'), @('python3'))) {
+        if (-not (Get-Command $c[0] -ErrorAction SilentlyContinue)) { continue }
+        $rest = @($c | Select-Object -Skip 1)
+        $v = & $c[0] @rest -c "import sys; print(int(sys.version_info >= (3, 10)))" 2>$null
+        if ($LASTEXITCODE -eq 0 -and "$v".Trim() -eq '1') { $base = $c; break }
+    }
+    if (-not $base) {
+        Write-Host "AOS needs Python 3.10 or later, and none was found on PATH." -ForegroundColor Yellow
+        Write-Host "Double-click Setup.cmd to install it, or get it from https://www.python.org/downloads/windows/"
+        exit 1
+    }
+    $rest = @($base | Select-Object -Skip 1)
+    & $base[0] @rest -m venv (Join-Path $here ".venv")
+    if (-not (Test-Path $py)) { Write-Host "Could not make .venv with $($base -join ' ')." -ForegroundColor Red; exit 1 }
 }
 # Every start, so a requirement added later (Pillow, for the look command) reaches existing installs.
 & $py -m pip install -q --disable-pip-version-check -r (Join-Path $PSScriptRoot "requirements.txt")
+if ($LASTEXITCODE -ne 0) { Write-Host "pip could not install AOS's packages; see above. Trying to start anyway." -ForegroundColor Yellow }
 Set-Location $here
 $devArgs = @()
 if ($Dev) { $devArgs = @("--dev") }

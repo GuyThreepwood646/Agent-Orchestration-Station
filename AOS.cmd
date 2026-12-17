@@ -10,6 +10,16 @@ if not errorlevel 1 (
     timeout /t 3 >nul
     exit /b 0
 )
+rem First run on this PC: check for Python, Git and an agent CLI, and offer to install what is missing.
+if not exist "%~dp0.venv\Scripts\python.exe" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup.ps1" -NoStart
+    if errorlevel 1 (
+        echo.
+        echo Setup is not finished. Install what it lists, then double-click AOS.cmd again.
+        pause
+        exit /b 1
+    )
+)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0run.ps1" -Dev
 if errorlevel 1 (
     echo.

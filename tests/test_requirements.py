@@ -131,7 +131,7 @@ def test_command_found_and_missing_with_version():
         r = look(e)
         assert not r["node"]["found"] and "not on PATH" in r["node"]["reason"] and r["node"]["state"] == "missing"
         assert r["node"]["link"] == "https://nodejs.org/en/download" and r["node"]["command"]
-        assert not r["claude-code"]["found"] and r["claude-code"]["link"].startswith("https://docs.anthropic.com/")
+        assert not r["claude-code"]["found"] and r["claude-code"]["link"].startswith("https://code.claude.com/")
     finally:
         os.environ["PATH"] = PATH0
 
@@ -385,7 +385,7 @@ def test_telegram_notice_once_with_link():
         tg._push()
         notes = [t for t in sent if "Claude Code is missing" in t]
         assert len(notes) == 1, sent
-        assert "https://docs.anthropic.com/en/docs/claude-code" in notes[0] and "npm install -g" in notes[0]
+        assert "https://code.claude.com/docs/en/setup" in notes[0] and "install.ps1" in notes[0]
         e.create_item("a", "", "bugfix", ["a.py"])
         tg._push()
         assert len([t for t in sent if "Claude Code is missing" in t]) == 2     # held: once more
