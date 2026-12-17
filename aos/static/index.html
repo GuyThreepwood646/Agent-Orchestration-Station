@@ -451,6 +451,7 @@
           <div id="orchConv" aria-live="polite"><div id="orchThread"></div><div id="orchStatus" class="muted"></div></div>
           <textarea id="goal" rows="3" placeholder="Message the orchestrator, or describe a goal to plan. Enter sends, Shift+Enter starts a new line."></textarea>
           <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Open this same conversation in the chat window">Open in window</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b shrink" id="planBtn">Plan work items</button> <button class="b primary shrink" id="orchSend">Send message</button></div>
+          <div class="warn" id="planWarn" style="display:none"></div>
           <div class="muted" id="orchWho">Same orchestrator as the chat window and as planning. Only New orchestrator in Settings starts a fresh one.</div>
         </div>
       </section>
@@ -701,6 +702,21 @@
           <label class="shrink muted lblw" title="An agent maps the project's layout, commands, conventions and guidance files into .aos/records/PROJECT.md. Planners and agents read it. It reads the repository and changes nothing in it.">Project survey</label>
           <span id="surveyNote" class="muted" style="flex:1 1 0;min-width:0"></span>
           <button class="b shrink" id="surveyBtn" onclick="surveyRun()">Survey again</button>
+        </div>
+        <div id="contractsBox">
+          <div class="row"><label class="shrink muted lblw" title="Things other work depends on staying as they are (an API, shared types, a schema, a locked spec, design tokens, golden values, env variables). Kept in .aos/contracts.json; each has a doc in the records.">Contracts</label><span id="contractsNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" onclick="contractForm()">Add a contract</button></div>
+          <div id="contractsList"></div>
+          <div id="contractForm" style="display:none;margin:6px 0">
+            <input type="hidden" id="cfOld">
+            <div class="row"><label class="shrink muted lblw">Name</label><input id="cfName" placeholder="save-api"></div>
+            <div class="row"><label class="shrink muted lblw">Kind</label><select id="cfKind"><option>api</option><option>types</option><option>schema</option><option>spec</option><option>tokens</option><option>golden</option><option>env</option></select></div>
+            <div class="row"><label class="shrink muted lblw">Owner</label><input id="cfOwner" placeholder="a member or folder that defines it"></div>
+            <div class="row"><label class="shrink muted lblw">Used by</label><input id="cfUsers" placeholder="comma separated paths or globs, such as web/**"></div>
+            <div class="row"><label class="shrink muted lblw">Files</label><input id="cfFiles" placeholder="comma separated paths or globs where it is defined"></div>
+            <div class="row"><label class="shrink muted lblw">Change rule</label><select id="cfChange"><option value="">default for the kind</option><option>with-users</option><option>approve</option><option>free</option></select></div>
+            <div class="row"><label class="shrink muted lblw">Doc</label><input id="cfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div>
+            <div class="row"><button class="b primary shrink" onclick="contractSave()">Save</button> <button class="b shrink" onclick="$('#contractForm').style.display='none'">Cancel</button></div>
+          </div>
         </div>
         <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide"><span class="arrow"></span> Task types <span class="info" tabindex="0" role="img" aria-label="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier." data-tip="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier."></span> <span id="ttCount" class="sub"></span></h2>
         <div id="taskTypesBody">
@@ -1088,6 +1104,13 @@ function needCard(e) {
     }
     if (e.kind === "survey_first" || e.kind === "survey_stale") {
       btns = `<button class="b primary" onclick="surveyAct('run')">Survey</button> <button class="b" onclick="surveyAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "contract_candidates") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
+      btns = `<button class="b primary" onclick="contractsPost('accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="contractsPost('drop', {}, 'Dismissed.')">Dismiss</button>`;
+    }
+    if (e.kind === "contract_approve") {
+      btns = `<button class="b primary" onclick="contractsPost('approve', {item: ${e.item}}, 'Approved.')">Approve</button> <button class="b" onclick="contractsPost('refuse', {item: ${e.item}}, 'Item cancelled.')">Refuse</button> <button class="b" onclick="showItems(${e.item})">Details</button>`;
     }
     if (e.kind === "survey_settings") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.diff.map(d => esc(`${d.label}: ${d.now} -> ${d.suggested}`)).join("\n")}</div>`;
@@ -2500,6 +2523,8 @@ function renderWork(full, runningS) {
   renderLocal();
   renderRemote();
   renderSurvey();
+  renderContracts();
+  renderPlanWarn();
   if (!full) return;
   const o = S.config.orchestrator;
   const pol = S.policy || {};
@@ -2683,6 +2708,46 @@ async function surveyRun() {
 async function surveyAct(what) {
   const j = await post(`/api/survey/${what}`, {});
   toast(what === "run" ? `Survey item #${j.id} queued.` : what === "settings_apply" ? "Settings applied." : "Done.");
+}
+// Contracts (aos/contracting.py): the Settings list, the add and edit form, and the cards' buttons.
+async function contractsPost(what, body, msg) {
+  await post(`/api/contracts/${what}`, body);
+  toast(msg || "Done.");
+}
+function renderContracts() {
+  const v = S.contracts || {items: [], candidates: [], warnings: []};
+  setHTML("#contractsNote", esc(v.items.length ? `${v.items.length} contract(s) in .aos/contracts.json.` : "No contracts yet.")
+    + (v.warnings.length ? ` <span class="warn">${esc(v.warnings.join(" "))}</span>` : ""));
+  const rows = v.items.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), change: ${esc(c.change)}<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc(c.used_by.join(", ") || "none")}; files: ${esc(c.files.join(", ") || "none")}; doc: ${esc(c.doc || "none")}</div></div><button class="b shrink" onclick="contractForm(${n})">Edit</button> <button class="b shrink" onclick="contractRemove(${n})">Remove</button></div>`);
+  const cand = v.candidates.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), candidate from the survey<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc((c.used_by || []).join(", ") || "none")}; files: ${esc((c.files || []).join(", ") || "none")}; evidence: ${esc(c.evidence || "none")}</div></div><button class="b primary shrink" onclick="contractsPost('accept', {names: [S.contracts.candidates[${n}].name]}, 'Accepted.')">Accept</button> <button class="b shrink" onclick="contractsPost('drop', {names: [S.contracts.candidates[${n}].name]}, 'Dropped.')">Drop</button></div>`);
+  setHTML("#contractsList", rows.join("") + cand.join(""));
+}
+function contractForm(n) {
+  const c = n === undefined ? {name: "", kind: "api", owner: "", used_by: [], files: [], change: "", doc: ""} : S.contracts.items[n];
+  $("#cfOld").value = n === undefined ? "" : c.name;
+  $("#cfName").value = c.name; $("#cfKind").value = c.kind; $("#cfOwner").value = c.owner || "";
+  $("#cfUsers").value = c.used_by.join(", "); $("#cfFiles").value = c.files.join(", ");
+  $("#cfChange").value = n === undefined ? "" : c.change; $("#cfDoc").value = c.doc || "";
+  $("#contractForm").style.display = "";
+}
+async function contractSave() {
+  const list = id => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
+  const contract = {name: $("#cfName").value.trim(), kind: $("#cfKind").value, owner: $("#cfOwner").value.trim(),
+    used_by: list("#cfUsers"), files: list("#cfFiles"), change: $("#cfChange").value, doc: $("#cfDoc").value.trim()};
+  await contractsPost("save", {contract, old: $("#cfOld").value}, "Contract saved.");
+  $("#contractForm").style.display = "none";
+}
+async function contractRemove(n) {
+  const c = S.contracts.items[n];
+  if (!confirm(`Remove contract ${c.name}? Its doc stays in the records.`)) return;
+  await contractsPost("remove", {name: c.name}, "Contract removed.");
+}
+// The warning on the latest plan that still broke a contract rule after the orchestrator was asked again.
+function renderPlanWarn() {
+  const w = (S.contracts || {}).plan_warning, el = $("#planWarn");
+  if (!w || !w.problems || !w.problems.length) { el.style.display = "none"; return; }
+  el.style.display = "";
+  el.textContent = "The plan breaks contract rules (items " + w.items.map(i => "#" + i).join(", ") + "): " + w.problems.join(" ");
 }
 async function remotePush() {
   const j = await post("/api/remote/push", {}), r = j.result || {};
