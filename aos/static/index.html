@@ -142,7 +142,7 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: 22px; border-radius: 11px; background: var(--chip); font-size: 12px; white-space: nowrap; color: var(--ink2); border: 1px solid var(--line); font-weight: 400; }
   .chip[class*="s-"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
   .s-running, .s-merging, .s-starting, .s-waiting_vgac { color: var(--info); }
-  .s-ready, .s-merged, .s-done, .s-reported { color: var(--ok); }
+  .s-ready, .s-merged, .s-applied, .s-done, .s-reported { color: var(--ok); }
   .s-failed, .s-conflict, .s-test_failed, .s-lost, .s-error, .s-killed { color: var(--bad); }
   .s-proposed, .s-no_changes, .s-review, .s-sent_back { color: var(--warn); }
   .s-needs_input { color: var(--accent); font-weight: 500; }
@@ -430,11 +430,17 @@
   </section>
 
   <div data-pane="work">
+    <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
     <section id="needsPanel" style="display:none">
       <h2>Needs you <span class="info" tabindex="0" role="img" aria-label="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones." data-tip="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones."></span>
         <button class="b shrink" id="retryAllBtn" style="float:right;margin-left:6px;display:none">Retry all failed</button>
         <button class="b shrink" id="alertBtn" style="float:right" title="Show a desktop notification when something new needs you">Turn on desktop alerts</button></h2>
       <div id="needsList"></div>
+    </section>
+    <section id="localPanel" style="display:none">
+      <h2>Ticket summary <span class="info" tabindex="0" role="img" aria-label="Local Mode: accepted batches are left as uncommitted changes in your checkout. Review them there and commit them yourself. AOS never commits, merges or pushes." data-tip="Local Mode: accepted batches are left as uncommitted changes in your checkout. Review them there and commit them yourself. AOS never commits, merges or pushes."></span>
+        <button class="b shrink" id="localDoneBtn" onclick="localDone()" style="float:right" title="Mark the ticket done once you have reviewed and committed the changes yourself">Mark ticket done</button></h2>
+      <div id="localList"></div>
     </section>
     <div class="grid2">
       <section class="orchCard">
@@ -880,6 +886,7 @@
         <div class="row">
           <label class="shrink"><input type="checkbox" id="autoApprove" style="width:auto" title="Also: a new orchestrator's read-back is shown and work goes on, instead of waiting for your approval"> Queue orchestrator plans without my approval</label>
           <label class="shrink"><input type="checkbox" id="enforceLocks" style="width:auto"> Hold items whose files another agent holds</label>
+          <label class="shrink" title="AOS never commits, merges or pushes; accepted work is left as uncommitted changes in your checkout for you to review and commit."><input type="checkbox" id="localMode" style="width:auto"> Local Mode</label>
           <span></span>
           <button class="b primary shrink" id="saveSimple">Save</button>
         </div>
@@ -1020,6 +1027,11 @@ function needCard(e) {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
       btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
+    }
+    if (e.kind === "local_held") {
+      body = `<div class="muted" style="margin-top:4px">Batch ${e.batch} is held. Its changes are not applied to your checkout yet.</div>`
+        + ((e.held_files || []).length ? `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.held_files.map(esc).join("\n")}</div>` : "");
+      btns = `<button class="b primary" onclick="localAct(${e.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${e.batch}, 'drop')">Drop</button>`;
     }
     if (e.kind === "trust") {
       const val = v => v === null ? "(not set)" : JSON.stringify(v);
@@ -2252,7 +2264,8 @@ function setHTML(el, html) {
   el._html = html;
   el.innerHTML = html;
 }
-const chip = st => `<span class="chip s-${esc(st)}">${esc(String(st).replace("_"," "))}</span>`;
+const STATUS_TEXT = {applied: "applied, not committed"};     // labels that differ from the status name
+const chip = st => `<span class="chip s-${esc(st)}">${esc(STATUS_TEXT[st] || String(st).replace("_"," "))}</span>`;
 
 function meter(label, used, total, reserved, unit) {
   const pu = Math.min(100, used / total * 100), pr = Math.min(100, reserved / total * 100);
@@ -2371,6 +2384,7 @@ function renderWork(full, runningS) {
   // every poll (setHTML still skips the write when nothing visible changed).
   if (full || runningS.length) renderSessions();
   renderEvents();
+  renderLocal();
   if (!full) return;
   const o = S.config.orchestrator;
   const pol = S.policy || {};
@@ -2394,7 +2408,7 @@ function renderWork(full, runningS) {
   $("#showClearedLbl").title = nCleared
     ? `${cl.work_items || 0} items, ${cl.sessions || 0} sessions and ${cl.batches || 0} batch(es) cleared. Tick to show them.`
     : "Nothing is cleared";
-  const order = ["needs_input","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","cancelled"];
+  const order = ["needs_input","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","applied","cancelled"];
   const finished = ["failed","no_changes","cancelled","conflict","test_failed","sent_back"];
   const items = [...S.items].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.priority - b.priority || b.id - a.id);
   const routeOf = i => {
@@ -2495,6 +2509,49 @@ function renderWork(full, runningS) {
     ], S.batches, {}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`);
 }
 
+// Local Mode: the ticket summary (applied and held batches) and the Work tab banner. Shown only when the
+// config key local_mode is on; nothing here draws when it is off.
+const localMsgs = [];
+function renderLocal() {
+  const on = !!S.local_mode;
+  $("#localBanner").style.display = on ? "" : "none";
+  $("#localPanel").style.display = on ? "" : "none";
+  if (!on) return;
+  localMsgs.length = 0;
+  const batches = S.local_applied || [];
+  const itemHtml = (i) => {
+    localMsgs.push(i.message || "");
+    return `<div style="margin:6px 0"><b>${esc(i.title)}</b> <span class="muted mono">#${i.id}</span>
+      <div class="mono muted" style="overflow-wrap:anywhere">${(i.files || []).map(esc).join(", ") || "no files"}</div>
+      <div class="row" style="margin-top:4px"><span class="mono" style="white-space:pre-wrap;flex:1">${esc(i.message || "")}</span>
+      <button class="b shrink" onclick="copyLocal(${localMsgs.length - 1})">Copy</button></div></div>`;
+  };
+  setHTML("#localList", batches.length ? batches.map(b => `
+    <div class="need" style="border-bottom:1px solid var(--line)">
+      <div><span class="mono">Batch ${b.batch}</span> ${chip(b.status)} <span class="muted">${esc(when(b.at))}</span></div>
+      ${b.status === "held" ? `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${(b.held_files || []).map(esc).join("\n") || "No files listed."}</div>` : ""}
+      ${(b.items || []).map(itemHtml).join("")}
+      <div style="margin-top:6px">
+        ${b.status === "applied" ? `<button class="b" onclick="localAct(${b.batch}, 'revert')">Revert</button>` : ""}
+        ${b.status === "held" ? `<button class="b primary" onclick="localAct(${b.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${b.batch}, 'drop')">Drop</button>` : ""}
+      </div>
+    </div>`).join("") : `<div class="empty">No batches applied yet. Accepted work appears here once a batch applies it.</div>`);
+}
+function copyLocal(n) {
+  navigator.clipboard.writeText(localMsgs[n] || "").then(() => toast("Copied the suggested message."), () => toast("Could not copy. Select the text instead."));
+}
+async function localAct(batch, act) {
+  const ask = {revert: `Revert batch ${batch}? AOS removes the changes it applied for it from your checkout. Nothing is committed.`,
+               drop: `Drop batch ${batch}? Its held work is not applied to your checkout.`}[act];
+  if (ask && !confirm(ask)) return;
+  await post(`/api/local/${act}`, {batch});
+  toast(act === "revert" ? `Batch ${batch} reverted.` : act === "retry" ? `Batch ${batch} will be tried again.` : `Batch ${batch} dropped.`);
+}
+async function localDone() {
+  if (!confirm("Mark the ticket done? Do this after you have reviewed and committed the changes yourself. AOS commits nothing.")) return;
+  await post("/api/local/done", {});
+  toast("Ticket marked done.");
+}
 function renderSessions() {
   setHTML("#sessions", S.sessions.length ? ftable("sessions", [
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
@@ -2643,6 +2700,7 @@ function loadCfgForms() {
     $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
+  $("#localMode").checked = !!c.local_mode;
   const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
   $("#chMode").value = ch.mode || ""; $("#chEpic").value = ch.epic || "";
   $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
@@ -3342,6 +3400,7 @@ $("#saveSimple").onclick = async () => {
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
+  c.local_mode = $("#localMode").checked;
   c.chapters = {...(c.chapters || {}), mode: $("#chMode").value, epic: $("#chEpic").value.trim(),
                 trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),
