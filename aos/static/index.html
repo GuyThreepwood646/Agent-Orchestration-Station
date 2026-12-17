@@ -591,7 +591,7 @@
       <div class="form">
         <div class="row"><label class="shrink muted lblw">Use Jira</label>
           <label class="shrink"><input type="checkbox" id="jiraUse" style="width:auto"> Use Jira</label>
-          <span class="muted">Off: AOS never looks for Jira tickets and never asks about Jira.</span></div>
+          <span class="muted" id="jiraUseNote">Off: AOS never looks for Jira tickets and never asks about Jira.</span></div>
         <div id="jiraBody" hidden>
         <div class="row"><label class="shrink muted lblw" for="jiraSource">Source</label>
           <select id="jiraSource" class="shrink" style="width:auto"><option value="api">API token</option><option value="mcp">Atlassian MCP server</option></select>
@@ -1807,6 +1807,7 @@ let jiraTools = [];         // the project's read tools, shown read-only (write 
 function jiraLayout() {
   const on = $("#jiraUse").checked, mcp = $("#jiraSource").value === "mcp";
   $("#jiraBody").hidden = !on;
+  $("#jiraUseNote").textContent = on ? "On: AOS looks for tickets named in goals." : "Off: AOS never looks for Jira tickets and never asks about Jira.";
   document.querySelectorAll(".jiraApi").forEach(e => { e.hidden = mcp; });
   document.querySelectorAll(".jiraMcp").forEach(e => { e.hidden = !mcp; });
   $("#jiraSiteNote").hidden = !mcp;
@@ -1860,6 +1861,7 @@ function jiraProjectRender(c) {
   $("#jiraAcc").value = j.acceptance_field || "";
   $("#jiraComments").value = j.comments ?? 5; $("#jiraChildren").value = j.children ?? 25; $("#jiraBudget").value = j.budget_chars ?? 8000;
   jiraLayout();
+  jiraRender().then(() => { $("#jiraUse").dataset.ready = "1"; }, () => {});   // the status (source, server found) is per repository
 }
 function jiraProjectSave(c) {
   c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked, source: $("#jiraSource").value,
