@@ -526,7 +526,7 @@ DEFAULTS = {
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
-                     "existing": 3000, "training": 6000},
+                     "existing": 3000, "training": 6000, "survey": 3000},
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.
@@ -614,6 +614,11 @@ DEFAULTS = {
                                 about="Audit one small area for defects, with file:line citations"),
         "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
                                 report=True, about="Look things up and report, with sources"),
+        # The project survey (aos/survey.py): the agent changes no files; its final report is the PROJECT.md
+        # text, which the engine checks and writes into .aos/records/PROJECT.md.
+        "survey":           _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
+                                about="Maps the project's layout, commands, conventions, guidance files and "
+                                      "contracts into PROJECT.md"),
         "creative-writing": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Story, dialogue, lore and other prose, in the project's voice"),
         "storyboard":       _tt("cheap", "claude-sonnet-5-5", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-5",
@@ -710,7 +715,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 20,
+    "task_types_version": 21,         # 21: the survey type
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.

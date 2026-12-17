@@ -697,6 +697,11 @@
           <span id="packsBoxes" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 14px"></span>
         </div>
         <div class="muted" id="packsNote"></div>
+        <div class="row" id="surveyRow" style="flex-wrap:wrap">
+          <label class="shrink muted lblw" title="An agent maps the project's layout, commands, conventions and guidance files into .aos/records/PROJECT.md. Planners and agents read it. It reads the repository and changes nothing in it.">Project survey</label>
+          <span id="surveyNote" class="muted" style="flex:1 1 0;min-width:0"></span>
+          <button class="b shrink" id="surveyBtn" onclick="surveyRun()">Survey again</button>
+        </div>
         <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide"><span class="arrow"></span> Task types <span class="info" tabindex="0" role="img" aria-label="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier." data-tip="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier."></span> <span id="ttCount" class="sub"></span></h2>
         <div id="taskTypesBody">
         <label class="muted" style="font-size:12px;display:block"><input type="checkbox" id="ttShowAll" style="width:auto"> Show all task types (those of packs that are off are hidden)</label>
@@ -1080,6 +1085,13 @@ function needCard(e) {
     }
     if (e.kind === "remote_sync_hold") {
       btns = `<button class="b primary" onclick="remoteAct('check')">Check again</button> <button class="b" onclick="remoteAct('sync_off')">Turn sync off</button>`;
+    }
+    if (e.kind === "survey_first" || e.kind === "survey_stale") {
+      btns = `<button class="b primary" onclick="surveyAct('run')">Survey</button> <button class="b" onclick="surveyAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "survey_settings") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.diff.map(d => esc(`${d.label}: ${d.now} -> ${d.suggested}`)).join("\n")}</div>`;
+      btns = `<button class="b primary" onclick="surveyAct('settings_apply')">Apply</button> <button class="b" onclick="surveyAct('settings_dismiss')">Dismiss</button>`;
     }
     if (e.kind === "trust") {
       const val = v => v === null ? "(not set)" : JSON.stringify(v);
@@ -2487,6 +2499,7 @@ function renderWork(full, runningS) {
   renderEvents();
   renderLocal();
   renderRemote();
+  renderSurvey();
   if (!full) return;
   const o = S.config.orchestrator;
   const pol = S.policy || {};
@@ -2652,6 +2665,24 @@ function renderRemote() {
   const text = `${r.remote}/${base}: ${r.ahead} to push, ${r.behind} behind` + (r.last_push ? `, last push ${when(r.last_push)}` : "");
   setHTML("#remoteLine", `<b>${esc(text)}</b>` + (r.error ? ` <span class="bad">${esc(r.error)}</span>` : "")
     + (r.push !== "off" && r.ahead ? ` <button class="b primary shrink" onclick="remotePush()">Push</button>` : ""));
+}
+// The project survey (aos/surveying.py): its date and commit in Settings, and the button that starts a new one.
+function renderSurvey() {
+  const v = S.survey || {};
+  const text = v.running ? `A survey is waiting or running (item #${v.running}).`
+    : v.exists ? `Surveyed ${v.surveyed_at || "(date unknown)"} at commit ${v.commit || "unknown"}. ${v.contracts} candidate contract(s) stored.` + (v.stale ? " " + v.stale : "")
+    : "No survey yet.";
+  setHTML("#surveyNote", esc(text));
+  const btn = $("#surveyBtn");
+  if (btn) { btn.textContent = v.exists ? "Survey again" : "Survey this project"; btn.disabled = !!v.running; }
+}
+async function surveyRun() {
+  const j = await post("/api/survey/run", {});
+  toast(`Survey item #${j.id} queued.`);
+}
+async function surveyAct(what) {
+  const j = await post(`/api/survey/${what}`, {});
+  toast(what === "run" ? `Survey item #${j.id} queued.` : what === "settings_apply" ? "Settings applied." : "Done.");
 }
 async function remotePush() {
   const j = await post("/api/remote/push", {}), r = j.result || {};
