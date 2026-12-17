@@ -206,6 +206,10 @@ itself.
   no models, flat grey ground, missing sounds. AOS fills pointer files from the local LFS store
   (`git lfs checkout`, no download) in every new session worktree and once per batch in the integration
   worktree, and names in the session's brief any it could not fill, so nobody judges or "fixes" them.
+- **Pass marks that hold.** When the planner leaves it out, AOS adds to the pass mark of each feature,
+  unity-scene, unity-editor and ui item the requirement to show in PlayMode how a player reaches what it adds
+  (or say what is missing), and to each playtest-kit item the kit requirements below. The reviewer judges an
+  item by its pass mark, so neither depends on a session remembering the planning notes.
 - **Kit requirements go where the kit is built.** The game planning notes tell the planner to copy the kit's
   requirements into the pass mark of each item that builds or extends the kit: it compiles in Unity, journeys
   hold the Input System test fixture instead of deriving from it, networked runs take a free port, and

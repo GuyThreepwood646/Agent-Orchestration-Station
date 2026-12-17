@@ -666,6 +666,18 @@ def argv_starts_with(argv, prefix):
     return _prog(argv[0]) == _prog(prefix[0]) and argv[1:len(prefix)] == prefix[1:]
 
 
+# Game items whose pass mark must say how a player reaches what they add (the game planning notes ask for it).
+REACH_TYPES = frozenset({"feature", "unity-scene", "unity-editor", "ui"})
+REACH_INPUT = re.compile(r"\b(press|presses|click|clicks|tap|input|key|button|walk|menu|interact|e key)\b")
+REACH_CLAUSE = ("If this adds something a player uses: show in PlayMode how a player reaches it from the boot scene "
+                "(which scene, which input, what they see). A part nothing in the game calls yet is not done: wire it, "
+                "or say exactly what is missing.")
+KIT_WORDS = re.compile(r"playtest kit|journey test|\bjourneys?\b|capture\.run|capture points?")
+KIT_CLAUSE = ("Playtest kit requirements: it compiles in Unity, not only in the .NET test project; journeys hold the "
+              "Input System test fixture rather than derive from it; each run of a networked game takes a free port; "
+              "captures render at the target resolution, wait for the game's ready signals and a settled picture "
+              "(about 3 minutes at most, the time logged), and skip the remaining points after the first timeout.")
+
 # Task types that make or judge pictures by their nature, beyond those with graphics or look/browse commands.
 IMAGE_TYPES = frozenset({"asset-3d", "vgac", "storyboard", "ui", "visual-check", "feature-review"})
 
@@ -3091,6 +3103,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             tmp = os.path.join(scratch, "tmp")
             env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
         return env
+
+    def _game_pass_mark(self, task_type, title, description, pass_mark):
+        """(pass_mark, what was added). In a Unity game, the planning notes ask every item that adds something a
+        player uses to say in its pass mark how a player reaches it, and every playtest-kit item to carry the kit
+        requirements. The reviewer holds an item to its pass mark, so when the planner left either out, AOS
+        appends the standard wording rather than trusting the item to remember the notes."""
+        if "game-unity" not in self.packs_active():
+            return pass_mark, []
+        out, added = pass_mark.strip(), []
+        low = out.lower()
+        if task_type in REACH_TYPES and not ("playmode" in low or ("scene" in low and REACH_INPUT.search(low))):
+            out += ("\n" if out else "") + REACH_CLAUSE
+            added.append("how a player reaches it")
+        text = f"{title}\n{description}".lower()
+        if KIT_WORDS.search(text) and "free port" not in low:
+            out += "\n" + KIT_CLAUSE
+            added.append("the playtest kit requirements")
+        return out, added
 
     def _design_brief_part(self, name, tt):
         """The game's design brief for a session: whole for work that shapes what a player meets
@@ -6944,10 +6974,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
                 tier, reason = self._planned_tier(tt, w)
                 title = str(w.get("title", "untitled"))[:200]
+                pass_mark, added = self._game_pass_mark(tt, title, str(w.get("description", "")),
+                                                        str(w.get("pass_mark", "")))
+                if added:
+                    self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
                 iid = self.create_item(title, str(w.get("description", "")), tt,
                                        [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
                                        notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
-                                       pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests", "") or ""))
+                                       pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
                 by_title[title.strip().lower()] = iid
                 made.append(iid)
                 wanted.append(w.get("depends_on") or [])

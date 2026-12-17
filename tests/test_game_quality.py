@@ -478,6 +478,20 @@ def test_sessions_get_only_the_context_their_type_uses():
     assert "this brief wins" in sec and "Check first in an unfamiliar Unity project" not in sec
 
 
+def test_game_pass_marks_get_reach_and_kit_requirements():
+    e = engine(make_repo("passmarks", UNITY))
+    e.packs_active = lambda: ["software", "game-unity"]
+    pm, added = e._game_pass_mark("unity-scene", "Hub deposit kiosk", "wire the kiosk", "EditMode tests pass")
+    assert added == ["how a player reaches it"] and "from the boot scene" in pm and pm.startswith("EditMode tests pass")
+    pm, added = e._game_pass_mark("feature", "Deposit", "", "In PlayMode from Hub.unity, pressing E at the kiosk deposits")
+    assert added == []
+    pm, added = e._game_pass_mark("unity-scene", "Playtest kit: J7 trade journey", "", "In PlayMode the journey passes")
+    assert added == ["the playtest kit requirements"] and "free port" in pm
+    assert e._game_pass_mark("balance", "Tune prices", "", "sim in band") == ("sim in band", [])
+    e.packs_active = lambda: ["software", "web"]
+    assert e._game_pass_mark("feature", "Login", "", "tests pass") == ("tests pass", [])
+
+
 if __name__ == "__main__":
     import traceback
     failed = 0
