@@ -118,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         want = "Basic " + base64.b64encode(f"{EMAIL}:{TOKEN}".encode()).decode()
         if auth != want:
             return self._send(401, {"errorMessages": ["bad credentials"]})
+        if u.path == "/rest/api/3/myself":
+            return self._send(200, {"accountId": "acc-1", "displayName": "Test Tester", "emailAddress": EMAIL})
         if u.path == "/redirected":
             return self._send(200, {"key": "REDIR-1", "fields": {}})
         if u.path.startswith("/rest/api/3/issue/") and u.path.endswith("/comment"):
