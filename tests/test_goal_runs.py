@@ -110,7 +110,7 @@ merge(w1)
 tick()
 wait(e, lambda: not e.planning)
 b = calls()[-1]["brief"]
-assert "This is wave 2" in b and "Stay inside it" in b and "Work through Epic 6" in b and "- story 2" in b, b[-1500:]
+assert "This is wave 2" in b and "Stay inside it" in b and "All of Epic 6" in b and "- story 2" in b, b[-1500:]
 r = e.goal_run()
 assert r["state"] == "running" and r["wave"] == 2 and r["remaining"] == ["story 3"], r
 w2 = wave_items(r)
@@ -322,6 +322,45 @@ for i in (x, y, z, w):
 tick()                                            # both settled: the next wave as usual
 assert len(asked) == 2 and "Earlier waves are done" in asked[1], asked
 e.plan = real_plan
+
+# 13. The starting request goes to goal-run.md. From wave 2 on, a run with an epic names that file instead of
+# pasting the request; a run without an epic pastes it, cut at 1,500 characters with the file's path.
+if e.goal_run() and e.goal_run()["state"] in ("running", "planning"):
+    e.goal_run_action("stop")
+if e.goal_run():
+    e.goal_run_action("dismiss")
+START = "Work through Epic 12, part two of the list"
+top = e.store.query("SELECT MAX(id) m FROM work_items")[0]["m"] or 0
+e.goal_run_after_plan(START, {"work_items": [], "next": {"done": False, "epic": "Epic 12", "remaining": ["12-2"],
+                      "next_goal": "Story 12-2"}}, [], top)
+path = os.path.join(e.cfg.dir, "goal-run.md")
+assert os.path.isfile(path), path
+text = open(path, encoding="utf-8").read()
+assert START in text and "Epic 12" in text and time.strftime("%Y-%m-%d") in text, text
+tick()
+wait(e, lambda: not e.planning)
+b = calls()[-1]["brief"]
+assert "This is wave 2" in b and "Epic 12" in b and "goal-run.md" in b, b[-1500:]
+assert START not in b, "from wave 2 on, the starting request is not pasted when there is an epic"
+e.goal_run_action("stop") if e.goal_run()["state"] in ("running", "planning") else None
+e.goal_run_action("dismiss")
+
+SHORT = "Fix the footer colour on one page."
+LONG = "Fix the footer colour on every page of the site. " * 40      # about 1,900 characters
+for goal in (SHORT, LONG):
+    top = e.store.query("SELECT MAX(id) m FROM work_items")[0]["m"] or 0
+    e.goal_run_after_plan(goal, {"work_items": [], "next": {"done": False, "remaining": ["the header"],
+                          "next_goal": "The header"}}, [], top)
+    assert e.goal_run()["epic"] == "", e.goal_run()
+    assert open(path, encoding="utf-8").read().count(goal) == 1, "goal-run.md holds the whole request"
+    tick()
+    wait(e, lambda: not e.planning)
+    b = calls()[-1]["brief"]
+    assert "This is wave 2" in b and goal[:1500] in b, b[-1500:]
+    if goal is LONG:
+        assert goal not in b and "goal-run.md" in b, "a long request without an epic is cut, with the path"
+    e.goal_run_action("stop") if e.goal_run()["state"] in ("running", "planning") else None
+    e.goal_run_action("dismiss")
 
 e.stopped = True
 print("goal runs: ok")

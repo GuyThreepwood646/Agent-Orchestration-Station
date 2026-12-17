@@ -6,6 +6,7 @@ left (and none of its work is stuck behind a dependency that can never finish; t
 limit (waves, spend, waves that merged nothing, plans that kept failing) or when you stop
 it; each end is a Needs you entry (and so a Telegram message). Its state is one kv row, "goal_run"."""
 import json
+import os
 import re
 import time
 
@@ -15,6 +16,8 @@ KV = "goal_run"
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
 MAX_PLAN_FAILURES = 3
 STUCK_GRACE = 300          # seconds past deadlock_minutes a done run waits for the watchdog to settle stuck work
+GOAL_FILE = "goal-run.md"  # in the .aos folder: the request that started a run, whole
+GOAL_PASTE = 1500          # a request without an epic is pasted into later waves up to this many characters
 
 CONTINUE_GOAL = """Continue a goal that is planned in waves. This is wave {wave}.
 
@@ -240,9 +243,10 @@ class GoalRunMixin:
             self.log("orchestrator", f"goal run for \"{run['goal'][:80]}\" replaced by a new goal planned in waves")
         run = {"goal": goal, "epic": str(nxt.get("epic") or "").strip()[:120], "wave": 1, "floor": floor,
                "state": "running", "pending": "", "started": time.time(), "stalls": 0, "failures": 0,
-               "retry_at": 0, "why": "", "done": False}
+               "retry_at": 0, "why": "", "done": False, "goal_file": os.path.join(self.cfg.dir, GOAL_FILE)}
         self._take_next(run, nxt)
         self._save_run(run)
+        self._write_goal_file(run)
         self.log("orchestrator", f"goal run started: wave 1 planned with {len(made)} item(s); left after it: "
                                  f"{self._left(run)}. AOS plans the next wave once this one is merged")
         self._follow_epic(run["epic"])
@@ -268,13 +272,35 @@ class GoalRunMixin:
             out["next_goal"] = NEXT_FROM_REMAINING.format(what=what, left="; ".join(rem[:12]))
         return out
 
+    def _write_goal_file(self, run):
+        """The run's starting request, whole, with its epic and the date. Later waves read it by path."""
+        head = f"# Goal run started {time.strftime('%Y-%m-%d')}\n\nEpic: {run['epic'] or '(none named)'}\n\n"
+        try:
+            with open(run["goal_file"], "w", encoding="utf-8") as f:
+                f.write(head + run["goal"] + "\n")
+        except OSError as e:
+            # Without the file, later waves paste the request instead of naming it.
+            run.pop("goal_file", None)
+            self._save_run(run)
+            self.log("orchestrator", f"goal run: could not write {GOAL_FILE} ({e}); later waves paste the request")
+
     @staticmethod
     def _whole_goal(run):
-        """What the run works through: the whole epic when it has one, not only the request that began it."""
+        """What the run works through. With an epic: the epic, and the file that holds the starting request,
+        read only when a wave needs it. Without one: the request, cut when it is long, with the file's path.
+        A run started before the file existed pastes the request, as before."""
+        path = run.get("goal_file")
+        if not path:
+            if run.get("epic"):
+                return (f"All of {run['epic']}, until nothing in it is left. The request that started this run "
+                        f"was:\n{run['goal']}")
+            return run["goal"]
         if run.get("epic"):
-            return (f"All of {run['epic']}, until nothing in it is left. The request that started this run "
-                    f"was:\n{run['goal']}")
-        return run["goal"]
+            return (f"All of {run['epic']}, until nothing in it is left. The request that started this run is in "
+                    f"{path}; read it only if this wave needs it.")
+        if len(run["goal"]) <= GOAL_PASTE:
+            return run["goal"]
+        return f"{run['goal'][:GOAL_PASTE]}...\n\nThe request is longer; the whole of it is in {path}."
 
     @staticmethod
     def _take_next(run, nxt):
