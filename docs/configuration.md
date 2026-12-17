@@ -183,6 +183,28 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
 
+Records and plan prompts. The records folder has a size budget per file, in characters (see
+[Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records)):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `records.budgets.rules` | `8000` | Characters for `RULES.md`. Over budget, the orchestrator is asked to trim it in the same reply |
+| `records.budgets.knowledge` | `8000` | Characters for each `knowledge/` file |
+| `records.budgets.lessons` | `4000` | Characters for `LESSONS.md` |
+| `records.budgets.chapter` | `3000` | Characters for each `chapters/<n>.md` |
+
+`plan_budgets` caps each section of the plan prompt, in characters. A section over its budget is cut to
+its newest entries, and the line after it names the file that holds the rest. The sections are:
+
+| Key | Default | Section | Rest of it is in |
+|---|---|---|---|
+| `plan_budgets.reports` | `6000` | Reports the records have not taken in | `.aos/reports/INDEX.md` |
+| `plan_budgets.dropped` | `2000` | Tried and dropped | the chapter's knowledge file |
+| `plan_budgets.findings` | `2500` | Open findings | `.aos/findings.md` |
+| `plan_budgets.changes` | `4000` | What changed since the last plan | the reports named in it |
+| `plan_budgets.existing` | `3000` | Accepted work to fold into the records | the work's brief paths |
+| `plan_budgets.training` | `6000` | Training document sections the plan needs | the training document, by path |
+
 ## Review and escalation
 
 Settings under `review` that decide when a send-back moves the next attempt up a tier. In Settings they

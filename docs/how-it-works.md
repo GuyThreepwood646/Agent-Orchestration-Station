@@ -168,6 +168,15 @@ longer in flight. With "Queue orchestrator plans without my approval" or "Work w
 read-back is shown and work goes on; otherwise consults wait, and new plans are refused, until you
 approve or correct it in Needs you.
 
+What a plan prompt sends. A plan does not repeat the whole project history. It sends only the reports
+the records have not taken in yet, the open findings, the tried and dropped rows and the goal for this
+wave. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
+beyond the first few are in `.aos/findings.md`, and the starting request of a goal run is in
+`.aos/goal-run.md`. Each section has a character budget (`plan_budgets` in [Configuration](configuration.md)),
+and a cut section names the file with the rest. A resumed conversation gets only what changed since its
+last plan, because it already holds the rest. A fresh conversation starts before a plan would pass
+`chapters.cost_limit`, not after, so the first plan of a chapter never pays for a long history twice.
+
 ## Task types and packs
 
 There are 25 built-in task types. Which of them plans offer depends on the packs that are on
