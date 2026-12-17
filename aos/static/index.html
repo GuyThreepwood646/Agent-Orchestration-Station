@@ -616,7 +616,7 @@
         <div id="jiraBody" hidden>
         <div class="row"><label class="shrink muted lblw" for="jiraSource">Source</label>
           <select id="jiraSource" class="shrink" style="width:auto"><option value="api">API token</option><option value="mcp">Atlassian MCP server</option></select>
-          <span class="muted">Saved with Save in the project settings below.</span></div>
+          <span class="muted">Saved for this repository by the Save below.</span></div>
         <div class="row"><label class="shrink muted lblw" for="jiraBase">Site</label>
           <input id="jiraBase" class="shrink" style="width:320px" placeholder="https://example.atlassian.net" autocomplete="off">
           <span id="jiraSiteNote" class="muted" hidden>Optional.</span></div>
@@ -1901,8 +1901,10 @@ function jiraLayout() {
   document.querySelectorAll(".jiraMcp").forEach(e => { e.hidden = !mcp; });
   $("#jiraSiteNote").hidden = !mcp;
   const srv = $("#jiraMcpServer").value.trim() || "atlassian";
-  $("#jiraMcpFound").textContent = jiraSt.mcp_defined && srv === jiraSt.mcp_server ? `Server '${srv}' found in Claude Code`
-    : srv === jiraSt.mcp_server ? "Not found: add it in Claude Code, then sign in with /mcp" : "Save to check this name.";
+  // The server only checks the name the project has saved, and only when its saved source is mcp.
+  const checked = jiraSt.source === "mcp" && srv === jiraSt.mcp_server;
+  $("#jiraMcpFound").textContent = !checked ? "Press Save to check this name."
+    : jiraSt.mcp_defined ? `Server '${srv}' found in Claude Code` : "Not found: add it in Claude Code, then sign in with /mcp";
   $("#jiraMcpTools").textContent = (jiraTools.join(", ") || "none") + ". Tools that could write are refused.";
 }
 async function jiraRender(st) {
@@ -1923,7 +1925,9 @@ $("#jiraSource").onchange = jiraLayout;
 $("#jiraMcpServer").oninput = jiraLayout;
 $("#jiraSave").onclick = async () => {
   const body = {base_url: $("#jiraBase").value.trim(), email: $("#jiraEmail").value.trim(), token: $("#jiraToken").value};
+  if (cfgLoaded) Object.assign(body, {project: jiraConnectionFields(), _base_rev: cfgRev});   // a repository's settings are open
   let st; try { st = await post("/api/jira", body); } catch (e) { return toast(e.message); }
+  if (st.config_rev) cfgRev = st.config_rev;   // the project form's own Save stays valid
   $("#jiraToken").value = ""; jiraRender(st); $("#jiraStatus").textContent = st.note || "Saved.";
 };
 $("#jiraTest").onclick = async () => {
@@ -1952,10 +1956,14 @@ function jiraProjectRender(c) {
   jiraLayout();
   jiraRender().then(() => { $("#jiraUse").dataset.ready = "1"; }, () => {});   // the status (source, server found) is per repository
 }
+// The project's connection fields, which the Jira Save button saves as well as the project settings Save.
+function jiraConnectionFields() {
+  return {source: $("#jiraSource").value, mcp_server: $("#jiraMcpServer").value.trim() || "atlassian",
+          mcp_model: $("#jiraMcpModel").value.trim(),
+          mcp_timeout_s: Math.min(600, Math.max(30, Math.round(+$("#jiraMcpTimeout").value || 120)))};
+}
 function jiraProjectSave(c) {
-  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked, source: $("#jiraSource").value,
-            mcp_server: $("#jiraMcpServer").value.trim() || "atlassian", mcp_model: $("#jiraMcpModel").value.trim(),
-            mcp_timeout_s: Math.min(600, Math.max(30, Math.round(+$("#jiraMcpTimeout").value || 120))),
+  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked, ...jiraConnectionFields(),
             project_keys: $("#jiraKeys").value.split(",").map(x => x.trim().toUpperCase()).filter(Boolean),
             acceptance_field: $("#jiraAcc").value.trim(), comments: Math.max(0, Math.round(+$("#jiraComments").value || 0)),
             children: Math.max(0, Math.round(+$("#jiraChildren").value || 0)), budget_chars: Math.max(1000, Math.round(+$("#jiraBudget").value || 8000))};

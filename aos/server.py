@@ -106,18 +106,43 @@ def jira_test(app, eng=None):
     return JiraTracker(app.settings, None).check()
 
 
+JIRA_PROJECT_FIELDS = ("source", "mcp_server", "mcp_model", "mcp_timeout_s")
+
+
+def _save_jira_project(eng, fields, base_rev):
+    """Write the connection fields of the repo config's jira section (JIRA_PROJECT_FIELDS); the rest of the
+    config is kept. base_rev works as for /api/config: a page loaded before another save is refused.
+    Returns the new config revision."""
+    import copy
+    cfg = getattr(eng, "cfg", None)
+    if cfg is None:
+        raise ValueError("open a repository to save its Jira source")
+    if not isinstance(fields, dict):
+        raise ValueError("project must be an object")
+    data = copy.deepcopy(cfg.data)
+    data["jira"] = dict(data.get("jira") or {}, **{k: fields[k] for k in JIRA_PROJECT_FIELDS if k in fields})
+    cfg.update(data, base_rev=base_rev)
+    return cfg.rev
+
+
 def save_jira(app, b, eng=None):
     """Save the Use Jira switch, and the site, email and token (an empty token keeps the saved one;
     clear_token removes it). Choice: the https check applies only to a site that is given, and a token cannot
-    be saved without one; so the switch, Remove token and a body of just {use} never need a site."""
+    be saved without one; so the switch, Remove token and a body of just {use} never need a site.
+    With "project", the repo's Jira source, server name, model and timeout are saved too, before the app
+    settings, so a stale page (_base_rev) changes nothing."""
     from urllib.parse import urlsplit
     from .trackers.jira import normalize_app
     cur = normalize_app(app.settings.get("jira"))
     use = b["use"] if isinstance(b.get("use"), bool) else cur["use"]
     if "base_url" not in b and "email" not in b and not b.get("clear_token") and not b.get("token"):
+        rev = _save_jira_project(eng, b["project"], b.get("_base_rev")) if "project" in b else None
         app.settings["jira"] = {"base_url": cur["base_url"], "email": cur["email"], "token": cur["token"], "use": use}
         app._save()
-        return jira_status(app, eng)
+        st = jira_status(app, eng)
+        if rev:
+            st["config_rev"] = rev
+        return st
     new = normalize_app({"base_url": b.get("base_url"), "email": b.get("email")})
     u = urlsplit(new["base_url"])
     given = isinstance(b.get("token"), str) and b["token"].strip()
@@ -133,11 +158,14 @@ def save_jira(app, b, eng=None):
         # The saved token goes only to the site it was made for: a changed host (a typo, say) gets none.
         token = ""
         note = "Token removed because the site changed; paste it again."
+    rev = _save_jira_project(eng, b["project"], b.get("_base_rev")) if "project" in b else None
     app.settings["jira"] = {"base_url": new["base_url"], "email": new["email"], "token": token, "use": use}
     app._save()
     st = jira_status(app, eng)
     if note:
         st["note"] = note
+    if rev:
+        st["config_rev"] = rev
     return st
 
 

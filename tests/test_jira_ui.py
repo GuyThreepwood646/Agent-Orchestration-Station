@@ -281,6 +281,42 @@ try:
     finally:
         jm.JiraMcpTracker.check = real_check
     print("test route picks the MCP check for source mcp: ok")
+
+    # 15. The Jira Save also saves the repo's source, server, model and timeout; only those, and not from a stale page.
+    from aos.config import StaleConfig
+
+    class _SaveCfg(_Cfg):
+        def __init__(self, data):
+            self.data, self.dir, self.saves = data, os.path.join(WORK, "aos"), 0
+
+        @property
+        def rev(self):
+            return f"rev-{self.saves}"
+
+        def update(self, new, base_rev=None):
+            if base_rev is not None and base_rev != self.rev:
+                raise StaleConfig("stale")
+            self.data, self.saves = new, self.saves + 1
+
+    app.engine = RepoEngine({})
+    app.engine.cfg = _SaveCfg({"test_command": "pytest", "jira": {"enabled": True, "project_keys": ["ABC"], "source": "api"}})
+    proj = {"source": "mcp", "mcp_server": "my-srv", "mcp_model": "", "mcp_timeout_s": 90, "enabled": False,
+            "project_keys": ["ZZZ"]}
+    status, raw, st = request(port, "POST", "/api/jira?repo=r",
+                              {"base_url": "", "email": "", "token": "", "project": proj, "_base_rev": "rev-0"})
+    saved = app.engine.cfg.data
+    assert status == 200 and st["config_rev"] == "rev-1" and st["source"] == "mcp" and st["mcp_server"] == "my-srv", st
+    assert saved["jira"] == {"enabled": True, "project_keys": ["ABC"], "source": "mcp", "mcp_server": "my-srv",
+                             "mcp_model": "", "mcp_timeout_s": 90}, saved
+    assert saved["test_command"] == "pytest", "the rest of the config was not kept"
+    status, raw, st = request(port, "POST", "/api/jira?repo=r",
+                              {"base_url": "", "email": "stale@example.invalid", "token": "",
+                               "project": dict(proj, source="api"), "_base_rev": "rev-0"})
+    assert status == 400 and app.engine.cfg.data["jira"]["source"] == "mcp", (status, raw)
+    assert app.settings["jira"]["email"] != "stale@example.invalid", "a stale save changed the app settings"
+    status, raw, st = request(port, "POST", "/api/jira", {"base_url": "", "email": "", "token": "", "project": proj})
+    assert status == 400 and "open a repository" in raw, (status, raw)
+    print("jira save writes the repo's source and server, refuses a stale page: ok")
 finally:
     httpd.shutdown()
 
@@ -301,6 +337,19 @@ assert "mcp_tools" not in jira_js.split("function jiraProjectSave")[1], "the pag
 assert "On: AOS looks for tickets named in goals." in jira_js and "Off: AOS never looks" in page, "the caption does not follow the box"
 assert "$(\"#jiraBody\").hidden = !on" in jira_js, "the other Jira controls are not hidden when off"
 print("settings page: switch, hidden body, read-only tools: ok")
+
+# The server-name status says "Not found" only after a real check: the saved source is mcp and the name is saved.
+found_js = jira_js[jira_js.index("const checked ="):jira_js.index('$("#jiraMcpTools")')]
+assert 'const checked = jiraSt.source === "mcp" && srv === jiraSt.mcp_server;' in found_js, found_js
+assert found_js.index("!checked ?") < found_js.index("Not found:"), "Not found is shown without a check"
+assert "Press Save to check this name." in found_js
+print("settings page: server status only after a check: ok")
+
+save_js = jira_js[jira_js.index('$("#jiraSave").onclick'):jira_js.index('$("#jiraTest").onclick')]
+assert "project: jiraConnectionFields(), _base_rev: cfgRev" in save_js and "if (cfgLoaded)" in save_js, save_js
+assert "cfgRev = st.config_rev" in save_js, "the project form's Save would be refused after a Jira Save"
+assert "...jiraConnectionFields()" in jira_js.split("function jiraProjectSave")[1], "the two Saves write different fields"
+print("settings page: jira save sends the source with the config revision: ok")
 
 shutil.rmtree(WORK, ignore_errors=True)
 print("test_jira_ui: all ok")
