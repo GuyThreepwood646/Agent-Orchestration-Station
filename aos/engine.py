@@ -7019,9 +7019,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             else:
                 text = (followup or {}).get("goal") or goal
             app = self._app_settings()
-            if not text.strip() or not isinstance(app.get("jira"), dict):
+            by_mcp = trackers.project_settings(self.cfg.data, "jira")["source"] == "mcp"   # no app settings needed
+            if not text.strip() or not (by_mcp or isinstance(app.get("jira"), dict)):
                 return ""
-            res = trackers.gather(text, app, self.cfg.data, self.cfg.dir)
+            res = trackers.gather(text, app, self.cfg.data, self.cfg.dir,
+                                  ctx={"repo": self.repo, "provider": self.cfg["providers"].get("claude") or {}})
         except Exception as e:                      # a ticket never stops a plan; say what, not the token
             self.log("orchestrator", f"tickets: could not be gathered ({type(e).__name__})")
             return ""
@@ -7029,7 +7031,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return ""
         base = str((app.get("jira") or {}).get("base_url") or "").rstrip("/")
         urls = {t.key: t.url for t in res.tickets}
-        tickets = [{"key": k, "url": urls.get(k) or f"{base}/browse/{k}"} for k in res.keys[:10]]
+        tickets = [{"key": k, "url": urls.get(k) or (f"{base}/browse/{k}" if base else k)} for k in res.keys[:10]]
         epic = next((f"{t.key}: {t.summary}"[:120] for t in res.tickets if t.type.lower() == "epic"), "")
         self._plan_jira = {"tickets": tickets, "epic": epic}
         self.log("orchestrator", "tickets: fetched " + (", ".join(t.key for t in res.tickets) or "none")
@@ -7050,8 +7052,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return None
         a = json.loads(raw)
         return {"key": f"ja{a['key']}-{int(a['ts'])}", "kind": "jira_auth", "ts": a["ts"], "who": "Jira",
-                "text": f"Jira refused {a['key']}: {a['reason']}. The plan went ahead without its text. Check the "
-                        "site, email and token in Settings, then plan again.",
+                "text": (f"Atlassian is not signed in, so {a['key']} was not fetched. The plan went ahead without its "
+                         "text. Run claude in a terminal, then /mcp to sign in, then plan again.")
+                if "not signed in" in str(a.get("reason")) else
+                (f"Jira refused {a['key']}: {a['reason']}. The plan went ahead without its text. Check the "
+                 "site, email and token in Settings, then plan again."),
                 "actions": [{"id": "open_settings", "label": "Open Settings", "primary": True},
                             {"id": "dismiss", "label": "Dismiss"}]}
 

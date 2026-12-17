@@ -99,11 +99,17 @@ class Tracker:
         return []
 
 
-def trackers_for(app_cfg, project_cfg):
-    """The trackers that are set up (and on for this repository), in a fixed order."""
+def trackers_for(app_cfg, project_cfg, ctx=None):
+    """The trackers that are set up (and on for this repository), in a fixed order. ctx (repo, provider,
+    aos_dir) is what the MCP route needs; with jira.source "mcp" it stands in for the API route."""
     from . import jira
+    if jira.normalize_project((project_cfg or {}).get("jira"))["source"] == "mcp":
+        from . import jira_mcp
+        first = jira_mcp.JiraMcpTracker(app_cfg, project_cfg, ctx)
+    else:
+        first = jira.JiraTracker(app_cfg, project_cfg)
     out = []
-    for t in (jira.JiraTracker(app_cfg, project_cfg),):
+    for t in (first,):
         if t.configured():
             out.append(t)
     return out
@@ -117,9 +123,11 @@ def project_settings(project_cfg, name):
     return {}
 
 
-def gather(goal, app_cfg, project_cfg, aos_dir):
+def gather(goal, app_cfg, project_cfg, aos_dir, ctx=None):
+    """ctx: optional {"repo": the repository folder, "provider": the claude provider's config}, for trackers
+    that run a session (the MCP route). Callers that pass none get the API route as before."""
     res = Result()
-    trackers = trackers_for(app_cfg, project_cfg)
+    trackers = trackers_for(app_cfg, project_cfg, dict(ctx or {}, aos_dir=aos_dir))
     if not trackers or not isinstance(goal, str) or not goal.strip():
         return res
     named, by_name = [], {t.name: t for t in trackers}
@@ -133,7 +141,8 @@ def gather(goal, app_cfg, project_cfg, aos_dir):
         return res
     secrets = [s for t in trackers for s in t.secrets() if s]
     jobs = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as ex:
+    workers = 1 if any(getattr(t, "serial", False) for t in trackers) else max(1, len(todo))   # sessions: one at a time
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         for ref in todo:
             jobs[ref.key] = ex.submit(_fetch_one, by_name[ref.tracker], ref)
         outcomes = [(ref, jobs[ref.key].result()) for ref in todo]

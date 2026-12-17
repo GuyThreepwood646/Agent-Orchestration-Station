@@ -403,8 +403,14 @@ DEFAULTS = {
     #   acceptance_field: the custom field with acceptance criteria, such as customfield_10035
     #   comments: newest comments included; children: most child issues listed for an epic
     #   budget_chars: most characters of ticket text in the plan prompt, across all tickets of one goal
+    #   source: "api" (an API token, set in Settings) or "mcp" (Atlassian's MCP server, signed in with /mcp in
+    #     Claude Code; aos/trackers/jira_mcp.py). mcp_server: its name in Claude Code. mcp_tools: the read tools a
+    #     fetch session may call (a tool that could write is refused; the names are unverified against a live
+    #     server). mcp_model: the model of the fetch session (set below to the cheapest Claude tier in use).
     "jira": {"enabled": True, "project_keys": [], "acceptance_field": "", "comments": 5, "children": 25,
-             "budget_chars": 8000},
+             "budget_chars": 8000, "source": "api", "mcp_server": "atlassian",
+             "mcp_tools": ["getAccessibleAtlassianResources", "getJiraIssue", "searchJiraIssuesUsingJql"],
+             "mcp_model": "", "mcp_timeout_s": 120},
     # Run the batch's test_command on another machine over SSH (aos/remote.py), such as a Linux laptop.
     # host: user@host or an alias from ~/.ssh/config; the login must work with a key and no prompt.
     # folder: where the projects go there (kept between runs, so installs survive). setup_command: run
@@ -865,6 +871,8 @@ DEFAULTS = {
 # whole, so a provider added to AOS later is added on load unless its name is here: one the user took out
 # stays out.
 DEFAULTS["providers_known"] = sorted(DEFAULTS["providers"])
+# The Jira MCP fetch session uses the cheapest Claude tier the task types already use.
+DEFAULTS["jira"]["mcp_model"] = DEFAULTS["task_types"]["trivial"]["tiers"]["cheap"]["model"]
 
 
 TIERS = ("cheap", "mid", "top")
