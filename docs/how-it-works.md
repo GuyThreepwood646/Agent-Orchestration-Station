@@ -315,6 +315,10 @@ phone: reply commit or stash).
   in the same worktree, with the question and answer in the brief. The orchestrator may return up to 3
   `questions` with a plan when the goal leaves a choice open; it plans what does not depend on them, and
   your answers send it back to plan the rest in the same conversation.
+- **Jira sign-in.** When Jira refuses a ticket the goal names (401 or 403), Needs you says "Jira refused
+  PROJ-123" and the plan goes ahead without that ticket's text. **Open Settings** opens the Jira settings,
+  and **Dismiss** hides the card. The card clears when a later plan fetches its tickets and none is
+  refused. See [Jira tickets](configuration.md#jira-tickets).
 - **Files outside the claim.** An implementer that needs a file it does not claim ends its report with
   `NEEDS_FILE: <path> - <reason>`, one line per file, instead of editing it. Paths outside the repo,
   with `..`, patterns, and protected paths (`guard.protect`) are refused and the session is told so. If no

@@ -239,7 +239,7 @@ Each agent works in its own worktree and is held to its role by a guard hook tha
 write and shell command: no commits or pushes, no installs or downloads, no edits outside its worktree
 or to protected files such as `.git` and AOS's own settings. Reviewers, reports and the orchestrator
 cannot change files at all. A repository's own AOS config is ignored until you trust it. ChatGPT
-(Codex) sessions are the exception: they run in Codex's own sandbox without the guard.
+(Codex) sessions are the exception: they run in Codex's own sandbox without the guard. When Jira is set up it is read-only, and the planner never gets Jira access ([Safety](docs/safety.md#jira-tickets)).
 
 The guard is a guardrail, not a sandbox: agents run your project's code as you. Only use AOS on
 repositories and work you would trust on your own machine. [Safety](docs/safety.md) has the details.
