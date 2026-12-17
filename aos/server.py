@@ -538,6 +538,20 @@ def make_handler(app, port):
                     return self._send(200, eng.survey_settings_apply())
                 if p == "/api/survey/settings_dismiss":
                     return self._send(200, eng.survey_settings_dismiss())
+                if p.startswith("/api/contracts/"):
+                    what = p[len("/api/contracts/"):]
+                    if what == "accept":
+                        return self._send(200, eng.contracts_accept(b.get("names")))
+                    if what == "drop":
+                        return self._send(200, eng.contracts_drop(b.get("names")))
+                    if what == "save":
+                        return self._send(200, eng.contract_set(b.get("contract") or {}, b.get("old") or None))
+                    if what == "remove":
+                        return self._send(200, eng.contract_remove(str(b.get("name", ""))))
+                    if what == "approve":
+                        return self._send(200, eng.contract_approve(int(b.get("item", 0))))
+                    if what == "refuse":
+                        return self._send(200, eng.contract_refuse(int(b.get("item", 0))))
                 if p == "/api/local/done":
                     eng.local_done()
                     return self._send(200, {"ok": True})

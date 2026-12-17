@@ -35,6 +35,7 @@ from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
+from .contracting import RESEND_CONTRACTS, ContractMixin
 from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
@@ -757,7 +758,8 @@ def _hiccup_link(item):
     return str(item["tier_reason"] or "").startswith(INFRA_REASON)
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMixin, SurveyMixin):
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMixin, SurveyMixin,
+             ContractMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1750,6 +1752,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         prov = self.cfg["providers"].get(pname)
         if not prov:
             return f"unknown provider {pname}"
+        held = self.contract_hold(item)
+        if held:
+            return held
         miss = providers.cli_missing(prov)
         if miss:
             label = (packs.PROVIDER_REQUIREMENTS.get(pname) or {}).get("label") or pname
@@ -2760,6 +2765,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             session += "\n" + self._vgac_brief(item)
         # The project survey's conventions and guidance come after everything the sessions of a task type share.
         about = "" if report else self.survey_brief_text(item["task_type"])
+        contract_text = "" if report else self.contracts_brief_text(item, "implementer")
+        if contract_text:
+            about = (about + "\n\n" if about else "") + contract_text
         text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n"
                 + (about + "\n\n" if about else "") + item_text)
         if tail:
@@ -3720,6 +3728,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if denials:
             self.log("guard", f"s{sid}: refused {len(denials)} call(s): " + "; ".join(
                 d["reason"][:80] for d in denials[:3]))
+        self.contracts_stash_docs(item, result)         # from the full report, before it is cut to 3000
         summary = (result or "").strip()[-3000:]
         status = "done" if code == 0 else "failed"
         self._record_usage(sid, out)
@@ -4263,6 +4272,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 report=(impl["summary"] or "(no report)")[-3000:], stat=stat or "(empty)", diff=diff or "(empty)",
                 evidence=self._evidence_list(item))
             about = self.survey_brief_text(item["task_type"])
+            contract_text = self.contracts_brief_text(item, "reviewer")
+            if contract_text:
+                about = (about + "\n\n" if about else "") + contract_text
             text = static_card + "\n\n" + rules + "\n" + session + "\n\n" + (about + "\n\n" if about else "") + item_text
             brief = os.path.join(wt, providers.BRIEF_NAME)
             with open(brief, "w", encoding="utf-8") as f:
@@ -5111,12 +5123,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return nxt["id"]
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
-                   on_text=None):
+                   on_text=None, check=None):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
         before (its rules and reply format are in it already). A conversation the CLI no longer has is
         asked again once, fresh. Returns a dict: sid, code, out, result, killed.
+        check(data) -> problem lines: a readable reply with problems is asked for again once, in the same
+        conversation (the second reply is kept if it has a work_items list, else the first).
         on_text(log):
         called about twice a second with the output so far, and the command prints events as they
         happen (providers.chat_command).
@@ -5136,7 +5150,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._chapter_save(ch, provider=pname, model=model, conv=None, state=st)
         conv = ch["conv"] if prov.get("resume_args") else None
         card = self._role_card("orchestrator")
-        resend = None
+        resend, checked, first = None, False, None
         while True:
             if resend:
                 text = resend                          # the same conversation: it holds the request already
@@ -5199,7 +5213,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("orchestrator", f"{reason[:80]}: {bad}; asking for the same reply again")
                 conv, resend = again, providers.RESEND_JSON.format(error=bad)
                 continue
+            if check and not checked and code == 0 and again and prov.get("resume_args"):
+                checked = True
+                got = providers.extract_json(result or "") or providers.extract_json(out)
+                problems = check(got) if got else []
+                if problems:
+                    self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
+                                      conversation_id=again, summary="The plan breaks contract rules. Asked again in "
+                                                                     "the same conversation.")
+                    self.log("orchestrator", f"{reason[:80]}: {len(problems)} contract problem(s); asking for the plan again")
+                    first = (result, out)
+                    conv, resend = again, RESEND_CONTRACTS.format(problems="\n".join(f"- {p}" for p in problems))
+                    continue
             break
+        if first:
+            again_data = providers.extract_json(result or "") or providers.extract_json(out)
+            if not again_data or not isinstance(again_data.get("work_items"), list):
+                result, out = first
         try:
             self._take_records(providers.extract_json(result or "") or providers.extract_json(out), kind, offered)
         except Exception as e:
@@ -6450,6 +6480,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 "and Retry, or Drop the batch."})
         out += self.remote_needs()
         out += self.survey_needs()
+        out += self.contract_needs()
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
@@ -7191,7 +7222,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal + tickets, existing=parts["existing"],
-            files=(flist or "(empty)") + "\n\n" + self.survey_plan_text(),
+            files=(flist or "(empty)") + "\n\n" + self.survey_plan_text() + self._contracts_plan_part(),
             dropped=parts["dropped"] or "(nothing yet)",
             reports=(parts["reports"] or "(none)") + parts["findings"])
 
@@ -7267,7 +7298,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             with self.orch_lock:
                 self.orch_busy = "planning"
                 try:
-                    r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator")
+                    r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator",
+                                        check=self.contracts_plan_check)
                 except _SignedOut:
                     raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
                 finally:
@@ -7391,6 +7423,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
             self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
+            self.contracts_plan_done(data, made, sid)
             self.goal_run_after_plan(goal, data, made, int(snap.get("max_id") or 0), followup)
             self.chapter_after_plan(made)
         except Exception as e:
@@ -8206,12 +8239,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                                   f"{', '.join(held_files[:5])}."))
                     s = sessions[it["id"]]
                     self._record_applied(it, self._read_patch(it["id"]))
+                    if applied_ok:
+                        self.contracts_after_merge(it, s)
                     git_ops.remove_worktree(self.repo, s["worktree"], None)
                     self.store.update("sessions", s["id"], worktree=None)
                     continue
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
                 s = sessions[it["id"]]
                 self._record_merge(it, s, new_head, base_head)
+                self.contracts_after_merge(it, s)
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)
@@ -8232,6 +8268,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    "A previous attempt is already in your worktree. With it merged, the test suite "
                                    "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
                                    self._carry(sessions[it["id"]]), session=sessions[it["id"]])
+            self.contracts_drift(items, sessions, note)
             if failure:
                 try:
                     self.store.insert("batch_failures", batch_id=bid, ts=time.time(), **failure)
@@ -8602,6 +8639,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "local_mode": self.local_mode,
             "local_applied": self.local_applied(),          # also with the setting off: held batches still need you
             "remote": self.remote_status(),                 # push and sync (aos/gitsync.py); no fetch here
+            "contracts": self.contracts_status(),
             "survey": self.survey_status(),                 # the project survey (aos/surveying.py)
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
