@@ -44,6 +44,9 @@ from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+RESEND_SPLIT = """Your split breaks the workspace's rules:
+{problems}
+Send the same kind of JSON object again with the split corrected."""
 RESEND_WORKSPACE = """Your plan breaks the workspace's rules:
 {problems}
 Send the whole plan again, as ONLY one JSON object and nothing else, with these put right. Do not read any
@@ -1217,6 +1220,121 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         """This repository's role in its workspace, or '' outside one."""
         return self.workspace.role_of(self.repo) if self.workspace else ""
 
+    def orch_home(self):
+        """The engine that holds this repository's orchestrator conversation and its lock: the workspace's
+        host member while this repository is a working member, else this one."""
+        if self.workspace_role():
+            return self.workspace.host() or self
+        return self
+
+    @contextlib.contextmanager
+    def orch_session(self):
+        """The orchestrator's lock, held on orch_home(); only that one lock is ever taken."""
+        while True:
+            home = self.orch_home()
+            home.orch_lock.acquire()
+            if home is self.orch_home():    # membership may have changed while waiting
+                break
+            home.orch_lock.release()
+        try:
+            yield home
+        finally:
+            home.orch_lock.release()
+
+    def workspace_members(self):
+        """[(role, engine)] of the open working members; [("", self)] outside a workspace."""
+        if not self.workspace_role():
+            return [("", self)]
+        ws = self.workspace
+        roles = [r for r in ws.roles if ws.engine_of(r)]
+        return [(r, ws.engine_of(r)) for r in roles]
+
+    def _split_rows(self, items, role, files=()):
+        """A split's parts as plan_check reads them: each with its member (this one unless it names another)."""
+        out = []
+        for w in items[:8]:
+            w = dict(w) if isinstance(w, dict) else {}
+            w.pop("depends_on", None)
+            w.pop("depends_on_external", None)      # the order of the parts is their dependency
+            w["member"] = str(w.get("member") or role)
+            if not w.get("files") and w["member"].lower() == role.lower():
+                w["files"] = list(files)
+            out.append(w)
+        return out
+
+    def _split_across(self, item, data, reason, status):
+        """A split in a workspace: each part is made in its member, chained across members where the order
+        needs it, and whatever waited for the item waits for the parts. Returns why it cannot be done."""
+        ws, role = self.workspace, self.workspace_role()
+        parts = self._split_rows(data["items"], role, item["files"])
+        _, refusals = ws.read_plan(parts)
+        engines = [ws.engine_of(w["member"]) for w in parts]
+        closed = [w["member"] for w, e in zip(parts, engines) if not e]
+        if refusals or closed:
+            return " ".join(refusals) or "members not open: " + ", ".join(closed)
+        parallel = data.get("parallel") is True
+        inherited = [(role, d) for d in item["depends_on"]] \
+            + [(d["member"], d["item"]) for d in item["depends_on_external"]]
+        roles = {r.lower(): r for r, _ in self.workspace_members()}
+        made = []
+        for w, eng in zip(parts, engines):
+            there = roles[w["member"].lower()]
+            tt = next(t for t in (w.get("task_type"), item["task_type"], *eng.cfg["task_types"])
+                      if t in eng.cfg["task_types"])
+            before = inherited if parallel or not made else [made[-1][:2]]
+            iid = eng.create_item(
+                str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
+                w.get("files") or [],
+                [i for r, i in before if r.lower() == there.lower()], item["priority"], status,
+                notes=f"Split from {role} #{item['id']} by the orchestrator",
+                pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests") or ""),
+                depends_on_external=[{"member": r, "item": i} for r, i in before if r.lower() != there.lower()])
+            made.append((there, iid, eng, w))
+        if item["change_set"]:
+            made[-1][2].store.update("work_items", made[-1][1], change_set=item["change_set"])
+        ws.link_change_sets([(r, i) for r, i, _, _ in made])
+        for eng in dict.fromkeys(engines):
+            mine = [(i, w) for _, i, e, w in made if e is eng]
+            eng.contracts_plan_done({"work_items": [w for _, w in mine]}, [i for i, _ in mine], "consult")
+        self.store.update("work_items", item["id"], status="cancelled",
+                          notes=("Split by the orchestrator into " + ", ".join(f"{r} #{i}" for r, i, _, _ in made)
+                                 + f"{' (in parallel)' if parallel else ' (in order)'}: {reason}")[:500])
+        self._repoint_across(item["id"], [(r, i) for r, i, _, _ in (made if parallel else made[-1:])])
+        return ""
+
+    def _repoint_across(self, old, targets):
+        """_repoint_deps for new items [(role, id)] that may be in other members."""
+        role = self.workspace_role()
+        for r, eng in self.workspace_members():
+            for it in eng.store.query("SELECT id, depends_on, depends_on_external FROM work_items WHERE status "
+                                      f"NOT IN ({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
+                if (r, it["id"]) in targets:
+                    continue
+                before = [(r, d) for d in it["depends_on"]] \
+                    + [(d["member"], d["item"]) for d in it["depends_on_external"]]
+                after, moved = [], False
+                for m, d in before:
+                    hit = m.lower() == role.lower() and self._root_of(d, old)
+                    moved = moved or bool(hit)
+                    after += [x for x in (targets if hit else [(m, d)]) if x not in after]
+                if moved:
+                    eng.store.update("work_items", it["id"], depends_on=[d for m, d in after if m == r],
+                                     depends_on_external=[{"member": m, "item": d} for m, d in after if m != r])
+                    eng.write_brief_file(it["id"])
+                    eng.log("item", f"#{it['id']} now waits for {', '.join(f'{m} #{d}' for m, d in targets)} "
+                                    f"in place of {role} #{old}")
+
+    def _workspace_contract_docs(self, item, s):
+        """A merged item's "## Contract" report sections go to the workspace's contract docs too."""
+        write = getattr(self.workspace, "contract_docs_after_merge", None) if self.workspace_role() else None
+        if not write:
+            return
+        key = f"ws_contract_report:{item['id']}"
+        report = self.store.kv_get(key) or ""
+        self.store.kv_set(key, "")
+        if report:
+            write(self.workspace_role(), item["id"], report, (s or {}).get("touched"))
+
     def external_wait(self, item):
         deps = item.get("depends_on_external") or []
         if not deps:
@@ -2002,8 +2120,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
 
     def _run_deferred(self):
         """Consults held back while their provider was signed out run once it is signed in."""
-        if (not self._deferred_consults or self._draining or self.readback_pending()
-                or self.auth_blocked(self.cfg["orchestrator"]["provider"])):
+        home = self.orch_home()
+        if (not self._deferred_consults or self._draining or home.readback_pending()
+                or home.auth_blocked(home.cfg["orchestrator"]["provider"])):
             return
         todo, self._deferred_consults = self._deferred_consults, []
         self._save_state()
@@ -3785,6 +3904,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("guard", f"s{sid}: refused {len(denials)} call(s): " + "; ".join(
                 d["reason"][:80] for d in denials[:3]))
         self.contracts_stash_docs(item, result)         # from the full report, before it is cut to 3000
+        if self.workspace_role() and "## contract" in (result or "").lower():
+            self.store.kv_set(f"ws_contract_report:{item['id']}", result)   # for the workspace's contract docs
         summary = (result or "").strip()[-3000:]
         status = "done" if code == 0 else "failed"
         self._record_usage(sid, out)
@@ -4872,7 +4993,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                           if done else "")
             return
         self.consulting.add(item["id"])
-        if self._draining or self.readback_pending():
+        if self._draining or self.orch_home().readback_pending():
             # Parked like a consult waiting for a sign-in: kept in kv, run by the next process, or once
             # you have approved the new orchestrator's read-back.
             self._deferred_consults.append((item["id"], situation, detail, root))
@@ -4895,8 +5016,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _consult_run(self, iid, situation, detail, root):
         sid = None
         action, reason, data = "ask_user", "", {}
-        with self.orch_lock:
-            self.orch_busy = f"a consult on #{iid}"
+        with self.orch_session() as home:
+            role = self.workspace_role()
+            name = f"{role} #{iid}" if role else f"#{iid}"
+            home.orch_busy = f"a consult on {name}"
             try:
                 item = self.store.get("work_items", iid)
                 history = []
@@ -4918,27 +5041,47 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
                                        for q, w, a in self._answered(item)) or "(none)",
                     grants=", ".join(_grant_labels(self._grants(item))) or "(none)")
+                background = self.policy.brief_background() or "(none)"
+                check = None
+                if role:
+                    ws = self.workspace
+                    others = ", ".join(f"{r} ({e.repo})" for r, e in self.workspace_members() if e is not self)
+                    head = (f"## Workspace member: {role}\nThis item belongs to the member \"{role}\" of the "
+                            f"workspace {ws.name}, in {self.repo}: its files are relative to that folder. Other "
+                            f"members: {others or '(none open)'}. In \"split\", an item for another member also "
+                            f"carries \"member\": its role.\n\n")
+                    built_on = ws.external_brief(item["depends_on_external"]) if item["depends_on_external"] else ""
+                    item_text = head + (built_on + "\n\n" if built_on else "") + item_text
+
+                    def check(got):
+                        if str(got.get("action")) != "split" or not isinstance(got.get("items"), list):
+                            return []
+                        return ws.plan_check({"work_items": self._split_rows(got["items"], role, item["files"])})
 
                 def make_text(resumed, seen):
                     # What a consult is, the background, the options and the reply format first (the same
                     # for every consult in this situation); the item and its history last. A conversation
                     # that has been consulted before already holds the rules: only the options and the item.
+                    # The members whose background the conversation holds, so each is sent once.
+                    held = (home.chapter()["state"].get("consult_seen") or []) if seen else []
+                    snap = held + [role] if role and role not in held else (held if role else None)
                     if seen:
-                        return providers.CONSULT_NEXT.format(options=options) + item_text, None
-                    rules = providers.CONSULT_BRIEF.format(
-                        background=self.policy.brief_background() or "(none)", options=options)
-                    return rules + "\n" + item_text, None
+                        extra = f"## {role}'s background\n{background}\n\n" if role and role not in held else ""
+                        return providers.CONSULT_NEXT.format(options=options) + extra + item_text, snap
+                    rules = providers.CONSULT_BRIEF.format(background=background, options=options)
+                    return rules + "\n" + item_text, snap
 
                 self.log("orchestrator", f"consulted on #{iid} ({situation})")
-                r = self._orch_call("consult", make_text, f"consult on #{iid}: {situation}",
-                                    max_turns=self.cfg["orchestrator"].get("max_turns", 15), about_item=iid,
-                                    log_name="consult")
+                r = home._orch_call("consult", make_text, f"consult on {name}: {situation}",
+                                    max_turns=home.cfg["orchestrator"].get("max_turns", 15),
+                                    about_item=iid if home is self else None, log_name="consult", about=self,
+                                    check=check, resend_text=RESEND_SPLIT)
                 sid, out, code = r["sid"], r["out"], r["code"]
                 if r["killed"]:
                     raise RuntimeError("the consult was stopped")
                 data = providers.extract_json(r["result"] or "") or providers.extract_json(out) or {}
                 action, reason = str(data.get("action", "")), str(data.get("reason", ""))
-                self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
+                home.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                                   exit_code=code, summary=f"{action}: {reason}"[:3000])
             except _SignedOut as e:
                 # The item stays with the orchestrator (hidden from Needs you) and the consult runs again
@@ -4951,11 +5094,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("error", f"consult on #{iid}: {e}")
                 action, reason = "ask_user", f"the consult failed: {e}"
                 if sid:
-                    self.store.update("sessions", sid, status="failed", ended=time.time())
+                    home.store.update("sessions", sid, status="failed", ended=time.time())
             finally:
-                self.orch_busy = ""
+                home.orch_busy = ""
         item = self.store.get("work_items", iid)
-        self.store.insert("consults", ts=time.time(), root_id=root["id"], item_id=iid, session_id=sid,
+        self.store.insert("consults", ts=time.time(), root_id=root["id"], item_id=iid,
+                          session_id=sid if home is self else None,
                           title=root["title"], task_type=item["task_type"] if item else "", situation=situation,
                           action=action or "none", reason=reason[:1000], detail=json.dumps(data)[:4000])
         try:
@@ -5032,6 +5176,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         if action == "split" and situation in ("exhausted", "blocked_dependency", "unclear_pass_mark", "scope_creep") and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            if self.workspace_role():
+                problem = self._split_across(item, data, reason, status)
+                if problem:
+                    self._to_user(item, situation, detail, f"The orchestrator's split could not be made: {problem}")
+                return
             # Parts run one after another in the order given (each after the previous), unless the
             # orchestrator says they are independent; the split item's own dependencies hold the first
             # part (or every part when parallel).
@@ -5182,12 +5331,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return nxt["id"]
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
-                   on_text=None, check=None, resend_text=RESEND_CONTRACTS):
+                   on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
         before (its rules and reply format are in it already). A conversation the CLI no longer has is
         asked again once, fresh. Returns a dict: sid, code, out, result, killed.
+        about: the workspace member the request concerns, when this engine holds its conversation.
         check(data) -> problem lines: a readable reply with problems is asked for again once, in the same
         conversation (the second reply is kept if it has a work_items list, else the first).
         on_text(log):
@@ -5196,6 +5346,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         Raises _SignedOut when the orchestrator's provider needs a sign-in."""
         o = self.cfg["orchestrator"]
         pname, model = o["provider"], o["model"]
+        about = about or self
         prov = self.cfg["providers"][pname]
         if self.auth_blocked(pname):
             raise _SignedOut(pname)
@@ -5215,8 +5366,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 text = resend                          # the same conversation: it holds the request already
             else:
                 body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
-                offered = self._fold_list() if self.records_on() else []
-                body += self.records_section(bool(conv), kind)
+                offered = about._fold_list() if about.records_on() else []
+                body += self.records_section(bool(conv), kind, about)
                 text = body if conv else card + "\n\n" + body
             sid = self.store.insert("sessions", role="orchestrator", about_item=about_item, provider=pname,
                                     model=model, status="starting", worktree=self.repo, started=time.time(),
@@ -5287,10 +5438,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             break
         if first:
             again_data = providers.extract_json(result or "") or providers.extract_json(out)
-            if not again_data or not isinstance(again_data.get("work_items"), list):
+            if not again_data or not (isinstance(again_data.get("work_items"), list) or again_data.get("action")):
                 result, out = first
         try:
-            self._take_records(providers.extract_json(result or "") or providers.extract_json(out), kind, offered)
+            self._take_records(providers.extract_json(result or "") or providers.extract_json(out), kind, offered,
+                               about)
         except Exception as e:
             self.log("error", f"applying the orchestrator's records changes: {e}")
         keep = (new_conv or conv) if prov.get("resume_args") else None
@@ -6055,20 +6207,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         text = (text or "").strip()
         if not text:
             raise ValueError("write a message first")
-        if self.orchestrator_questions():
-            self.answer_orchestrator(text)
+        home = self.orch_home()
+        if home.orchestrator_questions():
+            home.answer_orchestrator(text)
             return "answered"
         with self._plan_lock:
             if self.talking:
                 raise ValueError("the orchestrator is still answering your last message")
             self.talking = True      # claimed now, so a second message sent during the checks is refused
         try:
-            o = self.cfg["orchestrator"]
-            miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
+            o = home.cfg["orchestrator"]
+            miss = providers.cli_missing(home.cfg["providers"].get(o["provider"], {}))
             if miss:
                 raise ValueError(f"the orchestrator runs on {o['provider']}, which is not installed ('{miss}' is "
                                  "not on PATH). Install it, or pick another orchestrator in Settings")
-            if self.auth_blocked(o["provider"]):
+            if home.auth_blocked(o["provider"]):
                 raise ValueError(f"the orchestrator's provider ({o['provider']}) is signed out. Sign in from "
                                  "Needs you, then send your message again")
             self._need_open()
@@ -6159,28 +6312,40 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Answer one chat message in the chapter's conversation, after any plan or consult running now.
         A conversation that has chatted before gets only what changed and the new message. The reply
         shows in the chat as it is written."""
-        sid, msg = None, None
+        sid, msg, home = None, None, self
         self.talk_partial = ""
 
         def shown(log):
             self.talk_partial = providers.stream_reply(log)
 
         try:
-            with self.orch_lock:
-                self.orch_busy = "your message"
+            with self.orch_session() as home:
+                home.orch_busy = "your message"
                 try:
-                    ch = self.chapter()
+                    ch = home.chapter()
                     tag = f"ch{ch['id']}"
-                    max_turns = self.cfg["orchestrator"].get("max_turns", 15)
-                    r = self._orch_call(
-                        "talk", lambda resumed, seen: self._talk_brief(
-                            message, (ch["state"].get("talk_seen") or {}) if seen else None, tag),
-                        "chat with you", max_turns=max_turns, log_name="talk", on_text=shown)
+                    role = self.workspace_role()
+                    max_turns = home.cfg["orchestrator"].get("max_turns", 15)
+
+                    def make_text(resumed, seen):
+                        held = (ch["state"].get("talk_seen") or {}) if seen else None
+                        if not role:
+                            return self._talk_brief(message, held, tag)
+                        # Each member has its own chat and state, so its own "what was seen" too.
+                        by = (held or {}).get("by_member") or {}
+                        text, snap = self._talk_brief(message, by.get(role), tag)
+                        head = (f"## Workspace member: {role}\nThis message is from the chat of the member "
+                                f"\"{role}\", in {self.repo}: the items and ids below are that repository's.\n\n")
+                        return head + text, {"by_member": dict(by, **{role: snap})}
+
+                    r = home._orch_call("talk", make_text, f"chat with you ({role})" if role else "chat with you",
+                                        max_turns=max_turns, log_name="talk", on_text=shown, about=self)
                 finally:
-                    self.orch_busy = ""
+                    home.orch_busy = ""
             sid, out, code, result = r["sid"], r["out"], r["code"], r["result"]
             if r["killed"]:
-                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid, "text": "(Stopped.)"}
+                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid if home is self else None,
+                       "text": "(Stopped.)"}
                 return
             data = providers.extract_json(result or "")
             if not (isinstance(data, dict) and "reply" in data):
@@ -6192,8 +6357,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 reply += (f"\n\n(I stopped at the cap of {max_turns} turns for one answer, so this may be "
                           "incomplete. Ask again to continue, or raise the cap in Settings.)")
             actions, more = self._talk_actions(data.get("actions"))
-            self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
-            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid, "chat": tag}
+            home.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
+            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid if home is self else None,
+                   "chat": tag}
             if actions:
                 msg["actions"] = actions
                 if more:
@@ -6205,7 +6371,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except Exception as e:
             self.log("error", f"orchestrator chat: {e}")
             if sid:
-                self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
+                home.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
             msg = {"who": "orchestrator", "text": f"(I could not answer: {e})", "ts": time.time()}
         finally:
             self._save_orch_chat(self._orch_chat() + [msg or {"who": "orchestrator", "text": "(no reply)",
@@ -6867,6 +7033,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if self.talking:
             raise ValueError("the orchestrator is answering a message; try again when it has replied")
         self.store.kv_set("orch_chat", "[]")
+        if self.orch_home() is not self:
+            return self.orch_home().reset_orchestrator()
         ch = self.chapter()
         if ch["conv"]:
             self.request_new_chapter("you asked for a new orchestrator")
@@ -7375,6 +7543,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
+            floors = {r: e.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
+                      for r, e in self.workspace_members() if e is not self}
             with self.orch_lock:
                 self.orch_busy = "planning"
                 try:
@@ -7544,6 +7714,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for eng, part in theirs.items():
                 if eng is not self:
                     eng.contracts_plan_done(part, [iid for e, _, iid in made if e is eng], sid)
+            if ws and hasattr(ws, "plan_warn"):       # problems of contracts between members, on the items
+                ws.plan_warn(data, [(role, iid) for _, role, iid in made])
             mine = [iid for e, _, iid in made if e is self]
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): "
@@ -7551,7 +7723,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("orchestrator", f"planned {len(made)} item(s) as "
                                      f"{'queued' if self.cfg['auto_approve_plans'] else 'proposed'}")
             self.contracts_plan_done(theirs.get(self, {"work_items": []}) if ws else data, mine, sid)
-            self.goal_run_after_plan(goal, data, mine, int(snap.get("max_id") or 0), followup)
+            self.goal_run_after_plan(goal, data, [i for _, _, i in made], int(snap.get("max_id") or 0), followup,
+                                     floors)
             self.chapter_after_plan(mine)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
@@ -8396,6 +8569,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self._record_applied(it, self._read_patch(it["id"]))
                     if applied_ok:
                         self.contracts_after_merge(it, s)
+                        self._workspace_contract_docs(it, s)
                     git_ops.remove_worktree(self.repo, s["worktree"], None)
                     self.store.update("sessions", s["id"], worktree=None)
                     continue
@@ -8403,6 +8577,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 s = sessions[it["id"]]
                 self._record_merge(it, s, new_head, base_head)
                 self.contracts_after_merge(it, s)
+                self._workspace_contract_docs(it, s)
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)
