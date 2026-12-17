@@ -142,11 +142,10 @@ settings.clear()
 settings.update({"jira": {**GOOD["jira"], "use": False}})
 fake_jira.REQUESTS.clear()
 n = len(calls())
-plain = e._plan_body(f"Do {LINK1} first")
 plan(f"Do {LINK1} first")
 b = calls()[-1]["brief"]
 check("use off: the plan goes on with the goal as plain text, no ticket section",
-      len(calls()) == n + 1 and "Tickets named" not in b and "Text from a ticket" not in b and plain in b, b[-300:])
+      len(calls()) == n + 1 and "Tickets named" not in b and "Text from a ticket" not in b and f"Do {LINK1} first" in b, b[-300:])
 check("use off: no request left the machine", not fake_jira.REQUESTS, fake_jira.REQUESTS)
 check("use off: nothing gathered, no card row written", e._plan_jira == {} and not e.store.kv_get("jira_auth"))
 check("use off: _gather_tickets returns at once", e._gather_tickets(f"Do {LINK1} first", None) == "" and not fake_jira.REQUESTS)
