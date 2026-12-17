@@ -246,14 +246,25 @@ class Voice:
             return "starting"
 
     @classmethod
+    def _has_onnx(cls, vid):
+        if not vid:
+            return False
+        p = os.path.join(VOICES, f"{vid}.onnx")
+        return os.path.exists(p) and os.path.exists(p + ".json")
+
+    @classmethod
     def _cache_path(cls, vid, text):
-        """Where this text in this voice is kept once spoken: a new recording for the voice, or other
-        words, give another file."""
+        """Where this text in this voice is kept once spoken: a new recording/model for the voice,
+        or other words, give another file."""
         try:
-            stamp = os.path.getmtime(os.path.join(VOICES, f"{vid}.wav"))
+            if cls._has_onnx(vid):
+                stamp = os.path.getmtime(os.path.join(VOICES, f"{vid}.onnx"))
+                tag = "piper"
+            else:
+                stamp = os.path.getmtime(os.path.join(VOICES, f"{vid}.wav"))
+                tag = "pocket3" if cls._use_pocket() else "turbo"
         except OSError:
             return None
-        tag = "pocket3" if cls._use_pocket() else "turbo"
         key = hashlib.sha256(f"{tag}\n{vid}\n{stamp}\n{text}".encode("utf-8")).hexdigest()[:32]
         return os.path.join(CACHE, key + ".wav")
 
@@ -336,7 +347,7 @@ class Voice:
             # Prune any expired unused stream tickets.
             self._streams = {k: v for k, v in self._streams.items() if v[2] > now}
             self._streams[sid] = (vid, text, now + 60)
-        return {"id": sid, "ready": self.ready(), "cached": is_cached}
+        return {"id": sid, "ready": self.ready(), "cached": is_cached, "fast": self._has_onnx(vid)}
 
     def iter_stream(self, sid):
         """Yield WAV bytes for a one-time stream id (from cache if present, else live from the engine)."""

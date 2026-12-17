@@ -60,40 +60,70 @@ def streaming_wav_header(sr, channels=1, bits=16):
 
 class PocketVoice:
     def __init__(self, voices_dir=None):
-        import torch
-        from pocket_tts import TTSModel
-
-        # Cap CPU threads so Pocket TTS stays fast (~2x RT) without starving other workloads.
-        torch.set_num_threads(min(4, max(2, (os.cpu_count() or 4) // 4)))
         self.device = "cpu"
         self.voices_dir = voices_dir
-        self.model = TTSModel.load_model()
-        self.sr = self.model.sample_rate
-        if not getattr(self.model, "has_voice_cloning", True):
-            raise SystemExit(
-                "voice: pocket-tts loaded without voice cloning; accept terms at "
-                "https://huggingface.co/kyutai/pocket-tts and restart"
-            )
+        self.model = None       # Lazy-loaded Pocket TTS (only imported if a WAV-only voice is used)
+        self.sr = 24000
         self.states = {}        # (path, mtime) -> pocket-tts voice state
+        self.onnx_voices = {}   # (onnx_path, mtime) -> PiperVoice
         self.lock = threading.Lock()
         self._cancel_lock = threading.Lock()
         self._active_cancel = None
 
+    def _ensure_pocket(self):
+        if self.model is None:
+            import torch
+            from pocket_tts import TTSModel
+            torch.set_num_threads(min(4, max(2, (os.cpu_count() or 4) // 4)))
+            self.model = TTSModel.load_model()
+            self.sr = self.model.sample_rate
+            if not getattr(self.model, "has_voice_cloning", True):
+                raise SystemExit(
+                    "voice: pocket-tts loaded without voice cloning; accept terms at "
+                    "https://huggingface.co/kyutai/pocket-tts and restart"
+                )
+        return self.model
+
     def cancel_active(self):
-        """Immediately signal any in-flight generation to stop on its next 80 ms frame."""
+        """Immediately signal any in-flight generation to stop on its next chunk."""
         with self._cancel_lock:
             if self._active_cancel is not None:
                 self._active_cancel.set()
 
+    def onnx_path(self, vid):
+        """Return <voices_dir>/<vid>.onnx if both the .onnx and .onnx.json exist, else None."""
+        if not (self.voices_dir and re.fullmatch(r"[a-z0-9-]{1,40}", vid or "")):
+            return None
+        p = os.path.join(self.voices_dir, vid + ".onnx")
+        if os.path.exists(p) and os.path.exists(p + ".json"):
+            return p
+        return None
+
+    def piper_for(self, onnx_p):
+        from piper_tts import PiperVoice
+        mtime = os.path.getmtime(onnx_p)
+        key = (onnx_p, mtime)
+        if key not in self.onnx_voices:
+            self.onnx_voices[key] = PiperVoice.load(onnx_p)
+        return self.onnx_voices[key]
+
+    def sample_rate_for(self, vid):
+        op = self.onnx_path(vid)
+        if op:
+            return self.piper_for(op).config.sample_rate
+        return self.sr
+
     def warm(self):
-        """Pre-compute voice states for every saved voice so the first request starts in ~200 ms."""
+        """Pre-load any fast ONNX voices (~1s each). Pocket TTS loads lazily only if a WAV-only voice is used."""
         if not self.voices_dir:
             return
         vids = sorted(f[:-4] for f in os.listdir(self.voices_dir) if f.endswith(".wav"))
         for vid in vids:
             try:
-                self.state_for(self.voice_path(vid))
-                print(f"voice: prepared {vid}", flush=True)
+                op = self.onnx_path(vid)
+                if op:
+                    self.piper_for(op)
+                    print(f"voice: prepared {vid} (piper onnx)", flush=True)
             except Exception as e:
                 print(f"voice: could not prepare {vid}: {e}", flush=True)
 
@@ -106,15 +136,16 @@ class PocketVoice:
         return p
 
     def state_for(self, path):
+        model = self._ensure_pocket()
         mtime = os.path.getmtime(path)
         key = (path, mtime)
         if key not in self.states:
-            self.states[key] = self.model.get_state_for_audio_prompt(path)
+            self.states[key] = model.get_state_for_audio_prompt(path)
         return self.states[key]
 
     def stream_pcm(self, text, vid, cancel_event=None):
-        """Yield 16-bit mono PCM byte chunks directly from Pocket TTS's native sentence streamer.
-        Preempts any previous in-flight generation so a new play request never waits behind an old one."""
+        """Yield 16-bit mono PCM byte chunks: uses native Piper ONNX (~35x RT) when <vid>.onnx
+        is present, otherwise Pocket TTS. Preempts any previous in-flight generation."""
         import numpy as np
 
         cleaned = clean_for_speech(text)
@@ -128,8 +159,16 @@ class PocketVoice:
         with self.lock:
             if my_cancel.is_set():
                 return
+            op = self.onnx_path(vid)
+            if op:
+                pvoice = self.piper_for(op)
+                for ch in pvoice.synthesize(cleaned):
+                    if my_cancel.is_set():
+                        return
+                    yield ch.audio_int16_bytes
+                return
             state = self.state_for(self.voice_path(vid))
-            for chunk in self.model.generate_audio_stream(state, cleaned, copy_state=True, stop=my_cancel):
+            for chunk in self._ensure_pocket().generate_audio_stream(state, cleaned, copy_state=True, stop=my_cancel):
                 if my_cancel.is_set():
                     return
                 samples = chunk.detach().cpu().numpy().reshape(-1)
@@ -137,12 +176,13 @@ class PocketVoice:
                 yield pcm
 
     def wav(self, text, vid):
+        sr = self.sample_rate_for(vid)
         pcm = b"".join(self.stream_pcm(text, vid))
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
-            w.setframerate(self.sr)
+            w.setframerate(sr)
             w.writeframes(pcm)
         return buf.getvalue()
 
@@ -198,12 +238,13 @@ def make_handler(voice, port):
                     return self._send(200, voice.wav(text, vid), "audio/wav")
 
                 # Streaming WAV response: audio starts playing immediately.
+                sr = voice.sample_rate_for(vid)
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/wav")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(streaming_wav_header(voice.sr))
+                self.wfile.write(streaming_wav_header(sr))
                 self.wfile.flush()
                 for pcm in voice.stream_pcm(text, vid, cancel_event=cancel):
                     self.wfile.write(pcm)

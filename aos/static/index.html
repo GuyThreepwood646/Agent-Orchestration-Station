@@ -1443,33 +1443,36 @@ async function speak(text, always) {
   // Stream 24 kHz 16-bit PCM directly into Web Audio API so playback starts in ~350 ms with zero
   // browser <audio> rebuffering/cutouts and preserves pitch at any playback rate.
   try {
+    let badgeShown = false;
+    // Create AudioContext synchronously before any await so the user's click gesture unlocks it,
+    // and never block on ctx.resume() (which can hang forever if autoplay policy suspends it).
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx();
+    speechCtx = ctx;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const info = await post("/api/voice/stream", {text, voice: vid});
-    if (gen !== speechGen) return;
+    if (gen !== speechGen) { if (speechCtx === ctx) { speechCtx = null; try { ctx.close(); } catch {} } return; }
     if (!info.ready && !info.cached) { badgeShown = true; showVoiceBadge("Loading voice engine...", "", 0); }
     const ctl = new AbortController();
     speechStreamCtl = ctl;
     const resp = await fetch(`/api/voice/stream?id=${encodeURIComponent(info.id)}`, {signal: ctl.signal});
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
     if (gen !== speechGen) { ctl.abort(); return; }
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    let ctx;
-    try { ctx = new AudioCtx({sampleRate: 24000}); } catch { ctx = new AudioCtx(); }
-    speechCtx = ctx;
-    if (ctx.state === "suspended") await ctx.resume();
     const reader = resp.body.getReader();
     let header = new Uint8Array(0), sr = 24000, carry = null;
     let scaler = null, pending = [], pendingSamples = 0, started = false, rebuffering = false, nextTime = 0;
-    let streamStartMs = 0, totalRecvSamples = 0, badgeShown = false;
+    let streamStartMs = 0, totalRecvSamples = 0;
     const rate = speechRate();
     const words = text.split(/\s+/).filter(Boolean).length;
     const estAudioSec = Math.max(2, words / 2.4);
-    // Word-count baseline cushion (~1.0s for short, up to ~3.0s for long messages) plus adaptive
-    // expansion if live generation speed under CPU load dips near real-time.
-    const basePrebuf = info.cached ? 0.05 : Math.min(3.5, 0.8 + words * 0.015);
+    // Trained Piper ONNX voices (info.fast) synthesize at ~35x real-time, so they start immediately;
+    // Pocket TTS uses a word-count + live-speed adaptive cushion.
+    const fast = Boolean(info.cached || info.fast);
+    const basePrebuf = fast ? 0.08 : Math.min(3.5, 0.8 + words * 0.015);
     let targetPrebuf = basePrebuf;
-    let rebufSec = 1.5;
+    let rebufSec = fast ? 0.25 : 1.5;
     const flushPending = () => {
-      if (!pendingSamples || gen !== speechGen || speechCtx !== ctx) return;
+      if (!pendingSamples || !ctx || gen !== speechGen || speechCtx !== ctx) return;
       if (badgeShown) { badgeShown = false; showVoiceBadge("", "", 0); }
       const total = new Float32Array(pendingSamples);
       let off = 0;
@@ -1495,7 +1498,7 @@ async function speak(text, always) {
       }
       if (flush) { started = true; rebuffering = false; flushPending(); return; }
       if (!started) {
-        if (!info.cached && totalRecvSamples >= sr * 0.8) {
+        if (!fast && totalRecvSamples >= sr * 0.8) {
           const elapsedSec = Math.max(0.15, (performance.now() - streamStartMs) / 1000);
           const liveRT = (totalRecvSamples / sr) / elapsedSec;
           if (liveRT < rate * 1.25) {
@@ -1538,7 +1541,7 @@ async function speak(text, always) {
         bytes = bytes.subarray(take.length);
         if (header.length === 44) {
           sr = new DataView(header.buffer, header.byteOffset, 44).getUint32(24, true) || 24000;
-          scaler = makeTimeScaler(sr, speechRate());
+          scaler = makeTimeScaler(sr, rate);
         }
         if (!bytes.length) continue;
       }
@@ -1558,7 +1561,7 @@ async function speak(text, always) {
       for (let i = 0; i < n; i++) f32[i] = dv.getInt16(i * 2, true) / 32768;
       emit(f32, false);
     }
-    if (gen === speechGen && speechCtx === ctx && nextTime > ctx.currentTime) {
+    if (gen === speechGen && ctx && speechCtx === ctx && nextTime > ctx.currentTime) {
       const waitMs = Math.max(0, (nextTime - ctx.currentTime) * 1000 + 80);
       await new Promise(res => {
         const t = setTimeout(res, waitMs);
