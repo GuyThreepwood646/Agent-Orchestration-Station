@@ -112,7 +112,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
 ]
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external"}
 
 
 # Statuses an item does not leave by itself.
@@ -151,7 +151,10 @@ class Store:
                        # Metrics for the model optimizer: the size of the merged change, the commit it landed as,
                        # and the kind of send-back the reviewer gave (see the review brief).
                        ("diff_added", "INTEGER"), ("diff_removed", "INTEGER"), ("diff_files", "INTEGER"),
-                       ("merge_sha", "TEXT"), ("review_kind", "TEXT")],
+                       ("merge_sha", "TEXT"), ("review_kind", "TEXT"),
+                       # Workspaces: items of other members this one waits for, [{"member", "item"}],
+                       # and the id of the change set it must land with.
+                       ("depends_on_external", "TEXT NOT NULL DEFAULT '[]'"), ("change_set", "TEXT")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),

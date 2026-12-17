@@ -5,6 +5,7 @@ more work nor tells you). stuck_items() finds them; deadlock_tick() (from the sc
 autonomy.deadlock_minutes to resolve, then asks the orchestrator once per dead dependency what to do; what it
 cannot settle shows under Needs you (and so on Telegram). goalrun.py does not count stuck items as progress."""
 import json
+import threading
 import time
 import zlib
 
@@ -15,6 +16,7 @@ DEP_DONE = ("merged", "applied", "reported", "no_changes")
 # A finished attempt with no later attempt that left its work undone: nothing will pick it up by itself.
 DEAD_END = {"failed": "failed", "conflict": "hit a merge conflict", "test_failed": "failed its tests",
             "sent_back": "was sent back"}
+_scanning = threading.local()           # the engines this thread is scanning, so members do not recurse
 
 
 class DeadlockMixin:
@@ -24,15 +26,18 @@ class DeadlockMixin:
 
     def _stuck_scan(self):
         """(reasons, roots): reasons maps each stuck item to why; roots maps it to the id of the dead item at
-        the bottom of its chain (None for a missing dependency or a circle, which have no item to retry).
+        the bottom of its chain ((role, id) when that item is another workspace member's; None for a missing
+        dependency or a circle, which have no item to retry).
         One query and no more; the answer is kept while the items have not changed."""
-        rows = self.store.query("SELECT id, parent_id, status, depends_on, archived FROM work_items")
+        rows = self.store.query("SELECT id, parent_id, status, depends_on, archived, depends_on_external "
+                                "FROM work_items")
+        outside = self._dead_outside(rows)
         deps_of = {}
         for r in rows:
             d = r["depends_on"]
             deps_of[r["id"]] = tuple(json.loads(d or "[]") if isinstance(d, str) else (d or ()))
         key = (tuple((r["id"], r["parent_id"], r["status"], deps_of[r["id"]], r["archived"]) for r in rows),
-               frozenset(list(self.consulting)))
+               frozenset(list(self.consulting)), tuple(sorted(outside.items())))
         hit = self.__dict__.get("_stuck_cache")
         if hit and hit[0] == key:
             return hit[1], hit[2]
@@ -82,6 +87,8 @@ class DeadlockMixin:
                     dead[x] = (f"waits for #{d}{via} {DEAD_END[last['status']]}", last["id"])
                 elif last["id"] in queued:
                     edges[x].append((d, last["id"]))
+            if x not in dead and x in outside:
+                dead[x] = outside[x]
         # Items that wait on each other in a circle.
         def reach(x):
             seen, todo = set(), [t for _, t in edges.get(x, ())]
@@ -124,6 +131,75 @@ class DeadlockMixin:
         self._stuck_cache = (key, reasons, roots)
         return reasons, roots
 
+    def _dead_outside(self, rows):
+        """{queued item id: (why, (role, dead id) or None)} for dependencies on other members that can never
+        finish. A member that is not open is waited for, not judged."""
+        waiting = [r for r in rows if r["status"] == "queued" and not r["archived"]
+                   and r["depends_on_external"] not in (None, "", "[]", [])]
+        if not waiting or not self.workspace_role():
+            return {}
+        busy = _scanning.__dict__.setdefault("engines", set())
+        busy.add(self)
+        out = {}
+        try:
+            for r in waiting:
+                deps = r["depends_on_external"]
+                for d in json.loads(deps) if isinstance(deps, str) else deps:
+                    role, eng = d["member"], self.workspace.engine_of(d["member"])
+                    if not eng:
+                        continue
+                    wait = f"waits for {role} #{d['item']}"
+                    last = eng._latest_attempt(d["item"])
+                    if last is None:
+                        out[r["id"]] = (wait + ", which does not exist", None)
+                        break
+                    via = f", whose latest attempt #{last['id']}" if last["id"] != d["item"] else ", which"
+                    if last["status"] == "cancelled":
+                        out[r["id"]] = (f"{wait}{via} was cancelled", (role, last["id"]))
+                        break
+                    if last["status"] in DEAD_END and last["id"] not in eng.consulting:
+                        out[r["id"]] = (f"{wait}{via} {DEAD_END[last['status']]}", (role, last["id"]))
+                        break
+                    if last["status"] == "queued" and eng not in busy:
+                        reasons, roots = eng._stuck_scan()
+                        if last["id"] in reasons:
+                            root = roots[last["id"]]
+                            out[r["id"]] = (f"{wait}{via} can never start",
+                                            (role, root) if isinstance(root, int) else root)
+                            break
+        finally:
+            busy.discard(self)
+        return out
+
+    def _dead_owner(self, root):
+        """(engine, item id) of a root from _stuck_scan; (None, id) when its member is not open."""
+        if isinstance(root, tuple):
+            return (self.workspace.engine_of(root[0]) if self.workspace_role() else None), root[1]
+        return self, root
+
+    def _waiting_on(self, dead):
+        """[(engine, item id)] of every queued item, in any member, that can never start because of dead."""
+        role = self.workspace_role()
+        out = []
+        for _, eng in self.workspace_members():
+            roots = eng._stuck_scan()[1]
+            want = dead if eng is self else (role, dead)
+            out += [(eng, i) for i, r in sorted(roots.items()) if r == want]
+        return out
+
+    def _ask_about_dead(self, dead):
+        """Ask the orchestrator about this repository's dead item, once. True when it was asked now."""
+        with self.__dict__.setdefault("_deadlock_lock", threading.Lock()):
+            st = self._deadlock_state()
+            if dead in st["asked"] or dead in self.consulting or self.paused or self.store.query(
+                    "SELECT 1 FROM consults WHERE root_id=? AND situation='blocked_dependency'",
+                    (self._root(self.store.get("work_items", dead))["id"],)):
+                return False
+            st["asked"].append(dead)
+            self._deadlock_save(st)
+        self._consult(self.store.get("work_items", dead), "blocked_dependency", self.deadlock_detail(dead))
+        return True
+
     # ------------------------------------------------------------------ state
     def _deadlock_state(self):
         st = json.loads(self.store.kv_get(KV) or "null") or {}
@@ -149,7 +225,9 @@ class DeadlockMixin:
         due = sorted(i for i, t in seen.items() if now - t >= mins * 60)
         groups = {}
         for i in due:
-            groups.setdefault(roots[i] if roots[i] is not None else "x:" + stuck[i], []).append(i)
+            r = roots[i]
+            g = f"{r[0]}:{r[1]}" if isinstance(r, tuple) else r if r is not None else "x:" + stuck[i]
+            groups.setdefault(g, []).append(i)
         changed = {str(k): v for k, v in seen.items()} != st["seen"]
         st["seen"] = {str(k): v for k, v in seen.items()}
         consult = None
@@ -161,31 +239,30 @@ class DeadlockMixin:
                          + stuck[ids[0]])
             if isinstance(g, int) and g not in st["asked"] and g not in self.consulting and consult is None:
                 consult = g
-        if consult is not None and not (self.paused or self.store.query(
-                "SELECT 1 FROM consults WHERE root_id=? AND situation='blocked_dependency'",
-                (self._root(self.store.get("work_items", consult))["id"],))):
-            st["asked"].append(consult)
-            self._deadlock_save(st)
-            self._consult(self.store.get("work_items", consult), "blocked_dependency",
-                          self.deadlock_detail(consult))
-            return
         if changed:
             self._deadlock_save(st)
+        if consult is not None and self._ask_about_dead(consult):
+            return
+        for i in due:               # a dead item of another member is asked about there, where it can be retried
+            owner, dead = self._dead_owner(roots[i])
+            if isinstance(roots[i], tuple) and owner and owner._ask_about_dead(dead):
+                return
 
     def deadlock_detail(self, dead_id):
         """What the orchestrator is told about a dead item and the queued items that wait on it."""
         dead = self.store.get("work_items", dead_id)
-        stuck, roots = self._stuck_scan()
         path, i = [], dead
         while i and len(path) < 20:                           # the attempts from the first to the dead one
             path.insert(0, i)
             i = self.store.get("work_items", i["parent_id"]) if i["parent_id"] else None
-        lines = [f"#{dead_id} ({dead['status']}) can never finish, and these queued items wait on it, so they "
+        role = self.workspace_role()
+        lines = [f"{role + ' ' if role else ''}#{dead_id} ({dead['status']}) can never finish, and these queued items wait on it, so they "
                  "can never start:"]
-        for x in sorted(i for i, r in roots.items() if r == dead_id):
-            it = self.store.get("work_items", x)
-            lines.append(f"- #{x} {it['title']} ({it['task_type']}; files: {', '.join(it['files']) or 'any'}): "
-                         f"{stuck[x]}. {(it['description'] or '')[:300]}")
+        for eng, x in self._waiting_on(dead_id):
+            it = eng.store.get("work_items", x)
+            name = f"{eng.workspace_role()} #{x}" if eng.workspace_role() else f"#{x}"
+            lines.append(f"- {name} {it['title']} ({it['task_type']}; files: {', '.join(it['files']) or 'any'}): "
+                         f"{eng._stuck_scan()[0].get(x, 'waits on it')}. {(it['description'] or '')[:300]}")
         lines.append("Its chain: " + " -> ".join(f"#{p['id']} {p['status']}" for p in path)
                      + f". Its last note: {(dead['notes'] or '')[:300]}")
         return "\n".join(lines)
@@ -194,8 +271,7 @@ class DeadlockMixin:
         """The orchestrator's answer for a dead dependency: retry it, drop the dependency from the items that
         wait on it, or drop those items. True when it was done, False when the answer was not usable."""
         dead = item["id"]
-        stuck, roots = self._stuck_scan()
-        waiting = sorted(i for i, r in roots.items() if r == dead)
+        waiting = self._waiting_on(dead)
         if action == "retry":
             tier = str(data.get("tier") or "")
             new = self._next_attempt(item, f"orchestrator: the items that wait on it cannot start: {reason}"[:200],
@@ -209,23 +285,32 @@ class DeadlockMixin:
         if not waiting:
             return False
         if action == "drop_dependency":
-            for x in waiting:
-                it = self.store.get("work_items", x)
-                keep = []
-                for d in it["depends_on"]:
+            role = self.workspace_role()
+            for eng, x in waiting:
+                it = eng.store.get("work_items", x)
+
+                def ends_here(d):
                     last = self._latest_attempt(d)
-                    if not (last and last["id"] == dead):
-                        keep.append(d)
+                    return bool(last and last["id"] == dead)
+
+                upd = {}
+                keep = [d for d in it["depends_on"] if not (eng is self and ends_here(d))]
                 if keep != it["depends_on"]:
-                    self.store.update("work_items", x, depends_on=keep)
-                    self.log("item", f"#{x} no longer waits for #{dead}: the orchestrator dropped the dependency. "
-                                     f"{reason[:150]}")
+                    upd["depends_on"] = keep
+                links = it.get("depends_on_external") or []
+                kept = [d for d in links if not (role and d["member"].lower() == role.lower() and ends_here(d["item"]))]
+                if kept != links:
+                    upd["depends_on_external"] = kept
+                if upd:
+                    eng.store.update("work_items", x, **upd)
+                    eng.log("item", f"#{x} no longer waits for #{dead}: the orchestrator dropped the dependency. "
+                                    f"{reason[:150]}")
             return True
         if action == "drop":
-            for x in waiting:
-                self.store.update("work_items", x, status="cancelled",
-                                  notes=f"Dropped by the orchestrator: #{dead} can never finish. {reason}"[:500])
-                self.log("item", f"#{x} dropped by the orchestrator: it waits on #{dead}, which can never finish")
+            for eng, x in waiting:
+                eng.store.update("work_items", x, status="cancelled",
+                                 notes=f"Dropped by the orchestrator: #{dead} can never finish. {reason}"[:500])
+                eng.log("item", f"#{x} dropped by the orchestrator: it waits on #{dead}, which can never finish")
             return True
         return False
 
@@ -242,7 +327,9 @@ class DeadlockMixin:
         out = []
         for x, why in sorted(stuck.items(), reverse=True):
             r = roots[x]
-            if r is not None and (r in self.consulting or (mins > 0 and r not in st["asked"])):
+            owner, dead = self._dead_owner(r)
+            if r is not None and owner and (dead in owner.consulting or (
+                    mins > 0 and dead not in (st if owner is self else owner._deadlock_state())["asked"])):
                 continue
             it = self.store.get("work_items", x)
             out.append({"who": "work that can never start", "key": f"bd{x}-{zlib.crc32(why.encode()):x}",
