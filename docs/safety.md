@@ -107,6 +107,15 @@ Pushing is off in Local Mode. See [Pushing and syncing](how-it-works.md#pushing-
 Jira is optional. When it is set up, AOS only reads from it: every request is a GET, and nothing is
 written back. Setup and what the planner gets are in [Jira tickets](configuration.md#jira-tickets).
 
+- **Off by default.** With **Use Jira** off, AOS does no detection, makes no request, starts no session and
+  shows no Jira card. The code checks the switch (`aos/trackers/__init__.py`, `trackers_for`; `aos/engine.py`,
+  `_gather_tickets` and `jira_auth_card`), not only the page.
+- **The MCP session has fences.** With the Atlassian MCP source, each ticket is read by one short Claude
+  Code session (`aos/trackers/jira_mcp.py`) that gets only the named MCP server, in a config file of its
+  own, and only the listed read tools. A tool name that could write is refused. It has no built-in tools
+  (no shell, no file edits, no web), runs in a temporary folder outside the repository, and its reply must be
+  one JSON object whose key matches the ticket asked for, or it is ignored.
+
 - **The token goes only to your site.** It is sent in the `Authorization` header of a request to the
   https site you set, and to no other host. Redirects are refused, so the header is never sent again to
   another address (`aos/trackers/jira.py`, `_NoRedirect`).

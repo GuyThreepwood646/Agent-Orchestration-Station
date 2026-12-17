@@ -34,7 +34,8 @@ WRITE_WORDS = re.compile(r"create|edit|update|add|transition|delete|comment", re
 PROJECT_DEFAULTS = {"enabled": True, "project_keys": [], "acceptance_field": "", "comments": 5, "children": 25,
                     "budget_chars": 8000, "source": "api", "mcp_server": "atlassian",
                     "mcp_tools": DEFAULT_MCP_TOOLS, "mcp_model": "", "mcp_timeout_s": 120}
-APP_DEFAULTS = {"base_url": "", "email": "", "token": ""}
+# use: the master switch (Settings, "Use Jira"). False by default: with it off nothing is detected, fetched or asked.
+APP_DEFAULTS = {"base_url": "", "email": "", "token": "", "use": False}
 
 KEY = r"[A-Z][A-Z0-9_]+-[0-9]+"
 _URL = re.compile(r"https?://[^\s<>\"'\\)\]]+", re.I)
@@ -106,9 +107,10 @@ def normalize_project(raw):
 
 
 def normalize_app(raw):
-    """The app settings' jira section: three strings. The base URL has no trailing slash."""
+    """The app settings' jira section: three strings and the use switch. The base URL has no trailing slash."""
     raw = raw if isinstance(raw, dict) else {}
-    out = {k: (raw.get(k).strip() if isinstance(raw.get(k), str) else "") for k in APP_DEFAULTS}
+    out = {k: (raw.get(k).strip() if isinstance(raw.get(k), str) else "") for k in ("base_url", "email", "token")}
+    out["use"] = raw.get("use") is True
     out["base_url"] = out["base_url"].rstrip("/")
     return out
 

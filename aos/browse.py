@@ -467,6 +467,7 @@ def main(argv=None):
     ax.add_argument("target")
     rn = sub.add_parser("run", parents=[common], help="a short scripted flow from a JSON file")
     rn.add_argument("script")
+    rn.add_argument("--viewport", default="1280x800")
     a = ap.parse_args(argv)
     started = time.time()
     route = getattr(a, "target", None) or getattr(a, "script", "")

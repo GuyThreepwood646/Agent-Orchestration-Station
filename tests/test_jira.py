@@ -39,7 +39,7 @@ os.environ["AOS_JIRA_API"] = BASE
 os.environ.pop("AOS_JIRA_TOKEN", None)
 SITE = "https://example.atlassian.net"
 TOKEN = fake_jira.TOKEN
-APP = {"jira": {"base_url": SITE, "email": fake_jira.EMAIL, "token": TOKEN}}
+APP = {"jira": {"use": True, "base_url": SITE, "email": fake_jira.EMAIL, "token": TOKEN}}
 PROJ = {"jira": {"project_keys": ["PROJ", "EVIL", "LONG"], "acceptance_field": "customfield_10035"}}
 FAILS = []
 OUTPUTS = []                      # every Result gathered in the failure cases
@@ -215,7 +215,7 @@ check("comments 0 leaves none out of the request", t.comments == [] and t.accept
 
 # token from the environment
 os.environ["AOS_JIRA_TOKEN"] = TOKEN
-r = trackers.gather("PROJ-1", {"jira": {"base_url": SITE, "email": fake_jira.EMAIL}}, PROJ, aos_dir("env"))
+r = trackers.gather("PROJ-1", {"jira": {"use": True, "base_url": SITE, "email": fake_jira.EMAIL}}, PROJ, aos_dir("env"))
 check("token falls back to AOS_JIRA_TOKEN", len(r.tickets) == 1)
 os.environ.pop("AOS_JIRA_TOKEN")
 
@@ -286,7 +286,7 @@ check("a redirect is not followed", [q[0] for q in fake_jira.REQUESTS] == ["/res
 jira.TIMEOUT = 15
 r = trackers.gather("AUTH-401 FORB-403", APP, allp, aos_dir("auth2"))
 check("only failures: still a block, no ticket files", "AUTH-401 could not be fetched" in r.block and not os.path.exists(os.path.join(WORK, "auth2", ".aos", "tickets")))
-r = trackers.gather("PROJ-1", {"jira": {"base_url": SITE, "email": "wrong@example.com", "token": TOKEN}}, PROJ, aos_dir("wrongmail"))
+r = trackers.gather("PROJ-1", {"jira": {"use": True, "base_url": SITE, "email": "wrong@example.com", "token": TOKEN}}, PROJ, aos_dir("wrongmail"))
 check("wrong credentials: signed out", r.failures == [("PROJ-1", "signed out (401)", 401)])
 # a server that is not there at all
 os.environ["AOS_JIRA_API"] = "http://127.0.0.1:1"
@@ -302,7 +302,7 @@ for goal, proj in (("ECHO-1 PROJ-1 AUTH-401 EVIL-1 LONG-1", {"jira": {"project_k
                                                                       "acceptance_field": "customfield_10035"}}),):
     r = trackers.gather(goal, APP, proj, d)
     seen += [r.block, repr(r), repr(r.failures), repr(r.tickets)]
-r2 = trackers.gather("PROJ-1", {"jira": {"base_url": SITE, "email": fake_jira.EMAIL, "token": "wrong-token-123456"}}, PROJ, aos_dir("s2"))
+r2 = trackers.gather("PROJ-1", {"jira": {"use": True, "base_url": SITE, "email": fake_jira.EMAIL, "token": "wrong-token-123456"}}, PROJ, aos_dir("s2"))
 seen += [r2.block, repr(r2)]
 for root, _, files in os.walk(WORK):
     for fn in files:
@@ -328,16 +328,25 @@ fake_jira.REQUESTS.clear()
 d = aos_dir("off")
 goal = "Fix ABC-12 and PROJ-1 and " + SITE + "/browse/PROJ-2"
 for label, app, proj in (("no settings", {}, None), ("empty jira section", {"jira": {}}, {}),
-                         ("no token", {"jira": {"base_url": SITE, "email": "a@b.c"}}, PROJ),
-                         ("no email", {"jira": {"base_url": SITE, "token": TOKEN}}, PROJ),
-                         ("http site", {"jira": {"base_url": "http://example.atlassian.net", "email": "a", "token": TOKEN}}, PROJ),
-                         ("not a url", {"jira": {"base_url": "example.atlassian.net", "email": "a", "token": TOKEN}}, PROJ),
+                         ("no token", {"jira": {"use": True, "base_url": SITE, "email": "a@b.c"}}, PROJ),
+                         ("no email", {"jira": {"use": True, "base_url": SITE, "token": TOKEN}}, PROJ),
+                         ("http site", {"jira": {"use": True, "base_url": "http://example.atlassian.net", "email": "a", "token": TOKEN}}, PROJ),
+                         ("not a url", {"jira": {"use": True, "base_url": "example.atlassian.net", "email": "a", "token": TOKEN}}, PROJ),
                          ("turned off for the repo", APP, {"jira": {"enabled": False, "project_keys": ["PROJ"]}}),
-                         ("junk settings", {"jira": "x"}, {"jira": [1]})):
+                         ("junk settings", {"jira": "x"}, {"jira": [1]}),
+                         ("Use Jira off, everything else set", {"jira": {**APP["jira"], "use": False}}, PROJ),
+                         ("Use Jira missing, everything else set", {"jira": {k: v for k, v in APP["jira"].items() if k != "use"}}, PROJ),
+                         ("Use Jira not a real true", {"jira": {**APP["jira"], "use": "yes"}}, PROJ)):
     r = trackers.gather(goal, app, proj, d)
     check(f"off ({label}): empty result", r.block == "" and not r.tickets and not r.failures and not r.keys and not r.unfetched)
 check("off: no request was made and no file written", fake_jira.REQUESTS == [] and not os.path.exists(os.path.join(d, "tickets")))
 check("off: trackers_for is empty", trackers.trackers_for({}, None) == [])
+check("Use Jira off: trackers_for is empty for both sources",
+      trackers.trackers_for({"jira": {**APP["jira"], "use": False}}, PROJ) == []
+      and trackers.trackers_for({"jira": {**APP["jira"], "use": False}}, {"jira": {"source": "mcp"}}, {"repo": d, "provider": {"cmd": ["x"]}}) == [])
+check("Use Jira on: trackers_for has the API tracker", len(trackers.trackers_for(APP, PROJ)) == 1)
+check("app settings: use is False unless it is true", jira.normalize_app({})["use"] is False and jira.normalize_app({"use": "true"})["use"] is False
+      and jira.normalize_app({"use": True})["use"] is True)
 check("an empty or odd goal is fine", trackers.gather("", APP, PROJ, d).block == "" and trackers.gather(None, APP, PROJ, d).block == "")
 fake_jira.REQUESTS.clear()
 r = trackers.gather("Fix ABC-12 and see PROJ-1", APP, {}, d)
@@ -356,8 +365,8 @@ check("numbers within bounds, else the default", (n({"comments": 99})["comments"
                                                   n({"children": -1})["children"], n({"budget_chars": 10})["budget_chars"], n({"budget_chars": "9000"})["budget_chars"])
       == (5, 3, 5, 25, 8000, 9000))
 check("enabled is a bool", n({"enabled": 0})["enabled"] is False and n({})["enabled"] is True)
-check("app settings: three strings, no trailing slash", jira.normalize_app({"base_url": " https://x.atlassian.net/ ", "email": 5, "token": " t ", "auth": "bearer"})
-      == {"base_url": "https://x.atlassian.net", "email": "", "token": "t"})
+check("app settings: three strings and the switch, no trailing slash", jira.normalize_app({"base_url": " https://x.atlassian.net/ ", "email": 5, "token": " t ", "auth": "bearer"})
+      == {"base_url": "https://x.atlassian.net", "email": "", "token": "t", "use": False})
 from aos import config  # noqa: E402
 check("config DEFAULTS has the jira section", config.DEFAULTS["jira"] == jira.PROJECT_DEFAULTS)
 data = config.tidy({"jira": {"project_keys": ["proj"], "comments": 1000, "acceptance_field": "x"}})

@@ -90,8 +90,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **Contracts.** Name what other work relies on, such as an API, shared types or a locked spec. Plans must
   cover the users of a `with-users` contract they change, and briefs and review carry the contract.
   [Contracts](docs/how-it-works.md#contracts)
-- **Jira tickets.** Name a Jira Cloud ticket in a goal, by link or key, and AOS fetches it and gives the
-  planner its text. The planner never gets Jira access. [Jira tickets](docs/configuration.md#jira-tickets)
+- **Jira tickets (optional, off by default).** Turn on Use Jira in Settings, then name a Jira Cloud ticket in
+  a goal, by link or key, and AOS fetches it and gives the planner its text. The planner never gets Jira
+  access. [Jira tickets](docs/configuration.md#jira-tickets)
 
 ## How it works
 
