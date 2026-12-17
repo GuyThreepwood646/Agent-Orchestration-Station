@@ -8370,25 +8370,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return {"items": len(items), "sessions": len(sessions), "batches": len(batches), "events": n_events}
 
     def clear_finished(self, older_than_days=0):
-        """Hide settled work from the dashboard: items whose whole line of attempts is settled, sessions
-        that are over, and finished batches. "Show cleared" brings them back. Never cleared: running or
-        waiting work, items that wait on a decision of yours (failed, conflict, test failed: retry or
-        cancel them), earlier attempts of an item that is still open, so the history of live work stays
-        in view, the latest session of an item still shown, whose log and branch that item points to,
-        and a consult about an item that waits on you. Earlier sessions of a live item are cleared:
-        the item keeps their count and cost."""
+        """Hide settled work from the dashboard: settled items, sessions that are over, and finished
+        batches. "Show cleared" brings them back. An attempt that was retried or sent back is settled even
+        while the attempt that replaced it is still open: the new item carries the work on, so the old one
+        is stale. Never cleared: running or waiting work, items that wait on a decision of yours (failed,
+        conflict, test failed: retry or cancel them; once retried they are settled), the latest session of
+        an item still shown, whose log and branch that item points to, and a consult about an item that
+        waits on you."""
         cutoff = time.time() - older_than_days * 86400
-        rows = self.store.query("SELECT id, parent_id, status, archived, COALESCE(ended, updated, created) AS t "
-                                "FROM work_items")
-        parent = {r["id"]: r["parent_id"] for r in rows}
-        keep = set()
-        for r in rows:
-            if r["status"] not in SETTLED_ITEM:          # open or waiting on you: keep it and its ancestors
-                p = r["id"]
-                while p and p not in keep:
-                    keep.add(p)
-                    p = parent.get(p)
-        ids = [r["id"] for r in rows if not r["archived"] and r["id"] not in keep and r["t"] < cutoff]
+        rows = self.store.query("SELECT id, status, archived, COALESCE(ended, updated, created) AS t FROM work_items")
+        ids = [r["id"] for r in rows
+               if not r["archived"] and r["status"] in SETTLED_ITEM and r["t"] < cutoff]
         with self.store.lock:
             db = self.store.db
             n_items = 0
@@ -8429,12 +8421,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             shown = {r["id"] for r in self.store.query("SELECT id FROM work_items WHERE archived=0")}
             live = {r["id"] for r in self.store.query(
                 "SELECT id FROM sessions WHERE status IN ('starting','running')")}
+            # A resumed attempt carries on in the worktree of the attempt it replaced, which is named after
+            # that older (perhaps cleared) item: keep any worktree a shown item or a live session still uses.
+            used = set()
+            for r in self.store.query(
+                    "SELECT w.resume, s.worktree FROM work_items w LEFT JOIN sessions s ON s.id = w.session_id "
+                    "WHERE w.archived=0"):
+                used |= {r["worktree"], (json.loads(r["resume"] or "null") or {}).get("worktree")}
+            used |= {r["worktree"] for r in self.store.query(
+                "SELECT worktree FROM sessions WHERE status IN ('starting','running')")}
+            used = {os.path.normcase(os.path.normpath(p)) for p in used if p}
             removed = 0
             for n in names:
                 sid, iid = map(int, re.findall(r"\d+", n))
-                if iid in shown or sid in live:
-                    continue
                 path = os.path.join(root, n)
+                if iid in shown or sid in live or os.path.normcase(os.path.normpath(path)) in used:
+                    continue
                 git_ops.remove_worktree(self.repo, path)
                 if os.path.isdir(path):              # not a registered worktree any more, or a half-removed one
                     shutil.rmtree(path, ignore_errors=True)

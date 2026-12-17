@@ -160,7 +160,8 @@ for it in fin:
     if it["session_id"]:
         e.store.db.execute("UPDATE sessions SET ended=? WHERE id=?", (old, it["session_id"]))
 e.store.db.execute("UPDATE batches SET ended=?", (old,))
-# An attempt sent back whose follow-up is still open, and a failed item, are not cleared.
+# An attempt sent back is cleared even while its follow-up is still open (the follow-up replaces it);
+# the open follow-up and a failed item nobody has retried are not.
 sb = e.create_item("old attempt", "", "t", ["sb.py"], status="proposed")
 fu = e.create_item("its follow-up", "", "t", ["sb.py"], status="proposed", parent_id=sb)
 fl = e.create_item("failed one", "", "t", ["fl.py"], status="proposed")
@@ -177,14 +178,24 @@ sb_last = e.store.insert("sessions", role="implementer", work_item_id=sb, provid
                          status="done", started=old, ended=old)
 e.store.update("work_items", sb, session_id=sb_last)
 e.store.db.commit()
-assert e.clear_finished(older_than_days=7)["items"] == len(fin)
-assert not e.store.get("work_items", sb)["archived"] and not e.store.get("work_items", fl)["archived"]
+# A done session of a still-open item: an earlier one is cleared, the latest (the one it points to) stays.
+fl_old = e.store.insert("sessions", role="implementer", work_item_id=fl, provider="fake", model="m",
+                        status="failed", started=old, ended=old)
+fl_last = e.store.insert("sessions", role="implementer", work_item_id=fl, provider="fake", model="m",
+                         status="failed", started=old, ended=old)
+e.store.update("work_items", fl, session_id=fl_last)
+e.store.db.commit()
+assert e.clear_finished(older_than_days=7)["items"] == len(fin) + 1
+assert e.store.get("work_items", sb)["archived"], "a sent-back attempt with a follow-up was kept"
+assert not e.store.get("work_items", fu)["archived"] and not e.store.get("work_items", fl)["archived"]
 assert not e.store.get("sessions", cs)["archived"], "consult cleared while its item is still open"
-assert e.store.get("sessions", sb_old)["archived"], "earlier done session of a live item not cleared"
-assert not e.store.get("sessions", sb_last)["archived"], "a live item's latest session was cleared"
+assert e.store.get("sessions", sb_old)["archived"] and e.store.get("sessions", sb_last)["archived"], \
+    "sessions of a replaced attempt not cleared"
+assert e.store.get("sessions", fl_old)["archived"], "earlier session of a live item not cleared"
+assert not e.store.get("sessions", fl_last)["archived"], "a live item's latest session was cleared"
 e.item_action(fu, "cancel")
 e.item_action(fl, "cancel")
-assert e.clear_finished()["items"] == 3                    # settled now: the attempt, its follow-up, the failed one
+assert e.clear_finished()["items"] == 2                    # settled now: the follow-up and the failed one
 assert e.store.get("sessions", cs)["archived"], "consult not cleared with its item"
 logs = [s_["log_path"] for s_ in e.store.query("SELECT log_path FROM sessions WHERE archived=1") if s_["log_path"]]
 live_child = e.create_item("child of an old item", "", "t", ["zz.py"], [fin[0]["id"]], status="proposed")

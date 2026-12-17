@@ -403,7 +403,10 @@ branch, worktree, notes, review). Every table has filters under its headings: a 
 such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
 and batches show when they started and ended. "Clear finished", "Show cleared" and "Delete cleared"
 sit in the top bar. "Clear finished" hides finished items, finished sessions and finished batches,
-and "Show cleared" brings them back. A session stays while it runs, while it is the latest session
+and "Show cleared" brings them back. An attempt that was retried or sent back counts as finished even
+while the new attempt that replaced it is still open, so only the current attempt stays on the board;
+an item that failed, hit a conflict or failed its tests stays until you retry or cancel it. A session
+stays while it runs, while it is the latest session
 of an item still shown, or while it is a consult about an item waiting on you; earlier sessions of a
 live item are cleared, and the item keeps their count and cost. Housekeeping runs hourly: finished work
 older than `housekeeping.clear_after_days` (default 7) is cleared. Cleared work older than
