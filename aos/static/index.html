@@ -2510,15 +2510,17 @@ function renderWork(full, runningS) {
 }
 
 // Local Mode: the ticket summary (applied and held batches) and the Work tab banner. Shown only when the
-// config key local_mode is on; nothing here draws when it is off.
+// config key local_mode is on, or while batches still exist (local_applied) with it off.
 const localMsgs = [];
 function renderLocal() {
   const on = !!S.local_mode;
-  $("#localBanner").style.display = on ? "" : "none";
-  $("#localPanel").style.display = on ? "" : "none";
-  if (!on) return;
-  localMsgs.length = 0;
   const batches = S.local_applied || [];
+  // The banner follows the setting only. The summary also stays while batches exist with the setting off,
+  // so applied or held work is not hidden from the page.
+  $("#localBanner").style.display = on ? "" : "none";
+  $("#localPanel").style.display = on || batches.length ? "" : "none";
+  if (!on && !batches.length) return;
+  localMsgs.length = 0;
   const itemHtml = (i) => {
     localMsgs.push(i.message || "");
     return `<div style="margin:6px 0"><b>${esc(i.title)}</b> <span class="muted mono">#${i.id}</span>
