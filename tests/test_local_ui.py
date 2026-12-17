@@ -97,6 +97,8 @@ try:
         assert f"localAct(${{b.batch}}, '{act}')" in page or f"localAct(${{e.batch}}, '{act}')" in page, act
     assert 'id="localMode"' in page and "c.local_mode = $(\"#localMode\").checked" in page
     assert "Local Mode: nothing is committed." in page and "function renderLocal()" in page
+    # The summary stays while batches exist with the setting off (the banner follows the setting only)
+    assert '$("#localPanel").style.display = on || batches.length' in page
     # No emoji in the new page text: nothing above U+2000 except the punctuation the page already used
     assert not re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", page)
 finally:
