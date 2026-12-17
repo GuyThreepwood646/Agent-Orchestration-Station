@@ -419,17 +419,55 @@ A goal can name a Jira Cloud ticket. AOS fetches the ticket itself, before the p
 planner its text. The planner never gets Jira access. AOS only reads from Jira (every request is a GET),
 and nothing is ever written back to Jira. Data Center and Jira Server are not supported.
 
-**Set it up.** In Settings, **Jira tickets**:
+**The Use Jira switch.** Jira is off until you turn it on. In Settings, **Jira tickets**, tick **Use Jira**.
+It is off by default. While it is off, AOS never looks for Jira tickets in a goal, makes no request, starts
+no session and shows no Jira card in Needs you, whatever else is saved, and the other Jira controls are
+hidden. The switch is an app setting (`jira.use` in `.aos-app.json`), so it covers every repository. Turning
+it on or off needs no site or token, and keeps what you saved.
 
-1. Make an Atlassian API token from your Atlassian account settings.
-2. Type the site, such as `https://example.atlassian.net`, and the email of the account the token belongs
-   to. Paste the token and press **Save**. The site must start with `https://`.
-3. Press **Test**. AOS asks Jira for your account (`/rest/api/3/myself`) and shows the name, or the reason
-   it could not connect.
+**Two sources.** With the switch on, choose a **Source** (saved per repository, with the project settings
+Save below):
+
+- **API token** (the default): AOS calls the Jira REST API with your token. Set it up like this:
+  1. Make an Atlassian API token from your Atlassian account settings.
+  2. Type the site, such as `https://example.atlassian.net`, and the email of the account the token
+     belongs to. Paste the token and press **Save**. The site must start with `https://`.
+  3. Press **Test**. AOS asks Jira for your account (`/rest/api/3/myself`) and shows the name, or the
+     reason it could not connect.
+- **Atlassian MCP server**: for people who cannot get an API token. AOS runs one short read-only Claude Code
+  session per ticket that can use only Atlassian's MCP server. No token is stored. The site is optional:
+  empty means a link on any `*.atlassian.net` host counts, set means only that host does.
+
+**Setting up the MCP route later.**
+
+1. Add Atlassian's MCP server in Claude Code: `claude mcp add --transport http atlassian <url from
+   Atlassian's docs>`.
+2. Run `claude`, then `/mcp`, choose the server and sign in in the browser.
+3. In Settings, tick **Use Jira**, choose **Atlassian MCP server**, press Save in the project settings,
+   then press **Test**. The status line says "Server 'atlassian' found in Claude Code" when the name is
+   defined, or "Not found: add it in Claude Code, then sign in with /mcp". Test uses the source saved for
+   the repository.
+
+MCP settings (the repository's `.aos\config.json`, under `jira`, shown in Settings):
+
+| Key | Default | Limits | Meaning |
+|---|---|---|---|
+| `source` | `"api"` | `api` or `mcp` | Which route fetches tickets. |
+| `mcp_server` | `"atlassian"` | letters, digits, `_`, `-` | The server's name in Claude Code. |
+| `mcp_model` | the cheap Claude tier | | Model of the fetch session. |
+| `mcp_timeout_s` | `120` | 30 to 600 | A slower session counts as timed out. |
+| `mcp_tools` | three read tools | | Shown read-only in Settings. Edit it in the config file only. A tool whose name could write (create, edit, update, add, transition, delete, comment) is refused. |
+
+Cost: one cheap-tier session per ticket, at most 5 per goal, one at a time. Each carries the server's tool
+definitions and a few turns.
+
+Not verified: the default tool names are from memory of Atlassian's server and have not been checked
+against a live one (change `mcp_tools` to what `/mcp` shows), and whether a background session reuses the
+sign-in made with `/mcp`. If it does not, every fetch fails as "Atlassian not signed in".
 
 **Where the settings live.**
 
-- The site, email and token are app settings, in `.aos-app.json` in the AOS folder. That file is
+- The switch, site, email and token are app settings, in `.aos-app.json` in the AOS folder. That file is
   git-ignored. The token can also come from the `AOS_JIRA_TOKEN` environment variable, which AOS uses when
   no token is saved.
 - The project fields are in the repository's `.aos\config.json`, under `jira`. Settings shows them under
