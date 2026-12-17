@@ -358,6 +358,9 @@ fun). Its files: that path. Every other item of the plan depends on it."""
 #   {conv}        conversation/session id to resume (orchestrator plans and chat)
 DEFAULTS = {
     "base_branch": "main",
+    # Local Mode: AOS never commits, merges, stashes or pushes in this repository. Accepted work lands as
+    # unstaged changes in the checkout (see docs/plan-multi-repo-workspaces.md).
+    "local_mode": False,
     # Where implementer worktrees go. Empty means "<repo parent>/<repo name>.worktrees".
     "worktree_root": "",
     # Run once per batch in the integration worktree. Empty means "no tests, merge directly".
@@ -920,7 +923,7 @@ class StaleConfig(ValueError):
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "allowed_test_prefixes", "guard", "tools",
-         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
+         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS

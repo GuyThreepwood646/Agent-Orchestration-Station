@@ -1,6 +1,8 @@
 """Thin git helpers: worktrees, commits, merges, changed files."""
 import os
+import shutil
 import subprocess
+import threading
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IDENT = ["-c", "user.name=aos", "-c", "user.email=aos@localhost"]
@@ -10,10 +12,67 @@ class GitError(RuntimeError):
     pass
 
 
-def git(cwd, *args, check=True, ident=False, input=None):
+class LocalModeRefused(GitError):
+    """A git write against a repository in Local Mode, where AOS never writes to the user's repository."""
+
+
+# Repositories in Local Mode (normalised paths). git() refuses writes against them, so a code path that
+# forgot Local Mode fails loudly instead of committing in the user's checkout.
+_LOCAL = set()
+_LOCAL_LOCK = threading.Lock()
+# Git commands that change the user's refs, index, stash or remote. The ones AOS needs against a
+# Local Mode repository (worktree add/remove, apply, diff, status, rev-parse) are not here.
+LOCAL_DENY = ("commit", "merge", "stash", "update-ref", "push", "checkout", "switch", "reset", "restore", "rebase",
+              "cherry-pick", "revert", "pull", "clean", "add", "rm", "mv", "am")
+
+
+def _norm(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def set_local_mode(repo, on):
+    with _LOCAL_LOCK:
+        (_LOCAL.add if on else _LOCAL.discard)(_norm(repo))
+
+
+def in_local_mode(repo):
+    return _norm(repo) in _LOCAL
+
+
+def local_refusal(cwd, args, env=None):
+    """The reason a git call is refused in Local Mode, or ''."""
+    if not _LOCAL or _norm(cwd) not in _LOCAL or not args:
+        return ""
+    verb = args[0]
+    if verb == "-c" or verb.startswith("-"):
+        rest = [a for a in args if not a.startswith("-")]
+        verb = rest[0] if rest else ""
+    sub = args[1] if len(args) > 1 else ""
+    if env and env.get("GIT_INDEX_FILE") and verb in ("add", "commit-tree"):
+        return ""                                   # a private temporary index: the repository is untouched
+    if verb == "commit-tree":
+        return ""                                   # writes one dangling object, moves nothing
+    if verb == "stash" and sub == "create":
+        return ""
+    if verb == "branch" and len(args) > 1 and not any(
+            x in ("--list", "--show-current", "-l", "-a", "-r", "-v", "--contains", "--merged") for x in args[1:]):
+        return "branch"
+    if verb in LOCAL_DENY:
+        return verb
+    if verb == "worktree" and sub in ("move", "lock", "unlock"):
+        return "worktree " + sub
+    return ""
+
+
+def git(cwd, *args, check=True, ident=False, input=None, env=None):
+    refused = local_refusal(cwd, args, env)
+    if refused:
+        raise LocalModeRefused(f"Local Mode: AOS never runs git {refused} in your repository "
+                               f"(git {' '.join(args)} in {cwd})")
     cmd = ["git", *(IDENT if ident else []), *args]
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", input=input,
-                       errors="replace", creationflags=NO_WINDOW)
+                       errors="replace", creationflags=NO_WINDOW,
+                       env=({**os.environ, **env} if env else None))
     if check and p.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed in {cwd}:\n{p.stderr.strip() or p.stdout.strip()}")
     return p.stdout.strip() if check else p
@@ -189,3 +248,96 @@ def changed_since(wt, base):
 
 def is_ancestor(repo, a, b):
     return git(repo, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+
+
+# ---------------------------------------------------------------- Local Mode: snapshots and patches
+def git_bytes(cwd, *args, input=None, env=None, check=True):
+    """Like git() but with bytes in and out and nothing stripped: patches must survive byte for byte."""
+    refused = local_refusal(cwd, args, env)
+    if refused:
+        raise LocalModeRefused(f"Local Mode: AOS never runs git {refused} in your repository "
+                               f"(git {' '.join(args)} in {cwd})")
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, input=input, creationflags=NO_WINDOW,
+                       env=({**os.environ, **env} if env else None))
+    if check and p.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed in {cwd}:\n"
+                       f"{(p.stderr or p.stdout).decode('utf-8', 'replace').strip()}")
+    return p
+
+
+def snapshot(repo):
+    """A commit object holding the checkout as it is now: HEAD plus every uncommitted change, untracked
+    files (not ignored ones) included. HEAD itself when the tree is clean. Built in a private temporary
+    index, so the checkout's index, refs, stash list and files are not touched (this is not git stash push,
+    and it leaves no ref: the object is dangling until something, such as a worktree, points at it)."""
+    head = rev(repo, "HEAD")
+    common = git(repo, "rev-parse", "--git-common-dir")
+    gitdir = common if os.path.isabs(common) else os.path.join(repo, common)
+    tmp = os.path.join(gitdir, f"aos-snapshot-index-{os.getpid()}-{threading.get_ident()}")
+    real = git(repo, "rev-parse", "--git-path", "index")
+    real = real if os.path.isabs(real) else os.path.join(repo, real)
+    try:
+        if os.path.exists(real):
+            shutil.copyfile(real, tmp)                 # the same stat cache: only changed files are re-read
+        env = {"GIT_INDEX_FILE": tmp}
+        git(repo, "add", "-A", "--", ".", ":(exclude).aos-task.md", env=env)
+        tree = git(repo, "write-tree", env=env)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    if tree == git(repo, "rev-parse", "HEAD^{tree}"):
+        return head
+    return git(repo, "commit-tree", tree, "-p", head, "-m", "aos snapshot of the checkout", ident=True)
+
+
+def add_detached_worktree(repo, path, ref):
+    """A worktree at ref with no branch. A lane (kept between items) is reset in place."""
+    if is_lane(path) and os.path.exists(os.path.join(path, ".git")):
+        git(path, "checkout", "-q", "-f", "--detach", ref)
+        git(path, "clean", "-q", "-fd", *LANE_KEEP)
+        return
+    git(repo, "worktree", "add", "--detach", path, ref)
+
+
+def diff_patch(wt, base):
+    """The worktree's whole change from `base` as one patch (text, binary files included). New files are
+    made visible to diff with git add -N, which touches only this worktree's own index."""
+    git(wt, "add", "-N", "-A", "--", ".", ":(exclude).aos-task.md", check=False)
+    p = git_bytes(wt, "diff", "--binary", "--no-color", "--no-ext-diff", base, "--", ".", ":(exclude).aos-task.md")
+    return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def patch_files(patch):
+    """The paths a patch touches, in order."""
+    out = []
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            a = line[len("diff --git "):]
+            path = a.rsplit(" b/", 1)[-1].strip().strip('"')
+            if path not in out:
+                out.append(path)
+    return out
+
+
+def _patch_input(patch):
+    return patch.encode("utf-8", "surrogateescape") if isinstance(patch, str) else patch
+
+
+def check_patch(cwd, patch, reverse=False):
+    """(ok, message): whether the patch applies cleanly to the files in cwd, changing nothing."""
+    if not patch.strip():
+        return True, ""
+    args = ["apply", "--check", "--whitespace=nowarn"] + (["-R"] if reverse else []) + ["-"]
+    p = git_bytes(cwd, *args, input=_patch_input(patch), check=False)
+    return p.returncode == 0, (p.stderr or p.stdout).decode("utf-8", "replace").strip()
+
+
+def apply_patch(cwd, patch, check=False, reverse=False):
+    """Apply the patch to the files in cwd without staging anything (no --index). check=True only tests it.
+    Raises GitError when it does not apply (git apply is all or nothing)."""
+    if not patch.strip():
+        return
+    args = ["apply", "--whitespace=nowarn"] + (["--check"] if check else []) + (["-R"] if reverse else []) + ["-"]
+    git_bytes(cwd, *args, input=_patch_input(patch))

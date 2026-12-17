@@ -11,7 +11,7 @@ import zlib
 KV = "deadlock"
 # What lets the items that wait on an item start: it, or a later attempt at it, merged, gave its report, or
 # found its work already on the base branch (no_changes is only set when the session said ALREADY DONE).
-DEP_DONE = ("merged", "reported", "no_changes")
+DEP_DONE = ("merged", "applied", "reported", "no_changes")
 # A finished attempt with no later attempt that left its work undone: nothing will pick it up by itself.
 DEAD_END = {"failed": "failed", "conflict": "hit a merge conflict", "test_failed": "failed its tests",
             "sent_back": "was sent back"}

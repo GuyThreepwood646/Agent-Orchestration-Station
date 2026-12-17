@@ -45,7 +45,7 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
 SCHED_LOCK = threading.RLock()
-ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input", "waiting_vgac")     # these hold their files
+ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input", "waiting_vgac", "held")     # these hold their files
 # What a plan must not duplicate: work waiting to start or going, and failed work still waiting on the
 # user (retry or drop). Reports, no_changes and settled items stay out of the plan brief.
 IN_FLIGHT = ("queued", "proposed") + ACTIVE_ITEM + ("failed", "conflict", "test_failed")
@@ -159,7 +159,7 @@ def hook_kind(prov):
 
 
 # Statuses with nothing left to do. failed, conflict and test_failed are final but wait on you.
-SETTLED_ITEM = ("merged", "cancelled", "reported", "no_changes", "sent_back", "retried")
+SETTLED_ITEM = ("merged", "applied", "cancelled", "reported", "no_changes", "sent_back", "retried")
 # Orchestrator requests whose reply must be one JSON object: an unreadable one is asked for again once.
 # (The chat is not: a reply in plain text is still shown.)
 JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate")
@@ -773,6 +773,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
                 self.cfg._write(record=self.cfg.trusted)      # AOS's own new file (untrusted only if .aos is tracked)
         self.logs = os.path.join(self.cfg.dir, "logs")
         self.guard_dir = os.path.join(self.cfg.dir, "guard")
+        self.patches = os.path.join(self.cfg.dir, "patches")      # Local Mode: one patch per item
         os.makedirs(self.logs, exist_ok=True)
         # A state.db that came with the clone holds someone else's items, grants and process ids: trusting
         # the config must not hand those over, so it is moved aside before anything reads it.
@@ -1130,6 +1131,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
 
     def recheck_config(self):
         """Pick up an outside change to config.json (see Config.recheck)."""
+        _ = self.local_mode                     # keeps git_ops's Local Mode guard in step with the setting
         if self.cfg.recheck() and not self.cfg.trusted:
             self.log("trust", "this repository's AOS config changed outside AOS: its commands are not used and "
                               "nothing new starts until you trust it again (Needs you)")
@@ -1670,7 +1672,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
                              f"in place of #{old}")
 
     # Statuses of an item whose work is done or being merged: a plan cannot replace it.
-    REPLACE_KEEP = ("merged", "reported", "merging")
+    REPLACE_KEEP = ("merged", "applied", "reported", "merging", "held")
 
     def _chain_down(self, iid):
         """iid and every later attempt at it, in id order (an empty list when iid does not exist)."""
@@ -2387,6 +2389,8 @@ its look and folders, so assets match and land in the same places.
         item = self.store.get("work_items", iid)
         if not item or item["task_type"] != VGAC_TYPE:
             raise ValueError(f"#{iid} is not a vgac item")
+        if self.local_mode:
+            raise ValueError("Local Mode never commits in your checkout: commit the VGAC files yourself")
         pend = self.vgac_pending(item)
         if not pend:
             return f"nothing to commit: the VGAC files from #{iid} are already on {self.cfg['base_branch']}"
@@ -2416,6 +2420,8 @@ its look and folders, so assets match and land in the same places.
         using the main checkout, the Editor has not imported yet, or commit_vgac refuses."""
         if not item or not self.cfg["vgac"].get("auto_commit", True) or not (item.get("vgac_files") or []):
             return ""
+        if self.local_mode:
+            return ""                                    # Local Mode leaves the files uncommitted
         if not self.batch_lock.acquire(blocking=False):
             return ""                                    # a batch is merging: the next poll tries again
         try:
@@ -2444,6 +2450,13 @@ its look and folders, so assets match and land in the same places.
 
     def _vgac_autocommit_all(self):
         """Files the Editor imported after an item reported (a .meta, an _incoming import) get checked in too."""
+        if self.local_mode:
+            loose = self.vgac_unclaimed()
+            if loose and self.store.kv_get("local:vgac_loose") != json.dumps(sorted(loose)):
+                self.store.kv_set("local:vgac_loose", json.dumps(sorted(loose)))
+                self.log("vgac", f"Local Mode: {len(loose)} VGAC file(s) are left uncommitted in your checkout: "
+                                 + ", ".join(sorted(loose)[:8]))
+            return
         if not self.cfg.trusted or not self.cfg["vgac"].get("auto_commit", True):
             return
         for it in self.store.query("SELECT * FROM work_items WHERE status='reported' AND task_type=? AND "
@@ -2550,6 +2563,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         "commits"} (ahead: its commits the base branch lacks). AOS merges into the base branch and commits VGAC
         files only there, so a checkout left on another branch hides agents' work from you and yours from them.
         None when it is on the base branch or detached. Cached for 30 s."""
+        if self.local_mode:
+            return None                      # the checkout is the user's own: whatever branch it is on is fine
         hit = self.__dict__.get("_offbase_cache")
         if hit and time.time() - hit[0] < 30:
             return hit[1]
@@ -2574,6 +2589,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         loose = self.vgac_unclaimed()
         if not loose:
             return "nothing to do: no unclaimed VGAC files"
+        if self.local_mode:
+            raise ValueError("Local Mode never stashes: the unclaimed VGAC files stay where they are")
         if not self.batch_lock.acquire(blocking=False):   # not in the middle of a batch's merge
             raise ValueError("a batch is merging into the main checkout; stash them once it is done")
         try:
@@ -2615,13 +2632,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._need_trust()
         provider_name, model, tier = route
         prov = self.cfg["providers"][provider_name]
-        base_commit = git_ops.rev(self.repo, self.cfg["base_branch"])
+        local = self.local_mode
+        # Local Mode: the worktree starts from a snapshot of the checkout (its uncommitted changes included),
+        # so earlier applied work is there; the base branch is not what the user is working on.
+        base_commit = git_ops.snapshot(self.repo) if local else git_ops.rev(self.repo, self.cfg["base_branch"])
         res = json.loads(item["resume"] or "null")
         if res and not os.path.isdir(res["worktree"]):
             res = None
         if res:
             base_commit = res["base_commit"]
-        elif item["start_from"]:
+        elif item["start_from"] and not local:
             # A follow-up continues from the previous attempt's branch instead of starting over.
             start = git_ops.git(self.repo, "rev-parse", "--verify", "-q", item["start_from"], check=False)
             if start.returncode == 0:
@@ -2638,7 +2658,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             branch = f"agent/{item['id']}-s{sid}-{slug(item['title'])}"
             lane = self.lane_name(item["task_type"])
             wt = os.path.join(self.cfg.worktree_root, f"_lane-{lane}" if lane else f"s{sid}-item{item['id']}")
-            git_ops.add_worktree(self.repo, wt, branch, base_commit)
+            if local:
+                branch = None                               # no branch: a detached worktree
+                git_ops.add_detached_worktree(self.repo, wt, base_commit)
+                self._carry_attempt(item, wt)
+            else:
+                git_ops.add_worktree(self.repo, wt, branch, base_commit)
         scratch = self._open_scratch(wt, fresh=not res)
         prep_env, prep_line = {}, self._fill_lfs(wt, f"#{item['id']}")
         if self._ws_active(self._wt_kind(wt)):
@@ -2678,7 +2703,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # The brief runs from what every session of this task type shares (role, skills, rules, the
         # training document's Briefs section, the task type's own brief) to what only this item has,
         # so parallel sessions of one task type share a long identical prefix in the prompt cache.
-        static_card, session = self._role_parts(role, id=item["id"], title=item["title"], worktree=wt, branch=branch)
+        static_card, session = self._role_parts(role, id=item["id"], title=item["title"], worktree=wt,
+                                                branch=branch or "(none: a detached worktree)")
         scripts = guard.helper_scripts(tt.get("report_commands")) if report else []
         if scripts:
             static_card += "\n" + providers.REPORT_COMMANDS_NOTE.format(scripts=" and ".join(scripts))
@@ -2700,7 +2726,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 pass_mark=item["pass_mark"] or "(none set) Answer what the item asks, with evidence.",
                 files="\n".join(f"- {f}" for f in item["files"]) or "- (anywhere relevant in the project)")
         else:
-            rules, item_text = self._implementer_parts(item, branch, model, tier, reason, gpu, need, prov)
+            rules, item_text = self._implementer_parts(item, branch or "(none: a detached worktree)", model, tier,
+                                                       reason, gpu, need, prov)
             if prov["kind"] == "text":
                 rules += "\n\n" + providers.TEXT_MODE_HOW
                 tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
@@ -3594,9 +3621,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except OSError:
                 pass
             self._restore_for(item, wt, s, result)     # put back protected and generated files first
-            git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}) "
-                               f"timed out after {n:g} minutes; the work so far is kept.")
-            changed = git_ops.changed_since(wt, s["base_commit"]) if s["base_commit"] else []
+            if self.local_mode:
+                changed = self._write_patch(item, wt, s)
+            else:
+                git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}) "
+                                   f"timed out after {n:g} minutes; the work so far is kept.")
+                changed = git_ops.changed_since(wt, s["base_commit"]) if s["base_commit"] else []
         summary = f"Timed out after {n:g} minutes"
         if (result or "").strip():
             summary += "\n" + result.strip()[-2500:]
@@ -3643,7 +3673,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             pass
         # Provider-neutral checks: still on the branch AOS made, still built on its start.
         broke = []
-        if git_ops.current_branch(wt) != s["branch"]:
+        local = self.local_mode
+        if local:
+            pass                                     # detached by design: the patch is made from the files
+        elif git_ops.current_branch(wt) != s["branch"]:
             broke.append(f"the worktree is on {git_ops.current_branch(wt)}, not {s['branch']}")
         elif s["base_commit"] and git_ops.git(wt, "merge-base", "--is-ancestor", s["base_commit"], "HEAD",
                                               check=False).returncode != 0:
@@ -3657,16 +3690,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         restored = self._restore_for(item, wt, s, result)
         if restored:
             self.log("guard", f"s{sid}: put back as on {self.cfg['base_branch']}: " + ", ".join(restored[:8]))
-        git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']})."
-                           + (f"\nRestored by the coordinator: {', '.join(restored)}." if restored else ""))
-        changed = git_ops.changed_since(wt, s["base_commit"])
-        if not changed and item["start_from"]:
+        if local:
+            changed = self._write_patch(item, wt, s)         # the patch holds inherited work too
+        else:
+            git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']})."
+                               + (f"\nRestored by the coordinator: {', '.join(restored)}." if restored else ""))
+            changed = git_ops.changed_since(wt, s["base_commit"])
+        if not changed and item["start_from"] and not local:
             # A follow-up that starts from an earlier attempt carries that attempt's work: if it found
             # nothing more to change, the inherited work still goes on to review.
             base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
             changed = git_ops.changed_since(wt, base) if base else []
         all_changed = changed
-        if item["start_from"]:
+        if item["start_from"] and not local:
             # Check every file the attempts changed, not only this round's.
             mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
             all_changed = git_ops.changed_since(wt, mb) if mb else changed
@@ -3745,7 +3781,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if code:
             self._failed(item, f"the CLI exited with code {code}", "attempt",
                          extra=f"The previous session ended with exit code {code}. Its work so far is in your "
-                               f"worktree. End of its report:\n{summary[-1500:]}", start_from=s["branch"],
+                               f"worktree. End of its report:\n{summary[-1500:]}", start_from=self._carry(s),
                          session=self.store.get("sessions", sid))
             return
         prot = self._protected_changes(all_changed)
@@ -3788,6 +3824,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _protect_unapproved(self, item):
         """Protected files the item's branch changes that the user has not let through."""
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if self.local_mode:
+            ok = set(json.loads(self.store.kv_get(f"protect_ok:{item['id']}") or "[]"))
+            return [f for f in self._protected_changes(self._patch_files(item["id"])) if f not in ok]
         if not s or not s["branch"]:
             return []
         # base...branch: what the branch changed since it left the base, in one git call (this runs on the
@@ -3799,6 +3838,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _restore_ref(self, wt, s):
         """Where the item's branch left the base branch: the state restored files go back to."""
+        if self.local_mode and s and s["base_commit"]:
+            return s["base_commit"]                     # the snapshot the worktree started from
         mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
         return mb or (s["base_commit"] if s else "") or "HEAD"
 
@@ -3823,7 +3864,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         done = git_ops.restore_paths(wt, self._restore_ref(wt, s), files)
         if not done:
             raise ValueError("none of the files could be restored: " + ", ".join(files)[:200])
-        git_ops.commit_all(wt, f"#{item['id']} Restore {', '.join(done)}\n\n{why}"[:2000])
+        if self.local_mode:
+            self._write_patch(item, wt, s)              # no commit: the patch is made again from the files
+        else:
+            git_ops.commit_all(wt, f"#{item['id']} Restore {', '.join(done)}\n\n{why}"[:2000])
         msg = f"Restored {', '.join(done)} as on {self.cfg['base_branch']} ({why})"[:500]
         chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": msg, "ts": time.time()}]
         if self.cfg["review"]["enabled"]:
@@ -4172,13 +4216,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         impl = self.store.get("sessions", item["session_id"])
         wt = impl["worktree"]
         try:
-            base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
-            stat = git_ops.git(wt, "diff", "--stat", f"{base}..HEAD")
-            full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
+            if self.local_mode:
+                base = impl["base_commit"] or "HEAD"
+                stat, full_diff = self._patch_view(item["id"])      # the patch: what would be applied
+            else:
+                base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
+                stat = git_ops.git(wt, "diff", "--stat", f"{base}..HEAD")
+                full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
             diff = review_diff(full_diff, item["files"], base=base.strip() or "<base>")
             # The rules and the reply format first, the same for every review; the item and its diff last.
             static_card, session = self._role_parts("reviewer", id=item["id"], title=item["title"], worktree=wt,
-                                                    branch=impl["branch"])
+                                                    branch=impl["branch"] or "(none: a detached worktree)")
             card = static_card + "\n\n" + session          # the guard restates both parts
             rules = providers.REVIEW_BRIEF.format(
                 rules=self.policy.review_rules() + "\n\n## Tests\n" + testing.REVIEW_RULES.format(
@@ -4261,6 +4309,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _unchanged_attempt(self, item):
         """True if this follow-up's branch holds exactly the previous attempt's files: it made no change."""
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if self.local_mode and item["start_from"] and str(item["start_from"]).startswith("patch:"):
+            prev = self._read_patch(str(item["start_from"])[len("patch:"):])
+            return bool(prev) and prev == self._read_patch(item["id"])
         if not (s and s["branch"] and item["start_from"]):
             return False
         trees = [git_ops.git(self.repo, "rev-parse", "-q", "--verify", f"{ref}^{{tree}}", check=False).stdout.strip()
@@ -4278,7 +4329,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("review", f"#{item['id']} sent back: {why}"[:300])
         extra = ("A previous attempt is already in your worktree (it starts from that attempt's branch). "
                  "Keep what is right and fix these findings:\n" + text)
-        return self._next_attempt(item, why, extra, s["branch"] if s else None, session=s, kind=kind,
+        return self._next_attempt(item, why, extra, self._carry(s), session=s, kind=kind,
                                   findings=text)
 
     def _root(self, item):
@@ -4575,7 +4626,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if resume:
             # The branch moves on as the resumed session works, so the next attempt records where it
             # started as a commit: _unchanged_attempt then still sees a round that changed nothing.
-            tip = git_ops.git(self.repo, "rev-parse", "-q", "--verify", session["branch"], check=False).stdout.strip()
+            tip = git_ops.git(self.repo, "rev-parse", "-q", "--verify", session["branch"], check=False).stdout.strip() \
+                if session["branch"] else ""
             start_from = tip or start_from
             self.store.update("sessions", session["id"], worktree=None)          # handed on to the next session
         else:
@@ -4873,7 +4925,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 item = self.store.get("work_items", iid)
             self._next_attempt(item, f"{action} advised: {reason}"[:200], "The orchestrator reviewed the send-backs and "
                                f"advised: {reason}" + (f"\nThe pass mark is now: {pm}" if pm else ""),
-                               s["branch"] if s else None, tier_override=tier,
+                               self._carry(s), tier_override=tier,
                                description=str(data.get("description", "")).strip() or None)
             return
         if action == "retry" and situation in ("exhausted", "stuck_review"):
@@ -4881,7 +4933,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             desc = str(data.get("description", "")).strip()
             if desc:
                 self._next_attempt(item, f"retry advised: {reason}"[:200], "The orchestrator reviewed the earlier "
-                                   f"attempts and advised: {reason}", s["branch"] if s else None,
+                                   f"attempts and advised: {reason}", self._carry(s),
                                    tier_override=str(data.get("tier") or "top"), description=desc)
                 return
         if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop") \
@@ -6136,6 +6188,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def settle_checkout(self, action):
         """Commit or stash the tracked changes in the main checkout that hold automatic batches, or clear
         the untracked files that were in the way of the last batch's merge."""
+        if self.local_mode and action in ("commit", "stash"):
+            raise ValueError("Local Mode never commits or stashes in your checkout")
         if action == "clear":
             if not self.held_untracked:
                 return "nothing to do: no untracked files are in the way"
@@ -6354,6 +6408,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
                         "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
+        for b in self.local_applied():
+            if b["status"] != "held":
+                continue
+            out.append({"who": "batch: Local Mode", "key": f"lh{b['batch']}", "kind": "local_held",
+                        "ts": b["at"], "batch": b["batch"], "held_files": b["held_files"], "patch": b["patch"],
+                        "items": [i["id"] for i in b["items"]],
+                        "acts": [{"id": "retry", "label": "Retry"}, {"id": "drop", "label": "Drop"}],
+                        "act": "local_retry", "decline": "local_drop",
+                        "text": f"Batch {b['batch']} passed its tests but does not apply over your changes to "
+                                f"{', '.join(b['held_files'][:6])}. Nothing was changed in your checkout. Clear the way "
+                                "and Retry, or Drop the batch."})
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
@@ -6692,6 +6757,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         item = self.store.get("work_items", iid)
         s = item and item["session_id"] and self.store.get("sessions", item["session_id"])
         wt = s and s["worktree"]
+        if self.local_mode and os.path.isfile(self.patch_path(iid)):
+            stat, full = self._patch_view(iid)
+            return (stat + "\n\n" + full)[:400_000]
         if not wt or not os.path.isdir(wt):
             raise ValueError("this item has no worktree (it was merged or removed)")
         base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
@@ -7139,7 +7207,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # depends_on may name, by title, any item not merged or cancelled (as before the brief's
             # in-flight list was narrowed), not only the ones the brief listed.
             by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
-                "SELECT id, title FROM work_items WHERE status NOT IN ('merged','cancelled') ORDER BY id")}
+                "SELECT id, title FROM work_items WHERE status NOT IN ('merged','applied','cancelled') ORDER BY id")}
             made, wanted, replaces = [], [], {}
             in_use = self.plan_types()
             for w in data["work_items"]:
@@ -7401,8 +7469,253 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         lines = [head_line] + [f"- {name}: {msg}"[:300] for name, msg in failed[:40]]
         return worst, "\n".join(lines + parts)
 
+    # ------------------------------------------------------------------ Local Mode
+    # Nothing here commits, merges, stashes or pushes in the user's repository: an item's result is a patch,
+    # a batch applies the accepted patches in a detached integration worktree, and the tested combination is
+    # applied to the checkout with git apply (unstaged). git_ops.git refuses the writes it must never make.
+    @property
+    def local_mode(self):
+        on = bool(self.cfg["local_mode"])
+        git_ops.set_local_mode(self.repo, on)
+        return on
+
+    def patch_path(self, iid):
+        return os.path.join(self.patches, f"{iid}.patch")
+
+    def _read_patch(self, iid):
+        try:
+            with open(self.patch_path(iid), encoding="utf-8", errors="surrogateescape", newline="") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def _write_patch_file(self, path, patch):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not patch.strip():
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return
+        with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(patch)
+
+    def _patch_files(self, iid):
+        return git_ops.patch_files(self._read_patch(iid))
+
+    def _write_patch(self, item, wt, s):
+        """The item's whole change in its worktree, from the snapshot it started at, as
+        .aos/patches/<item id>.patch. Returns the files it changes. Nothing is committed."""
+        patch = git_ops.diff_patch(wt, s["base_commit"] or "HEAD")
+        self._write_patch_file(self.patch_path(item["id"]), patch)
+        return git_ops.patch_files(patch)
+
+    def _patch_view(self, iid):
+        """(stat, patch text) of an item's patch, for review and the diff view."""
+        patch = self._read_patch(iid)
+        stat = ""
+        if patch.strip():
+            p = git_ops.git_bytes(self.repo, "apply", "--stat", "-", input=patch.encode("utf-8", "surrogateescape"),
+                                  check=False)
+            stat = p.stdout.decode("utf-8", "replace").strip()
+        return stat, patch
+
+    def _carry(self, s):
+        """What a follow-up attempt starts from: the session's branch, or in Local Mode its patch."""
+        if not s:
+            return None
+        if s["branch"]:
+            return s["branch"]
+        if self.local_mode and s["work_item_id"] and os.path.isfile(self.patch_path(s["work_item_id"])):
+            return f"patch:{s['work_item_id']}"
+        return None
+
+    def _carry_attempt(self, item, wt):
+        """A follow-up in Local Mode starts from a fresh snapshot with the previous attempt's patch on top."""
+        ref = str(item["start_from"] or "")
+        if not ref.startswith("patch:"):
+            return
+        patch = self._read_patch(ref[len("patch:"):])
+        if not patch.strip():
+            return
+        ok, msg = git_ops.check_patch(wt, patch)
+        if ok:
+            git_ops.apply_patch(wt, patch)
+        else:
+            self.log("item", f"#{item['id']}: the previous attempt's patch no longer applies, starting fresh: "
+                             f"{msg[:200]}")
+
+    def _local_batches(self):
+        return json.loads(self.store.kv_get("local:batches") or "[]")
+
+    def _save_local_batches(self, rows):
+        self.store.kv_set("local:batches", json.dumps(rows))
+
+    def _batch_patch_path(self, bid):
+        return os.path.join(self.patches, f"batch-{bid}.patch")
+
+    @staticmethod
+    def _files_in_the_way(msg, patch):
+        """The files a failed git apply --check names, else every file of the patch."""
+        hit = re.findall(r"patch failed: (.+?):\d+", msg) + re.findall(r"^error: (.+?): (?:patch does not apply|"
+                                                                        r"already exists|does not exist)", msg, re.M)
+        return list(dict.fromkeys(hit)) or git_ops.patch_files(patch)
+
+    def _commit_message(self, item):
+        """A suggested commit message for the user: the title, a blank line, the reviewer's summary if any."""
+        msg = item["title"] or ""
+        rv = (item["review"] or "").strip()
+        if rv.startswith("Accepted:"):
+            rv = rv[len("Accepted:"):].strip()
+        elif rv.startswith("Review skipped"):
+            rv = ""
+        return msg + (f"\n\n{rv}" if rv else "")
+
+    def local_applied(self):
+        """Batches AOS applied to the checkout (or tried to), newest first:
+        {"batch", "at", "status": "applied"|"reverted"|"held", "items": [{"id", "title", "message", "files"}],
+        "held_files": [...], "patch": path}. The Ticket summary reads this."""
+        out = []
+        for b in sorted(self._local_batches(), key=lambda b: -b["batch"]):
+            items = []
+            for i in b["items"]:
+                it = self.store.get("work_items", i["id"])
+                items.append({"id": i["id"], "title": it["title"] if it else "", "files": i.get("files", []),
+                              "message": self._commit_message(it) if it else ""})
+            out.append({"batch": b["batch"], "at": b["at"], "status": b["status"], "items": items,
+                        "held_files": b.get("held_files", []), "patch": b.get("patch", "")})
+        return out
+
+    def _local_batch(self, bid, *statuses):
+        rows = self._local_batches()
+        b = next((x for x in rows if x["batch"] == int(bid)), None)
+        if not b:
+            raise ValueError(f"no Local Mode batch {bid}")
+        if statuses and b["status"] not in statuses:
+            raise ValueError(f"batch {bid} is {b['status']}, not {' or '.join(statuses)}")
+        return rows, b
+
+    def _lock_checkout(self):
+        if not self.batch_lock.acquire(blocking=False):
+            raise ValueError("a batch is running: try again once it is done")
+
+    def _set_batch_items(self, b, status, notes, review=""):
+        for i in b["items"]:
+            it = self.store.get("work_items", i["id"])
+            if it and it["status"] in ("applied", "held"):
+                fields = {"status": status, "notes": notes}
+                if review:
+                    fields["review"] = review
+                self.store.update("work_items", i["id"], **fields)
+
+    def local_revert(self, batch_id):
+        """Take an applied batch out of the checkout again (git apply -R), if the files are still as AOS
+        left them. Its items go back to review, so nothing applies them again without you."""
+        self._lock_checkout()
+        try:
+            rows, b = self._local_batch(batch_id, "applied")
+            with open(b["patch"], encoding="utf-8", errors="surrogateescape", newline="") as f:
+                patch = f.read()
+            ok, msg = git_ops.check_patch(self.repo, patch, reverse=True)
+            if not ok:
+                raise ValueError(f"batch {b['batch']} cannot be reverted: the files no longer match what AOS "
+                                 f"applied (you changed them since). Nothing was changed. {msg[:300]}")
+            git_ops.apply_patch(self.repo, patch, reverse=True)
+            b["status"] = "reverted"
+            self._save_local_batches(rows)
+            self._set_batch_items(b, "review", f"Batch {b['batch']} was reverted from your checkout.",
+                                  review="Reverted from your checkout. Accept it to apply it again, or send it back.")
+            self.log("batch", f"Local Mode: batch {b['batch']} reverted from the checkout")
+            return self._local_view(b)
+        finally:
+            self.batch_lock.release()
+
+    def local_retry(self, batch_id):
+        """Check a held batch against the checkout again and apply it. Refuses, changing nothing and keeping
+        the hold, while a file is still in the way."""
+        self._lock_checkout()
+        try:
+            rows, b = self._local_batch(batch_id, "held")
+            with open(b["patch"], encoding="utf-8", errors="surrogateescape", newline="") as f:
+                patch = f.read()
+            ok, msg = git_ops.check_patch(self.repo, patch)
+            if not ok:
+                b["held_files"] = self._files_in_the_way(msg, patch)
+                self._save_local_batches(rows)
+                raise ValueError(f"batch {b['batch']} still does not apply over your changes to: "
+                                 f"{', '.join(b['held_files'][:8])}. Nothing was changed.")
+            git_ops.apply_patch(self.repo, patch)
+            b["status"], b["held_files"] = "applied", []
+            self._save_local_batches(rows)
+            self._set_batch_items(b, "applied", f"Applied to your checkout (batch {b['batch']}, not committed).")
+            self.store.update("batches", b["batch"], status="done")
+            self.log("batch", f"Local Mode: held batch {b['batch']} applied to the checkout")
+            return self._local_view(b)
+        finally:
+            self.batch_lock.release()
+
+    def local_drop(self, batch_id):
+        """Give up on a held batch. Its items go back to review (not ready, so no automatic batch applies them
+        again without you); you can accept them again or send them back. The checkout was never touched."""
+        self._lock_checkout()
+        try:
+            rows, b = self._local_batch(batch_id, "held")
+            rows.remove(b)
+            self._save_local_batches(rows)
+            self._set_batch_items(b, "review", f"Batch {b['batch']} was dropped: it did not fit your changes.",
+                                  review="Dropped: it did not apply over your changes. Accept it to try again, "
+                                         "or send it back.")
+            try:
+                os.remove(b["patch"])
+            except OSError:
+                pass
+            self.store.update("batches", b["batch"], status="dropped")
+            self.log("batch", f"Local Mode: held batch {b['batch']} dropped")
+            return {"batch": b["batch"], "items": [i["id"] for i in b["items"]]}
+        finally:
+            self.batch_lock.release()
+
+    def local_done(self):
+        """The ticket is committed: every applied item is marked done (merged), and AOS's worktrees and
+        patches for them are removed. Held batches stay. Returns the number of items."""
+        self._lock_checkout()
+        try:
+            rows, n = self._local_batches(), 0
+            keep = []
+            for b in rows:
+                if b["status"] == "held":
+                    keep.append(b)
+                    continue
+                for i in b["items"]:
+                    it = self.store.get("work_items", i["id"])
+                    if it and it["status"] == "applied":
+                        self.store.update("work_items", i["id"], status="merged", notes="Applied to your checkout; "
+                                          "marked done.")
+                        n += 1
+                    s = self.store.get("sessions", it["session_id"]) if it and it["session_id"] else None
+                    if s and s["worktree"]:
+                        self._free_worktree(s, keep_branch=False)
+                    try:
+                        os.remove(self.patch_path(i["id"]))
+                    except OSError:
+                        pass
+                try:
+                    os.remove(b["patch"])
+                except OSError:
+                    pass
+            self._save_local_batches(keep)
+            self.log("batch", f"Local Mode: {n} item(s) marked done")
+            return n
+        finally:
+            self.batch_lock.release()
+
+    def _local_view(self, b):
+        return next((x for x in self.local_applied() if x["batch"] == b["batch"]), None)
+
     def _main_checkout_blocker(self):
         """A fast-forward of the checked-out base branch fails over uncommitted edits to tracked files."""
+        if self.local_mode:
+            return ""                          # uncommitted edits are expected: a patch that does not fit holds
         if git_ops.current_branch(self.repo) != self.cfg["base_branch"]:
             return ""
         dirty = git_ops.git(self.repo, "status", "--porcelain", "--untracked-files=no", check=False).stdout
@@ -7419,7 +7732,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Untracked files in the main checkout that a fast-forward to target would add, so git refuses
         to merge: (same, differ). same are byte for byte what target brings (VGAC often writes its
         output there and into an item's branch both); differ are not, so removing them would lose work."""
-        if git_ops.current_branch(self.repo) != self.cfg["base_branch"]:
+        if self.local_mode or git_ops.current_branch(self.repo) != self.cfg["base_branch"]:
             return [], []
         raw = git_ops.git(self.repo, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
                           "--diff-filter=A", "HEAD", target)
@@ -7440,6 +7753,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _clear_untracked(self, target):
         """Clear the untracked files in the way of a fast-forward to target: delete the ones target brings
         unchanged, stash the ones that differ (git stash pop brings them back). Returns what it did."""
+        if self.local_mode:
+            raise ValueError("Local Mode never stashes or deletes files in your checkout")
         same, differ = self._untracked_in_the_way(target)
         for p in same:
             try:
@@ -7552,6 +7867,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except Exception as e:
             self.log("batch", f"#{it['id']}: merge record not saved: {e}"[:300])
 
+    def _record_applied(self, it, patch):
+        """Local Mode's record_merge: the size of the item's change, from its patch."""
+        try:
+            lines = patch.splitlines()
+            self.store.update("work_items", it["id"], diff_files=len(git_ops.patch_files(patch)),
+                              diff_added=sum(1 for l in lines if l.startswith("+") and not l.startswith("+++")),
+                              diff_removed=sum(1 for l in lines if l.startswith("-") and not l.startswith("---")))
+        except Exception as e:                                  # noqa: BLE001
+            self.log("batch", f"#{it['id']}: change size not recorded: {e}"[:300])
+
     def _batch(self, bid, items):
         log_path = os.path.join(self.logs, f"batch-{bid}.log")
         self.store.update("batches", bid, log_path=log_path)
@@ -7564,20 +7889,37 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         sessions = {i["id"]: self.store.get("sessions", i["session_id"]) for i in items}
         base = self.cfg["base_branch"]
         wt = os.path.join(self.cfg.worktree_root, "_integration")
+        local = self.local_mode
         runs = 0
         probing = False                     # a diagnostic run for the failure record: not a bisect run
         try:
-            base_head = git_ops.rev(self.repo, base)
+            # Local Mode: the integration worktree is detached at a snapshot of the checkout as it is now.
+            base_head = git_ops.snapshot(self.repo) if local else git_ops.rev(self.repo, base)
             if not os.path.isdir(wt):
                 git_ops.git(self.repo, "worktree", "prune", check=False)
-                git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
+                if local:
+                    git_ops.add_detached_worktree(self.repo, wt, base_head)
+                else:
+                    git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
             lfs_checked = []
 
             def build(subset):
-                git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
+                if local:
+                    git_ops.git(wt, "checkout", "-q", "-f", "--detach", base_head)
+                else:
+                    git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
                 git_ops.git(wt, "clean", "-q", "-fd")
                 conflicts = []
                 for it in subset:
+                    if local:
+                        patch = self._read_patch(it["id"])
+                        ok, msg = git_ops.check_patch(wt, patch)
+                        if ok:
+                            git_ops.apply_patch(wt, patch)
+                        else:
+                            conflicts.append(it)
+                            note(f"conflict applying #{it['id']}'s patch: {msg[:300]}")
+                        continue
                     br = sessions[it["id"]]["branch"]
                     r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge #{it['id']} {it['title']}",
                                     br, check=False, ident=not git_ops.has_identity(wt))
@@ -7641,7 +7983,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         t = self.tools.spec(tool)
                         argv = split_command(c)
                         if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
-                                and int(t.get("shards", 1) or 1) > 1):
+                                and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
                             code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
                         else:
                             code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
@@ -7652,7 +7994,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                             if metas:
                                 note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
                                      "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
-                    elif remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
+                    elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
                         code, out = res
                         note(out[-20000:])
                         if code == "timeout":
@@ -7714,8 +8056,28 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 failure = None
                 note(f"batch failure not classified: {e}")
 
-            # 3. Fast-forward the base branch to the tested combination.
-            if good:
+            # 3. Fast-forward the base branch to the tested combination. (Local Mode: apply it to the checkout.)
+            held_files, applied_ok = [], True
+            if good and local:
+                build(good)
+                combined = git_ops.diff_patch(wt, base_head)
+                bpatch = self._batch_patch_path(bid)
+                self._write_patch_file(bpatch, combined)
+                ok, msg = git_ops.check_patch(self.repo, combined)
+                if ok:
+                    git_ops.apply_patch(self.repo, combined)
+                    note("\napplied to your checkout (unstaged, nothing committed)")
+                else:
+                    applied_ok = False
+                    held_files = self._files_in_the_way(msg, combined)
+                    note(f"\nHELD: the tested patch does not apply over your changes to: {', '.join(held_files)}\n{msg}")
+                rows = self._local_batches()
+                rows.append({"batch": bid, "at": time.time(), "status": "applied" if applied_ok else "held",
+                             "items": [{"id": g["id"], "files": self._patch_files(g["id"])} for g in good],
+                             "held_files": held_files, "patch": bpatch})
+                self._save_local_batches(rows)
+                new_head = None
+            elif good:
                 build(good)
                 new_head = git_ops.rev(wt, "HEAD")
                 if git_ops.rev(self.repo, base) != base_head:
@@ -7735,6 +8097,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     git_ops.git(self.repo, "branch", "-f", base, new_head)
                 note(f"\n{base} advanced to {new_head[:10]}")
             for it in good:
+                if local:
+                    self.store.update("work_items", it["id"], status="applied" if applied_ok else "held",
+                                      notes=(f"Applied to your checkout in batch {bid} (not committed)." if applied_ok
+                                             else f"Batch {bid} is held: your changes are in the way of "
+                                                  f"{', '.join(held_files[:5])}."))
+                    s = sessions[it["id"]]
+                    self._record_applied(it, self._read_patch(it["id"]))
+                    git_ops.remove_worktree(self.repo, s["worktree"], None)
+                    self.store.update("sessions", s["id"], worktree=None)
+                    continue
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
                 s = sessions[it["id"]]
                 self._record_merge(it, s, new_head, base_head)
@@ -7757,13 +8129,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self._next_attempt(it, "tests failed in batch",
                                    "A previous attempt is already in your worktree. With it merged, the test suite "
                                    "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
-                                   sessions[it["id"]]["branch"], session=sessions[it["id"]])
+                                   self._carry(sessions[it["id"]]), session=sessions[it["id"]])
             if failure:
                 try:
                     self.store.insert("batch_failures", batch_id=bid, ts=time.time(), **failure)
                 except Exception as e:                              # noqa: BLE001
                     self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
-            self.store.update("batches", bid, status="done", merged=[i["id"] for i in good],
+            self.store.update("batches", bid, status="done" if applied_ok else "held", merged=[i["id"] for i in good],
                               failed=[i["id"] for i in conflicted + failing], ended=time.time(), test_runs=runs)
             self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
                               f"test failures {len(failing)}, {runs} test run(s)")
@@ -7786,7 +8158,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out = set()
         for i in self.store.query("SELECT w.start_from, w.resume, s.branch FROM work_items w LEFT JOIN sessions s "
                                   "ON s.id = w.session_id WHERE w.archived=0 AND w.id IS NOT ? "
-                                  "AND w.status NOT IN ('merged','cancelled')", (exclude,)):
+                                  "AND w.status NOT IN ('merged','applied','cancelled')", (exclude,)):
             out |= {i["start_from"], i["branch"], (json.loads(i["resume"] or "null") or {}).get("branch")}
         return out - {None, ""}
 
@@ -8096,6 +8468,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "training_path": self.policy.training_path(),
                        "training_found": os.path.isfile(self.policy.training_path())},
             "batch_running": self.batch_lock.locked(),
+            "local_mode": self.local_mode,
+            "local_applied": self.local_applied(),          # also with the setting off: held batches still need you
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
             # Every live session, archived ones and those past the list's limit included: a restart kills them.
