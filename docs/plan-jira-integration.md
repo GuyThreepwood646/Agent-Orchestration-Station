@@ -1,6 +1,6 @@
 # Plan: optional Jira tickets in goals
 
-Date: 2026-12-17. Status: proposed, not built.
+Date: 2026-12-17. Status: built; see docs/configuration.md, Jira tickets.
 
 ## Why
 
@@ -140,3 +140,26 @@ J2 and J3 can run in parallel once J1 is merged.
 3. Detection and fetch sit behind a small tracker interface (`aos/trackers/__init__.py`: `Tracker`, `Ref`,
    `Ticket`, `trackers_for`, `gather`), so GitHub issues or Linear can be added later as another
    `Tracker`. Jira is the only implementation.
+
+## Differences from the plan
+
+As built, the code wins where they differ:
+
+1. Detection and fetch run in the plan thread, not in `Engine.plan`. `Engine.plan` starts `_plan` in a thread
+   (`aos/engine.py:6873`), and `_plan` calls `_gather_tickets` (`aos/engine.py:7205`). The plan said
+   `aos/engine.py:6775`.
+2. The rules line is the first line of the ticket block, not a line in the prompt rules. It is `RULE_LINE`
+   (`aos/trackers/__init__.py:17`) and is added in `build_block` (`aos/trackers/__init__.py:284`). `aos/providers.py`
+   has no ticket text.
+3. A goal run does not list an epic's children as the work left. It takes the epic's name only
+   (`aos/goalrun.py:251-252`, `aos/engine.py:7101`). Children are listed in the ticket file
+   (`aos/trackers/__init__.py`, `ticket_markdown`) and counted in the block (`_entry`).
+4. Ticket keys on items are stored as kv rows `tickets:<id>`, up to 10 keys per plan (`aos/engine.py:7100`,
+   `:7310`, `:8480-8483`). Deleting cleared items deletes their rows (`aos/engine.py:8362-8364`). A goal run
+   keeps its keys in its record (`aos/goalrun.py:248-250`) and in the goal file header (`aos/goalrun.py:283-284`).
+5. The engine reads `.aos-app.json` only when no app settings getter was given (`aos/engine.py:798`,
+   `:7064-7070`). The file's path is `aos/app.py:26`.
+6. Not in the plan: changing the host of the site clears the saved token, unless a new token is saved in the
+   same request (`aos/server.py:97-101`).
+7. Write-back is not built. `aos/trackers/jira.py` makes GET requests only (`aos/trackers/jira.py:160`), and
+   there is no code for phase 2 (J5).
