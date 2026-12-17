@@ -447,6 +447,15 @@ fit = [x for x in new_calls(start, "goal that fits")]
 assert e.chapter()["id"] == ch_after["id"] and len(fit) == 1, e.chapter()
 e.cfg.data["auto_approve_plans"] = False
 
+# The delta of the tried-and-dropped and findings lists: rows with an id that the last plan had not seen
+# pass through; knowledge-file bullets (no id), "Older items" and "- and N more" lines are left out.
+drop_text = "\n".join(["- #41 old row [failed] (brief: .aos/briefs/41.md)", "- #42 new row [failed] (brief: .aos/briefs/42.md)",
+                       "- a knowledge bullet without an id", "Older items: x/knowledge, and older items in .aos/briefs"])
+assert e._lines_since(drop_text, [41]) == "- #42 new row [failed] (brief: .aos/briefs/42.md)", e._lines_since(drop_text, [41])
+find_text = "\n".join(["- #7.1 FINDING: seen", "- #9.2 FINDING: fresh", "- and 12 more in x/findings.md"])
+assert e._lines_since(find_text, ["7.1"]) == "- #9.2 FINDING: fresh", e._lines_since(find_text, ["7.1"])
+assert e._lines_since(find_text, []).count("\n") == 1          # the "and N more" line is never a delta
+
 print("OK")
 sys.stdout.flush()
 os._exit(0)
