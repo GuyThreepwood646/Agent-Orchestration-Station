@@ -1,12 +1,13 @@
 # Plan: workspaces across several repositories, contracts, pushing, and Local Mode
 
-Date: 2026-12-17. Status: Phase 1 built and merged; the rest proposed. Revised twice the same day after the owner's answers
+Date: 2026-12-17. Status: Phases 1 to 3 built and merged; Phases 4 to 7 not done. Revised twice the same day after the owner's answers
 (see Decisions).
 
 ## Status
 
-Phase 1 (Local Mode for a single repository) was built and merged on 2026-12-17. The project survey module
-and skill from Phase 3 are merged too. Nothing else in this plan is built.
+Phase 1 (Local Mode for a single repository), Phase 2 (pushing and syncing, for a single repository) and
+Phase 3 (the project survey and contracts, for a single repository) were built and merged on 2026-12-17.
+Phases 4 to 7 are not done.
 
 Where the built code differs from this plan:
 
@@ -19,11 +20,40 @@ Where the built code differs from this plan:
 - Dropped and reverted items go back to review.
 - The Ticket summary has no workspace totals and no warning about files AOS is about to change (plan
   risk 5); neither is built.
+- Sync defaults to `off` even when `push` is on (`remote` in `aos/config.py`). The plan made
+  `before-batch` the default with push; a person turns sync on, so nothing is fetched unasked.
+- The push ask card shows whenever the base branch is ahead of the remote and the card was not dismissed
+  for that head, not only after each landing. Not now hides it for that head.
+- Sync skips the batch's fetch when it fails (offline, signed out) and the batch runs on the local base;
+  the plan did not say so.
+- Drift is a note: a `DRIFT #id` line in the batch log and on the item's notes. It is not a Needs you card
+  and does not hold the batch.
+- Contract docs are updated from a `## Contract <name>` section in the implementer's report, which AOS
+  writes to the doc when the item merges. The plan had the implementer update the doc in the same item.
+  Agents cannot write under `.aos`, so the section is the only route. The reviewer is told to send back a
+  change that lacks the section; AOS does not check the reviewer did.
+- The plan check asks the orchestrator once more, in the same conversation, when the plan breaks a
+  `with-users` rule. If the second plan still breaks it, AOS keeps the plan, adds a contract warning to
+  each item's notes and shows a warning. The plan said the plan is sent back.
+- An item that claims an `approve` contract waits with a Needs you card (Approve, Refuse, Details).
+  Refuse cancels the item. Work without me does not approve these.
+- Survey guidance is always listed by path ("Read before you start"). The plan had it pasted when short.
+  Only the Conventions section is pasted, cut to 1,200 characters.
+- The survey's suggested settings: `test_command` replaces the config value; `packs` and `copy_files` only
+  add to it. Apply is by hand; Work without me leaves the card for you.
+- Candidate contracts on Needs you offer Accept all and Dismiss. Editing an accepted contract is in
+  Settings, not on the card.
+- A stale survey is not re-run by Work without me, and the re-survey does not flag a contract doc that no
+  longer matches the code. Only the first-open survey runs unasked.
 
-Not done: Phase 2 (pushing and syncing), Phases 4 to 6 (workspaces, cross-repository links, change
-sets, and their Local Mode version) and Phase 7 (workspace reports, Telegram support, `docs/workspaces.md`).
-The Local Mode section of `docs/how-it-works.md`, its entries in `docs/configuration.md` and
-`docs/safety.md`, and the README highlight were written after Phase 1, from the built code.
+Not done: Phases 4 to 7. That is the workspace (`aos/workspace.py`, `workspace.json`, members, the combined
+view), `MAP.md` and contracts between members, the workspace orchestrator and cross-repository links,
+change sets (including landing and pushing a set together, and its Local Mode version), and workspace
+reports, Telegram support and `docs/workspaces.md`.
+
+The docs for the built phases were written from the code: the Local Mode section of
+`docs/how-it-works.md`, the sections on pushing and syncing, the project survey and contracts there, their
+entries in `docs/configuration.md` and `docs/safety.md`, and the README highlights.
 
 ## Decisions taken (2026-12-17)
 
