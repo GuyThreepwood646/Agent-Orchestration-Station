@@ -55,7 +55,7 @@ Open findings come first: plan the defects among them (the plan request lists th
 Then read the project's own plan: its sprint or story status files, epics, roadmap or backlog, and your records.
 Take the next epic, stories or steps that are not done yet, in the order those documents give, and check in
 the repository what is already built before you plan on top of it. Name the epic in "next" and plan it wave
-by wave as rule 10 says: this plan is its first wave.
+by wave as rule 11 says: this plan is its first wave.
 
 Plan only work the project's documents or the user asked for; never invent features. Items that failed or
 wait on the user are listed in the work in flight: plan around them, or plan the fix the record shows is

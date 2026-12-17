@@ -87,6 +87,8 @@ Unity -batchmode -projectPath "~/UnityProjects/CLIBuildExample" \
 | Coverage run crashes | Some Unity versions crash with code coverage on | Set `coverageEnabled: false` in unity-test-runner | [S64] |
 | Wrong Editor version in CI | CI reads `ProjectSettings/ProjectVersion.txt` | Keep that file committed and correct | [S63] |
 | Player tests time out | Device/player slow to report | Raise `-playerHeartbeatTimeout` (default 10 min) | [S30] |
+| Code passes `dotnet test` but does not compile in Unity | A plain .NET project over the scripts ignores asmdef boundaries, Unity-only types (`UnityEngine.Cursor` vs UI Toolkit's) and `internal` across assemblies | Gate merges on a Unity compile (`-batchmode -quit -projectPath <p>`, non-zero on compile errors) as well as the fast .NET tests | field report |
+| Models, textures or audio missing in a CI or worktree checkout | Git LFS pointer files checked out instead of content (smudge skipped) | `git lfs ls-files` (` - ` marks a pointer), then `git lfs checkout` or `git lfs pull` | field report |
 
 ## 6. GameCI actions: inputs that matter
 

@@ -217,10 +217,14 @@ Guidance:
 8. Tests:
 {testing}
 
-9. Questions: if the goal leaves open a choice that changes the plan, and the code, training document
+9. Work under way elsewhere: a story or step the project's status files, plan or records say is being
+   built outside AOS (by the user, another tool or another session) is not yours, even when the repository
+   does not have it yet: its work may sit on a branch AOS cannot see. Never plan it or a copy of it. Plan
+   what does not need it, and ask (rule 10) whether to wait, take it over or build on its branch.
+10. Questions: if the goal leaves open a choice that changes the plan, and the code, training document
    and reports do not settle it, ask instead of guessing: add "questions" (at most 3, short, each with
    the options you see). Plan the items that do not depend on the answers; leave the rest out.
-10. next: what is left of the goal after this plan. When the goal is bigger than one plan should hold
+11. next: what is left of the goal after this plan. When the goal is bigger than one plan should hold
    (an epic with many stories, a list of features to work through, more than about 8 items), plan the
    first wave only: whole stories or steps, in the order the goal or its documents give. Then set done
    false, list what is left in remaining (short names, in order), and write next_goal: the next wave,

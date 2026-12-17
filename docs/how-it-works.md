@@ -94,6 +94,12 @@ A goal that is one part of a bigger epic ("continue Epic 6: stories 6.4 and 6.5"
 epic: the part asked for is its first wave. A plan that says it is done but still lists what is left is taken
 at its list, and when it gives no next step AOS writes one from what is left.
 
+Work the project's status files, plan or records say is being built outside AOS (by you, another tool or
+another session) is never planned, even when the repository does not have it yet: it may sit on a branch AOS
+cannot see. The orchestrator plans around it and asks whether to wait, take it over or build on its branch.
+To keep AOS off something you are building yourself, say so in the status file (for example "in progress,
+built outside AOS").
+
 Each plan is told how many sessions AOS can run at once, and a wave takes enough whole stories to keep them
 busy (about 8 to 12 items); stories that share a file share one small item the rest depend on, instead of
 running one after another. When what is left of a wave cannot use the free slots (it waits on its own chain,

@@ -2547,7 +2547,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             wt = os.path.join(self.cfg.worktree_root, f"_lane-{lane}" if lane else f"s{sid}-item{item['id']}")
             git_ops.add_worktree(self.repo, wt, branch, base_commit)
         scratch = self._open_scratch(wt, fresh=not res)
-        prep_env, prep_line = {}, ""
+        prep_env, prep_line = {}, self._fill_lfs(wt, f"#{item['id']}")
         if self._ws_active(self._wt_kind(wt)):
             try:
                 prep = self._prepare_worktree(wt, str(item["id"]), os.path.join(self.logs, f"prep-s{sid}.log"))
@@ -3035,6 +3035,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     @property
     def evidence_dir(self):
         return os.path.join(self.cfg.dir, "evidence")
+
+    def _fill_lfs(self, wt, who):
+        """Fill Git LFS pointer files in a worktree from the local LFS store. Returns a line for the brief
+        or batch notes when some stay pointers (their content was never fetched), else ""."""
+        try:
+            filled, left = git_ops.lfs_fill(wt)
+        except (git_ops.GitError, OSError):
+            return ""
+        if filled:
+            self.log("git", f"{who}: filled {filled} Git LFS file(s) that were only pointer files")
+        if not left:
+            return ""
+        self.log("git", f"{who}: {len(left)} Git LFS file(s) are still pointer files (not in the local LFS store)")
+        return (f"Note: {len(left)} Git LFS file(s) here are pointer files, not their content (for example "
+                f"{', '.join(left[:3])}): models, textures and sounds that use them are missing. Do not judge "
+                "or fix what they show; say which are missing.")
 
     def _open_scratch(self, wt, fresh=True):
         """The session's scratch folder, <worktree>/.aos-scratch (git-ignored). A fresh session starts it
@@ -6119,6 +6135,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     f"{base}. AOS merges work into {base} and checks VGAC files in only there, so here "
                                     f"you do not see the agents' latest work, and VGAC files cannot be committed by "
                                     f"themselves.{mine}"})
+        if self.unity_check_missing() and self.store.kv_get("unity_check_dismissed") != "1":
+            out.append({"who": "batch: automatic merge and test", "key": "unitycheck", "kind": "unity_check",
+                        "ts": time.time(), "command": self.UNITY_COMPILE_CHECK,
+                        "text": "No batch check compiles this Unity project in Unity, so work that does not "
+                                "compile there can merge: the test command does not see Unity's own assemblies, "
+                                "Unity-only types or internal members across asmdefs. Add a Unity compile check "
+                                f"({self.UNITY_COMPILE_CHECK}) to every batch? The first run copies the main "
+                                "checkout's Library into the integration worktree once, so it does not reimport "
+                                "everything."})
         for it, pend, deps in self._vgac_waiting_items():
             out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
                         "ts": it["updated"], "paths": pend, "dependents": deps,
@@ -6304,6 +6329,42 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         msg = f"{merged}switched the checkout from {cur} to {base}"
         self.log("git", msg)
         return msg
+
+    UNITY_COMPILE_CHECK = "unity -quit"
+
+    def unity_check_missing(self):
+        """Whether a trusted Unity project has no batch check that runs Unity. Its test_command alone (often a
+        plain .NET build of the scripts) never sees Unity's own assemblies, Unity-only types or `internal`
+        across asmdefs, so code that does not compile in Unity merges. Cached for 30 s."""
+        hit = self.__dict__.get("_unitycheck_cache")
+        if hit and time.time() - hit[0] < 30:
+            return hit[1]
+        out = False
+        try:
+            if self.cfg.trusted and "unity" in self.tools.names() and self.tools.unity_project() is not None:
+                runs = any(self.tools.tool_of(split_command(c)) == "unity"
+                           for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if (c or "").strip())
+                out = not runs and bool(self.tools.exe("unity"))
+        except (OSError, ValueError):
+            out = False
+        self._unitycheck_cache = (time.time(), out)
+        return out
+
+    def add_unity_check(self):
+        """The notice's action: add a Unity compile check to batch_checks, and seed the integration worktree's
+        Library from the main checkout so the first run does not reimport the whole project."""
+        if not self.cfg.trusted:
+            raise ValueError(UNTRUSTED)
+        data = copy.deepcopy(self.cfg.data)
+        checks = list(data.get("batch_checks") or [])
+        if self.UNITY_COMPILE_CHECK not in checks:
+            checks.insert(0, self.UNITY_COMPILE_CHECK)        # first: a compile error makes the rest pointless
+        data["batch_checks"] = checks
+        data.setdefault("tools", {}).setdefault("unity", {})["seed_library"] = True
+        self.cfg.update(data)
+        self._unitycheck_cache = None
+        self.log("batch", f"batches now compile the project in Unity ({self.UNITY_COMPILE_CHECK}) before merging")
+        return f"added {self.UNITY_COMPILE_CHECK!r} to the batch checks"
 
     def dismiss_checkout_notice(self):
         """Hide the checkout notice until the branch, or either side's commits, change."""
@@ -7247,6 +7308,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if not os.path.isdir(wt):
                 git_ops.git(self.repo, "worktree", "prune", check=False)
                 git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
+            lfs_checked = []
 
             def build(subset):
                 git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
@@ -7260,6 +7322,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         git_ops.git(wt, "merge", "--abort", check=False)
                         conflicts.append(it)
                         note(f"conflict merging #{it['id']} ({br})")
+                if not lfs_checked:                  # once a batch: the checks must see real assets
+                    lfs_checked.append(True)
+                    line = self._fill_lfs(wt, "the integration worktree")
+                    if line:
+                        note(line)
                 return conflicts
 
             def test(subset):

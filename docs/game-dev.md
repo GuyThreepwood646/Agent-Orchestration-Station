@@ -196,6 +196,24 @@ itself.
   simulated input, and an Editor method that renders the player camera at named points into the session's
   scratch folder. Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
   batch that breaks the loop fails.
+- **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project
+  never sees Unity's own assemblies, Unity-only types or `internal` members across asmdefs, so code that
+  does not compile in Unity can merge. When a trusted Unity project has no batch check that runs Unity,
+  Needs you offers **Add the Unity compile check**: it puts `unity -quit` first in `batch_checks` and turns
+  on `tools.unity.seed_library`, so the integration worktree copies the main checkout's Library once
+  instead of reimporting everything. **Not now** hides the offer.
+- **Real assets, not Git LFS pointers.** A worktree that holds LFS pointer files looks like a broken game:
+  no models, flat grey ground, missing sounds. AOS fills pointer files from the local LFS store
+  (`git lfs checkout`, no download) in every new session worktree and once per batch in the integration
+  worktree, and names in the session's brief any it could not fill, so nobody judges or "fixes" them.
+- **Kit requirements go where the kit is built.** The game planning notes tell the planner to copy the kit's
+  requirements into the pass mark of each item that builds or extends the kit: it compiles in Unity, journeys
+  hold the Input System test fixture instead of deriving from it, networked runs take a free port, and
+  captures render at the target resolution, wait for a rendered game and fail fast. Only that session and its
+  reviewer see them, and the review holds them. Other sessions carry none of it.
+- **Kit pitfalls, on demand.** The playtest harness skill's `references/engines.md` section 11 lists the
+  traps that make a working game look broken in a kit run, with the fix for each. Play checks read it when a
+  run looks wrong; it is not in any brief.
 - **Capture only a rendered game.** A game can take a minute or more to stream its world, the player and
   the HUD, and a capture taken before then shows a half-loaded scene that looks like a bug. The kit's
   capture waits for the game's own ready signals (world spawned, no asset loads pending, player body and

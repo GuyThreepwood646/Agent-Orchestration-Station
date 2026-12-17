@@ -316,6 +316,11 @@ The playtest kit comes before the first play check: a unity-scene item writes Pl
 that start from the boot scene and drive the loop with simulated input (Input System test fixtures), and
 an Editor method that renders the player camera at named points into the AOS_SCRATCH folder; a
 unity-editor item then runs them once. Extend the kit whenever a new step joins the loop.
+Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
+it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
+small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
+render at the target resolution, wait for the game's own ready signals and then a settled picture (about
+3 minutes at most, the time logged), and skip the remaining points after the first timeout.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
 Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
 single assets). Any change to numbers (prices, yields, damage, timers, costs) gets a balance item.

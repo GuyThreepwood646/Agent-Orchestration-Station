@@ -227,7 +227,7 @@ def test_migration_to_16():
     json.dump(old, open(os.path.join(repo, ".aos", "config.json"), "w"))
     c = Config(repo)
     tt = c.data["task_types"]
-    assert c.data["task_types_version"] == 18
+    assert c.data["task_types_version"] == DEFAULTS["task_types_version"]
     for t in PLAY + ("pillar-review", "triage"):
         assert t in tt, t
     assert tt["playtest"]["skills"] == ["game-playtester", "game-playtest-harness"], tt["playtest"]["skills"]
@@ -351,7 +351,7 @@ def test_migration_to_17_updates_untouched_play_briefs():
     tt = e2.cfg["task_types"]
     assert "Capture only a rendered game" in tt["playtest"]["brief"]
     assert tt["scene-check"]["brief"] == "my own brief"
-    assert e2.cfg["task_types_version"] == 18
+    assert e2.cfg["task_types_version"] == DEFAULTS["task_types_version"]
     assert "Capture only a rendered game" not in C.PLAY_BRIEF_V16 and C.PLAY_BRIEF_V16.endswith(
         C.PLAY_BRIEF[C.PLAY_BRIEF.index("- Judge every picture"):])
 
@@ -371,6 +371,69 @@ def test_migration_to_18_adds_no_quit_to_unity_briefs():
     assert tt["unity-editor"]["brief"].index(C.UNITY_NO_QUIT_AFTER) < tt["unity-editor"]["brief"].index("--no-quit")
     assert tt["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF
     assert tt["scene-check"]["brief"] == "my own brief"
+
+
+def test_unity_compile_check_is_offered_once_and_added():
+    repo = make_repo("unitycheck", UNITY)
+    e = engine(repo)
+    cards = lambda: [n for n in e.needs_you() if n["kind"] == "unity_check"]
+    assert e.cfg["test_command"] in ("", None) or "unity" not in e.cfg["test_command"]
+    assert cards() and cards()[0]["command"] == "unity -quit"
+    e.add_unity_check()
+    assert e.cfg["batch_checks"][0] == "unity -quit" and e.cfg["tools"]["unity"]["seed_library"] is True
+    assert e.cfg.trusted and not cards()                         # still trusted: saved through AOS
+    e.add_unity_check()
+    assert e.cfg["batch_checks"].count("unity -quit") == 1
+    other = engine(make_repo("unitycheck2", UNITY))
+    other.store.kv_set("unity_check_dismissed", "1")
+    assert not [n for n in other.needs_you() if n["kind"] == "unity_check"]
+    web = engine(make_repo("notunity", {"package.json": "{}"}))
+    assert not web.unity_check_missing()
+
+
+def test_lfs_pointer_files_are_filled():
+    from aos import git_ops
+    if subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0:
+        print("SKIP test_lfs_pointer_files_are_filled: git-lfs is not installed")
+        return
+    repo = make_repo("lfs", {".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n"})
+    git = lambda *a, cwd=repo, env=None: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True,
+                                                         text=True, env=env).stdout
+    git("lfs", "install", "--local")
+    open(os.path.join(repo, "model.bin"), "wb").write(b"real model bytes " * 50)
+    git("add", "-A"); git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "model")
+    wt = os.path.join(WORK, "lfs-wt")
+    git("worktree", "add", "-q", wt, "HEAD", env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"})
+    assert open(os.path.join(wt, "model.bin"), "rb").read().startswith(b"version https://git-lfs")
+    assert git_ops.lfs_placeholders(wt) == ["model.bin"]
+    e = engine(repo)
+    assert e._fill_lfs(wt, "test") == ""
+    assert open(os.path.join(wt, "model.bin"), "rb").read().startswith(b"real model bytes")
+    assert git_ops.lfs_placeholders(wt) == [] and git_ops.lfs_placeholders(WORK) is None
+    wt2 = os.path.join(WORK, "lfs-wt2")                          # content missing from the local store
+    git("worktree", "add", "-q", "--detach", wt2, "HEAD", env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"})
+    store = os.path.join(repo, ".git", "lfs", "objects")
+    shutil.move(store, store + ".gone")
+    try:
+        line = e._fill_lfs(wt2, "test")
+    finally:
+        shutil.move(store + ".gone", store)
+    assert "1 Git LFS file(s) here are pointer files" in line and "model.bin" in line, line
+
+
+def test_kit_requirements_reach_only_kit_items_through_the_planner():
+    from aos.config import GAME_PLAN_NOTES
+    assert "pass_mark of every item that builds or extends the kit" in GAME_PLAN_NOTES
+    for want in ("compiles in Unity", "free port", "ready signals", "skip the remaining points"):
+        assert want in GAME_PLAN_NOTES, want
+    assert packs.PACKS["game-unity"]["plan_notes"] == GAME_PLAN_NOTES       # game planners only
+    assert "free port" not in DEFAULTS["task_types"]["unity-scene"].get("brief", "")   # not in every session
+
+
+def test_planner_leaves_work_under_way_elsewhere():
+    from aos import providers
+    assert "built outside AOS" in providers.PLAN_BRIEF and "Never plan it or a copy of it" in providers.PLAN_BRIEF
+    assert "11. next:" in providers.PLAN_BRIEF and "ask (rule 10)" in providers.PLAN_BRIEF
 
 
 if __name__ == "__main__":

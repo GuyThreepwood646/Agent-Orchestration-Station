@@ -413,6 +413,11 @@ def make_handler(app, port):
                     return self._send(200, {"requirements": eng.check_requirement(b.get("name") or None)})
                 if p == "/api/checkout/to_base":
                     return self._send(200, {"result": eng.checkout_to_base()})
+                if p == "/api/unity_check":
+                    if b.get("add"):
+                        return self._send(200, {"result": eng.add_unity_check()})
+                    eng.store.kv_set("unity_check_dismissed", "1")
+                    return self._send(200, {"ok": True})
                 if p == "/api/checkout/dismiss":
                     eng.dismiss_checkout_notice()
                     return self._send(200, {"ok": True})

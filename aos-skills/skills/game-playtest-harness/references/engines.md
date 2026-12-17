@@ -14,6 +14,7 @@ Evidence quality: mixed. Tool names and flags from fetched source files are stat
 8. Unreal
 9. Web builds (Playwright)
 10. Anything else, or no driver at all
+11. Unity: playtest kit pitfalls (field-tested)
 
 ---
 
@@ -152,3 +153,19 @@ MCP drivers: Vollkorn-Games/godot-mcp exposes `run_project`, `stop_project`, `ru
 
 - If the engine is not listed, find the equivalents of the six capabilities in section 1 from the project's README and scripts; OS-level screenshots of a windowed build are a valid capture method.
 - If nothing can run (no Editor, no driver, no build, a cloud container without the engine), switch to the static code-trace fallback in SKILL.md. Say so in the first line of the report and cap every finding's evidence level at "Verified in code". A static pass that claims to have seen a screen damages trust in every later report.
+
+## 11. Unity: playtest kit pitfalls (field-tested)
+
+Each of these cost a real kit hours; check them before trusting a run, and before calling what a capture shows a bug.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No player model, flat grey ground, missing props or sounds, Addressables "Key exists as Type=DefaultAsset" | The checkout holds Git LFS pointer files, not the assets (worktrees made with LFS smudging off) | `git lfs ls-files` lines with ` - ` are pointers; `git lfs checkout` fills them from the local store. AOS does this in its own worktrees and names any it could not fill |
+| The capture shows a half-loaded scene | Captured before the game finished streaming | Wait for the game's own ready signals, then for consecutive low-resolution frames to settle; time out at about 3 min and report the signal that never came |
+| A "not ready" count that only grows | A running total used as a ready signal | Use signals that go from false to true (world spawned, loads pending = 0, player renderer enabled) |
+| Every capture point waits out its full timeout | No fail-fast | After the first timeout, skip the rest as "skipped: game never became ready" |
+| Blurry HUD text | Batch runs default to a 640x480 screen | Render at the target size (for example 1920x1080) into a RenderTexture |
+| Second run fails to host, or two runs share one game | Networked games use one default port (for example 7777) | Pick a free port per run before New Game, and log it |
+| CS0012 on journeys deriving `InputTestFixture` | Journeys in Assembly-CSharp cannot reference `Unity.InputSystem.TestFramework` (autoReferenced false) | Keep the fixture in a small test asmdef and have journeys hold an instance instead of deriving from it; the manifest needs `"testables": ["com.unity.inputsystem"]` |
+| Kit compiles in `dotnet test`, fails in Unity | A plain .NET build of the scripts ignores asmdef boundaries, Unity-only types and `internal` across assemblies | Prove compilation in Unity (`-batchmode -quit`) before running journeys; under AOS, a Unity compile batch check does this |
+| A capture method does nothing | The runner added `-quit`, so Unity exited when the method returned, before Play Mode | Run without `-quit` and have the method call `EditorApplication.Exit` when done (AOS: `--no-quit`) |

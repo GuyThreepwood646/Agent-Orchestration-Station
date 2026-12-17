@@ -1082,6 +1082,7 @@ function needCard(e) {
       btns = (e.command ? `<button class="b" data-req="copy" data-text="${esc(e.command)}">Copy command</button> ` : "")
         + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
     }
+    if (e.kind === "unity_check") btns = `<button class="b primary" onclick="post('/api/unity_check', {add: true}).then(j => toast('Done: ' + j.result + '.'))">Add the Unity compile check</button> <button class="b" onclick="post('/api/unity_check', {}).then(() => toast('Not added. Batch checks in Settings can add it later.'))">Not now</button>`;
     if (e.kind === "checkout_off_base") {
       body = (e.commits || []).length ? `<div class="muted" style="margin-top:4px">Its commits the base branch does not have:</div>`
         + e.commits.map(c => `<div class="mono">${esc(c)}</div>`).join("") : "";

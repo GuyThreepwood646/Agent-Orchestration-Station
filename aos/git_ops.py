@@ -69,6 +69,46 @@ def add_worktree(repo, path, branch, base):
     git(repo, "worktree", "add", "-b", branch, path, base)
 
 
+def uses_lfs(path):
+    """Whether the checkout at path stores files in Git LFS (its .gitattributes names the lfs filter)."""
+    try:
+        with open(os.path.join(path, ".gitattributes"), encoding="utf-8", errors="replace") as f:
+            return "filter=lfs" in f.read()
+    except OSError:
+        return False
+
+
+def lfs_placeholders(path):
+    """Files in the checkout at path that are still Git LFS pointer files rather than their content. None
+    when the checkout uses no LFS or git-lfs is not installed."""
+    if not uses_lfs(path):
+        return None
+    try:
+        p = git(path, "lfs", "ls-files", check=False)
+    except (GitError, OSError):
+        return None
+    if p.returncode != 0:
+        return None
+    out = []
+    for line in p.stdout.splitlines():
+        parts = line.split(" ", 2)                     # "<oid> <* or -> <path>": - is a pointer file
+        if len(parts) == 3 and parts[1] == "-":
+            out.append(parts[2])
+    return out
+
+
+def lfs_fill(path):
+    """Put the content of Git LFS files into a checkout that holds only their pointer files, from the
+    local LFS store (git lfs checkout: no download). A worktree made with LFS smudging off looks like
+    a broken game: no models, flat grey ground, missing sounds. Returns (filled, still_pointers)."""
+    before = lfs_placeholders(path)
+    if not before:
+        return 0, []
+    git(path, "lfs", "checkout", check=False)
+    after = lfs_placeholders(path) or []
+    return len(before) - len(after), after
+
+
 def remove_worktree(repo, path, branch=None, owner=None):
     """Remove a session's worktree and, if branch is given, its branch. owner is the session's own
     branch (default: branch). A lane is shared by the items of its task type, so it is only reset
