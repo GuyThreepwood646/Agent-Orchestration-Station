@@ -298,6 +298,7 @@ jira_js = page[page.index("let jiraSt = {}"):page.index("document.querySelector(
 assert 'id="jiraUse"' in page and "Off: AOS never looks for Jira tickets and never asks about Jira." in page
 assert "mcp_tools" not in page[page.index('id="jiraBody"'):page.index('id="jiraBody"') + 9000].replace("jiraMcpTools", ""), "mcp_tools is an input"
 assert "mcp_tools" not in jira_js.split("function jiraProjectSave")[1], "the page saves mcp_tools"
+assert "On: AOS looks for tickets named in goals." in jira_js and "Off: AOS never looks" in page, "the caption does not follow the box"
 assert "$(\"#jiraBody\").hidden = !on" in jira_js, "the other Jira controls are not hidden when off"
 print("settings page: switch, hidden body, read-only tools: ok")
 
