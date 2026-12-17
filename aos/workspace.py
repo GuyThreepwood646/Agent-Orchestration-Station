@@ -13,7 +13,7 @@ import uuid
 
 from . import changesets, survey, trust
 from . import contracts as C
-from .contracting import stub_text
+from .contracting import sections_of, stub_text
 from .deadlock import DEP_DONE
 from .policy import cut_section
 
@@ -35,6 +35,30 @@ Plan items only for working members."""
 
 def _key(path):
     return os.path.normcase(os.path.abspath(path))
+
+
+def contract_doc_writes(contracts, roles, report, touched=None):
+    """Where each `## Contract <name>` section of a member's report is written. The doc's place comes from
+    contracts.json: "role:records/..." is that member's records, anything else is the workspace's own records.
+    touched: the item's changed files; a contract they do not touch is skipped (None: no filter).
+    Returns [{"where": role or "", "rel": path inside the records, "name", "text"}]."""
+    sections = sections_of(report)
+    hit = None if touched is None else {c.get("name") for c in C.touching(contracts, touched)}
+    out = []
+    for c in contracts if isinstance(contracts, (list, tuple)) else []:
+        if not isinstance(c, dict):
+            continue
+        name = c.get("name")
+        if name not in sections or (hit is not None and name not in hit):
+            continue
+        doc = (c.get("doc") or "").strip() or f"{C.DOC_DIR}/{C.slug(name)}.md"
+        role, path = C.split_ref(doc, roles)
+        path = path.replace("\\", "/")
+        if not path.startswith("records/") or ".." in path.split("/"):
+            continue
+        out.append({"where": role, "rel": path[len("records/"):], "name": name,
+                    "text": f"# Contract: {name}\n\n{sections[name]}\n"})
+    return out
 
 
 def _norm_members(members):
@@ -491,7 +515,77 @@ class Workspace:
             eng = self.engine_of(self._role(m))
             if eng:
                 problems += eng._plan_problems([w for w, r in zip(items, rows) if r["member"] == self._role(m)])
+        return problems + self._cross_problems(items, rows)
+
+    def _cross_problems(self, items, rows):
+        """Problems of the workspace's with-users contracts over the whole plan (items across members)."""
+        if not self.contracts_list():
+            return []
+        def t(v):
+            return str(v).strip().lower()[:200]
+        plan = []
+        for i, (w, r) in enumerate(zip(items, rows)):
+            if not r.get("member"):
+                continue
+            name = str(w.get("title", "untitled"))[:200] if isinstance(w, dict) else "untitled"
+            plan.append({"key": i, "id": f'Item "{name}"', "member": r["member"], "title": t(name),
+                         "files": C._strs(w.get("files") if isinstance(w, dict) else None),
+                         "ext": r["ext"], "linked": []})
+        for a in plan:                                  # a depends_on_external link joins two plan items, both ways
+            for role, ref in a["ext"]:
+                for b in plan:
+                    if b["member"] == role and b["title"] == t(ref) and b["key"] != a["key"]:
+                        if b["key"] not in a["linked"]:
+                            a["linked"].append(b["key"])
+                        if a["key"] not in b["linked"]:
+                            b["linked"].append(a["key"])
+        return C.cross_plan_check(self.contracts_list(), self.roles, plan)
+
+    def plan_warn(self, data, made):
+        """After a plan is made: the cross-member contract problems go on each made item's notes (as a single
+        repository does). made: [(role, item id)]. Returns the problems."""
+        items = (data or {}).get("work_items")
+        if not isinstance(items, list):
+            return []
+        rows, _refusals = self.read_plan(items)
+        problems = self._cross_problems(items, rows)
+        if problems:
+            for role, iid in made:
+                eng = self.engine_of(role)
+                row = eng.store.get("work_items", iid) if eng else None
+                if row:
+                    eng.store.update("work_items", iid, notes=((row["notes"] or "") + " Contract warning: "
+                                                               + " ".join(problems))[:1000])
         return problems
+
+    def contract_docs_after_merge(self, role, item_id, report, touched=None):
+        """An item of member role merged: write its report's `## Contract <name>` sections to their docs (see
+        contract_doc_writes). Other repositories are not touched. Returns {"written", "skipped"}; never raises."""
+        from .records import Records
+        done = {"written": [], "skipped": []}
+        try:
+            groups = {}
+            for w in contract_doc_writes(self.contracts_list(), self.roles, report, touched):
+                groups.setdefault(w["where"], []).append(w)
+            for where, writes in groups.items():
+                records = None
+                if not where:
+                    records = Records(self.folder).ensure()
+                else:
+                    eng = self.engine_of(where)
+                    if eng and eng.records_on():
+                        records = eng.records
+                if records is None:
+                    done["skipped"] += [w["name"] for w in writes]
+                    continue
+                with records.lock:
+                    for w in writes:
+                        records._write(w["rel"], w["text"])
+                    records.commit(f"Contract docs from {role} #{item_id}: " + ", ".join(w["name"] for w in writes))
+                done["written"] += [w["name"] for w in writes]
+        except Exception as e:                                       # noqa: BLE001
+            done["error"] = str(e)[:300]
+        return done
 
     # ---- dependencies on other members
     def _external(self, dep):
