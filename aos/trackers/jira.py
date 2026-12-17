@@ -141,6 +141,17 @@ class JiraTracker(Tracker):
                 refs.append(Ref("jira", key, f"{self.app['base_url']}/browse/{key}"))
         return refs
 
+    # -- check (Settings' Test button)
+    def check(self):
+        """{"ok": True, "name": the account's display name} or {"ok": False, "reason": an R_ text}."""
+        if not self.configured():
+            return {"ok": False, "reason": R_NOT_SET_UP}
+        try:
+            data = self._get("/rest/api/3/myself", {})
+        except TrackerError as e:
+            return {"ok": False, "reason": e.reason}
+        return {"ok": True, "name": _s(data.get("displayName"))}
+
     # -- fetch
     def _auth(self):
         raw = f"{self.app['email']}:{self.token}".encode("utf-8")

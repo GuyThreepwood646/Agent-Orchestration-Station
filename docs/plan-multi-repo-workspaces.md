@@ -1,7 +1,29 @@
 # Plan: workspaces across several repositories, contracts, pushing, and Local Mode
 
-Date: 2026-12-17. Status: proposed, nothing built. Revised twice the same day after the owner's answers
+Date: 2026-12-17. Status: Phase 1 built and merged; the rest proposed. Revised twice the same day after the owner's answers
 (see Decisions).
+
+## Status
+
+Phase 1 (Local Mode for a single repository) was built and merged on 2026-12-17. The project survey module
+and skill from Phase 3 are merged too. Nothing else in this plan is built.
+
+Where the built code differs from this plan:
+
+- The snapshot is a commit object made with a private temporary index (`git_ops.snapshot`), not
+  `git stash create`. Untracked files that are not ignored are part of it, so no `copy_in` step carries
+  new files over.
+- A batch removes each applied item's worktree at once; the item's patch stays until Mark ticket done.
+- Nothing reads your commits. Items stay `applied` until you press Mark ticket done, which sets them to
+  `merged` (the plan said AOS would see the commit itself).
+- Dropped and reverted items go back to review.
+- The Ticket summary has no workspace totals and no warning about files AOS is about to change (plan
+  risk 5); neither is built.
+
+Not done: Phase 2 (pushing and syncing), Phases 4 to 6 (workspaces, cross-repository links, change
+sets, and their Local Mode version) and Phase 7 (workspace reports, Telegram support, `docs/workspaces.md`).
+The Local Mode section of `docs/how-it-works.md`, its entries in `docs/configuration.md` and
+`docs/safety.md`, and the README highlight were written after Phase 1, from the built code.
 
 ## Decisions taken (2026-12-17)
 
