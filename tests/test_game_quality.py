@@ -374,6 +374,20 @@ def test_migration_to_18_adds_no_quit_to_unity_briefs():
     assert tt["scene-check"]["brief"] == "my own brief"
 
 
+def test_migration_to_20_lowers_only_the_old_default_rules_budget():
+    repo = make_repo("mig20", UNITY)
+    e = engine(repo)
+    e.cfg.data["records"]["budgets"]["rules"] = 12000
+    e.cfg.data["task_types_version"] = 19
+    e.cfg.save()
+    assert engine(repo).cfg["records"]["budgets"]["rules"] == 8000
+    e = engine(repo)
+    e.cfg.data["records"]["budgets"]["rules"] = 9500
+    e.cfg.data["task_types_version"] = 19
+    e.cfg.save()
+    assert engine(repo).cfg["records"]["budgets"]["rules"] == 9500
+
+
 def test_unity_compile_check_is_offered_once_and_added():
     repo = make_repo("unitycheck", UNITY)
     e = engine(repo)

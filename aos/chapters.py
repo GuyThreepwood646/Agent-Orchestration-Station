@@ -37,7 +37,9 @@ Your JSON reply may also carry:
   Every fact cites its evidence (a report path, an item id); every lesson carries a date and a review date.
   A new ruling names the one it replaces. Keep each file within its budget: move closed parts to archive/.
 - "proposals": changes to {rules} for the user to approve, each {{"text": "...", "old": "...", "why": "..."}}
-  (without "old", the text is added at the end). Never write the rules yourself.
+  (without "old", the text is added at the end). To rewrite the whole file, send {{"text": "<the whole new
+  file>", "whole": true, "why": "..."}}. Keep each proposal within twice the rules budget. Never write the
+  rules yourself.
 """
 
 RECORDS_AGAIN = """
@@ -279,18 +281,36 @@ class ChapterMixin:
                 self.log("records", f"{len(res['applied'])} change(s) applied"
                          + (f", {len(res['refused'])} refused" if res["refused"] else "")
                          + (f"; over budget: {', '.join(res['over'])}" if res["over"] else ""))
+            notes = []
             if res["over"]:
-                self.store.kv_set("records_curate", "over budget: " + ", ".join(res["over"]))
+                notes.append("over budget: " + ", ".join(res["over"]))
+            if res["refused"]:
+                # The orchestrator learns of a refusal in the next records call's reason.
+                notes.append("AOS refused these edits, so make them smaller: " + "; ".join(
+                    f"{r.get('file') or '?'}: {r['why']}" for r in res["refused"][:5]))
+            if notes:
+                self.store.kv_set("records_curate", " | ".join(notes))
         props = [p for p in data.get("proposals") or [] if isinstance(p, dict) and str(p.get("text") or "").strip()]
         if props:
             pend = self.records_proposals()
             n = max([p["id"] for p in pend] or [0])
+            limit = 2 * self.records.budgets["rules"]
+            stored = 0
             for p in props[:5]:
+                text, old = str(p["text"]), str(p.get("old") or "")
+                if len(text) > limit or len(old) > limit:
+                    # A cut proposal would apply as a partial change: refuse it whole instead.
+                    self.log("records", f"a proposal for {RULES} was refused: {max(len(text), len(old))} characters "
+                                        f"(limit {limit}); propose smaller changes")
+                    continue
                 n += 1
-                pend.append({"id": n, "text": str(p["text"])[:4000], "old": str(p.get("old") or "")[:4000],
+                stored += 1
+                whole = p.get("whole") is True
+                pend.append({"id": n, "text": text, "old": "" if whole else old, "whole": whole,
                              "why": str(p.get("why") or "")[:600], "ts": time.time(), "kind": kind})
-            self.store.kv_set("records_proposals", json.dumps(pend[-30:]))
-            self.log("records", f"{len(props[:5])} change(s) to {RULES} proposed; they wait for your approval")
+            if stored:
+                self.store.kv_set("records_proposals", json.dumps(pend[-30:]))
+                self.log("records", f"{stored} change(s) to {RULES} proposed; they wait for your approval")
         return res
 
     def records_proposals(self):
@@ -302,9 +322,13 @@ class ChapterMixin:
         if not p:
             raise ValueError("no such proposal")
         if approve:
-            edit = ({"file": RULES, "op": "replace", "old": p["old"], "text": p["text"]} if p["old"]
-                    else {"file": RULES, "op": "append", "text": p["text"]})
-            if not os.path.exists(self.records.path(RULES)) and not p["old"]:
+            if p.get("whole"):
+                edit = {"file": RULES, "op": "write", "text": p["text"]}
+            elif p["old"]:
+                edit = {"file": RULES, "op": "replace", "old": p["old"], "text": p["text"]}
+            else:
+                edit = {"file": RULES, "op": "append", "text": p["text"]}
+            if edit["op"] == "append" and not os.path.exists(self.records.path(RULES)):
                 edit["op"] = "write"
             res = self.records.apply([edit], who="you (approved proposal)", rules_too=True)
             if res["refused"]:

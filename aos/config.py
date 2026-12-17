@@ -691,7 +691,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 19,
+    "task_types_version": 20,
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -1080,7 +1080,7 @@ def tidy(data):
             rec["idle_curate_hours"] = _number(rec["idle_curate_hours"], 6, 0.1, 720)
         b = rec.get("budgets")
         if isinstance(b, dict):
-            for k, d in (("rules", 12000), ("knowledge", 8000), ("lessons", 4000), ("chapter", 3000)):
+            for k, d in (("rules", 8000), ("knowledge", 8000), ("lessons", 4000), ("chapter", 3000)):
                 if k in b:
                     b[k] = _number(b[k], d, 500, 200000, int)
     orch = data.get("orchestrator")
@@ -1268,6 +1268,10 @@ class Config:
                 tt = self.data["task_types"].get("triage")
                 if tt is not None and tt.get("brief") == TRIAGE_BRIEF_V18:
                     tt["brief"] = TRIAGE_BRIEF
+            if loaded_version < 20:         # the rules budget default went from 12000 to 8000
+                bud = (self.data.get("records") or {}).get("budgets")
+                if isinstance(bud, dict) and bud.get("rules") == 12000:
+                    bud["rules"] = DEFAULTS["records"]["budgets"]["rules"]
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
