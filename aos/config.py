@@ -358,6 +358,17 @@ fun). Its files: that path. Every other item of the plan depends on it."""
 #   {conv}        conversation/session id to resume (orchestrator plans and chat)
 DEFAULTS = {
     "base_branch": "main",
+    # Local Mode: AOS never commits, merges, stashes or pushes in this repository. Accepted work lands as
+    # unstaged changes in the checkout (see docs/plan-multi-repo-workspaces.md).
+    "local_mode": False,
+    # Pushing the base branch and keeping it in step with a git remote (aos/gitsync.py). Off by default.
+    #   name: the git remote to use (a name from `git remote`, never a URL)
+    #   push: off | ask (a Needs you card after each landing) | auto (pushed right after each landing). Only the
+    #     base branch, only as a fast-forward: never forced, never item branches, never tags
+    #   sync: off | before-batch (fetch first; fast-forward the base to the remote's; hold when they diverged).
+    #     Off by default even with push on: a person turns it on, so nothing is fetched unasked
+    # Part of the trusted config (GATED): a cloned repository cannot turn pushing on. Off in Local Mode.
+    "remote": {"name": "origin", "push": "off", "sync": "off"},
     # Where implementer worktrees go. Empty means "<repo parent>/<repo name>.worktrees".
     "worktree_root": "",
     # Run once per batch in the integration worktree. Empty means "no tests, merge directly".
@@ -521,7 +532,7 @@ DEFAULTS = {
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
-                     "existing": 3000, "training": 6000},
+                     "existing": 3000, "training": 6000, "survey": 3000, "contracts": 2000},
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.
@@ -609,6 +620,11 @@ DEFAULTS = {
                                 about="Audit one small area for defects, with file:line citations"),
         "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
                                 report=True, about="Look things up and report, with sources"),
+        # The project survey (aos/survey.py): the agent changes no files; its final report is the PROJECT.md
+        # text, which the engine checks and writes into .aos/records/PROJECT.md.
+        "survey":           _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
+                                about="Maps the project's layout, commands, conventions, guidance files and "
+                                      "contracts into PROJECT.md"),
         "creative-writing": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Story, dialogue, lore and other prose, in the project's voice"),
         "storyboard":       _tt("cheap", "claude-sonnet-5-5", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-5",
@@ -705,7 +721,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 20,
+    "task_types_version": 21,         # 21: the survey type
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -928,7 +944,7 @@ class StaleConfig(ValueError):
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "allowed_test_prefixes", "guard", "tools",
-         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources")
+         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS

@@ -63,6 +63,24 @@ shown. AOS stops the server and everything it started when the session ends, fai
 when AOS itself stops. `browse.py` can reach only the ports its own worktree was given, as described above.
 As with the rest of the guard, a dev server runs your project's code as you.
 
+## Local Mode
+
+In Local Mode AOS's own git calls against your repository are refused before git runs: `commit`, `merge`,
+`stash`, `update-ref`, `push`, `checkout`, `switch`, `reset`, `restore`, `rebase`, `cherry-pick`, `revert`,
+`pull`, `clean`, `add`, `rm`, `mv` and `am`, creating or deleting a branch, and `worktree move`, `lock` and
+`unlock`. A code path that forgot the mode fails with an error instead of changing your checkout. The
+calls AOS still makes (worktree add, apply, diff, status and its private snapshot index) do not move your
+branch, index or stash. Nothing is pushed.
+
+## Pushing
+
+Pushing is opt-in. The `remote` setting is off until you turn it on, and it is a trusted setting, so a
+cloned repository's own config cannot turn it on. Only the base branch is pushed, always as a
+fast-forward: AOS never force-pushes, never pushes item branches or tags, and never deletes a remote
+branch. Agents still cannot push; only the engine does, after a landing. Git never waits for a prompt: a
+push or fetch that needs a password or a browser sign-in fails at once, and Needs you says what to do.
+Pushing is off in Local Mode. See [Pushing and syncing](how-it-works.md#pushing-and-syncing).
+
 ## Safety and controls
 
 - The dashboard is served with a secret made at launch (dev mode keeps one in `.tmp\dev\token`, so
@@ -75,6 +93,7 @@ As with the rest of the guard, a dev server runs your project's code as you.
   to the file asks again.
 - **Work without me** (top bar, or /away on the phone) lets the orchestrator decide for you; see
   [Working on its own](how-it-works.md#working-on-its-own).
+- A contract marked `approve` holds its items until you approve them, in Work without me too.
 - **Pause** (top bar) lets running sessions finish but starts no new session, review or automatic
   batch. **Approve all proposed**, **Edit** (proposed or queued items), **Diff** and **Review again**
   (items in review) are on the Work tab; **New orchestrator** (a handover to a fresh orchestrator) is

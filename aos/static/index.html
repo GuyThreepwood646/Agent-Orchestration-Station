@@ -143,7 +143,7 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: 22px; border-radius: 11px; background: var(--chip); font-size: 12px; white-space: nowrap; color: var(--ink2); border: 1px solid var(--line); font-weight: 400; }
   .chip[class*="s-"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
   .s-running, .s-merging, .s-starting, .s-waiting_vgac { color: var(--info); }
-  .s-ready, .s-merged, .s-done, .s-reported { color: var(--ok); }
+  .s-ready, .s-merged, .s-applied, .s-done, .s-reported { color: var(--ok); }
   .s-failed, .s-conflict, .s-test_failed, .s-lost, .s-error, .s-killed { color: var(--bad); }
   .s-proposed, .s-no_changes, .s-review, .s-sent_back { color: var(--warn); }
   .s-needs_input { color: var(--accent); font-weight: 500; }
@@ -427,15 +427,35 @@
       </div>
       <div id="openList"></div>
       <div id="recentList"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="wsPath" placeholder="Folder of a workspace (holds workspace.json)">
+        <button class="b primary shrink" id="wsOpenBtn">Open workspace</button>
+        <button class="b shrink" id="wsNewBtn">New workspace</button>
+      </div>
+      <div id="wsList"></div>
+      <div id="wsNewForm" class="hidden" style="margin-top:8px">
+        <div class="row"><input id="wsNewFolder" placeholder="Folder for the new workspace"><input id="wsNewName" placeholder="Name"></div>
+        <div class="muted" style="margin:6px 0 4px">Each member is a git repository. A reference member is read only: AOS reads it for context and changes nothing there.</div>
+        <div id="wsMembers"></div>
+        <div class="row"><button class="b shrink" id="wsAddMember">Add member</button><button class="b primary shrink" id="wsCreateBtn">Create workspace</button></div>
+      </div>
     </div>
   </section>
 
+  <div id="wsView" class="hidden"></div>
   <div data-pane="work">
+    <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
+    <div id="remoteLine" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"></div>
     <section id="needsPanel" style="display:none">
       <h2>Needs you <span class="info" tabindex="0" role="img" aria-label="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones." data-tip="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones."></span>
         <button class="b shrink" id="retryAllBtn" style="float:right;margin-left:6px;display:none">Retry all failed</button>
         <button class="b shrink" id="alertBtn" style="float:right" title="Show a desktop notification when something new needs you">Turn on desktop alerts</button></h2>
       <div id="needsList"></div>
+    </section>
+    <section id="localPanel" style="display:none">
+      <h2>Ticket summary <span class="info" tabindex="0" role="img" aria-label="Local Mode: accepted batches are left as uncommitted changes in your checkout. Review them there and commit them yourself. AOS never commits, merges or pushes." data-tip="Local Mode: accepted batches are left as uncommitted changes in your checkout. Review them there and commit them yourself. AOS never commits, merges or pushes."></span>
+        <button class="b shrink" id="localDoneBtn" onclick="localDone()" style="float:right" title="Mark the ticket done once you have reviewed and committed the changes yourself">Mark ticket done</button></h2>
+      <div id="localList"></div>
     </section>
     <div class="grid2">
       <section class="orchCard">
@@ -445,6 +465,7 @@
           <div id="orchConv" aria-live="polite"><div id="orchThread"></div><div id="orchStatus" class="muted"></div></div>
           <textarea id="goal" rows="3" placeholder="Message the orchestrator, or describe a goal to plan. Enter sends, Shift+Enter starts a new line."></textarea>
           <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Open this same conversation in the chat window">Open in window</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b shrink" id="planBtn">Plan work items</button> <button class="b primary shrink" id="orchSend">Send message</button></div>
+          <div class="warn" id="planWarn" style="display:none"></div>
           <div class="muted" id="orchWho">Same orchestrator as the chat window and as planning. Only New orchestrator in Settings starts a fresh one.</div>
         </div>
       </section>
@@ -709,6 +730,26 @@
           <span id="packsBoxes" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 14px"></span>
         </div>
         <div class="muted" id="packsNote"></div>
+        <div class="row" id="surveyRow" style="flex-wrap:wrap">
+          <label class="shrink muted lblw" title="An agent maps the project's layout, commands, conventions and guidance files into .aos/records/PROJECT.md. Planners and agents read it. It reads the repository and changes nothing in it.">Project survey</label>
+          <span id="surveyNote" class="muted" style="flex:1 1 0;min-width:0"></span>
+          <button class="b shrink" id="surveyBtn" onclick="surveyRun()">Survey again</button>
+        </div>
+        <div id="contractsBox">
+          <div class="row"><label class="shrink muted lblw" title="Things other work depends on staying as they are (an API, shared types, a schema, a locked spec, design tokens, golden values, env variables). Kept in .aos/contracts.json; each has a doc in the records.">Contracts</label><span id="contractsNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" onclick="contractForm()">Add a contract</button></div>
+          <div id="contractsList"></div>
+          <div id="contractForm" style="display:none;margin:6px 0">
+            <input type="hidden" id="cfOld">
+            <div class="row"><label class="shrink muted lblw">Name</label><input id="cfName" placeholder="save-api"></div>
+            <div class="row"><label class="shrink muted lblw">Kind</label><select id="cfKind"><option>api</option><option>types</option><option>schema</option><option>spec</option><option>tokens</option><option>golden</option><option>env</option></select></div>
+            <div class="row"><label class="shrink muted lblw">Owner</label><input id="cfOwner" placeholder="a member or folder that defines it"></div>
+            <div class="row"><label class="shrink muted lblw">Used by</label><input id="cfUsers" placeholder="comma separated paths or globs, such as web/**"></div>
+            <div class="row"><label class="shrink muted lblw">Files</label><input id="cfFiles" placeholder="comma separated paths or globs where it is defined"></div>
+            <div class="row"><label class="shrink muted lblw">Change rule</label><select id="cfChange"><option value="">default for the kind</option><option>with-users</option><option>approve</option><option>free</option></select></div>
+            <div class="row"><label class="shrink muted lblw">Doc</label><input id="cfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div>
+            <div class="row"><button class="b primary shrink" onclick="contractSave()">Save</button> <button class="b shrink" onclick="$('#contractForm').style.display='none'">Cancel</button></div>
+          </div>
+        </div>
         <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide"><span class="arrow"></span> Task types <span class="info" tabindex="0" role="img" aria-label="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier." data-tip="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier."></span> <span id="ttCount" class="sub"></span></h2>
         <div id="taskTypesBody">
         <label class="muted" style="font-size:12px;display:block"><input type="checkbox" id="ttShowAll" style="width:auto"> Show all task types (those of packs that are off are hidden)</label>
@@ -928,8 +969,18 @@
         <div class="row">
           <label class="shrink"><input type="checkbox" id="autoApprove" style="width:auto" title="Also: a new orchestrator's read-back is shown and work goes on, instead of waiting for your approval"> Queue orchestrator plans without my approval</label>
           <label class="shrink"><input type="checkbox" id="enforceLocks" style="width:auto"> Hold items whose files another agent holds</label>
+          <label class="shrink" title="AOS never commits, merges or pushes; accepted work is left as uncommitted changes in your checkout for you to review and commit."><input type="checkbox" id="localMode" style="width:auto"> Local Mode</label>
           <span></span>
           <button class="b primary shrink" id="saveSimple">Save</button>
+        </div>
+        <div class="row">
+          <label class="shrink muted lblw" title="Pushing your base branch to a git remote, and keeping it level with the remote's. Only the base branch, only as a fast-forward: AOS never forces a push, never pushes item branches or tags. Off by default.">Remote</label>
+          <input id="remName" class="shrink" style="width:110px" placeholder="origin" title="The git remote to use (a name from git remote)">
+          <label class="shrink muted" title="Off: nothing is pushed. Ask: a card after each landing, with a Push button. Auto: pushed right after each landing.">push</label>
+          <select id="remPush" class="shrink" style="width:90px"><option value="off">off</option><option value="ask">ask</option><option value="auto">auto</option></select>
+          <label class="shrink muted" title="Before each batch AOS fetches, and fast-forwards your base branch if the remote is ahead. If the two have diverged the batch waits and asks.">sync</label>
+          <select id="remSync" class="shrink" style="width:200px"><option value="off">off</option><option value="before-batch">before each batch</option></select>
+          <span id="remNote" class="muted"></span>
         </div>
       </div>
     </section>
@@ -964,7 +1015,8 @@ const _fetch = window.fetch.bind(window);
 window.fetch = (url, opts = {}) => _fetch(url, {...opts, headers: {...(opts.headers || {}), "X-AOS-Token": TOKEN}});
 let S = null, A = null, cfgLoaded = false, cfgRev = null, modalSrc = null, panelForced = false;
 let repo = localStorage.getItem("aos.repo") || "";
-const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repo);
+let wsFolder = "", WS = null, wsItemMember = "", repoOverride = null;   // workspace view (see renderWorkspace)
+const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURIComponent(repoOverride || repo);
 // Full item rows. The state lists carry only a preview of long text (the fields cut short are named
 // in "cut") and the chat's length (chat_n). Where the page shows or edits the whole text it uses the
 // full row from /api/row, kept per item until the item's "updated" stamp changes.
@@ -998,10 +1050,16 @@ function withText(i, then) {
 // ---- Needs you: a count in the header and the tab title, a list with answer boxes, desktop alerts.
 const seenNeeds = new Set(JSON.parse(localStorage.getItem("aos.seenNeeds") || "[]"));
 let needsPrimed = false;
-function openNeeds() { $("#needsPanel").style.display = ""; document.querySelector('nav button[data-tab="work"]').click(); $("#needsPanel").scrollIntoView({behavior: "smooth"}); }
+function openNeeds() {
+  if (wsFolder && WS) { $("#wsNeeds").scrollIntoView({behavior: "smooth"}); return; }
+  $("#needsPanel").style.display = ""; document.querySelector('nav button[data-tab="work"]').click(); $("#needsPanel").scrollIntoView({behavior: "smooth"}); }
 function renderNeeds() {
-  const n = S.needs_you || [];
+  // In a workspace view the button counts the workspace's combined needs; that view draws its own list.
+  const wsOn = !!wsFolder && !!WS;
+  const n = (wsOn ? WS.needs_you : S && S.needs_you) || [];
   $("#needsBtn").textContent = n.length ? `Needs you (${n.length})` : "Needs you";
+  $("#needsBtn").classList.toggle("on", n.length > 0);
+  if (wsOn) return;
   // Shown whenever something waits on you; hidden when nothing does (or you closed it until the next new entry).
   const panel = $("#needsPanel"), sig = n.map(e => e.key).join("|");
   if (!n.length) panel.style.display = "none";
@@ -1068,6 +1126,34 @@ function needCard(e) {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
       btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
+    }
+    if (e.kind === "local_held") {
+      body = `<div class="muted" style="margin-top:4px">Batch ${e.batch} is held. Its changes are not applied to your checkout yet.</div>`
+        + ((e.held_files || []).length ? `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.held_files.map(esc).join("\n")}</div>` : "");
+      btns = `<button class="b primary" onclick="localAct(${e.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${e.batch}, 'drop')">Drop</button>`;
+    }
+    if (e.kind === "remote_push") {
+      btns = `<button class="b primary" onclick="remotePush()">Push</button> <button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "remote_failed") {
+      btns = `<button class="b primary" onclick="remotePush()">Retry</button> <button class="b" onclick="remoteAct('dismiss')">Dismiss</button>`;
+    }
+    if (e.kind === "remote_sync_hold") {
+      btns = `<button class="b primary" onclick="remoteAct('check')">Check again</button> <button class="b" onclick="remoteAct('sync_off')">Turn sync off</button>`;
+    }
+    if (e.kind === "survey_first" || e.kind === "survey_stale") {
+      btns = `<button class="b primary" onclick="surveyAct('run')">Survey</button> <button class="b" onclick="surveyAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "contract_candidates") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
+      btns = `<button class="b primary" onclick="contractsPost('accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="contractsPost('drop', {}, 'Dismissed.')">Dismiss</button>`;
+    }
+    if (e.kind === "contract_approve") {
+      btns = `<button class="b primary" onclick="contractsPost('approve', {item: ${e.item}}, 'Approved.')">Approve</button> <button class="b" onclick="contractsPost('refuse', {item: ${e.item}}, 'Item cancelled.')">Refuse</button> <button class="b" onclick="showItems(${e.item})">Details</button>`;
+    }
+    if (e.kind === "survey_settings") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.diff.map(d => esc(`${d.label}: ${d.now} -> ${d.suggested}`)).join("\n")}</div>`;
+      btns = `<button class="b primary" onclick="surveyAct('settings_apply')">Apply</button> <button class="b" onclick="surveyAct('settings_dismiss')">Dismiss</button>`;
     }
     if (e.kind === "trust") {
       const val = v => v === null ? "(not set)" : JSON.stringify(v);
@@ -1419,33 +1505,36 @@ async function speak(text, always) {
   // Stream 24 kHz 16-bit PCM directly into Web Audio API so playback starts in ~350 ms with zero
   // browser <audio> rebuffering/cutouts and preserves pitch at any playback rate.
   try {
+    let badgeShown = false;
+    // Create AudioContext synchronously before any await so the user's click gesture unlocks it,
+    // and never block on ctx.resume() (which can hang forever if autoplay policy suspends it).
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx();
+    speechCtx = ctx;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const info = await post("/api/voice/stream", {text, voice: vid});
-    if (gen !== speechGen) return;
+    if (gen !== speechGen) { if (speechCtx === ctx) { speechCtx = null; try { ctx.close(); } catch {} } return; }
     if (!info.ready && !info.cached) { badgeShown = true; showVoiceBadge("Loading voice engine...", "", 0); }
     const ctl = new AbortController();
     speechStreamCtl = ctl;
     const resp = await fetch(`/api/voice/stream?id=${encodeURIComponent(info.id)}`, {signal: ctl.signal});
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
     if (gen !== speechGen) { ctl.abort(); return; }
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    let ctx;
-    try { ctx = new AudioCtx({sampleRate: 24000}); } catch { ctx = new AudioCtx(); }
-    speechCtx = ctx;
-    if (ctx.state === "suspended") await ctx.resume();
     const reader = resp.body.getReader();
     let header = new Uint8Array(0), sr = 24000, carry = null;
     let scaler = null, pending = [], pendingSamples = 0, started = false, rebuffering = false, nextTime = 0;
-    let streamStartMs = 0, totalRecvSamples = 0, badgeShown = false;
+    let streamStartMs = 0, totalRecvSamples = 0;
     const rate = speechRate();
     const words = text.split(/\s+/).filter(Boolean).length;
     const estAudioSec = Math.max(2, words / 2.4);
-    // Word-count baseline cushion (~1.0s for short, up to ~3.0s for long messages) plus adaptive
-    // expansion if live generation speed under CPU load dips near real-time.
-    const basePrebuf = info.cached ? 0.05 : Math.min(3.5, 0.8 + words * 0.015);
+    // Trained Piper ONNX voices (info.fast) synthesize at ~35x real-time, so they start immediately;
+    // Pocket TTS uses a word-count + live-speed adaptive cushion.
+    const fast = Boolean(info.cached || info.fast);
+    const basePrebuf = fast ? 0.08 : Math.min(3.5, 0.8 + words * 0.015);
     let targetPrebuf = basePrebuf;
-    let rebufSec = 1.5;
+    let rebufSec = fast ? 0.25 : 1.5;
     const flushPending = () => {
-      if (!pendingSamples || gen !== speechGen || speechCtx !== ctx) return;
+      if (!pendingSamples || !ctx || gen !== speechGen || speechCtx !== ctx) return;
       if (badgeShown) { badgeShown = false; showVoiceBadge("", "", 0); }
       const total = new Float32Array(pendingSamples);
       let off = 0;
@@ -1471,7 +1560,7 @@ async function speak(text, always) {
       }
       if (flush) { started = true; rebuffering = false; flushPending(); return; }
       if (!started) {
-        if (!info.cached && totalRecvSamples >= sr * 0.8) {
+        if (!fast && totalRecvSamples >= sr * 0.8) {
           const elapsedSec = Math.max(0.15, (performance.now() - streamStartMs) / 1000);
           const liveRT = (totalRecvSamples / sr) / elapsedSec;
           if (liveRT < rate * 1.25) {
@@ -1514,7 +1603,7 @@ async function speak(text, always) {
         bytes = bytes.subarray(take.length);
         if (header.length === 44) {
           sr = new DataView(header.buffer, header.byteOffset, 44).getUint32(24, true) || 24000;
-          scaler = makeTimeScaler(sr, speechRate());
+          scaler = makeTimeScaler(sr, rate);
         }
         if (!bytes.length) continue;
       }
@@ -1534,7 +1623,7 @@ async function speak(text, always) {
       for (let i = 0; i < n; i++) f32[i] = dv.getInt16(i * 2, true) / 32768;
       emit(f32, false);
     }
-    if (gen === speechGen && speechCtx === ctx && nextTime > ctx.currentTime) {
+    if (gen === speechGen && ctx && speechCtx === ctx && nextTime > ctx.currentTime) {
       const waitMs = Math.max(0, (nextTime - ctx.currentTime) * 1000 + 80);
       await new Promise(res => {
         const t = setTimeout(res, waitMs);
@@ -2371,7 +2460,8 @@ function setHTML(el, html) {
   el._html = html;
   el.innerHTML = html;
 }
-const chip = st => `<span class="chip s-${esc(st)}">${esc(String(st).replace("_"," "))}</span>`;
+const STATUS_TEXT = {applied: "applied, not committed"};     // labels that differ from the status name
+const chip = st => `<span class="chip s-${esc(st)}">${esc(STATUS_TEXT[st] || String(st).replace("_"," "))}</span>`;
 
 function meter(label, used, total, reserved, unit) {
   const pu = Math.min(100, used / total * 100), pr = Math.min(100, reserved / total * 100);
@@ -2418,15 +2508,22 @@ function renderRepos() {
     return;
   }
   const sel = $("#repoSel");
-  const opts = A.repos.map(r => `<option value="${esc(r.path)}" ${r.path === repo ? "selected" : ""}>${esc(r.name)}${r.running ? ` (${r.running} running)` : ""}</option>`).join("");
+  const wsOn = !!wsFolder, wss = A.workspaces || [];
+  const opts = wss.map(w => `<option value="ws:${esc(w.folder)}" ${wsOn && w.folder === wsFolder ? "selected" : ""}>Workspace: ${esc(w.name)}</option>`).join("")
+    + A.repos.map(r => `<option value="${esc(r.path)}" ${!wsOn && r.path === repo ? "selected" : ""}>${esc(r.name)}${r.running ? ` (${r.running} running)` : ""}</option>`).join("");
   if (sel.innerHTML !== opts) sel.innerHTML = opts;
-  sel.classList.toggle("hidden", !A.repos.length);
-  const none = !A.repos.length;
+  const none = !A.repos.length && !wss.length;
+  sel.classList.toggle("hidden", none);
   $("#repoPanel").classList.toggle("hidden", !(none || panelForced));
-  $("#tabs").classList.toggle("hidden", none);
-  $("#batchBtn").classList.toggle("hidden", none);
+  $("#tabs").classList.toggle("hidden", none || wsOn);
+  $("#batchBtn").classList.toggle("hidden", none || wsOn);
   document.querySelectorAll("[data-pane]").forEach(p => { if (none) p.classList.add("hidden"); });
-  setHTML("#openList", A.repos.length ? `<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
+  setHTML("#wsList", wss.length ? `<table><thead><tr><th>Workspace</th><th>Folder</th><th>Members</th><th>Trusted</th><th></th></tr></thead><tbody>` +
+    wss.map(w => `<tr><td>${esc(w.name)}</td><td class="mono">${esc(w.folder)}</td><td>${w.members}</td><td>${w.trusted ? "Yes" : '<span class="warn">No</span>'}</td>
+      <td style="white-space:nowrap"><button class="b" onclick="switchWorkspace(${esc(JSON.stringify(w.folder))})">Show</button> <button class="b" onclick="closeWorkspace(${esc(JSON.stringify(w.folder))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "")
+    + ((A.workspaces_recent || []).length ? `<div class="muted" style="margin:6px 0 4px">Recent workspaces</div>` +
+      A.workspaces_recent.map(p => `<div class="row" style="padding:2px 0"><span class="mono">${esc(p)}</span><button class="b shrink" onclick="openWorkspace(${esc(JSON.stringify(p))})">Open</button></div>`).join("") : "");
+  setHTML("#openList", A.repos.length ?`<table><thead><tr><th>Open</th><th>Running</th><th>Queued</th><th>To approve</th><th>Ready to merge</th><th></th></tr></thead><tbody>` +
     A.repos.map(r => `<tr><td class="mono">${esc(r.path)}</td><td>${r.running}</td><td>${r.queued}</td><td>${r.proposed}</td><td>${r.ready}</td>
       <td style="white-space:nowrap"><button class="b" onclick="switchRepo(${esc(JSON.stringify(r.path))})">Show</button> <button class="b" onclick="closeRepo(${esc(JSON.stringify(r.path))})">Close</button></td></tr>`).join("") + `</tbody></table>` : "");
   setHTML("#recentList", A.recent.length ? `<div class="muted" style="margin:6px 0 4px">Recent</div>` +
@@ -2503,6 +2600,11 @@ function renderWork(full, runningS) {
   // every poll (setHTML still skips the write when nothing visible changed).
   if (full || runningS.length) renderSessions();
   renderEvents();
+  renderLocal();
+  renderRemote();
+  renderSurvey();
+  renderContracts();
+  renderPlanWarn();
   if (!full) return;
   const o = S.config.orchestrator;
   const pol = S.policy || {};
@@ -2526,7 +2628,7 @@ function renderWork(full, runningS) {
   $("#showClearedLbl").title = nCleared
     ? `${cl.work_items || 0} items, ${cl.sessions || 0} sessions and ${cl.batches || 0} batch(es) cleared. Tick to show them.`
     : "Nothing is cleared";
-  const order = ["needs_input","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","cancelled"];
+  const order = ["needs_input","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","applied","cancelled"];
   const finished = ["failed","no_changes","cancelled","conflict","test_failed","sent_back"];
   const items = [...S.items].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.priority - b.priority || b.id - a.id);
   const routeOf = i => {
@@ -2627,6 +2729,130 @@ function renderWork(full, runningS) {
     ], S.batches, {}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`);
 }
 
+// Local Mode: the ticket summary (applied and held batches) and the Work tab banner. Shown only when the
+// config key local_mode is on, or while batches still exist (local_applied) with it off.
+const localMsgs = [];
+function renderLocal() {
+  const on = !!S.local_mode;
+  const batches = S.local_applied || [];
+  // The banner follows the setting only. The summary also stays while batches exist with the setting off,
+  // so applied or held work is not hidden from the page.
+  $("#localBanner").style.display = on ? "" : "none";
+  $("#localPanel").style.display = on || batches.length ? "" : "none";
+  if (!on && !batches.length) return;
+  localMsgs.length = 0;
+  const itemHtml = (i) => {
+    localMsgs.push(i.message || "");
+    return `<div style="margin:6px 0"><b>${esc(i.title)}</b> <span class="muted mono">#${i.id}</span>
+      <div class="mono muted" style="overflow-wrap:anywhere">${(i.files || []).map(esc).join(", ") || "no files"}</div>
+      <div class="row" style="margin-top:4px"><span class="mono" style="white-space:pre-wrap;flex:1">${esc(i.message || "")}</span>
+      <button class="b shrink" onclick="copyLocal(${localMsgs.length - 1})">Copy</button></div></div>`;
+  };
+  setHTML("#localList", batches.length ? batches.map(b => `
+    <div class="need" style="border-bottom:1px solid var(--line)">
+      <div><span class="mono">Batch ${b.batch}</span> ${chip(b.status)} <span class="muted">${esc(when(b.at))}</span></div>
+      ${b.status === "held" ? `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${(b.held_files || []).map(esc).join("\n") || "No files listed."}</div>` : ""}
+      ${(b.items || []).map(itemHtml).join("")}
+      <div style="margin-top:6px">
+        ${b.status === "applied" ? `<button class="b" onclick="localAct(${b.batch}, 'revert')">Revert</button>` : ""}
+        ${b.status === "held" ? `<button class="b primary" onclick="localAct(${b.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${b.batch}, 'drop')">Drop</button>` : ""}
+      </div>
+    </div>`).join("") : `<div class="empty">No batches applied yet. Accepted work appears here once a batch applies it.</div>`);
+}
+// Push and sync (the remote setting): a status line on the Work tab while either is on, with a Push button
+// when the base branch is ahead. S.remote is read from local refs: it never fetches.
+function renderRemote() {
+  const r = S.remote || {}, el = $("#remoteLine");
+  const on = r.push && (r.push !== "off" || r.sync !== "off");
+  el.style.display = on ? "" : "none";
+  if (!on) return;
+  const base = S.config.base_branch || "main";
+  const text = `${r.remote}/${base}: ${r.ahead} to push, ${r.behind} behind` + (r.last_push ? `, last push ${when(r.last_push)}` : "");
+  setHTML("#remoteLine", `<b>${esc(text)}</b>` + (r.error ? ` <span class="bad">${esc(r.error)}</span>` : "")
+    + (r.push !== "off" && r.ahead ? ` <button class="b primary shrink" onclick="remotePush()">Push</button>` : ""));
+}
+// The project survey (aos/surveying.py): its date and commit in Settings, and the button that starts a new one.
+function renderSurvey() {
+  const v = S.survey || {};
+  const text = v.running ? `A survey is waiting or running (item #${v.running}).`
+    : v.exists ? `Surveyed ${v.surveyed_at || "(date unknown)"} at commit ${v.commit || "unknown"}. ${v.contracts} candidate contract(s) stored.` + (v.stale ? " " + v.stale : "")
+    : "No survey yet.";
+  setHTML("#surveyNote", esc(text));
+  const btn = $("#surveyBtn");
+  if (btn) { btn.textContent = v.exists ? "Survey again" : "Survey this project"; btn.disabled = !!v.running; }
+}
+async function surveyRun() {
+  const j = await post("/api/survey/run", {});
+  toast(`Survey item #${j.id} queued.`);
+}
+async function surveyAct(what) {
+  const j = await post(`/api/survey/${what}`, {});
+  toast(what === "run" ? `Survey item #${j.id} queued.` : what === "settings_apply" ? "Settings applied." : "Done.");
+}
+// Contracts (aos/contracting.py): the Settings list, the add and edit form, and the cards' buttons.
+async function contractsPost(what, body, msg) {
+  await post(`/api/contracts/${what}`, body);
+  toast(msg || "Done.");
+}
+function renderContracts() {
+  const v = S.contracts || {items: [], candidates: [], warnings: []};
+  setHTML("#contractsNote", esc(v.items.length ? `${v.items.length} contract(s) in .aos/contracts.json.` : "No contracts yet.")
+    + (v.warnings.length ? ` <span class="warn">${esc(v.warnings.join(" "))}</span>` : ""));
+  const rows = v.items.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), change: ${esc(c.change)}<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc(c.used_by.join(", ") || "none")}; files: ${esc(c.files.join(", ") || "none")}; doc: ${esc(c.doc || "none")}</div></div><button class="b shrink" onclick="contractForm(${n})">Edit</button> <button class="b shrink" onclick="contractRemove(${n})">Remove</button></div>`);
+  const cand = v.candidates.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), candidate from the survey<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc((c.used_by || []).join(", ") || "none")}; files: ${esc((c.files || []).join(", ") || "none")}; evidence: ${esc(c.evidence || "none")}</div></div><button class="b primary shrink" onclick="contractsPost('accept', {names: [S.contracts.candidates[${n}].name]}, 'Accepted.')">Accept</button> <button class="b shrink" onclick="contractsPost('drop', {names: [S.contracts.candidates[${n}].name]}, 'Dropped.')">Drop</button></div>`);
+  setHTML("#contractsList", rows.join("") + cand.join(""));
+}
+function contractForm(n) {
+  const c = n === undefined ? {name: "", kind: "api", owner: "", used_by: [], files: [], change: "", doc: ""} : S.contracts.items[n];
+  $("#cfOld").value = n === undefined ? "" : c.name;
+  $("#cfName").value = c.name; $("#cfKind").value = c.kind; $("#cfOwner").value = c.owner || "";
+  $("#cfUsers").value = c.used_by.join(", "); $("#cfFiles").value = c.files.join(", ");
+  $("#cfChange").value = n === undefined ? "" : c.change; $("#cfDoc").value = c.doc || "";
+  $("#contractForm").style.display = "";
+}
+async function contractSave() {
+  const list = id => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
+  const contract = {name: $("#cfName").value.trim(), kind: $("#cfKind").value, owner: $("#cfOwner").value.trim(),
+    used_by: list("#cfUsers"), files: list("#cfFiles"), change: $("#cfChange").value, doc: $("#cfDoc").value.trim()};
+  await contractsPost("save", {contract, old: $("#cfOld").value}, "Contract saved.");
+  $("#contractForm").style.display = "none";
+}
+async function contractRemove(n) {
+  const c = S.contracts.items[n];
+  if (!confirm(`Remove contract ${c.name}? Its doc stays in the records.`)) return;
+  await contractsPost("remove", {name: c.name}, "Contract removed.");
+}
+// The warning on the latest plan that still broke a contract rule after the orchestrator was asked again.
+function renderPlanWarn() {
+  const w = (S.contracts || {}).plan_warning, el = $("#planWarn");
+  if (!w || !w.problems || !w.problems.length) { el.style.display = "none"; return; }
+  el.style.display = "";
+  el.textContent = "The plan breaks contract rules (items " + w.items.map(i => "#" + i).join(", ") + "): " + w.problems.join(" ");
+}
+async function remotePush() {
+  const j = await post("/api/remote/push", {}), r = j.result || {};
+  toast(r.ok ? `Pushed ${r.pushed} commit(s) to ${r.remote}/${r.branch}.` : `Push failed (${r.kind}). See Needs you.`);
+}
+async function remoteAct(what) {
+  const j = await post(`/api/remote/${what}`, {});
+  toast(what === "check" ? (j.result && j.result.state === "clear" ? "Checked: they no longer diverge." : "Still diverged.")
+        : what === "sync_off" ? "Sync turned off." : "Done.");
+}
+function copyLocal(n) {
+  navigator.clipboard.writeText(localMsgs[n] || "").then(() => toast("Copied the suggested message."), () => toast("Could not copy. Select the text instead."));
+}
+async function localAct(batch, act) {
+  const ask = {revert: `Revert batch ${batch}? AOS removes the changes it applied for it from your checkout. Nothing is committed.`,
+               drop: `Drop batch ${batch}? Its held work is not applied to your checkout.`}[act];
+  if (ask && !confirm(ask)) return;
+  await post(`/api/local/${act}`, {batch});
+  toast(act === "revert" ? `Batch ${batch} reverted.` : act === "retry" ? `Batch ${batch} will be tried again.` : `Batch ${batch} dropped.`);
+}
+async function localDone() {
+  if (!confirm("Mark the ticket done? Do this after you have reviewed and committed the changes yourself. AOS commits nothing.")) return;
+  await post("/api/local/done", {});
+  toast("Ticket marked done.");
+}
 function renderSessions() {
   setHTML("#sessions", S.sessions.length ? ftable("sessions", [
       {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
@@ -2775,6 +3001,11 @@ function loadCfgForms() {
     $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
+  $("#localMode").checked = !!c.local_mode;
+  const rm = c.remote || {};
+  $("#remName").value = rm.name || "origin"; $("#remPush").value = rm.push || "off"; $("#remSync").value = rm.sync || "off";
+  for (const id of ["#remName", "#remPush", "#remSync"]) $(id).disabled = !!c.local_mode;
+  $("#remNote").textContent = c.local_mode ? "Off in Local Mode" : "";
   const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
   $("#chMode").value = ch.mode || ""; $("#chEpic").value = ch.epic || "";
   $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
@@ -2883,8 +3114,9 @@ function ttRow(k, t, provs) {
 
 let curTab = "work";
 function showPanes() {
-  const none = !A || !A.repos.length;
-  document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || p.dataset.pane !== curTab));
+  const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
+  document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
+  $("#wsView").classList.toggle("hidden", none || !wsOn);
 }
 // Rebuilding the tables every 2 seconds would close an open dropdown or clear selected text, so
 // wait while the user is in a control or has text selected.
@@ -2892,7 +3124,7 @@ function busy() {
   const a = document.activeElement;
   // A filter text box keeps working through a redraw (render restores it); an open dropdown would close.
   if (a && a.tagName === "INPUT" && a.dataset.ft) return false;
-  if (a && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName) && a.closest("#itemsBody, #sessionsBody, #batchesBody, #eventsBody")) return true;
+  if (a && ["SELECT", "INPUT", "TEXTAREA"].includes(a.tagName) && a.closest("#itemsBody, #sessionsBody, #batchesBody, #eventsBody, #wsView")) return true;
   if ($("#modal").style.display === "flex" || $("#loDlg").style.display === "flex") return true;
   return String(window.getSelection() || "").length > 0;
 }
@@ -2965,6 +3197,9 @@ async function refresh() {
     }
     if (!ra.ok) throw Object.assign(new Error("app " + ra.status), {status: ra.status});
     A = await ra.json();
+    // A workspace that is no longer open is dropped; with no repository open, the first open workspace shows.
+    if (!(A.workspaces || []).some(w => w.folder === wsFolder)) wsFolder = "";
+    if (!wsFolder && !A.repos.length && (A.workspaces || []).length) wsFolder = A.workspaces[0].folder;
     linkBar(false); devCheck(A);
     if (!A.repos.some(r => r.path === repo)) { repo = A.repos.length ? A.repos[0].path : ""; cfgLoaded = false; }
     localStorage.setItem("aos.repo", repo);
@@ -2972,6 +3207,7 @@ async function refresh() {
     $("#awayBtn").textContent = A.away ? "Working without you" : "Work without me";
     $("#awayBtn").classList.toggle("primary", !!A.away);
     renderServices();
+    if (wsFolder) { await refreshWorkspace(); return; }
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
@@ -2995,7 +3231,7 @@ async function refresh() {
     else linkBar(false);                    // AOS answered, so it is up
   }
 }
-function switchRepo(p) { if (p !== repo) chatQueue.length = 0; repo = p; cfgLoaded = false; panelForced = false; refresh(); }
+function switchRepo(p) { if (p !== repo) chatQueue.length = 0; wsFolder = ""; repo = p; cfgLoaded = false; panelForced = false; refresh(); }
 async function openRepo(p) {
   p = (p || "").trim(); if (!p) return toast("Type or browse to a repository folder.");
   try { const j = await post("/api/repos/open", {path: p}); $("#repoPath").value = ""; switchRepo(j.path); toast("Opened " + j.path); } catch (e) {}
@@ -3003,6 +3239,75 @@ async function openRepo(p) {
 async function closeRepo(p) {
   if (!confirm(`Close ${p}? Its work items and history stay in its .aos folder and come back when you reopen it.`)) return;
   await post("/api/repos/close", {path: p});
+}
+// Workspaces: a folder of several repositories, chosen in the picker. While one is chosen its view replaces
+// the Work tab; repository views do not change.
+function switchWorkspace(folder) { wsFolder = folder; WS = null; panelForced = false; refresh(); }
+function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
+async function refreshWorkspace() {
+  const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder));
+  if (!r.ok) throw Object.assign(new Error("workspace " + r.status), {status: r.status});
+  WS = await r.json();
+  renderWorkspace();
+}
+function renderWorkspace() {
+  const W = WS;
+  if (!W) return;
+  $("#repo").textContent = "Workspace: " + W.name;
+  const J = v => esc(JSON.stringify(v));
+  const trust = W.trusted ? "" : `<div class="need"><b>Trust this workspace?</b> Its workspace.json is new or changed outside AOS. No member opens until you trust it, and its integration commands are not used.<div style="margin-top:6px"><button class="b primary" onclick="wsTrust()">Trust</button> <button class="b" onclick="wsNotNow()">Not now</button></div></div>`;
+  const members = W.members.map(m => `<tr><td>${esc(wsLabel(m.path))}</td><td class="mono">${esc(m.path)}</td><td>${esc(m.role)}</td><td>${m.reference ? "Reference" : "Working"}</td>`
+    + `<td>${m.reference ? '<span class="muted">Context only</span>' : m.open ? "Yes" : "No"}</td><td>${m.busy ? "Busy" : ""}</td>`
+    + `<td style="white-space:nowrap">${m.open && !m.reference ? `<button class="b" onclick="switchRepo(${J(m.path)})">View</button>` : ""}</td></tr>`).join("");
+  const needs = W.needs_you.length
+    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member))}</div>${needCard(e)}</div>`).join("")
+    : `<div class="empty">Nothing needs you right now.</div>`;
+  const opts = `<option value="">All members</option>` + W.members.map(m => `<option value="${esc(m.path)}" ${m.path === wsItemMember ? "selected" : ""}>${esc(wsLabel(m.path))}</option>`).join("");
+  const items = W.items.filter(i => !wsItemMember || i.member === wsItemMember)
+    .map(i => `<tr><td>${esc(i.id)}</td><td>${esc(wsLabel(i.member))}</td><td>${esc(i.title)}</td><td>${esc(i.status)}</td><td>${esc(i.task_type)}</td></tr>`).join("");
+  setHTML("#wsView", `<section><h2>${esc(W.name)} <span class="muted mono">${esc(W.folder)}</span></h2>${trust}
+    <h3>Members</h3><table><thead><tr><th>Member</th><th>Path</th><th>Role</th><th>Kind</th><th>Open</th><th>Busy</th><th></th></tr></thead><tbody>${members}</tbody></table>
+    <h3>Needs you (${W.needs_you.length})</h3><div id="wsNeeds">${needs}</div>
+    <h3>Items</h3><div class="row"><select id="wsItemSel" onchange="wsItemFilter(this.value)" style="width:auto">${opts}</select></div>
+    <table><thead><tr><th>#</th><th>Member</th><th>Title</th><th>Status</th><th>Type</th></tr></thead><tbody>${items}</tbody></table>
+    <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label></section>`);
+  renderNeeds();
+}
+function wsItemFilter(v) { wsItemMember = v; renderWorkspace(); }
+async function wsTrust() { try { await post("/api/workspaces/trust", {folder: WS.folder}); } catch (e) {} refresh(); }
+function wsNotNow() { wsFolder = ""; WS = null; refresh(); }
+async function wsLocalMode(on) {
+  try { await post("/api/workspaces/local_mode", {folder: WS.folder, on}); }
+  catch (e) { const c = $("#wsLocal"); if (c) c.checked = !on; }
+  refresh();
+}
+async function openWorkspace(folder) {
+  folder = (folder || "").trim(); if (!folder) return toast("Type or browse to a workspace folder.");
+  try { const j = await post("/api/workspaces/open", {folder}); $("#wsPath").value = ""; switchWorkspace(j.folder); toast("Opened " + j.folder); } catch (e) {}
+}
+async function closeWorkspace(folder) {
+  if (!confirm(`Close workspace ${folder}? Members that it opened close too; a member with running work keeps the workspace open.`)) return;
+  try { await post("/api/workspaces/close", {folder}); if (wsFolder === folder) { wsFolder = ""; WS = null; } } catch (e) {}
+  refresh();
+}
+function addWsMemberRow() {
+  const row = document.createElement("div");
+  row.className = "row ws-member";
+  row.innerHTML = `<input class="wm-path" placeholder="Path to a git repository, e.g. F:\\Projects\\mygame"><input class="wm-role" placeholder="Role" style="max-width:140px">`
+    + `<label class="shrink"><input type="checkbox" class="wm-ref" style="width:auto"> Reference</label><button type="button" class="b shrink">Remove</button>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("#wsMembers").appendChild(row);
+}
+async function createWorkspace() {
+  const members = [...document.querySelectorAll("#wsMembers .ws-member")].map(r => ({
+    path: r.querySelector(".wm-path").value.trim(), role: r.querySelector(".wm-role").value.trim(), reference: r.querySelector(".wm-ref").checked
+  })).filter(m => m.path);
+  try {
+    const j = await post("/api/workspaces/create", {folder: $("#wsNewFolder").value.trim(), name: $("#wsNewName").value.trim(), members});
+    $("#wsNewFolder").value = ""; $("#wsNewName").value = ""; $("#wsMembers").replaceChildren(); addWsMemberRow();
+    $("#wsNewForm").classList.add("hidden");
+    toast("Created workspace " + j.folder); switchWorkspace(j.folder);
+  } catch (e) {}
 }
 async function act(id, a, text) { await post(`/api/items/${id}/${a}`, text ? {text} : {}); }
 async function trustRepo(sha, useDefaults) {
@@ -3177,8 +3482,25 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   if (S) render(false);                     // this tab's lists may be older than the state
 });
 $("#modelsRefresh").onclick = async () => { toast("Asking each CLI for its models..."); await loadModels(true); toast("Model lists updated."); };
-$("#repoSel").onchange = e => switchRepo(e.target.value);
+$("#repoSel").onchange = e => e.target.value.startsWith("ws:") ? switchWorkspace(e.target.value.slice(3)) : switchRepo(e.target.value);
 $("#repoBtn").onclick = () => { panelForced = !panelForced; renderRepos(); };
+$("#wsOpenBtn").onclick = () => openWorkspace($("#wsPath").value);
+$("#wsNewBtn").onclick = () => $("#wsNewForm").classList.toggle("hidden");
+$("#wsAddMember").onclick = addWsMemberRow;
+$("#wsCreateBtn").onclick = createWorkspace;
+// Card buttons in the workspace view act on the member that owns the card (q() reads repoOverride when the
+// request is built, which happens inside the click). Chat and detail buttons use the open repository's own
+// state, so for those the card opens its member's repository instead.
+$("#wsView").addEventListener("click", e => {
+  const card = e.target.closest("[data-member]");
+  if (!card) return;
+  const btn = e.target.closest("button"), member = card.dataset.member;
+  if (btn && /openChat|showItems|showDiff|sendBack|openNeeds/.test(btn.getAttribute("onclick") || "")) {
+    e.stopPropagation(); e.preventDefault(); switchRepo(member); return;
+  }
+  repoOverride = member; setTimeout(() => repoOverride = null, 0);
+}, true);
+addWsMemberRow();
 $("#openBtn").onclick = () => openRepo($("#repoPath").value);
 $("#repoPath").onkeydown = e => { if (e.key === "Enter") openRepo($("#repoPath").value); };
 $("#browseBtn").onclick = async () => {
@@ -3475,6 +3797,8 @@ $("#saveSimple").onclick = async () => {
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
+  c.local_mode = $("#localMode").checked;
+  c.remote = {...(c.remote || {}), name: $("#remName").value.trim() || "origin", push: $("#remPush").value, sync: $("#remSync").value};
   c.chapters = {...(c.chapters || {}), mode: $("#chMode").value, epic: $("#chEpic").value.trim(),
                 trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),

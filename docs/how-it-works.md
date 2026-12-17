@@ -86,6 +86,171 @@ if it is missing, built-in rules are used. The training document is `training_do
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
 
+## Local Mode
+
+Local Mode is for one-off ticket work that you commit yourself. With the `local_mode` setting on
+([Configuration](configuration.md#local-mode)), AOS never commits, merges, stashes or pushes in your
+repository. Agents still work one item to a worktree, and review and the batch test run as usual.
+
+What AOS does instead of committing:
+
+- **An item's result is a patch.** When its session ends, AOS writes the item's whole change, from the
+  snapshot it started at, to `.aos/patches/<item>.patch`, new files included. Its worktree is removed
+  once its batch applies it.
+- **A batch applies the patches and tests them.** The accepted patches are applied in order to a
+  detached integration worktree, and your test command runs there once, as in a normal batch.
+- **The tested result is applied to your checkout.** If the combined patch passes, AOS applies it with
+  `git apply` (no `--index`). Nothing is staged, and your branch, index and HEAD do not move. The changes
+  show as uncommitted in your IDE.
+- **Later items start from a snapshot of your checkout.** A new item's worktree starts from your checkout
+  as it is then, uncommitted changes included, so it builds on earlier applied work. The snapshot is a
+  commit object made with a private temporary index: your index, refs and stash list are not touched.
+- **A hold when your edits are in the way.** If the batch's patch does not apply cleanly over your own
+  uncommitted edits, nothing in your checkout is changed and the batch is held. Needs you shows the batch
+  and the files in the way, with **Retry** (checks again once you have cleared the way) and **Drop**.
+  Dropped items go back to review.
+- **The Ticket summary.** The Work tab lists every batch AOS applied, grouped by item, with each item's
+  files, the reviewer's summary and a suggested commit message you can copy.
+- **Revert.** An applied batch has a **Revert** button. It runs `git apply -R`, but only if the files
+  still match what AOS applied; otherwise it refuses and changes nothing. Reverted items go back to review.
+- **Mark ticket done.** Press it after you have committed the changes yourself. Applied items become
+  `merged`, and AOS removes their patches and any worktrees still left. Held batches stay. AOS does not
+  read your commits to decide this; the button is what marks items done.
+- **Status.** Applied items show `applied` ("applied, not committed") until you mark the ticket done.
+
+What is off in Local Mode:
+
+- **Stash.** AOS never stashes your changes, so a batch does not set them aside and VGAC files are not
+  stashed either.
+- **VGAC autocommit.** Imported assets are left uncommitted and listed for you.
+- **Remote tests.** Nothing is pushed to an SSH test machine; tests run on this PC.
+- **Pushing.** Nothing is pushed.
+
+What it costs:
+
+- Your branch records nothing about which item or model wrote which change. Reports take item history
+  from AOS's database only.
+- If you commit part of a ticket and edit the rest by hand, AOS cannot tell which items you kept.
+- A file you edit by hand while a batch runs can make that batch hold.
+
+## Pushing and syncing
+
+Pushing and syncing are for committed mode, and both are off by default. They are set by the `remote`
+setting ([Configuration](configuration.md#pushing-and-syncing)), per repository, under **Remote** in
+Settings: a git remote name, **push** (off, ask or auto) and **sync** (off or before each batch). Both
+are trusted settings, so a repository's own `.aos\config.json` cannot turn them on, and both are off in
+Local Mode.
+
+What is pushed, and what never is:
+
+- Only your base branch, and only as a fast-forward. AOS runs one plain push of the base branch. It
+  never forces a push, never pushes item branches or tags, and never deletes a remote branch.
+- Only the engine pushes, after a landing. Agents cannot push: the guard refuses `git push` for them.
+
+Push modes:
+
+- **off** (the default): nothing is pushed.
+- **ask**: while the base branch is ahead of the remote, the Work tab shows a status line with a
+  **Push** button, and Needs you shows a card with **Push** and **Not now**. Not now hides that card
+  for the branch's current head.
+- **auto**: the push runs right after each landing that moved the base branch.
+
+A push that fails (rejected, needs a sign-in, unreachable) is not retried by itself. Needs you shows a
+card with **Retry** and **Dismiss**. A rejected push means the remote has commits your base branch lacks.
+AOS never forces a push or rebases: bring those commits in yourself (pull or merge), then press Retry.
+
+Sign-in: AOS uses your git's own credentials, and git never waits for a prompt. A push or fetch that
+needs a password or a browser sign-in fails at once. The card then says to push once yourself from a
+terminal (`git push <remote> <base>`) to sign in, and to press Retry.
+
+Sync (before each batch): AOS fetches the remote's base branch first. If the remote is ahead, the local
+base is fast-forwarded to it, the batch runs on that, and new worktrees are cut from it. If the local and
+remote base branches have both moved on (diverged), the batch holds and Needs you shows a card with
+**Check again** (fetch again) and **Turn sync off**. AOS does not merge or rebase your remote history:
+bring the two together in your checkout, then press Check again. If the fetch fails (offline, signed
+out), the batch runs on the local base anyway, and the failure shows in the status line.
+
+Sync is off even when push is on. Turn it on in Settings, under **Remote**, with **sync**.
+
+## The project survey
+
+The survey is a report task type, `survey`, that runs on the cheap tier (Haiku by default). It reads
+the repository and changes nothing in it. It runs:
+
+- the first time a repository is opened and has no `PROJECT.md`: Needs you offers **Survey** and
+  **Not now**. With Work without me on, AOS starts it without asking. Not now hides the card for good.
+- on request: **Survey again** in Settings, under **Project survey**.
+- when it is stale: more than 50 commits or more than 30 days since it was made. Needs you then shows a
+  card with **Survey** and **Not now**; Not now hides it until 50 more commits land. Work without me
+  leaves this card for you.
+
+Only one survey runs at a time. The survey's final report is the `PROJECT.md` text. AOS checks it and
+writes `.aos\records\PROJECT.md`, committed with the records. A report with the title missing, or
+more than two required sections missing, is sent back with the findings. The file has a `Surveyed:`
+line (date and commit), then these sections: Layout; Build, run and test; Conventions; Guidance files
+(a table of path, summary and the task types that should read it); Suggested settings and Candidate
+contracts (each a json block).
+
+What the agents get from it:
+
+- The planner gets the Layout, Build, run and test, and Conventions sections, cut to
+  `plan_budgets.survey`, and a note if the survey is stale (its age and the commits since). The planner
+  does not get the guidance table.
+- Each implementer and reviewer gets the Conventions section, cut to 1,200 characters, and up to eight
+  guidance files that list its task type (or `all`), each as a `Read before you start` line with the
+  path and the summary. Agents read the files themselves.
+
+Suggested settings: when the survey suggests a different test command, packs or worktree copy files,
+Needs you shows a **Project survey** card with **Apply** and **Dismiss**. Apply replaces the test command
+and only adds packs and copy files. Dismiss hides that suggestion until it changes. Work without me does
+not apply it.
+
+Candidate contracts from the survey go to Needs you too; see [Contracts](#contracts).
+
+## Contracts
+
+A contract is something other work relies on staying as it is: an API, shared types, a schema, a locked
+spec, design tokens, golden test values, or environment variables one part sets and another reads. Its
+`kind` is one of `api`, `types`, `schema`, `spec`, `tokens`, `golden` or `env`, a label for briefs.
+
+Each contract sets a `change` rule:
+
+- **with-users**: a change must come with matching items in every user. The default for `api`, `types`,
+  `schema` and `env`.
+- **approve**: a change waits for your approval before it starts. The default for `spec`, `tokens` and
+  `golden`.
+- **free**: tracked for context only.
+
+Contracts live in `.aos\contracts.json` (a JSON list, one entry per contract), and you edit them in
+Settings under **Contracts**. Each contract has a doc in `.aos\records\contracts\` that AOS stubs when
+the contract is added. Contracts cover one repository; contracts between workspace members are not built.
+
+Candidates: the survey's candidate contracts show on Needs you with **Accept all** and **Dismiss**.
+Accepting copies them into `contracts.json`; Dismiss means they are not offered again. Edit an accepted
+contract in Settings.
+
+The plan check: when a plan has an item that claims a contract's files, the plan must also have an item
+claiming each `with-users` user of that contract. If it does not, AOS asks the orchestrator once more in
+the same conversation, listing the problems. If the second plan still breaks the rule, AOS keeps it,
+adds a contract warning to each item's notes, and shows a warning.
+
+The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
+reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**
+and **Details**. Approve lets it start. Refuse cancels it. Work without me does not approve these.
+
+Briefs: an implementer whose item touches a contract gets a block with each contract's kind, owner,
+users, change rule and doc. An item that only uses a contract (its files match `used_by`) is told to
+read the contract's doc, not the owner's internals. A reviewer also gets the other items of the same
+plan that cover the users, with their status.
+
+Report sections and doc updates: an implementer that changes a contract ends its report with one
+`## Contract <name>` section, holding the contract's updated doc text. Agents cannot write under `.aos`,
+so when the item merges AOS writes that text to the contract's doc and commits it with the records. The
+reviewer sends a change back without the section, and a merge without it is logged as not updated.
+
+Drift: a changed file inside a contract that the item's claim did not cover is logged as `DRIFT #id` in
+the batch log and noted on the item. It is a note only: no Needs you card, and the batch is not held.
+
 ## Goals bigger than one plan
 
 Every plan says in `next` what is left of its goal. When the goal is bigger than one plan should hold (an
@@ -183,13 +348,13 @@ last plan, because it already holds the rest. A fresh conversation starts before
 
 ## Task types and packs
 
-There are 25 built-in task types. Which of them plans offer depends on the packs that are on
+There are 31 built-in task types. Which of them plans offer depends on the packs that are on
 ([Web apps and software projects](web-and-software.md#packs-and-detection)); a type no pack lists, such as one
 you added, is always offered.
 
 | Pack | Task types |
 |---|---|
-| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review`, `migration`, `dependency` |
+| Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review`, `migration`, `dependency`, `survey` |
 | Web | `e2e`; web skills for `visual-check`, `feature-review` and `e2e` |
 | Game (Unity) | `unity-scene`, `unity-editor`, `balance` |
 | 3D art | `asset-3d`, `vgac` |
@@ -356,7 +521,10 @@ branch, worktree, notes, review). Every table has filters under its headings: a 
 such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
 and batches show when they started and ended. "Clear finished", "Show cleared" and "Delete cleared"
 sit in the top bar. "Clear finished" hides finished items, finished sessions and finished batches,
-and "Show cleared" brings them back. A session stays while it runs, while it is the latest session
+and "Show cleared" brings them back. An attempt that was retried or sent back counts as finished even
+while the new attempt that replaced it is still open, so only the current attempt stays on the board;
+an item that failed, hit a conflict or failed its tests stays until you retry or cancel it. A session
+stays while it runs, while it is the latest session
 of an item still shown, or while it is a consult about an item waiting on you; earlier sessions of a
 live item are cleared, and the item keeps their count and cost. Housekeeping runs hourly: finished work
 older than `housekeeping.clear_after_days` (default 7) is cleared. Cleared work older than

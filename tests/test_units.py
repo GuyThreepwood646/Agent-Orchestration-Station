@@ -559,8 +559,15 @@ for _n, _b in ((f"s900-item{_kept}", "agent/k"), (f"s901-item{_gone}", "agent/g"
 _e.store.insert("sessions", role="implementer", provider="x", model="x", status="done", work_item_id=_gone, worktree=_wts[f"s901-item{_gone}"])
 _e.store.update("work_items", _gone, status="cancelled", archived=1)
 os.makedirs(os.path.join(_root, "s903-item99997", "half"))           # half-removed, not a worktree any more
+# A cleared attempt whose worktree its follow-up resumes in (queued, no session yet) keeps that worktree.
+_old_try = _e.create_item("replaced attempt")
+_wts["resumed"] = os.path.join(_root, f"s904-item{_old_try}")
+_go.add_worktree(_vr, _wts["resumed"], "agent/r", "main")
+_e.store.update("work_items", _old_try, status="sent_back", archived=1)
+_e.create_item("its follow-up", status="proposed", parent_id=_old_try, resume=json.dumps({"worktree": _wts["resumed"], "branch": "agent/r"}))
 assert _e.sweep_worktrees() == 3
 assert os.path.isdir(_wts[f"s900-item{_kept}"]) and os.path.isdir(_wts[f"s{_live_s}-item99998"])
+assert os.path.isdir(_wts["resumed"]), "the worktree a resumed attempt carries on in was swept"
 assert not any(os.path.exists(os.path.join(_root, n)) for n in (f"s901-item{_gone}", "s902-item99999", "s903-item99997"))
 assert os.path.isdir(_lane) and _e.store.query("SELECT worktree FROM sessions WHERE work_item_id=?", (_gone,))[0]["worktree"] is None
 assert _go.git(_vr, "branch", "--list", "agent/g")                    # branches stay until cleared work is deleted

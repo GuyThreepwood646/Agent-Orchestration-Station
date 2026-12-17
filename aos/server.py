@@ -261,6 +261,8 @@ def make_handler(app, port):
                     provs = cfg["providers"] if cfg is not None and cfg.trusted else None
                     from .config import DEFAULTS
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
+                if path == "/api/workspace":
+                    return self._send(200, app.workspace(q.get("folder", "")).state(app))
                 if path == "/api/state":
                     st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
                     st["boot_id"] = BOOT_ID
@@ -336,6 +338,25 @@ def make_handler(app, port):
             p, q = self._parse()
             try:
                 b = self._body()
+                if p == "/api/workspaces/open":
+                    return self._send(200, {"folder": app.open_workspace(b["folder"]).folder})
+                if p == "/api/workspaces/close":
+                    app.close_workspace(b["folder"])
+                    return self._send(200, {"ok": True})
+                if p == "/api/workspaces/create":
+                    from .workspace import Workspace
+                    Workspace.create(b["folder"], b.get("name", ""), b.get("members") or [])
+                    return self._send(200, {"folder": app.open_workspace(b["folder"]).folder})
+                if p == "/api/workspaces/trust":
+                    # Members open only for a trusted workspace, so reopen it once trusted.
+                    ws = app.workspace(b["folder"])
+                    ws.trust()
+                    folder = ws.folder
+                    app.close_workspace(folder)
+                    return self._send(200, {"folder": app.open_workspace(folder).folder})
+                if p == "/api/workspaces/local_mode":
+                    app.workspace(b["folder"]).set_local_mode(bool(b.get("on")), app)
+                    return self._send(200, {"ok": True})
                 if p == "/api/repos/open":
                     return self._send(200, {"path": app.open(b["path"]).repo})
                 if p == "/api/repos/close":
@@ -541,6 +562,52 @@ def make_handler(app, port):
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})
                 if p == "/api/optimize/apply":
                     return self._send(200, {"applied": eng.apply_suggestion(int(b.get("index", -1)))})
+                if p in ("/api/local/revert", "/api/local/retry", "/api/local/drop"):
+                    # Local Mode: a batch's applied changes (revert), or a held batch (retry or drop).
+                    try:
+                        bid = int(b.get("batch"))
+                    except (TypeError, ValueError):
+                        raise ValueError("which batch? (batch must be its number)")
+                    if p == "/api/local/revert":
+                        eng.local_revert(bid)
+                    elif p == "/api/local/retry":
+                        eng.local_retry(bid)
+                    else:
+                        eng.local_drop(bid)
+                    return self._send(200, {"ok": True})
+                if p == "/api/remote/push":
+                    return self._send(200, {"result": eng.push_now()})
+                if p == "/api/remote/dismiss":
+                    return self._send(200, eng.remote_dismiss())
+                if p == "/api/remote/sync_off":
+                    return self._send(200, eng.remote_sync_off())
+                if p == "/api/remote/check":
+                    return self._send(200, {"result": eng.remote_check()})
+                if p == "/api/survey/run":
+                    return self._send(200, {"id": eng.survey_run("you asked")})
+                if p == "/api/survey/dismiss":
+                    return self._send(200, eng.survey_dismiss())
+                if p == "/api/survey/settings_apply":
+                    return self._send(200, eng.survey_settings_apply())
+                if p == "/api/survey/settings_dismiss":
+                    return self._send(200, eng.survey_settings_dismiss())
+                if p.startswith("/api/contracts/"):
+                    what = p[len("/api/contracts/"):]
+                    if what == "accept":
+                        return self._send(200, eng.contracts_accept(b.get("names")))
+                    if what == "drop":
+                        return self._send(200, eng.contracts_drop(b.get("names")))
+                    if what == "save":
+                        return self._send(200, eng.contract_set(b.get("contract") or {}, b.get("old") or None))
+                    if what == "remove":
+                        return self._send(200, eng.contract_remove(str(b.get("name", ""))))
+                    if what == "approve":
+                        return self._send(200, eng.contract_approve(int(b.get("item", 0))))
+                    if what == "refuse":
+                        return self._send(200, eng.contract_refuse(int(b.get("item", 0))))
+                if p == "/api/local/done":
+                    eng.local_done()
+                    return self._send(200, {"ok": True})
                 if p == "/api/batch":
                     return self._send(200, {"id": eng.run_batch()})
                 self._send(404, {"error": "not found"})
