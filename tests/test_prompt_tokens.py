@@ -456,6 +456,43 @@ find_text = "\n".join(["- #7.1 FINDING: seen", "- #9.2 FINDING: fresh", "- and 1
 assert e._lines_since(find_text, ["7.1"]) == "- #9.2 FINDING: fresh", e._lines_since(find_text, ["7.1"])
 assert e._lines_since(find_text, []).count("\n") == 1          # the "and N more" line is never a delta
 
+# 15. A large history: 300 reports (80 with an open finding), 60 failed items and a 20 KB training document.
+# Each plan section stays within its plan_budgets limit; the first plan is under 30,000 characters and a
+# continuation under 12,000.
+for i in range(300):
+    review = ("FINDING: a defect in src/a.py near line %d; fix it. " % i) if i < 80 else ""
+    e.store.insert("work_items", title=f"Audit {i}", description="", task_type="r", files=[], status="reported", created=time.time(), updated=time.time(),
+                   review=review + "Report text for the audit. " * 40, ended=time.time())
+for i in range(60):
+    e.store.insert("work_items", title=f"Failed item {i}", description="", task_type="t", files=[],
+                   status="failed", review="The reviewer sent it back. " * 20, ended=time.time(), created=time.time(), updated=time.time())
+training = e.policy.training_path()
+os.makedirs(os.path.dirname(training), exist_ok=True)
+with open(training, "w", encoding="utf-8", newline="\n") as f:
+    f.write("# Big training\n\n## Rules\n" + "".join(f"- Rule {i}: keep the change small and say why.\n"
+                                                     for i in range(900)))
+goal = "Plan the big history"
+# With records off, every report not yet in a plan is listed: no fold scan of the run decides which.
+e.cfg.data["records"]["enabled"] = False
+b = e.cfg["plan_budgets"]
+parts = e._plan_parts(goal)
+for name, text in parts.items():
+    assert len(text) <= b[name], (name, len(text), b[name])
+assert "cut at 6000 characters" in parts["training"] and "cut at 6000 characters" in parts["reports"], parts["reports"][-200:]
+fresh = e._plan_body(goal)
+assert len(fresh) < 30000, len(fresh)
+snap = e._plan_snapshot()
+e.create_item("new work after the snapshot", "Append to a.", "t", ["a.py"], pass_mark="a changed")
+cparts = e._next_parts(snap)
+for name, text in cparts.items():
+    assert len(text) <= b[name], (name, len(text), b[name])
+assert "new: #" in cparts["changes"], cparts["changes"][:300]
+cont = providers.PLAN_NEXT.format(changes=cparts["changes"], dropped=cparts["dropped"],
+                                  findings=cparts["findings"], index="INDEX.md", total=300,
+                                  existing=cparts["existing"], goal=goal)
+assert len(cont) < 12000, len(cont)
+print(f"big history: fresh plan {len(fresh)} characters, continuation {len(cont)} characters")
+
 print("OK")
 sys.stdout.flush()
 os._exit(0)

@@ -75,6 +75,18 @@ def _clip(line):
     return line if len(line) <= LINE_CAP else line[:LINE_CAP - 3] + "..."
 
 
+def cut_section(text, limit, path=""):
+    """The text cut to at most `limit` characters, at a line boundary, with a pointer line at the end.
+    The pointer names the file that holds the rest when there is one. Text within the limit is kept whole."""
+    if len(text) <= limit:
+        return text
+    where = f"; the rest is in {path}" if path else ""
+    note = f"\n... cut at {limit} characters{where}"
+    head = text[:max(0, limit - len(note))]
+    cut = head.rfind("\n")
+    return (head[:cut] if cut > 0 else head) + note
+
+
 class Policy:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -132,21 +144,18 @@ class Policy:
             return ""
         secs = sections(text)
         if not secs:
-            cut = len(text) > limit
-            return text[:limit] + (f"\n... (cut at {limit} characters: read {path})" if cut else "")
+            return cut_section(text, limit, path)
         # The text above the first heading goes first and counts toward the limit.
         lines = text.splitlines()
         first = next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))
         pre = "\n".join(lines[:first]).strip()
         keep = {h: b for h, b in secs.items() if PLAN_HEADINGS.search(h)}
         parts = ([pre] if pre else []) + [f"## {h}\n{b}" for h, b in keep.items()]
-        body = "\n\n".join(parts)
-        if len(body) > limit:
-            body = body[:limit] + f"\n... (cut at {limit} characters: read {path})"
         others = [h for h in secs if h not in keep]
-        if others:
-            body += ("\n\n" if body else "") + f"Other sections (read {path} when the goal concerns them): " + ", ".join(others)
-        return body
+        tail = (f"Other sections (read {path} when the goal concerns them): " + ", ".join(others)) if others else ""
+        # The named headings stay within the limit with the tail line after them.
+        body = cut_section("\n\n".join(parts), limit - (len(tail) + 2 if tail else 0), path)
+        return body + ("\n\n" if body and tail else "") + tail
 
     def brief_background(self, limit=4000):
         """The training document's Briefs section: pasted, not paraphrased, into every brief."""
@@ -155,9 +164,10 @@ class Policy:
         return body[:limit]
 
     def tried_and_dropped(self, store, limit=30):
-        """The Tried and dropped lines for the plan, at most TRIED_CAP characters. First the bullets of the
-        knowledge files' Tried and dropped sections (newest file first), then the failed and sent-back
-        items from the database with the path of their brief. The reasons stay in the briefs."""
+        """The Tried and dropped lines for the plan, at most TRIED_CAP characters. First the failed and
+        sent-back items from the database (newest first, each with the path of its brief), then the bullets
+        of the knowledge files' Tried and dropped sections (newest file first). The reasons stay in the
+        briefs."""
         kdir = os.path.join(self.cfg.dir, "records", "knowledge")
         # Database rows first, so the recent failed and sent-back items always get through; they may not
         # be folded into the knowledge files yet.

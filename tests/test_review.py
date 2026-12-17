@@ -9,10 +9,18 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from aos.engine import Engine  # noqa: E402
+from aos.engine import REVIEW_DIFF_CAP, Engine, review_diff  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "review-test")
 PY = sys.executable
+
+# The review diff is capped at 8,000 characters. Above the cap the claimed file comes first and the note
+# tells the reviewer to read the rest with git diff in the worktree.
+assert REVIEW_DIFF_CAP == 8000, REVIEW_DIFF_CAP
+hunk = lambda p, n: f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n" + "+x\n" * n
+capped = review_diff(hunk("src/a.py", 1500) + hunk("src/b.py", 1500), ["src/a.py"], base="abc123")
+assert "diff --git a/src/a.py" in capped and "- src/b.py" in capped and "git diff abc123..HEAD" in capped, capped[-400:]
+assert len(capped) < 8000 + 600, len(capped)
 
 
 def force(fn, path, _):

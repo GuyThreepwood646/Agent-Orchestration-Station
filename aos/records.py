@@ -171,19 +171,40 @@ class Records:
     def over_budget(self):
         return [f["path"] for f in self.files() if f["over"]]
 
-    def index(self):
+    def index(self, titles=True):
         """What a brief names: each knowledge file with its first lines' gist, the lessons and the last
-        chapter summary, as paths the reader opens itself."""
+        chapter summary, as paths the reader opens itself. titles=False lists only the size and the path."""
         lines = []
         for f in self.files():
             if f["path"] in ("README.md", STATE) or f["path"].startswith("archive/"):
                 continue
-            text = self.read(f["path"])
+            text = self.read(f["path"]) if titles else ""
             title = next((l.strip("# ").strip() for l in text.splitlines() if l.strip()), "")
-            lines.append(f"- {self.path(f['path'])} ({f['size']} chars{', OVER its budget of ' + str(f['budget']) if f['over'] else ''}): {title[:120]}")
+            gist = f": {title[:120]}" if titles else ""
+            lines.append(f"- {self.path(f['path'])} ({f['size']} chars{', OVER its budget of ' + str(f['budget']) if f['over'] else ''}){gist}")
         arch = [f for f in self.files() if f["path"].startswith("archive/")]
         if arch:
             lines.append(f"- {self.path('archive')}: {len(arch)} archived file(s), read only when acting on old work")
+        return "\n".join(lines) or "(no records yet)"
+
+    def readback_index(self, current, recent=5):
+        """The read-back's list of the records: the top-level files, the current chapter's knowledge file
+        (rel path) and the most recently changed other knowledge files, each with its size and path under the
+        root. The other files are counted per folder, one line each."""
+        files = [f for f in self.files() if f["path"] != "README.md"]
+        others = [f for f in files if f["path"].startswith("knowledge/") and f["path"] != current]
+        others.sort(key=lambda f: os.path.getmtime(self.path(f["path"])), reverse=True)
+        shown = [f for f in files if "/" not in f["path"] or f["path"] == current] + others[:recent]
+        shown_paths = {f["path"] for f in shown}
+        lines = [f"- {f['path']} ({f['size']} chars{', OVER its budget of ' + str(f['budget']) if f['over'] else ''})"
+                 for f in shown]
+        folders = {}
+        for f in files:
+            if f["path"] not in shown_paths:
+                folder = f["path"].split("/")[0]
+                folders[folder] = folders.get(folder, 0) + 1
+        lines += [f"- {folder}/: {n} more file(s), not listed; read them with your file tools when they bear on the work"
+                  for folder, n in sorted(folders.items())]
         return "\n".join(lines) or "(no records yet)"
 
     def last_chapter_summary(self):
