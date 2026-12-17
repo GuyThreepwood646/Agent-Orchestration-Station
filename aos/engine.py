@@ -44,6 +44,10 @@ from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+RESEND_WORKSPACE = """Your plan breaks the workspace's rules:
+{problems}
+Send the whole plan again, as ONLY one JSON object and nothing else, with these put right. Do not read any
+files or run anything first."""
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
@@ -1111,6 +1115,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         return f
 
     def stop(self, kill_sessions=False):
+        if self.workspace is not None:
+            self.workspace.detach(self)
         self.stopped = True
         self._stop_dev_servers()               # AOS's own children: they never outlive it
         if kill_sessions:
@@ -1191,6 +1197,34 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
             time.sleep(2)
 
     # ------------------------------------------------------------------ work items
+    # ------------------------------------------------------------------ workspace membership
+    _workspace = None
+
+    @property
+    def workspace(self):
+        """The open, trusted workspace this repository is a working member of, or None (set by App)."""
+        return self._workspace
+
+    @workspace.setter
+    def workspace(self, ws):
+        if self._workspace is not None and self._workspace is not ws:
+            self._workspace.detach(self)
+        self._workspace = ws
+        if ws is not None:
+            ws.attach(self)
+
+    def workspace_role(self):
+        """This repository's role in its workspace, or '' outside one."""
+        return self.workspace.role_of(self.repo) if self.workspace else ""
+
+    def external_wait(self, item):
+        deps = item.get("depends_on_external") or []
+        if not deps:
+            return ""
+        if not self.workspace_role():
+            return "waits for another workspace member, but this repository is not in an open workspace"
+        return self.workspace.external_wait(deps)
+
     def _with_dependency_files(self, files):
         """A dependency item claims the manifests and lockfiles the repository has (root or one folder
         down), so file locks keep two package changes from running at once. Missing ones are added."""
@@ -1210,7 +1244,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
 
     def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
                     priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
-                    round_=1, pass_mark="", tests="", start_from=None, resume=None):
+                    round_=1, pass_mark="", tests="", start_from=None, resume=None, depends_on_external=None):
         if task_type not in self.cfg["task_types"]:
             raise ValueError(f"unknown task type '{task_type}'")
         default = self.cfg["task_types"][task_type]["default_tier"]
@@ -1219,12 +1253,16 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         files = [_clean(f) for f in files if f.strip()]
         if task_type == DEPENDENCY_TYPE:
             files = self._with_dependency_files(files)
+        parent = self.store.get("work_items", parent_id) if parent_id else None
+        if depends_on_external is None:                     # a later attempt keeps its links and change set
+            depends_on_external = (parent or {}).get("depends_on_external") or []
         iid = self.store.insert("work_items", title=title, description=description, task_type=task_type,
                                 files=files, depends_on=list(depends_on),
                                 priority=int(priority), status=status, parent_id=parent_id, notes=notes,
                                 created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
-                                start_from=start_from, resume=resume)
+                                start_from=start_from, resume=resume, depends_on_external=list(depends_on_external),
+                                change_set=(parent or {}).get("change_set"))
         self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
         self.write_brief_file(iid)
         return iid
@@ -1263,6 +1301,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                 upd["files"] = [_clean(str(f)) for f in ch["files"] if str(f).strip()]
             if "depends_on" in ch:
                 upd["depends_on"] = [int(str(d).strip("#")) for d in ch["depends_on"] if str(d).strip("# ").isdigit()]
+            if "depends_on_external" in ch:
+                upd["depends_on_external"] = [
+                    {"member": str(d["member"]), "item": int(str(d["item"]).strip("# "))}
+                    for d in ch["depends_on_external"] if str(d.get("item", "")).strip("# ").isdigit()]
             if "priority" in ch:
                 upd["priority"] = int(ch["priority"])
             if ch.get("task_type") in self.cfg["task_types"]:
@@ -1618,6 +1660,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                 out.append(f"#{d} via retry #{last['id']} [{last['status']}]")
             else:
                 out.append(f"#{d} [{last['status']}]")
+        for d in item.get("depends_on_external") or []:
+            out.append(self.workspace.external_note(d) if self.workspace else f"{d['member']} #{d['item']}")
         return ("; after " + ", ".join(out)) if out else ""
 
     def _retried_note(self, item):
@@ -1665,6 +1709,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
     def _repoint_deps(self, old, new_ids):
         """Items not yet finished that depend on old (or on an earlier attempt that led to it) depend
         on new_ids instead: old was replaced, for example split into parts."""
+        if self.workspace_role():
+            self.workspace.repoint(self.workspace_role(), old, list(new_ids))
         for it in self.store.query("SELECT id, depends_on FROM work_items WHERE status NOT IN "
                                    f"({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
             if it["id"] in new_ids or not any(self._root_of(d, old) for d in it["depends_on"]):
@@ -1730,6 +1776,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                 deps = [d for d in row["depends_on"] if d not in chain_ids]
                 deps += [d for d in inherited if d not in deps and d not in new]
                 self.store.update("work_items", n, depends_on=deps)
+                links = row["depends_on_external"]
+                links = links + [d for d in chain[0]["depends_on_external"] if d not in links]
+                self.store.update("work_items", n, depends_on_external=links)
             for c in chain:
                 self._repoint_deps(c["id"], new)
             self.log("orchestrator", f"#{old} replaced by {names}")
@@ -1769,6 +1818,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
             wait = self._vgac_wait(d)
             if wait:
                 return wait
+        wait = self.external_wait(item)
+        if wait:
+            return wait
         if prov.get("service") and self.services and not self.services.running(pname):
             return f"{pname} is not running: start it from the Machine panel, or move this item to another tier"
         why = self.auth_blocked(pname)
@@ -2768,6 +2820,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         contract_text = "" if report else self.contracts_brief_text(item, "implementer")
         if contract_text:
             about = (about + "\n\n" if about else "") + contract_text
+        if item.get("depends_on_external") and self.workspace_role():
+            external = self.workspace.external_brief(item["depends_on_external"])
+            if external:
+                about = (about + "\n\n" if about else "") + external
         text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n"
                 + (about + "\n\n" if about else "") + item_text)
         if tail:
@@ -4987,7 +5043,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 made.append(self.create_item(str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
                                              w.get("files") or item["files"], deps, item["priority"], status,
                                              notes=f"Split from #{iid} by the orchestrator", pass_mark=str(w.get("pass_mark", "")),
-                                             tests=str(w.get("tests", "")) if w.get("tests") else ""))
+                                             tests=str(w.get("tests", "")) if w.get("tests") else "",
+                                             depends_on_external=item["depends_on_external"]
+                                             if parallel or len(made) == 0 else []))
+                if item["change_set"]:
+                    self.store.update("work_items", made[-1], change_set=item["change_set"])
             self.store.update("work_items", iid, status="cancelled",
                               notes=f"Split by the orchestrator into {', '.join('#' + str(m) for m in made)}"
                                     f"{' (in parallel)' if parallel else ' (in order)'}: {reason}"[:500])
@@ -5122,7 +5182,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return nxt["id"]
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
-                   on_text=None, check=None):
+                   on_text=None, check=None, resend_text=RESEND_CONTRACTS):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
@@ -5222,7 +5282,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                                                      "the same conversation.")
                     self.log("orchestrator", f"{reason[:80]}: {len(problems)} contract problem(s); asking for the plan again")
                     first = (result, out)
-                    conv, resend = again, RESEND_CONTRACTS.format(problems="\n".join(f"- {p}" for p in problems))
+                    conv, resend = again, resend_text.format(problems="\n".join(f"- {p}" for p in problems))
                     continue
             break
         if first:
@@ -6902,6 +6962,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal, followup=None):
+        # A workspace member's plan is the workspace's: made by its host member, which holds the conversation.
+        host = self.workspace.host() if self.workspace_role() else None
+        if host is not None and host is not self and not self.goal_run_continues(goal):
+            return host.plan(goal, followup)
         self._need_trust()
         if self.readback_pending():
             raise ValueError("the new orchestrator's read-back waits for your approval in Needs you; plan once "
@@ -6917,6 +6981,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             raise
 
     def _start_plan(self, goal, followup):
+        if self.workspace_role():
+            self.workspace.require_open()
         o = self.cfg["orchestrator"]
         miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
         if miss:
@@ -7092,8 +7158,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _plan_existing(self):
         """Work still going (or waiting to go): only that can be duplicated or collide on files."""
-        existing = self.store.query(f"SELECT id,title,status,files,depends_on FROM work_items WHERE archived=0 AND "
-                                    f"status IN {IN_FLIGHT} ORDER BY id")
+        existing = self.store.query(f"SELECT id,title,status,files,depends_on,depends_on_external FROM work_items "
+                                    f"WHERE archived=0 AND status IN {IN_FLIGHT} ORDER BY id")
         for i in existing:
             self.write_brief_file(i["id"])
         listed = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
@@ -7221,13 +7287,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             type_notes += ("\n## The game's design brief (" + self.cfg["design_brief"] + ")\n"
                            + (game or DESIGN_BRIEF_PLAN_NOTE.format(path=self.cfg["design_brief"])) + "\n")
         parts = self._plan_parts(goal)
-        flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
+        if self.workspace_role():
+            repo_part = self.workspace.plan_text()
+        else:
+            flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
+            repo_part = (flist or "(empty)") + "\n\n" + self.survey_plan_text() + self._contracts_plan_part()
         return providers.PLAN_BRIEF.format(
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal + tickets, existing=parts["existing"],
-            files=(flist or "(empty)") + "\n\n" + self.survey_plan_text() + self._contracts_plan_part(),
+            files=repo_part,
             dropped=parts["dropped"] or "(nothing yet)",
             reports=(parts["reports"] or "(none)") + parts["findings"])
 
@@ -7281,17 +7351,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 snap = taken["snap"] = self._plan_snapshot()
                 ch = self.chapter()
                 last = ch["state"].get("plan_seen")
+                ws_part = ""
+                if self.workspace_role():
+                    snap["ws"] = True
+                    if seen:        # a conversation that planned before it joined needs the whole part once
+                        ws_part = "\n\n" + self.workspace.plan_text(brief=bool((last or {}).get("ws")))
                 if seen and followup and followup.get("chapter") == ch["id"]:
                     return providers.PLAN_FOLLOWUP.format(
                         goal=(followup.get("goal") or goal) + tickets, questions=followup["questions"],
-                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))), snap
+                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))) + ws_part, snap
                 if seen:
                     index, total = self.write_reports_index()
                     parts = self._next_parts(last)
                     return providers.PLAN_NEXT.format(
                         changes=parts["changes"], dropped=parts["dropped"] or "(none added)",
                         findings=parts["findings"] or "(none added)", index=index, total=total,
-                        existing=parts["existing"], goal=goal + tickets), snap
+                        existing=parts["existing"], goal=goal + tickets) + ws_part, snap
                 return self._plan_body(goal, tickets), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
@@ -7303,8 +7378,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             with self.orch_lock:
                 self.orch_busy = "planning"
                 try:
+                    ws = self.workspace if self.workspace_role() else None
                     r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator",
-                                        check=self.contracts_plan_check)
+                                        check=ws.plan_check if ws else self.contracts_plan_check,
+                                        resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS)
                 except _SignedOut:
                     raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
                 finally:
@@ -7344,99 +7421,172 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     "goal": goal, "questions": qs, "sid": sid, "ts": time.time(), "seen": snap,
                     "base_goal": (followup or {}).get("goal") or goal, "chapter": chapter_id}))
                 self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
-            status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            # A workspace plan makes each item in its member's engine; any other plan makes them all here.
+            items = data["work_items"]
+            if ws:
+                placed, refusals = ws.read_plan(items)
+                if refusals:
+                    raise ValueError("the plan was refused: " + " ".join(refusals) + f" Log: {log_path}")
+                engines = [ws.engine_of(p["member"]) for p in placed]
+                roles = [p["member"] for p in placed]
+            else:
+                placed = [{"deps": w.get("depends_on") or [], "ext": []} for w in items]
+                engines, roles = [self] * len(items), [""] * len(items)
             # Titles may name items later in the list or work already in flight, so create every item
             # first (held as proposed), then wire the dependencies, then release them.
             # depends_on may name, by title, any item not merged or cancelled (as before the brief's
             # in-flight list was narrowed), not only the ones the brief listed.
-            by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
+            by_title = {eng: {i["title"].strip().lower(): i["id"] for i in eng.store.query(
                 "SELECT id, title FROM work_items WHERE status NOT IN ('merged','applied','cancelled') ORDER BY id")}
-            made, wanted, replaces = [], [], {}
-            in_use = self.plan_types()
-            for w in data["work_items"]:
-                tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
-                if tt != w.get("task_type"):
-                    self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': unknown task type "
-                                             f"'{str(w.get('task_type'))[:40]}', planned as {tt}")
-                elif not in_use[tt]["in"]:
-                    self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': task type {tt} is not in "
-                                             f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
-                tier, reason = self._planned_tier(tt, w)
-                title = str(w.get("title", "untitled"))[:200]
-                desc = _cap_description(str(w.get("description", "")))
-                if desc != str(w.get("description", "")):
-                    self.log("orchestrator", f"warning: '{title[:80]}': its description was cut to "
-                                             f"{DESCRIPTION_LIMIT} characters")
-                    w["description"] = desc
-                pass_mark, added = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
-                if added:
-                    self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
-                iid = self.create_item(title, str(w.get("description", "")), tt,
-                                       [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
-                                       notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
-                                       pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
-                if self._plan_jira.get("tickets"):
-                    self.store.kv_set(f"tickets:{iid}", json.dumps(self._plan_jira["tickets"]))
-                by_title[title.strip().lower()] = iid
-                made.append(iid)
-                wanted.append(w.get("depends_on") or [])
-                replaces[iid] = _replace_ids(w.get("replaces"))
-            stated, unknowns = {}, {}
-            for iid, deps_in in zip(made, wanted):
-                deps, unknown = [], []
-                for d in deps_in:
-                    if isinstance(d, int) or (isinstance(d, str) and re.fullmatch(r"#?\d+", d.strip())):
-                        deps.append(int(str(d).strip("#")))
-                    elif str(d).strip().lower() in by_title:
-                        deps.append(by_title[str(d).strip().lower()])
-                    else:
+                for eng in dict.fromkeys(engines)}
+            made, replaces = [], {}
+            for w, eng, role in zip(items, engines, roles):
+                iid = eng._plan_item(w, sid, self._plan_jira)
+                by_title[eng][eng.store.get("work_items", iid)["title"].strip().lower()] = iid
+                made.append((eng, role, iid))
+                replaces[eng, iid] = _replace_ids(w.get("replaces"))
+
+            def find(eng, ref):
+                if isinstance(ref, int) or (isinstance(ref, str) and re.fullmatch(r"#?\d+", ref.strip())):
+                    return int(str(ref).strip("#"))
+                return by_title.get(eng, {}).get(str(ref).strip().lower())
+
+            stated, unknowns, external = {}, {}, {}
+            for (eng, role, iid), p in zip(made, placed):
+                deps, unknown, ext = [], [], []
+                for d in p["deps"]:
+                    n = find(eng, d)
+                    if n is None:
                         unknown.append(str(d))
-                stated[iid], unknowns[iid] = [d for d in deps if d != iid], unknown
-            plan = []
-            for iid, w in zip(made, data["work_items"]):
-                row = self.store.get("work_items", iid)
-                # Independence counts only with a reason; a bare claim still gets dependencies inferred.
-                reason = str(w.get("independent_reason") or "").strip()
-                plan.append({"id": iid, "title": row["title"], "task_type": row["task_type"], "files": row["files"],
-                             "description": row["description"] or "", "independent": w.get("independent") is True and bool(reason),
-                             "bare_claim": w.get("independent") is True and not reason, "independent_reason": reason})
-            inferred = self._infer_plan_deps(plan, stated)
-            for p in plan:
-                iid, unknown = p["id"], unknowns[p["id"]]
-                guessed = inferred.get(iid, {})
-                note = f"Planned by orchestrator s{sid}." + (f" Unknown dependency: {', '.join(unknown)}." if unknown else "")
-                if p["bare_claim"]:
-                    note += " The planner claimed independence without a reason, so dependencies were inferred."
-                if guessed:
-                    note += (" Inferred dependency (the planner named none): "
-                             + "; ".join(f"#{d}: {why}" for d, why in guessed.items())
-                             + ". Edit the item to remove a wrong one.")
-                    self.store.kv_set(f"deps_inferred:{iid}", json.dumps({str(d): why for d, why in guessed.items()}))
-                elif p["independent"]:
-                    note += f" Independent: {p['independent_reason'][:200]}."
-                self.store.update("work_items", iid, depends_on=stated[iid] + list(guessed), status=status,
-                                  notes=note[:1000])
+                    else:
+                        deps.append(n)
+                for other, d in p["ext"]:
+                    there = ws.engine_of(other)
+                    if there not in by_title:           # a member this plan puts nothing in
+                        by_title[there] = {i["title"].strip().lower(): i["id"] for i in there.store.query(
+                            "SELECT id, title FROM work_items WHERE status NOT IN ('merged','applied','cancelled') "
+                            "ORDER BY id")}
+                    n = find(there, d)
+                    if n is None:
+                        unknown.append(f"{other}: {d}")
+                    else:
+                        ext.append({"member": other, "item": n})
+                stated[eng, iid], unknowns[eng, iid] = [d for d in deps if d != iid], unknown
+                external[eng, iid] = ext
+            # What waits on what across members, so an inferred dependency cannot close a circle.
+            graph = {(role, iid): [(role, d) for d in stated[eng, iid]]
+                     + [(e["member"], e["item"]) for e in external[eng, iid]] for eng, role, iid in made}
+
+            def reaches(a, b):
+                todo, seen_keys = [a], set()
+                while todo:
+                    x = todo.pop()
+                    if x == b:
+                        return True
+                    if x not in seen_keys:
+                        seen_keys.add(x)
+                        todo += graph.get(x, [])
+                return False
+
+            for eng in dict.fromkeys(engines):
+                plan = []
+                for (e, role, iid), w in zip(made, items):
+                    if e is not eng:
+                        continue
+                    row = eng.store.get("work_items", iid)
+                    # Independence counts only with a reason; a bare claim still gets dependencies inferred.
+                    reason = str(w.get("independent_reason") or "").strip()
+                    plan.append({"id": iid, "role": role, "title": row["title"], "task_type": row["task_type"],
+                                 "files": row["files"], "description": row["description"] or "",
+                                 "independent": w.get("independent") is True and bool(reason),
+                                 "bare_claim": w.get("independent") is True and not reason,
+                                 "independent_reason": reason})
+                inferred = eng._infer_plan_deps(plan, {p["id"]: stated[eng, p["id"]] for p in plan})
+                status = "queued" if eng.cfg["auto_approve_plans"] else "proposed"
+                for p in plan:
+                    iid, unknown = p["id"], unknowns[eng, p["id"]]
+                    guessed = {}
+                    for d, why in inferred.get(iid, {}).items():
+                        if not reaches((p["role"], d), (p["role"], iid)):
+                            guessed[d] = why
+                            graph[p["role"], iid].append((p["role"], d))
+                    note = f"Planned by orchestrator s{sid}." + (
+                        f" Unknown dependency: {', '.join(unknown)}." if unknown else "")
+                    if p["bare_claim"]:
+                        note += " The planner claimed independence without a reason, so dependencies were inferred."
+                    if guessed:
+                        note += (" Inferred dependency (the planner named none): "
+                                 + "; ".join(f"#{d}: {why}" for d, why in guessed.items())
+                                 + ". Edit the item to remove a wrong one.")
+                        eng.store.kv_set(f"deps_inferred:{iid}", json.dumps({str(d): why for d, why in guessed.items()}))
+                    elif p["independent"]:
+                        note += f" Independent: {p['independent_reason'][:200]}."
+                    # The external links go in with the release, so no item can start without them.
+                    eng.store.update("work_items", iid, depends_on=stated[eng, iid] + list(guessed), status=status,
+                                     depends_on_external=external[eng, iid], notes=note[:1000])
+            if ws:
+                ws.link_change_sets([(role, iid) for _, role, iid in made])
+                for eng, _, iid in made:
+                    eng.write_brief_file(iid)
             # "replaces": the old items each new item takes the place of. Done after every new item exists,
             # so the cancelled items can hand their dependents over to the new ones.
-            swaps = {}
-            for iid in made:
-                for old in replaces.get(iid, []):
-                    if old not in made:
-                        swaps.setdefault(old, []).append(iid)
-            if swaps:
-                self._apply_replaces(swaps)
+            for eng in dict.fromkeys(engines):
+                new_here = [iid for e, _, iid in made if e is eng]
+                swaps = {}
+                for iid in new_here:
+                    for old in replaces.get((eng, iid), []):
+                        if old not in new_here:
+                            swaps.setdefault(old, []).append(iid)
+                if swaps:
+                    eng._apply_replaces(swaps)
+            theirs = {eng: {"work_items": [w for w, e in zip(items, engines) if e is eng]}
+                      for eng in dict.fromkeys(engines)}
+            for eng, part in theirs.items():
+                if eng is not self:
+                    eng.contracts_plan_done(part, [iid for e, _, iid in made if e is eng], sid)
+            mine = [iid for e, _, iid in made if e is self]
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
-                              summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
-            self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
-            self.contracts_plan_done(data, made, sid)
-            self.goal_run_after_plan(goal, data, made, int(snap.get("max_id") or 0), followup)
-            self.chapter_after_plan(made)
+                              summary=f"Planned {len(made)} item(s): "
+                                      + ", ".join(f"{r} #{i}".strip() for _, r, i in made))
+            self.log("orchestrator", f"planned {len(made)} item(s) as "
+                                     f"{'queued' if self.cfg['auto_approve_plans'] else 'proposed'}")
+            self.contracts_plan_done(theirs.get(self, {"work_items": []}) if ws else data, mine, sid)
+            self.goal_run_after_plan(goal, data, mine, int(snap.get("max_id") or 0), followup)
+            self.chapter_after_plan(mine)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
             if sid:
                 self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
         finally:
             self.planning = False
+
+    def _plan_item(self, w, sid, jira):
+        """Create one planned item here, held as proposed and with no dependencies yet. Returns its id."""
+        in_use = self.plan_types()
+        tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
+        if tt != w.get("task_type"):
+            self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': unknown task type "
+                                     f"'{str(w.get('task_type'))[:40]}', planned as {tt}")
+        elif not in_use[tt]["in"]:
+            self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': task type {tt} is not in "
+                                     f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
+        tier, reason = self._planned_tier(tt, w)
+        title = str(w.get("title", "untitled"))[:200]
+        desc = _cap_description(str(w.get("description", "")))
+        if desc != str(w.get("description", "")):
+            self.log("orchestrator", f"warning: '{title[:80]}': its description was cut to "
+                                     f"{DESCRIPTION_LIMIT} characters")
+            w["description"] = desc
+        pass_mark, added = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
+        if added:
+            self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
+        iid = self.create_item(title, str(w.get("description", "")), tt,
+                               [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
+                               notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
+                               pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
+        if jira.get("tickets"):
+            self.store.kv_set(f"tickets:{iid}", json.dumps(jira["tickets"]))
+        return iid
 
     def _is_unity_type(self, task_type):
         tt = self.cfg["task_types"].get(task_type) or {}
