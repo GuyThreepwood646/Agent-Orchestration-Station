@@ -460,6 +460,22 @@ def make_handler(app, port):
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})
                 if p == "/api/optimize/apply":
                     return self._send(200, {"applied": eng.apply_suggestion(int(b.get("index", -1)))})
+                if p in ("/api/local/revert", "/api/local/retry", "/api/local/drop"):
+                    # Local Mode: a batch's applied changes (revert), or a held batch (retry or drop).
+                    try:
+                        bid = int(b.get("batch"))
+                    except (TypeError, ValueError):
+                        raise ValueError("which batch? (batch must be its number)")
+                    if p == "/api/local/revert":
+                        eng.local_revert(bid)
+                    elif p == "/api/local/retry":
+                        eng.local_retry(bid)
+                    else:
+                        eng.local_drop(bid)
+                    return self._send(200, {"ok": True})
+                if p == "/api/local/done":
+                    eng.local_done()
+                    return self._send(200, {"ok": True})
                 if p == "/api/batch":
                     return self._send(200, {"id": eng.run_batch()})
                 self._send(404, {"error": "not found"})
