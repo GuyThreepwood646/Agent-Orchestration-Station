@@ -122,7 +122,7 @@ class RemoteMixin:
     Needs you cards. Persistent bits (the last push, a failed push, a sync hold) live in the kv table."""
 
     def _remote_init(self):
-        self._rstat = None                       # (time, status dict, head sha)
+        self._rstat = None                       # (time, status dict, head sha, remote_eff() it was read with)
         self._push_lock = threading.Lock()
 
     # ---------------------------------------------------------------- settings
@@ -155,10 +155,11 @@ class RemoteMixin:
     def remote_status(self):
         """{"remote","push","sync","ahead","behind","last_push","error"}, cached for 30 s. Reads local refs
         only: a status poll never fetches."""
+        eff = self.remote_eff()
         c = self._rstat
-        if c and time.time() - c[0] < STATUS_TTL:
+        if c and time.time() - c[0] < STATUS_TTL and c[3] == eff:       # new settings: read it again at once
             return dict(c[1])
-        name, push, sync = self.remote_eff()
+        name, push, sync = eff
         last = self.store.kv_get("remote_last_push")
         out = {"remote": name, "push": push, "sync": sync, "ahead": 0, "behind": 0,
                "last_push": float(last) if last else None, "error": ""}
@@ -174,7 +175,7 @@ class RemoteMixin:
             fail = self.remote_fail()
             if fail:
                 out["error"] = f"{fail['kind']}: {fail['message']}"[:300]
-        self._rstat = (time.time(), out, head)
+        self._rstat = (time.time(), out, head, eff)
         return dict(out)
 
     def _remote_head(self):

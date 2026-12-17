@@ -275,8 +275,7 @@ class SurveyMixin:
                         "ts": float(self.survey_meta().get("at") or time.time()), "diff": diff,
                         "acts": [{"id": "apply", "label": "Apply"}, {"id": "dismiss", "label": "Dismiss"}],
                         "act": "survey_settings_apply", "decline": "survey_settings_dismiss",
-                        "text": "The survey suggests settings that differ from the config: "
-                                + "; ".join(f"{d['label']}: {d['now']} -> {d['suggested']}" for d in diff)})
+                        "text": "The survey suggests settings that differ from the config (listed below)."})
         return out
 
     def survey_status(self):
