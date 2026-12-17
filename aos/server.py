@@ -522,6 +522,14 @@ def make_handler(app, port):
                     else:
                         eng.local_drop(bid)
                     return self._send(200, {"ok": True})
+                if p == "/api/remote/push":
+                    return self._send(200, {"result": eng.push_now()})
+                if p == "/api/remote/dismiss":
+                    return self._send(200, eng.remote_dismiss())
+                if p == "/api/remote/sync_off":
+                    return self._send(200, eng.remote_sync_off())
+                if p == "/api/remote/check":
+                    return self._send(200, {"result": eng.remote_check()})
                 if p == "/api/local/done":
                     eng.local_done()
                     return self._send(200, {"ok": True})
