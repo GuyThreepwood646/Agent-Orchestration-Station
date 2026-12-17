@@ -240,6 +240,32 @@ assert "400,000 input tokens" in e.chapter_due(), e.chapter_due()
 st["last_input"] = 10
 e._chapter_save(ch, state=st)
 
+# The next plan's size counts: a conversation near the limit is handed over before it, not after.
+ch = e.chapter()
+st = ch["state"]
+st["last_input"] = 149000
+e._chapter_save(ch, state=st)
+e.cfg.data["chapters"].pop("cost_limit", None)
+assert e.chapter_cfg()["cost_limit"] == 150000
+assert e.plan_overflow(lambda: 5000) and "would pass the limit" in e.plan_overflow(lambda: 5000)
+assert not e.plan_overflow(lambda: 500)
+st["last_input"] = 10
+e._chapter_save(ch, state=st)
+assert not e.plan_overflow(lambda: 5000)
+
+# The fold-in brief lists accepted work by id, status, title and report path (no excerpt) and names the
+# files over budget so they are trimmed in the same reply.
+fold_it = merged_item("excerpt check item")
+e.store.update("work_items", fold_it, notes="EXCERPT-MARK should not be sent")
+e.store.kv_set("records_fold", json.dumps([{"id": fold_it, "title": "x", "ts": time.time()}]))
+rec.apply([{"file": "knowledge/fat.md", "op": "write", "text": "- padding " * 1200}])
+assert "knowledge/fat.md" in rec.over_budget()
+fold_text = e.records_section(True, "talk")
+assert f"#{fold_it} [merged] excerpt check item" in fold_text and "EXCERPT-MARK" not in fold_text, fold_text
+assert "Over budget now: " in fold_text and "knowledge/fat.md" in fold_text and "Trim every file" in fold_text, fold_text
+rec.apply([{"file": "knowledge/fat.md", "op": "move", "to": "archive/fat.md"}])
+e.store.kv_set("records_fold", "[]")
+
 # 12. A file over its budget gets a curation call of its own at a quiet point.
 e.store.kv_set("records_curate", "over budget: knowledge/x.md")
 e.chapter_tick()

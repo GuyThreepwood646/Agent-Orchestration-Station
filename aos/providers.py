@@ -299,13 +299,16 @@ You planned earlier in this conversation. The same rules, task types and reply f
 ## What changed since you last planned
 {changes}
 
-## Tried and dropped (do not propose these again unless the goal says why it will work now)
+## Tried and dropped since you last planned (earlier ones are in this conversation; do not propose any again unless the goal says why it will work now)
 {dropped}
 
+## Open findings added since you last planned
+{findings}
+
 ## Reports from earlier work items
-Read the ones the goal concerns with your file tools. Implementer sessions cannot see these files, so
-copy into each item's description the findings that item must act on.
-{reports}
+Reports that are new are listed under what changed. All {total} are in {index}: grep it for older ones, and
+read the ones the goal concerns with your file tools. Implementer sessions cannot see these files, so copy
+into each item's description the findings that item must act on.
 
 ## Work already in flight or queued (do not duplicate it, and keep new items off its files)
 {existing}

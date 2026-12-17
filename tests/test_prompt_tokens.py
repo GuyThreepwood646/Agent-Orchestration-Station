@@ -369,6 +369,84 @@ while e.talking and time.time() < deadline:
 assert "First half," in seen and not any("{" in x or "actions" in x for x in seen), seen
 assert e.state()["orch_partial"] == "" and e._orch_chat()[-1]["text"] == "First half, then the rest.", e._orch_chat()[-1]
 
+# 14. The plan lists a report once, and only when the records have not taken it in. A second plan in the
+# same conversation does not send the reports list again; INDEX.md holds every report.
+e.cfg.data["auto_approve_plans"] = True            # a handover then goes on without waiting for a read-back
+t0 = time.time()
+e.store.kv_set("records_fold", "[]")
+e.store.kv_set("records_fold_since", str(t0))     # everything that finished before t0 is in the records
+
+
+def make_report(word, ended):
+    i = e.create_item(f"audit {word}", "", "r", ["a.py"], status="proposed")
+    e.store.update("work_items", i, status="reported", ended=ended, review=f"{word} findings: all fine.\nMore text.")
+    return i
+
+
+old_rep = make_report("zzoldfolded", t0 - 100)
+new_rep = make_report("zznewone", t0 + 10)
+listed = e.reports_index()
+assert f"#{new_rep} " in listed and f"#{old_rep} " not in listed, listed
+assert "INDEX.md" in listed and "grep it" in listed, listed
+index_text = open(os.path.join(e.reports_dir, "INDEX.md"), encoding="utf-8").read()
+assert f"#{new_rep} " in index_text and f"#{old_rep} " in index_text and "chars" in index_text, index_text
+assert f"#{old_rep} " in e.reports_index(f"look at #{old_rep} again"), "a report the goal names stays listed"
+assert f"#{new_rep} " not in e.reports_index("", skip={new_rep})
+
+e.cfg.data["chapters"] = {"cost_limit": 1000000}
+e.new_chapter("a clean start for the report checks")
+start = len(calls())
+e.plan("goal for the first full plan")
+wait(e, lambda: not e.planning)
+full = new_calls(start)
+assert len(full) == 1 and "--resume" not in full[0]["argv"], [x["argv"] for x in full]
+fb1 = full[0]["brief"]
+rep1 = fb1.split("## Reports from earlier work items")[1].split("## Open findings")[0].split("## Work already")[0]
+assert rep1.count(f"#{new_rep} ") == 1 and f"#{old_rep} " not in rep1, rep1
+assert "## Reports from earlier work items" in fb1 and "INDEX.md" in fb1
+
+late_rep = make_report("zzlatenew", time.time() + 20)
+start = len(calls())
+e.plan("goal for the second plan")
+wait(e, lambda: not e.planning)
+second = new_calls(start, "## A new goal")
+assert len(second) == 1 and "--resume" in second[0]["argv"], [x["argv"] for x in calls()[start:]]
+sb = second[0]["brief"]
+head = sb.split("## Tried and dropped")[0]
+tail = sb.split("## Reports from earlier work items")[1].split("## Work already")[0]
+assert head.count(f"#{late_rep} ") == 1 and "new report" in head and f"#{late_rep} " not in tail, sb   # once
+assert f"#{new_rep} " not in sb and f"#{old_rep} " not in sb, sb          # the earlier list is not sent again
+assert "INDEX.md" in sb and not PLACEHOLDER.search(sb), sb
+
+# The next prompt would push the conversation past the cost limit: a fresh chapter conversation starts
+# first, and the plan goes out as a full request.
+ch_before = e.chapter()
+e.cfg.data["chapters"] = {"cost_limit": 100000}
+st = ch_before["state"]
+st["last_input"] = 99990
+e._chapter_save(ch_before, state=st)
+start = len(calls())
+e.plan("goal after the limit would be passed")
+wait(e, lambda: not e.planning and not e._closing, 90)
+ch_after = e.chapter()
+assert ch_after["id"] != ch_before["id"] and e.store.get("chapters", ch_before["id"])["ended"], (ch_before["id"], ch_after["id"])
+assert "input tokens" in e.store.get("chapters", ch_before["id"])["end_reason"], e.store.get("chapters", ch_before["id"])
+early = new_calls(start, "goal after the limit")
+# It goes into the new chapter's conversation (the read-back's), as a full request, not a delta.
+assert len(early) == 1 and resumed(early[0]).startswith("r"), \
+    [x["argv"] for x in calls()[start:]]
+assert "## Routing rules" in early[0]["brief"] and "## A new goal" not in early[0]["brief"], early[0]["brief"][:300]
+# Below the limit the same plan stays in the conversation.
+st = ch_after["state"]
+st["last_input"] = 10
+e._chapter_save(ch_after, state=st)
+start = len(calls())
+e.plan("goal that fits")
+wait(e, lambda: not e.planning)
+fit = [x for x in new_calls(start, "goal that fits")]
+assert e.chapter()["id"] == ch_after["id"] and len(fit) == 1, e.chapter()
+e.cfg.data["auto_approve_plans"] = False
+
 print("OK")
 sys.stdout.flush()
 os._exit(0)

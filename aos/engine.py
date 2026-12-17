@@ -3987,17 +3987,57 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             f.write(f"# Report on item #{item['id']}: {item['title']}\n\nType: {item['task_type']}. "
                     f"Files it covered: {', '.join(item['files']) or '(anywhere)'}\n\n{item['review']}\n")
 
-    def reports_index(self):
-        """The reports the orchestrator may read, as files (written now if missing). The report text is
-        not pasted into the plan request: there can be many, and the orchestrator reads the ones it needs."""
+    def _report_line(self, it):
+        """One report as a line: id, title, size, path, then the first line of its text."""
+        path = self._report_path(it)
+        if not os.path.isfile(path):
+            self._write_report(it)
+        first = next((l.strip(" *#-") for l in (it["review"] or "").splitlines() if l.strip()), "")[:160]
+        return f"- #{it['id']} {it['title']} ({len(it['review'] or '')} chars): {path}\n  {first}"
+
+    def write_reports_index(self):
+        """Rewrite .aos/reports/INDEX.md: every report, one line each (id, title, date, chars, path, first
+        line). The plan request lists only the reports the records have not taken in and points here."""
         rows = self.store.query("SELECT * FROM work_items WHERE status='reported' ORDER BY id")
-        lines = []
+        path = os.path.join(self.reports_dir, "INDEX.md")
+        lines = ["# Reports", "", "One line per report, oldest first. Grep this file for older reports.", ""]
         for it in rows:
-            path = self._report_path(it)
-            if not os.path.isfile(path):
+            rp = self._report_path(it)
+            if not os.path.isfile(rp):
                 self._write_report(it)
             first = next((l.strip(" *#-") for l in (it["review"] or "").splitlines() if l.strip()), "")[:160]
-            lines.append(f"- #{it['id']} {it['title']} ({len(it['review'] or '')} chars): {path}\n  {first}")
+            day = time.strftime("%Y-%m-%d", time.localtime(it["ended"])) if it["ended"] else "?"
+            lines.append(f"- #{it['id']} | {it['title']} | {day} | {len(it['review'] or '')} chars | {rp} | {first}")
+        os.makedirs(self.reports_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return path, len(rows)
+
+    def _unfolded_report_ids(self):
+        """The ids of reports the records have not taken in. With records on, that is the fold list (noted,
+        not yet folded) and what finished after the last fold scan. Without them (or before the first scan)
+        it is the reports the chapter's last plan had not seen."""
+        reported = [r for r in self.store.query("SELECT id, ended FROM work_items WHERE status='reported'")]
+        since = float(self.store.kv_get("records_fold_since") or 0)
+        if self.records_on() and since:
+            pending = {f["id"] for f in self._fold_list()}
+            return {r["id"] for r in reported if r["id"] in pending or (r["ended"] or 0) > since}
+        seen = ((self.chapter()["state"].get("plan_seen") or {}).get("reports")) or []
+        return {r["id"] for r in reported if r["id"] not in set(seen)}
+
+    def reports_index(self, goal="", skip=()):
+        """The reports the plan lists, as files (written now if missing): those the records have not taken
+        in, and any the goal names by #id, without the ones in skip (listed elsewhere in the request). The
+        text is not pasted: there can be many, and the orchestrator reads the ones it needs. All of them
+        are in INDEX.md, which is rewritten here."""
+        index, total = self.write_reports_index()
+        want = self._unfolded_report_ids() | {int(m) for m in re.findall(r"#(\d+)", goal or "")}
+        rows = [it for it in self.store.query("SELECT * FROM work_items WHERE status='reported' ORDER BY id")
+                if it["id"] in want and it["id"] not in set(skip)]
+        lines = [self._report_line(it) for it in rows]
+        if total:
+            lines.append(f"All {total} reports are listed in {index} (id, title, date, size, path): "
+                         "grep it for older reports.")
         return "\n".join(lines)
 
     def _test_allowed(self, cmd, where="item"):
@@ -6753,7 +6793,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         rows = self.store.query(f"SELECT id, status FROM work_items WHERE archived=0 AND status IN {IN_FLIGHT}")
         top = self.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
         reports = [r["id"] for r in self.store.query("SELECT id FROM work_items WHERE status='reported'")]
-        return {"items": {str(r["id"]): r["status"] for r in rows}, "max_id": top, "reports": reports}
+        # The ids of the tried-and-dropped and open-findings lines, so a later plan sends only new ones.
+        dropped = [int(m) for m in re.findall(r"^- #(\d+) ", self.policy.tried_and_dropped(self.store) or "", re.M)]
+        findings = re.findall(r"^- #(\d+(?:\.\d+)?) ", self.findings_section() or "", re.M)
+        return {"items": {str(r["id"]): r["status"] for r in rows}, "max_id": top, "reports": reports,
+                "dropped": dropped, "findings": findings}
+
+    def _lines_since(self, text, seen_ids):
+        """The `- #id ...` lines of a list (and their indented follow-on lines) whose id is not in seen_ids."""
+        out, keep = [], False
+        for l in (text or "").splitlines():
+            m = re.match(r"- #(\d+(?:\.\d+)?) ", l)
+            if m:
+                keep = m.group(1) not in {str(i) for i in seen_ids}
+            elif l.startswith("- "):
+                keep = False
+            if keep and (m or l.startswith(" ")):
+                out.append(l)
+        return "\n".join(out)
 
     def _plan_changes(self, seen):
         """What changed since a plan's snapshot: new items (the ones it planned among them), items whose
@@ -6775,13 +6832,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 lines.append(f"- #{it['id']} {it['title']} is no longer in flight: {it['status']}{more}")
             elif was and was != it["status"]:
                 lines.append(f"- #{it['id']} {it['title']}: {was} -> {it['status']}")
-        old = set(seen.get("reports") or [])
-        new = [l for l in (self.reports_index() or "").split("\n- ") if l.strip()]
-        for l in new:
-            m = re.match(r"-?\s*#(\d+)", l)
-            if m and int(m.group(1)) not in old:
-                lines.append("- new report: " + l.lstrip("- "))
+        fresh = self._new_report_ids(seen)
+        for it in self.store.query("SELECT * FROM work_items WHERE status='reported' ORDER BY id"):
+            if it["id"] in fresh:
+                lines.append("- new report: " + self._report_line(it).lstrip("- "))
         return "\n".join(lines) or "(nothing)"
+
+    def _new_report_ids(self, seen):
+        """The ids of reports that were not in a plan's snapshot."""
+        old = set((seen or {}).get("reports") or [])
+        return {r["id"] for r in self.store.query("SELECT id FROM work_items WHERE status='reported'")} - old
 
     def _plan_missing(self, tt, status=None):
         """What a task type needs for plans that this project lacks, as reasons ([] = nothing). Its needs
@@ -6948,7 +7008,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal, existing=ex, files=flist or "(empty)",
             dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
-            reports=(self.reports_index() or "(none)") + self.findings_section())
+            reports=(self.reports_index(goal) or "(none)") + self.findings_section())
 
     def _plan(self, goal, followup=None):
         orch = self.cfg["orchestrator"]
@@ -6956,14 +7016,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         sid = None
         try:
             prov = self.cfg["providers"][pname]
-            if not self.chapter_before_plan(goal, followup):
-                return
             taken = {}
 
             def make_text(resumed, seen):
                 # The chapter's conversation goes on from plan to plan. One that has planned before holds the
                 # rules and reply format: an answer to its questions sends the answers and what changed, a
-                # new goal sends what changed, the lists and the goal. Otherwise the whole request.
+                # new goal sends what changed, what is in flight, the goal and only the dropped ideas and
+                # findings added since (the rest is in the conversation; the reports are in INDEX.md).
+                # Otherwise the whole request.
                 snap = taken["snap"] = self._plan_snapshot()
                 ch = self.chapter()
                 last = ch["state"].get("plan_seen")
@@ -6972,12 +7032,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         goal=followup.get("goal") or goal, questions=followup["questions"],
                         answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))), snap
                 if seen:
+                    index, total = self.write_reports_index()
+                    if last and "dropped" in last:
+                        dropped = self._lines_since(self.policy.tried_and_dropped(self.store), last["dropped"])
+                        found = self._lines_since(self.findings_section(), last.get("findings") or [])
+                    else:
+                        dropped = self.policy.tried_and_dropped(self.store)
+                        found = self.findings_section()
                     return providers.PLAN_NEXT.format(
                         changes=self._plan_changes(last) if last else "(not recorded)",
-                        dropped=self.policy.tried_and_dropped(self.store) or "(nothing yet)",
-                        reports=(self.reports_index() or "(none)") + self.findings_section(), existing=self._plan_existing(), goal=goal), snap
+                        dropped=dropped or "(none added)", findings=found or "(none added)",
+                        index=index, total=total, existing=self._plan_existing(), goal=goal), snap
                 return self._plan_body(goal), snap
 
+            # A conversation that the next prompt would push past the cost limit is handed over first.
+            if not self.chapter_before_plan(
+                    goal, followup, est=lambda: len(make_text(True, "plan" in (self.chapter()["state"].get("kinds") or []))[0]) // 4):
+                return
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
             with self.orch_lock:

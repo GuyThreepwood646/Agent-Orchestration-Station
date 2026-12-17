@@ -49,7 +49,8 @@ FOLD_BRIEF = """
 These items were merged or reported since the records last took them in. Read each one's report or
 outcome and add to {knowledge} what it established (with the evidence path) and what was tried and
 dropped, and update the open items. Reply with "records" (an empty list if there is nothing worth
-keeping), so AOS knows they are folded in.
+keeping), so AOS knows they are folded in. Trim every file named over budget below in the same reply.
+Over budget now: {over}
 {items}
 """
 
@@ -213,12 +214,15 @@ class ChapterMixin:
                                         rules=r.path(RULES))
         fold = self._fold_list()
         if fold and kind != "curate" and kind != "close":
-            text += FOLD_BRIEF.format(knowledge=know, items=self._fold_lines(fold))
+            text += FOLD_BRIEF.format(knowledge=know, over=self._over_text(), items=self._fold_lines(fold))
         return text
 
     # ------------------------------------------------------------------ folding accepted work in
     def _fold_list(self):
         return json.loads(self.store.kv_get("records_fold") or "[]")
+
+    def _over_text(self):
+        return ", ".join(self.records.over_budget()) or "(nothing)"
 
     def _fold_lines(self, fold):
         lines = []
@@ -227,9 +231,7 @@ class ChapterMixin:
             if not it:
                 continue
             where = self._report_path(it) if it["status"] == "reported" else ""
-            gist = (it["review"] or it["notes"] or "")[:300].replace("\n", " ")
-            lines.append(f"- #{it['id']} [{it['status']}] {it['title']} ({it['task_type']})"
-                         + (f": report {where}" if where else "") + (f"\n  {gist}" if gist else ""))
+            lines.append(f"- #{it['id']} [{it['status']}] {it['title']}" + (f": report {where}" if where else ""))
         if len(fold) > 20:
             lines.append(f"- and {len(fold) - 20} more, folded next time")
         return "\n".join(lines)
@@ -386,10 +388,10 @@ class ChapterMixin:
                 try:
                     def make_text(resumed, seen):
                         text = CURATE_BRIEF.format(why=why, rules=self.records.path(RULES),
-                                                   over=", ".join(self.records.over_budget()) or "(nothing)")
+                                                   over=self._over_text())
                         if fold:
                             text += FOLD_BRIEF.format(knowledge=self.records.path(self.knowledge_file()),
-                                                      items=self._fold_lines(fold))
+                                                      over=self._over_text(), items=self._fold_lines(fold))
                         return text, None
                     r = self._orch_call("curate", make_text, "records: " + why[:180], log_name="curate",
                                         max_turns=self.cfg["orchestrator"].get("max_turns", 15))
@@ -420,7 +422,7 @@ class ChapterMixin:
                                                       rules=self.records.path(RULES))
                             if fold:
                                 text += FOLD_BRIEF.format(knowledge=self.records.path(self.knowledge_file(ch)),
-                                                          items=self._fold_lines(fold))
+                                                          over=self._over_text(), items=self._fold_lines(fold))
                             return text, None
                         r = self._orch_call("close", make_text, "chapter close: " + reason[:150], log_name="close",
                                             max_turns=self.cfg["orchestrator"].get("max_turns", 15))
@@ -589,21 +591,40 @@ class ChapterMixin:
         self.cfg.update(d)
         self.request_new_chapter(f"the epic {epic.strip()} begins", title=epic.strip())
 
-    def chapter_before_plan(self, goal, followup):
+    def plan_overflow(self, est):
+        """Why a plan should start a fresh conversation: the open one's last call plus the new prompt (est(),
+        in tokens) would pass the cost limit. '' when it should not, or there is no conversation to leave."""
+        ch = self.chapter_info()
+        limit = int(self.chapter_cfg()["cost_limit"] or 0)
+        if not ch or not ch["resumes"] or not limit or not ch["last_input"]:
+            return ""
+        need = ch["last_input"] + int(est())
+        if need > limit:
+            return (f"the conversation's last call read {ch['last_input']:,} input tokens and this plan adds "
+                    f"about {need - ch['last_input']:,}, which would pass the limit of {limit:,}")
+        return ""
+
+    def chapter_before_plan(self, goal, followup, est=None):
         """Before a plan (in its thread): in "goals" mode a new goal ends a chapter that has planned before.
         Returns False when the plan must wait for the new orchestrator's read-back (it starts once you
         approve it)."""
-        if followup or self.chapter_mode() != "goals" or self.goal_run_continues(goal):
+        if followup:
+            return True                            # its answers belong in the conversation that asked
+        why = self.plan_overflow(est) if est else ""
+        if why:
+            self.store.kv_set("chapter_close", why[:300])
+        elif self.chapter_mode() != "goals" or self.goal_run_continues(goal):
             return True                            # a goal run's next wave is the same goal, not a new one
-        ch = self.chapter()
-        if "plan" not in (ch["state"].get("kinds") or []):
+        elif "plan" not in (self.chapter()["state"].get("kinds") or []):
             return True
-        self.store.kv_set("chapter_close", "a new goal")
-        self.store.kv_set("chapter_next_title", goal.splitlines()[0][:80])
+        else:
+            why = "a new goal"
+            self.store.kv_set("chapter_close", why)
+            self.store.kv_set("chapter_next_title", goal.splitlines()[0][:80])
         self.planning = False                      # the close-out's quiet check must not wait for this plan
         self._closing = True
         try:
-            self.close_chapter("a new goal")
+            self.close_chapter(why)
         finally:
             self.planning = True
         if self.readback_pending():
