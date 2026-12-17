@@ -1,0 +1,87 @@
+"""Inline skill briefs paste only the sections a worker needs (aos/skills.py inline_text).
+Uses the real unity-engineer skill, and a fake skill with no '## ' headings. No agents, no store."""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
+import os
+import re
+import shutil
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+from aos import skills  # noqa: E402
+from aos.policy import sections  # noqa: E402
+
+WORK = os.path.join(ROOT, ".tmp", "skill-sections")
+SKILL_DIR = os.path.join(skills.BUNDLED, "unity-engineer").replace("\\", "/")
+SKILL_TEXT = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+SKILL_TEXT = re.sub(r"^---.*?---\s*", "", SKILL_TEXT, flags=re.S)
+SIZE_CAP = 7000
+
+
+def inline_brief(repo, name="unity-engineer", text_mode=False, inline=True):
+    return skills.brief_section([name], repo, WORK, "claude", text_mode, inline=inline)
+
+
+def skill_block(out, name):
+    """The part of a brief from this skill's heading to the end of the brief."""
+    return out.split(f"### Skill: {name}", 1)[1]
+
+
+def first_line(body):
+    return next(line for line in body.splitlines() if line.strip())
+
+
+def test_unity_engineer_inline_is_small_and_keeps_needed_sections():
+    out = inline_brief(os.path.join(WORK, "repo-unity"))
+    block = skill_block(out, "unity-engineer")
+    assert len(block) <= SIZE_CAP, f"inline unity-engineer is {len(block)} characters, cap {SIZE_CAP}"
+    secs = sections(SKILL_TEXT)
+    kept = [h for h in secs if any(k in h.lower() for k in skills.KEEP_HEADINGS)]
+    assert "The job and its definition of done" in kept and "Not your job" in kept
+    for h in kept:
+        assert first_line(secs[h]) in block, f"kept section lost its text: {h}"
+    assert "Workflow" in kept and "References" in kept
+    assert first_line(secs["Workflow"]) in block and "### Verify" in block, "Workflow lost its steps"
+    assert first_line(secs["How to think"]) not in block, "an unkept section's body was pasted"
+    assert "## How to think" not in block
+    assert first_line(secs["How to think"]) not in block, "an unkept section's body was pasted"
+    other = [line for line in block.splitlines() if line.startswith("Other sections of this skill")]
+    assert len(other) == 1, "missing the other-sections line"
+    assert f"(read {SKILL_DIR}/SKILL.md when the task needs them): " in other[0]
+    assert "How to think" in other[0] and "Who you are" in other[0]
+    assert "Workflow" not in other[0], "a kept section is named as other"
+    assert f"Its folder is {SKILL_DIR}:" in block, "the existing folder line is gone"
+
+
+def test_skill_without_headings_is_cut_with_its_path():
+    repo = os.path.join(WORK, "repo-plain")
+    folder = os.path.join(repo, ".claude", "skills", "plain").replace("\\", "/")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: plain\ndescription: a plain skill\n---\n" + "plain text line\n" * 900)
+    out = inline_brief(repo, name="plain")
+    block = skill_block(out, "plain")
+    assert f"(shortened; the rest is in {folder}/SKILL.md)" in block
+    assert len(block) < 6000 + 1000, f"no-heading skill was not cut: {len(block)} characters"
+    assert "Other sections of this skill" not in block
+
+
+def test_non_inline_briefs_are_unchanged():
+    repo = os.path.join(WORK, "repo-unity")
+    lean = inline_brief(repo, inline=False)
+    assert "### Skill:" not in lean
+    assert "- `aos-skills:unity-engineer`: load it with the Skill tool first and follow it." in lean
+    text = inline_brief(repo, text_mode=True, inline=True)
+    assert "## How to think" in text and "Other sections of this skill" not in text, "text mode changed"
+    assert "...(shortened)" in text and len(text) > 6000, "text mode should still paste the body up to 6000"
+
+
+if __name__ == "__main__":
+    shutil.rmtree(WORK, ignore_errors=True)
+    os.makedirs(WORK, exist_ok=True)
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print("ok", name)
+    print("all skill section tests passed")
