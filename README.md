@@ -78,6 +78,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   [Bundled skills](docs/configuration.md#bundled-skills)
 - **Questions read aloud.** Hear agents' questions, optionally in a cloned voice made on your PC, and
   dictate your answers. [Read aloud](docs/phone-and-voice.md#read-aloud-and-dictation)
+- **Local Mode for one-off tickets.** AOS never commits, merges or pushes in your repository. Accepted
+  work lands as uncommitted changes in your checkout for you to review and commit.
+  [Local Mode](docs/how-it-works.md#local-mode)
 
 ## How it works
 

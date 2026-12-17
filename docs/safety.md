@@ -63,6 +63,15 @@ shown. AOS stops the server and everything it started when the session ends, fai
 when AOS itself stops. `browse.py` can reach only the ports its own worktree was given, as described above.
 As with the rest of the guard, a dev server runs your project's code as you.
 
+## Local Mode
+
+In Local Mode AOS's own git calls against your repository are refused before git runs: `commit`, `merge`,
+`stash`, `update-ref`, `push`, `checkout`, `switch`, `reset`, `restore`, `rebase`, `cherry-pick`, `revert`,
+`pull`, `clean`, `add`, `rm`, `mv` and `am`, creating or deleting a branch, and `worktree move`, `lock` and
+`unlock`. A code path that forgot the mode fails with an error instead of changing your checkout. The
+calls AOS still makes (worktree add, apply, diff, status and its private snapshot index) do not move your
+branch, index or stash. Nothing is pushed.
+
 ## Safety and controls
 
 - The dashboard is served with a secret made at launch (dev mode keeps one in `.tmp\dev\token`, so
