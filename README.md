@@ -81,6 +81,15 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **Local Mode for one-off tickets.** AOS never commits, merges or pushes in your repository. Accepted
   work lands as uncommitted changes in your checkout for you to review and commit.
   [Local Mode](docs/how-it-works.md#local-mode)
+- **Push and sync, opt-in.** AOS can push your base branch after each landing and fetch the remote before
+  each batch, as a fast-forward only. Off by default; a diverged branch holds and asks instead of merging.
+  [Pushing and syncing](docs/how-it-works.md#pushing-and-syncing)
+- **A project survey.** An agent maps the project's layout, build and test commands, conventions and
+  guidance files into `PROJECT.md`, which planners and agents read before they start.
+  [The project survey](docs/how-it-works.md#the-project-survey)
+- **Contracts.** Name what other work relies on, such as an API, shared types or a locked spec. Plans must
+  cover the users of a `with-users` contract they change, and briefs and review carry the contract.
+  [Contracts](docs/how-it-works.md#contracts)
 - **Jira tickets (optional, off by default).** Turn on Use Jira in Settings, then name a Jira Cloud ticket in
   a goal, by link or key, and AOS fetches it and gives the planner its text. The planner never gets Jira
   access. [Jira tickets](docs/configuration.md#jira-tickets)
@@ -105,7 +114,7 @@ flowchart LR
 1. **Plan.** You type a goal. The orchestrator reads the repository and returns work items, each with a
    task type, the files it may change, a pass mark and its dependencies. You approve them, or let plans
    queue by themselves.
-2. **Route.** Each of the 30 task types (feature, bugfix, tests, refactor, ui, docs, research, playtest,
+2. **Route.** Each of the 31 task types (feature, bugfix, tests, refactor, ui, docs, research, playtest,
    visual-check, e2e, migration, dependency, unity-editor, asset-3d, copy and more; the packs that are on decide which plans offer)
    has a cheap, mid and top model. Items start on the type's default tier.
 3. **Work.** Each item runs as its own agent session on a new branch in its own worktree, which AOS

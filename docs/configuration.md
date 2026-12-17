@@ -27,6 +27,39 @@ so a repository's own `.aos\config.json` cannot turn it on until you trust that 
 **Local Mode** checkbox beside "Hold items whose files another agent holds". What the mode does, and what
 it costs, is in [How AOS works](how-it-works.md#local-mode).
 
+## Pushing and syncing
+
+`remote` sets pushing and syncing for the repository. The default is
+`{"name": "origin", "push": "off", "sync": "off"}`: nothing is pushed or fetched until you change it. It is
+a trusted setting, and it is off in Local Mode. In Settings it is the **Remote** row. What each mode does is
+in [How AOS works](how-it-works.md#pushing-and-syncing).
+
+| Key | Values | Meaning |
+|---|---|---|
+| `remote.name` | a remote name, such as `origin` | The git remote, as listed by `git remote`. Never a URL. A name that is not valid turns push and sync off. |
+| `remote.push` | `off`, `ask`, `auto` | `off`: nothing is pushed. `ask`: a Push button and a Needs you card while the base branch is ahead. `auto`: pushed right after each landing. |
+| `remote.sync` | `off`, `before-batch` | `before-batch`: fetch before each batch, fast-forward the base branch to the remote's, and hold the batch if the two have diverged. |
+
+Only the base branch is pushed, always as a fast-forward. `sync` is off even when `push` is on.
+
+## Contracts
+
+`.aos\contracts.json` holds the repository's contracts, a JSON list with one entry per contract. Settings
+writes it (**Contracts**), and so does accepting the survey's candidates. Each entry has these fields:
+
+| Field | Meaning |
+|---|---|
+| `name` | A unique name. The report section `## Contract <name>` uses it. |
+| `kind` | `api`, `types`, `schema`, `spec`, `tokens`, `golden` or `env`. A label for briefs. |
+| `owner` | The part that defines the contract, such as a folder. |
+| `used_by` | Paths or globs of the parts that depend on it. |
+| `files` | Paths or globs where the contract is defined. |
+| `doc` | The contract's doc, relative to `.aos\`. Blank: `records/contracts/<name>.md`, with the name in lower case and hyphens. |
+| `change` | `with-users`, `approve` or `free`. Blank: the default for the kind (`with-users` for `api`, `types`, `schema` and `env`; `approve` for `spec`, `tokens` and `golden`). |
+| `evidence` | Why the contract was proposed, as the survey gave it. |
+
+What each change rule means, and the plan check, is in [How AOS works](how-it-works.md#contracts).
+
 ## Packs
 
 A project turns on packs for the kinds of work it does: `software` (always on), `web`, `game-unity`,
@@ -212,6 +245,8 @@ its newest entries, and the line after it names the file that holds the rest. Th
 | `plan_budgets.changes` | `4000` | What changed since the last plan | the reports named in it |
 | `plan_budgets.existing` | `3000` | Accepted work to fold into the records | the work's brief paths |
 | `plan_budgets.training` | `6000` | Training document sections the plan needs | the training document, by path |
+| `plan_budgets.survey` | `3000` | The project survey's Layout, build and test and Conventions sections | `.aos/records/PROJECT.md` |
+| `plan_budgets.contracts` | `2000` | The contracts list | `.aos/contracts.json` |
 
 ## Review and escalation
 
