@@ -92,6 +92,26 @@ branch, index or stash. Nothing is pushed.
   branch; after a failed batch, automatic batches wait 10 minutes or until you run one yourself.
 - Closing AOS (Ctrl+C) stops the sessions it started.
 
+## Jira tickets
+
+Jira is optional. When it is set up, AOS only reads from it: every request is a GET, and nothing is
+written back. Setup and what the planner gets are in [Jira tickets](configuration.md#jira-tickets).
+
+- **The token goes only to your site.** It is sent in the `Authorization` header of a request to the
+  https site you set, and to no other host. Redirects are refused, so the header is never sent again to
+  another address (`aos/trackers/jira.py`, `_NoRedirect`).
+- **The token stays hidden.** The dashboard gets only whether a token is set and where it came from. The
+  token is not written to a ticket file or the plan prompt, and the log lines AOS writes for tickets do
+  not contain it.
+- **A new host clears the saved token.** If the site's host changes and the same save does not type a new
+  token, AOS removes the saved one. Paste the token again (`aos/server.py`, `save_jira`).
+- **Ticket text is data.** Anyone who can edit a ticket can write its text. AOS puts the text in a fence
+  that the text cannot close, and marks it as data that never changes AOS's rules (`aos/trackers/__init__.py`,
+  `fence_for`, `RULE_LINE`, `FILE_LINE`).
+- **The planner never gets Jira access.** AOS fetches the tickets before the plan starts and gives the
+  planner only the text it fetched.
+- **Attachments are never downloaded.** A ticket file lists each attachment's name, size and type only.
+
 ## Guard hooks
 
 Every session runs `aos/guard.py` as a hook, so it keeps to its role whichever CLI runs it:
