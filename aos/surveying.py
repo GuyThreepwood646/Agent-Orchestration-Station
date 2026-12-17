@@ -28,10 +28,10 @@ OPEN_STATUSES = ("queued", "proposed", "running", "needs_input", "failed")
 STATUS_TTL = 60.0
 
 
-def _clean_report(text):
-    """The PROJECT.md text inside a report: from the '# Project survey' title on, without a closing code fence."""
+def _clean_report(text, title="Project survey"):
+    """The document inside a report: from its '# <title>' line on, without a closing code fence."""
     text = (text or "").strip()
-    m = re.search(r"^# Project survey[ \t]*$", text, re.M)
+    m = re.search(rf"^# {title}[ \t]*$", text, re.M)
     if m:
         wrapped = "```" in text[:m.start()]               # the whole file inside a code fence: drop the closing one
         text = text[m.start():]
@@ -93,9 +93,50 @@ class SurveyMixin:
     def survey_item_open(self):
         """The id of a survey item still waiting, running or failed (not cancelled), or None."""
         marks = ",".join("?" * len(OPEN_STATUSES))
-        rows = self.store.query(f"SELECT id FROM work_items WHERE archived=0 AND task_type=? AND status IN ({marks}) "
-                                "ORDER BY id DESC LIMIT 1", (SURVEY_TYPE, *OPEN_STATUSES))
-        return rows[0]["id"] if rows else None
+        rows = self.store.query(f"SELECT * FROM work_items WHERE archived=0 AND task_type=? AND status IN ({marks}) "
+                                "ORDER BY id DESC", (SURVEY_TYPE, *OPEN_STATUSES))
+        return next((r["id"] for r in rows if not self.map_folder(r)), None)
+
+    # ---------------------------------------------------------------- the workspace map
+    def map_folder(self, item):
+        """The workspace folder when this survey item (or the first attempt of it) is a workspace map, else ''."""
+        return self.store.kv_get(f"wsmap:{self._root(item)['id']}") or ""
+
+    def map_item_open(self, folder):
+        marks = ",".join("?" * len(OPEN_STATUSES))
+        rows = self.store.query(f"SELECT * FROM work_items WHERE archived=0 AND task_type=? AND status IN ({marks}) "
+                                "ORDER BY id DESC", (SURVEY_TYPE, *OPEN_STATUSES))
+        return next((r["id"] for r in rows if self.map_folder(r) == folder), None)
+
+    def map_survey_run(self, folder, name, brief):
+        """Create the map item here, approved. It is marked before it is queued."""
+        self._need_trust()
+        iid = self.create_item(
+            f"Map the workspace {name}", brief, task_type=SURVEY_TYPE, files=[], priority=3, status="proposed",
+            pass_mark="The final report is the full MAP.md text, in the Workspace map format of the "
+                      "project-survey skill.",
+            notes="Workspace map")
+        self.store.kv_set(f"wsmap:{iid}", folder)
+        self.store.update("work_items", iid, status="queued")
+        self.log("survey", f"#{iid} workspace map started for {name}")
+        return iid
+
+    def survey_retry_text(self, item):
+        """What a sent-back survey item is told to report again."""
+        if self.map_folder(item):
+            return "Your last report was not a usable workspace map. Fix these and report the full MAP.md text:"
+        return "Your last report was not a usable project survey. Fix these and report the full PROJECT.md text:"
+
+    def _map_take(self, folder, item, report):
+        from .workspace import Workspace
+        text = _clean_report(report, "Workspace map")
+        parsed = survey.parse_map(text)
+        if parsed["errors"]:
+            return [f"{n}. {w}" for n, w in enumerate(parsed["errors"], 1)]
+        Workspace(folder).map_write(text, parsed["contracts"])
+        self.log("survey", f"MAP.md written from #{item['id']}; {len(parsed['contracts'])} candidate contract(s)"
+                           + (f" (warnings: {'; '.join(parsed['warnings'])[:300]})" if parsed["warnings"] else ""))
+        return []
 
     # ---------------------------------------------------------------- staleness
     def _survey_git_count(self, since):
@@ -156,7 +197,11 @@ class SurveyMixin:
 
     def survey_take(self, item, s, report):
         """Called when a survey item's report arrives. [] when the survey was taken in (PROJECT.md written,
-        candidates and settings stored); else the findings that send the item back."""
+        candidates and settings stored); else the findings that send the item back. A workspace map item goes to
+        the workspace's records instead."""
+        folder = self.map_folder(item)
+        if folder:
+            return self._map_take(folder, item, report)
         text = _clean_report(report)
         parsed, findings = check_report(text)
         if findings:

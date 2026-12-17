@@ -354,6 +354,22 @@ def make_handler(app, port):
                     folder = ws.folder
                     app.close_workspace(folder)
                     return self._send(200, {"folder": app.open_workspace(folder).folder})
+                if p == "/api/workspaces/map":
+                    return self._send(200, app.workspace(b["folder"]).map_run(app))
+                if p == "/api/workspaces/map_dismiss":
+                    return self._send(200, app.workspace(b["folder"]).map_dismiss())
+                if p.startswith("/api/workspaces/contracts/"):
+                    ws = app.workspace(b["folder"])
+                    what = p[len("/api/workspaces/contracts/"):]
+                    if what == "accept":
+                        return self._send(200, ws.contracts_accept(b.get("names")))
+                    if what == "drop":
+                        return self._send(200, ws.contracts_drop(b.get("names")))
+                    if what == "save":
+                        return self._send(200, ws.contract_set(b.get("contract") or {}, b.get("old") or None))
+                    if what == "remove":
+                        return self._send(200, ws.contract_remove(str(b.get("name", ""))))
+                    return self._send(404, {"error": "not found"})
                 if p == "/api/workspaces/local_mode":
                     app.workspace(b["folder"]).set_local_mode(bool(b.get("on")), app)
                     return self._send(200, {"ok": True})

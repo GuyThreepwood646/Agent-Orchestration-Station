@@ -3929,11 +3929,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 # Not a survey: back it goes, like a send-back, with the parser's warnings as the findings.
                 text = "\n".join(findings)
                 self.store.update("work_items", item["id"], status="sent_back", review=_keep_report(report)[:4000],
-                                  notes="Sent back: the report is not a usable project survey."[:500])
-                self.log("review", f"#{item['id']} sent back: the report is not a usable project survey")
+                                  notes="Sent back: the report is not a usable survey.")
+                self.log("review", f"#{item['id']} sent back: the report is not a usable survey")
                 self._next_attempt(self.store.get("work_items", item["id"]), "survey report not usable",
-                                   "Your last report was not a usable project survey. Fix these and report the full "
-                                   "PROJECT.md text:\n" + text, None, session=None, findings=text)
+                                   self.survey_retry_text(item) + "\n" + text, None, session=None, findings=text)
                 return
         self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=_keep_report(report),
                           notes="Report ready." if ok else f"No report (exit {code}).")
