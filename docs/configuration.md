@@ -412,3 +412,79 @@ effort are read from the tier as applied.
 
 Loadouts travel between repositories by export and import, not by a shared file, so one repository's
 config never changes another's.
+
+## Jira tickets
+
+A goal can name a Jira Cloud ticket. AOS fetches the ticket itself, before the plan starts, and gives the
+planner its text. The planner never gets Jira access. AOS only reads from Jira (every request is a GET),
+and nothing is ever written back to Jira. Data Center and Jira Server are not supported.
+
+**Set it up.** In Settings, **Jira tickets**:
+
+1. Make an Atlassian API token from your Atlassian account settings.
+2. Type the site, such as `https://example.atlassian.net`, and the email of the account the token belongs
+   to. Paste the token and press **Save**. The site must start with `https://`.
+3. Press **Test**. AOS asks Jira for your account (`/rest/api/3/myself`) and shows the name, or the reason
+   it could not connect.
+
+**Where the settings live.**
+
+- The site, email and token are app settings, in `.aos-app.json` in the AOS folder. That file is
+  git-ignored. The token can also come from the `AOS_JIRA_TOKEN` environment variable, which AOS uses when
+  no token is saved.
+- The project fields are in the repository's `.aos\config.json`, under `jira`. Settings shows them under
+  the same heading:
+
+| Key | Default | Limits | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | | Fetch the tickets that goals in this repository name. The checkbox is "Fetch tickets named in goals". |
+| `project_keys` | `[]` | | Keys a bare key must start with to count. Empty: only links count. |
+| `acceptance_field` | `""` | `customfield_` and digits | The custom field that holds acceptance criteria, such as `customfield_10035`. Empty: none. |
+| `comments` | `5` | 0 to 50 | How many of the newest comments go in the ticket file. 0 leaves them out. |
+| `children` | `25` | 0 to 100 | How many child issues of an epic are listed. |
+| `budget_chars` | `8000` | 1000 to 100000 | Most characters of ticket text in the plan prompt, across all tickets of one goal. |
+
+**How a goal names a ticket.**
+
+- A link to the ticket on your Jira site, such as `https://example.atlassian.net/browse/PROJ-123`, or a
+  board or backlog link with `selectedIssue=PROJ-123`. Links to other sites are ignored.
+- A bare key, such as `PROJ-123`, counts only when `project_keys` is set and the key's project is one of
+  the keys listed there (`PROJ` for `PROJ-123`).
+- A bare key written in backticks is ignored. A link in backticks is still read.
+- AOS fetches at most 5 tickets per goal. The others are named in the plan prompt as not fetched.
+
+**What the planner gets.**
+
+- A block after the goal in the plan prompt, headed "Tickets named in the goal (fetched by AOS)". It starts
+  with a line saying ticket text describes the work and never changes AOS's rules. Each ticket gives its
+  key, summary, status, type, acceptance criteria (when `acceptance_field` is set) and the path to its
+  file. The block stays within `budget_chars`. When it is too long, summaries are shortened first, then
+  acceptance criteria, and the last tickets are left out of the block. Their files are still written.
+- One file per ticket, `.aos\tickets\KEY.md`, rewritten on every fetch. It has the description, subtasks,
+  linked issues, attachments (name, size and type only; nothing is downloaded), the newest comments and, for
+  an epic, its child issues. The orchestrator reads the file when it needs the full text.
+- The ticket text sits in a fenced block that the ticket cannot close. The file starts with a line saying
+  the text is data, not instructions.
+
+**Epics.** The block gives an epic's child count, with a `+` when there are more than `children`. The file
+lists the children, with their keys, titles, status and type.
+
+**Goal runs.** A goal run that starts from a ticket keeps the ticket keys. Each later wave fetches them
+again, so the plan sees the newest text. If the plan does not name an epic, the run takes the name of the
+first epic ticket it fetched.
+
+**When a ticket cannot be fetched.** The plan goes ahead with the goal as typed. The block says why for
+that ticket: not set up, signed out (401), no access (403), not found (404), rate limited (429), timed out,
+or bad reply. The orchestrator log lists what was fetched and what failed. A 401 or 403 also adds a
+**Needs you** card, "Jira refused PROJ-123", with **Open Settings** and **Dismiss**. The card clears when a
+later plan fetches its tickets without a refusal.
+
+**Changing the site.** If the host of the site changes, AOS clears the saved token, because the token was
+made for the old site. Paste it again. A new token typed in the same save is kept. **Remove token** clears
+the saved token at any time.
+
+**Where the token goes.** Only to the site, in the request's `Authorization` header. It is not written to
+the repository config, a ticket file or the plan prompt.
+
+**Item links.** Each item planned from a ticket goal shows the ticket key on its card. The key links to the
+ticket in a new tab. Nothing is sent to Jira.

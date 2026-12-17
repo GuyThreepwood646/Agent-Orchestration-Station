@@ -81,6 +81,8 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **Local Mode for one-off tickets.** AOS never commits, merges or pushes in your repository. Accepted
   work lands as uncommitted changes in your checkout for you to review and commit.
   [Local Mode](docs/how-it-works.md#local-mode)
+- **Jira tickets.** Name a Jira Cloud ticket in a goal, by link or key, and AOS fetches it and gives the
+  planner its text. The planner never gets Jira access. [Jira tickets](docs/configuration.md#jira-tickets)
 
 ## How it works
 

@@ -12,6 +12,8 @@ Back to the [README](../README.md).
    carries the model-router skill's routing and splitting rules, the project's training document,
    the work in flight and the "tried and dropped" list. Items arrive as *proposed*; approve them, or
    turn on "Queue orchestrator plans without my approval". You can also add items by hand.
+   If the goal names a Jira Cloud ticket, AOS fetches it first and gives the orchestrator its text. See
+   [Jira tickets](configuration.md#jira-tickets).
 2. **Route.** Every task type has three tiers (cheap, mid, top), each a provider and model. Items
    start on the task type's default tier. The orchestrator may start an item higher only with a stated
    reason; without one it stays on the default (skill section 5). You can change an item's tier while
