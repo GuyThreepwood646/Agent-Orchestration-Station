@@ -431,6 +431,7 @@
 
   <div data-pane="work">
     <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
+    <div id="remoteLine" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"></div>
     <section id="needsPanel" style="display:none">
       <h2>Needs you <span class="info" tabindex="0" role="img" aria-label="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones." data-tip="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones."></span>
         <button class="b shrink" id="retryAllBtn" style="float:right;margin-left:6px;display:none">Retry all failed</button>
@@ -919,6 +920,15 @@
           <span></span>
           <button class="b primary shrink" id="saveSimple">Save</button>
         </div>
+        <div class="row">
+          <label class="shrink muted lblw" title="Pushing your base branch to a git remote, and keeping it level with the remote's. Only the base branch, only as a fast-forward: AOS never forces a push, never pushes item branches or tags. Off by default.">Remote</label>
+          <input id="remName" class="shrink" style="width:110px" placeholder="origin" title="The git remote to use (a name from git remote)">
+          <label class="shrink muted" title="Off: nothing is pushed. Ask: a card after each landing, with a Push button. Auto: pushed right after each landing.">push</label>
+          <select id="remPush" class="shrink" style="width:90px"><option value="off">off</option><option value="ask">ask</option><option value="auto">auto</option></select>
+          <label class="shrink muted" title="Before each batch AOS fetches, and fast-forwards your base branch if the remote is ahead. If the two have diverged the batch waits and asks.">sync</label>
+          <select id="remSync" class="shrink" style="width:150px"><option value="off">off</option><option value="before-batch">before each batch</option></select>
+          <span id="remNote" class="muted"></span>
+        </div>
       </div>
     </section>
     <section>
@@ -1061,6 +1071,15 @@ function needCard(e) {
       body = `<div class="muted" style="margin-top:4px">Batch ${e.batch} is held. Its changes are not applied to your checkout yet.</div>`
         + ((e.held_files || []).length ? `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.held_files.map(esc).join("\n")}</div>` : "");
       btns = `<button class="b primary" onclick="localAct(${e.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${e.batch}, 'drop')">Drop</button>`;
+    }
+    if (e.kind === "remote_push") {
+      btns = `<button class="b primary" onclick="remotePush()">Push</button> <button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "remote_failed") {
+      btns = `<button class="b primary" onclick="remotePush()">Retry</button> <button class="b" onclick="remoteAct('dismiss')">Dismiss</button>`;
+    }
+    if (e.kind === "remote_sync_hold") {
+      btns = `<button class="b primary" onclick="remoteAct('check')">Check again</button> <button class="b" onclick="remoteAct('sync_off')">Turn sync off</button>`;
     }
     if (e.kind === "trust") {
       const val = v => v === null ? "(not set)" : JSON.stringify(v);
@@ -2467,6 +2486,7 @@ function renderWork(full, runningS) {
   if (full || runningS.length) renderSessions();
   renderEvents();
   renderLocal();
+  renderRemote();
   if (!full) return;
   const o = S.config.orchestrator;
   const pol = S.policy || {};
@@ -2620,6 +2640,27 @@ function renderLocal() {
         ${b.status === "held" ? `<button class="b primary" onclick="localAct(${b.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${b.batch}, 'drop')">Drop</button>` : ""}
       </div>
     </div>`).join("") : `<div class="empty">No batches applied yet. Accepted work appears here once a batch applies it.</div>`);
+}
+// Push and sync (the remote setting): a status line on the Work tab while either is on, with a Push button
+// when the base branch is ahead. S.remote is read from local refs: it never fetches.
+function renderRemote() {
+  const r = S.remote || {}, el = $("#remoteLine");
+  const on = r.push && (r.push !== "off" || r.sync !== "off");
+  el.style.display = on ? "" : "none";
+  if (!on) return;
+  const base = S.config.base_branch || "main";
+  const text = `${r.remote}/${base}: ${r.ahead} to push, ${r.behind} behind` + (r.last_push ? `, last push ${when(r.last_push)}` : "");
+  setHTML("#remoteLine", `<b>${esc(text)}</b>` + (r.error ? ` <span class="bad">${esc(r.error)}</span>` : "")
+    + (r.push !== "off" && r.ahead ? ` <button class="b primary shrink" onclick="remotePush()">Push</button>` : ""));
+}
+async function remotePush() {
+  const j = await post("/api/remote/push", {}), r = j.result || {};
+  toast(r.ok ? `Pushed ${r.pushed} commit(s) to ${r.remote}/${r.branch}.` : `Push failed (${r.kind}). See Needs you.`);
+}
+async function remoteAct(what) {
+  const j = await post(`/api/remote/${what}`, {});
+  toast(what === "check" ? (j.result && j.result.state === "clear" ? "Checked: they no longer diverge." : "Still diverged.")
+        : what === "sync_off" ? "Sync turned off." : "Done.");
 }
 function copyLocal(n) {
   navigator.clipboard.writeText(localMsgs[n] || "").then(() => toast("Copied the suggested message."), () => toast("Could not copy. Select the text instead."));
@@ -2785,6 +2826,10 @@ function loadCfgForms() {
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
   $("#localMode").checked = !!c.local_mode;
+  const rm = c.remote || {};
+  $("#remName").value = rm.name || "origin"; $("#remPush").value = rm.push || "off"; $("#remSync").value = rm.sync || "off";
+  for (const id of ["#remName", "#remPush", "#remSync"]) $(id).disabled = !!c.local_mode;
+  $("#remNote").textContent = c.local_mode ? "Off in Local Mode" : "";
   const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
   $("#chMode").value = ch.mode || ""; $("#chEpic").value = ch.epic || "";
   $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
@@ -3486,6 +3531,7 @@ $("#saveSimple").onclick = async () => {
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
   c.local_mode = $("#localMode").checked;
+  c.remote = {...(c.remote || {}), name: $("#remName").value.trim() || "origin", push: $("#remPush").value, sync: $("#remSync").value};
   c.chapters = {...(c.chapters || {}), mode: $("#chMode").value, epic: $("#chEpic").value.trim(),
                 trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),

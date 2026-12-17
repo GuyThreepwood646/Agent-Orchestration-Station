@@ -33,6 +33,7 @@ from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
+from .gitsync import RemoteHold, RemoteMixin
 from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
@@ -755,7 +756,7 @@ def _hiccup_link(item):
     return str(item["tier_reason"] or "").startswith(INFRA_REASON)
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -809,6 +810,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin):
         # themselves with batch.clear_untracked on).
         self.held_untracked = None
         self._untracked_check = 0.0
+        self._remote_init()        # push and sync (aos/gitsync.py)
         # Work without me (an app-wide switch the App sets on every engine): the orchestrator stands in for
         # you. Batches run and clear what is in their way, plans are queued, failed items get one more try,
         # and questions and stuck reviews are settled by the orchestrator instead of waiting in Needs you.
@@ -6424,6 +6426,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "text": f"Batch {b['batch']} passed its tests but does not apply over your changes to "
                                 f"{', '.join(b['held_files'][:6])}. Nothing was changed in your checkout. Clear the way "
                                 "and Retry, or Drop the batch."})
+        out += self.remote_needs()
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
@@ -7445,6 +7448,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         if self.batch_hold and time.time() < self.batch_hold[0]:
             return                       # a batch just failed for a reason retrying will not fix
+        if self.remote_hold():
+            return                       # the base and the remote diverged: waits for you in Needs you
         if self.held_untracked:
             # Rerunning the batch would only fail at the same step after its tests: look again at
             # most once a minute, and go on once the files are gone (or clear them, if allowed).
@@ -7968,7 +7973,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         local = self.local_mode
         runs = 0
         probing = False                     # a diagnostic run for the failure record: not a bisect run
+        landed = False                     # the base branch moved: push it (remote.push) once the lock is free
         try:
+            if not local:
+                self._sync_before_batch(note)       # remote.sync: fast-forward to the remote, or hold if diverged
             # Local Mode: the integration worktree is detached at a snapshot of the checkout as it is now.
             base_head = git_ops.snapshot(self.repo) if local else git_ops.rev(self.repo, base)
             if not os.path.isdir(wt):
@@ -8158,19 +8166,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 new_head = git_ops.rev(wt, "HEAD")
                 if git_ops.rev(self.repo, base) != base_head:
                     raise RuntimeError(f"{base} moved while the batch ran; items go back to ready")
-                if git_ops.current_branch(self.repo) == base:
-                    same, differ = self._untracked_in_the_way(new_head)
-                    if (same or differ) and self._clears_untracked():
-                        note(f"\n{self._clear_untracked(new_head)[0]}")
-                    elif same or differ:
-                        self.held_untracked = {"target": new_head, "same": same, "differ": differ}
-                        self._untracked_check = time.time()
-                        raise RuntimeError(f"{len(same) + len(differ)} untracked file(s) in the main checkout "
-                                           f"are in the way of the merge ({len(same)} match what it brings, "
-                                           f"{len(differ)} differ); items go back to ready")
-                    git_ops.git(self.repo, "merge", "-q", "--ff-only", new_head)
-                else:
-                    git_ops.git(self.repo, "branch", "-f", base, new_head)
+                self._fast_forward_base(base, new_head, note)
+                landed = True
                 note(f"\n{base} advanced to {new_head[:10]}")
             for it in good:
                 if local:
@@ -8223,10 +8220,31 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("batches", bid, status="error", ended=time.time(), test_runs=runs)
             self.log("error", f"batch {bid}: {e}")
             # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
-            self.batch_hold = (time.time() + 600, str(e))
+            # (A sync hold has its own Needs you card and waits for it instead.)
+            if not isinstance(e, RemoteHold):
+                self.batch_hold = (time.time() + 600, str(e))
         finally:
             logf.close()
             self.batch_lock.release()
+        if landed:
+            self._after_landing()
+
+    def _fast_forward_base(self, base, new_head, note):
+        """Move the base branch to new_head (a descendant of it): in the main checkout when it is on the base
+        branch, with the untracked files in the way cleared or held; otherwise by moving the branch ref."""
+        if git_ops.current_branch(self.repo) == base:
+            same, differ = self._untracked_in_the_way(new_head)
+            if (same or differ) and self._clears_untracked():
+                note(f"\n{self._clear_untracked(new_head)[0]}")
+            elif same or differ:
+                self.held_untracked = {"target": new_head, "same": same, "differ": differ}
+                self._untracked_check = time.time()
+                raise RuntimeError(f"{len(same) + len(differ)} untracked file(s) in the main checkout "
+                                   f"are in the way of the merge ({len(same)} match what it brings, "
+                                   f"{len(differ)} differ); items go back to ready")
+            git_ops.git(self.repo, "merge", "-q", "--ff-only", new_head)
+        else:
+            git_ops.git(self.repo, "branch", "-f", base, new_head)
 
     def _branches_in_use(self, exclude=None):
         """Branches a live item (other than exclude) still needs: the one it starts from, the one a
@@ -8552,6 +8570,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "batch_running": self.batch_lock.locked(),
             "local_mode": self.local_mode,
             "local_applied": self.local_applied(),          # also with the setting off: held batches still need you
+            "remote": self.remote_status(),                 # push and sync (aos/gitsync.py); no fetch here
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
             # Every live session, archived ones and those past the list's limit included: a restart kills them.
