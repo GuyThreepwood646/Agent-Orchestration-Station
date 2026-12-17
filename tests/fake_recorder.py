@@ -11,6 +11,7 @@ the folder named by AOS_TEST_CALLS, then answers by the kind of brief:
   implement  appends a line to each claimed file
   report     a one-finding report
   review     accepts
+With the file named by AOS_TEST_APIFAIL present, a close-out and a read-back fail as an API error.
 Plans and chats print a Claude Code style result line with a session id."""
 import json
 import os
@@ -45,6 +46,14 @@ def result(obj, conv):
 resume = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else ""
 if resume == "gone":
     print(f"No conversation found with session ID: {resume}")
+    sys.exit(1)
+if os.path.exists(os.environ.get("AOS_TEST_APIFAIL", "-")) and (
+        "## This chapter ends" in brief or "You take over as the orchestrator" in brief):
+    # An API outage as Claude Code reports it: an error result after its retries, with no tokens.
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+                      "result": "API Error: unable to reach the API", "session_id": resume,
+                      "usage": {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 0}}))
     sys.exit(1)
 if "## This chapter ends" in brief:
     result({"summary": "Chapter summary.", "notes": ["Watch the flaky test."],

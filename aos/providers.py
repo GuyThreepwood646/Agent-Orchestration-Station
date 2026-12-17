@@ -1034,6 +1034,28 @@ def parse_usage(text):
     return found
 
 
+def api_error(out):
+    """True when a CLI run failed for a reason that passes: its result event says is_error with
+    terminal_reason "api_error" (the API was down or unreachable), or it used no tokens and gave no text.
+    A CLI that reports no usage at all (text mode) is never counted as failed here."""
+    for line in reversed(strip_terminal_codes(out or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != "result":
+            continue
+        if obj.get("is_error") and obj.get("terminal_reason") == "api_error":
+            return True
+        u = parse_usage(line)
+        return bool(u and not (u["input"] or u["cache_read"] or u["cache_write"] or u["output"])
+                    and not str(obj.get("result") or "").strip())
+    return False
+
+
 def last_context(text):
     """Input tokens the last model call of a run read (fresh, cached and cache-written): about what
     resuming the conversation costs per call. From Claude Code's stream-json assistant events and

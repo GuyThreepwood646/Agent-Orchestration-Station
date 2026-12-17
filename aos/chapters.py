@@ -109,6 +109,9 @@ The other files, with their sizes; read the ones the work in flight concerns:
 {index}
 """
 READBACK_RECORDS_CAP = 2000
+# A close-out or read-back call that cannot reach the model (an API outage) is tried again from chapter_tick.
+CALL_TRIES = 3
+CALL_RETRY_SECONDS = 300
 
 STATE_TEMPLATE = """# State ({now})
 
@@ -224,7 +227,9 @@ class ChapterMixin:
         if resumed:
             text = RECORDS_AGAIN.format(root=r.root)
         else:
-            text = RECORDS_BRIEF.format(root=r.root, index=r.index(), state=r.path("STATE.md"), knowledge=know,
+            # The short list the read-back uses, cut to the same size: a first plan does not need every file.
+            index = cut_section(r.readback_index(self.knowledge_file()), READBACK_RECORDS_CAP, r.root)
+            text = RECORDS_BRIEF.format(root=r.root, index=index, state=r.path("STATE.md"), knowledge=know,
                                         rules=r.path(RULES))
         fold = self._fold_list()
         if fold and kind != "curate" and kind != "close":
@@ -395,7 +400,15 @@ class ChapterMixin:
         self.fold_scan()
         if getattr(self, "_closing", False) or self.orch_lock.locked():
             return
+        rb = self.readback_pending()
+        if rb and rb.get("retry"):                 # the read-back could not reach the model: try again when due
+            if self.quiet() and time.time() >= float(rb["retry"].get("next") or 0):
+                self._closing = True
+                threading.Thread(target=self._retry_readback, daemon=True).start()
+            return
         due = self.chapter_due()
+        if due and float(self.store.kv_get("chapter_close_next") or 0) > time.time():
+            return                                 # the close-out could not reach the model: not yet
         if due and self.quiet() and not self.readback_pending():
             if not self.store.kv_get("chapter_close"):
                 self.store.kv_set("chapter_close", due[:300])
@@ -413,6 +426,14 @@ class ChapterMixin:
             self.store.kv_set("records_curated_at", str(time.time()))
             self._closing = True
             threading.Thread(target=self.curate, args=(why,), daemon=True).start()
+
+    def _retry_readback(self):
+        try:
+            self.readback()
+        except Exception as e:
+            self.log("error", f"the read-back retry: {e}")
+        finally:
+            self._closing = False
 
     # ------------------------------------------------------------------ curation and close-out calls
     def curate(self, why):
@@ -444,7 +465,8 @@ class ChapterMixin:
 
     def close_chapter(self, reason):
         """The close-out: the outgoing orchestrator curates and writes its summary; the chapter ends; the
-        incoming orchestrator reads back. Runs at a quiet point."""
+        incoming orchestrator reads back. Runs at a quiet point. When the close-out call could not reach the
+        model, the chapter stays open and chapter_tick tries again (up to CALL_TRIES calls in all)."""
         try:
             ch = self.chapter()
             summary, notes = "", []
@@ -464,7 +486,18 @@ class ChapterMixin:
                                             max_turns=self.cfg["orchestrator"].get("max_turns", 15))
                     finally:
                         self.orch_busy = ""
-                if not r["killed"]:
+                if not r["killed"] and providers.api_error(r["out"]):
+                    tries = int(self.store.kv_get("chapter_close_tries") or 0) + 1
+                    self.store.update("sessions", r["sid"], status="failed", ended=time.time(), exit_code=r["code"])
+                    if tries < CALL_TRIES:
+                        self.store.kv_set("chapter_close_tries", str(tries))
+                        self.store.kv_set("chapter_close_next", str(time.time() + CALL_RETRY_SECONDS))
+                        self.log("orchestrator", "the close-out could not reach the model (API error); retrying in "
+                                                 f"{CALL_RETRY_SECONDS // 60} minutes")
+                        return
+                    self.log("orchestrator", f"the close-out could not reach the model in {tries} tries; "
+                                             "the chapter ends without a summary")
+                elif not r["killed"]:
                     data = providers.extract_json(r["result"] or "") or providers.extract_json(r["out"]) or {}
                     summary = str(data.get("summary") or "").strip()
                     notes = [str(n).strip() for n in data.get("notes") or [] if str(n).strip()][:10]
@@ -473,6 +506,8 @@ class ChapterMixin:
             self._write_chapter_summary(ch, reason, summary, notes)
             title = self.store.kv_get("chapter_next_title") or ""
             self.store.kv_set("chapter_close", "")
+            self.store.kv_set("chapter_close_tries", "")
+            self.store.kv_set("chapter_close_next", "")
             self.store.kv_set("chapter_next_title", "")
             self.new_chapter(reason, title=title)
             self.readback()
@@ -537,6 +572,24 @@ class ChapterMixin:
         data = providers.extract_json(r["result"] or "") or providers.extract_json(r["out"]) or {}
         self.store.update("sessions", r["sid"], status="done" if r["code"] == 0 else "failed", ended=time.time(),
                           exit_code=r["code"])
+        prior = self.readback_pending()
+        tries = int(((prior or {}).get("retry") or {}).get("tries") or 0)
+        if providers.api_error(r["out"]):
+            tries += 1
+            if tries < CALL_TRIES:
+                # Held as a waiting read-back, so no plan starts in the new chapter without it (plan, the goal
+                # run and the deferred consults all check readback_pending). chapter_tick tries again.
+                self.store.kv_set("readback_pending", json.dumps({
+                    "chapter": ch["id"], "title": ch["title"], "sid": r["sid"], "ts": time.time(), "mismatches": [],
+                    "text": "The read-back could not reach the model (API error); AOS tries again in "
+                            f"{CALL_RETRY_SECONDS // 60} minutes.",
+                    "retry": {"tries": tries, "next": time.time() + CALL_RETRY_SECONDS}}))
+                self.log("orchestrator", "the read-back could not reach the model (API error); retrying in "
+                                         f"{CALL_RETRY_SECONDS // 60} minutes")
+                return
+            self.log("orchestrator", f"the read-back could not reach the model in {tries} tries; it goes on without one")
+        if prior and prior.get("retry"):
+            self.store.kv_set("readback_pending", "")
         text = self._readback_text(data, r["result"])
         mism = self._readback_mismatches(data, text)
         if mism:
@@ -551,6 +604,8 @@ class ChapterMixin:
                                                               "sid": r["sid"], "ts": time.time(),
                                                               "mismatches": mism}))
             self.log("orchestrator", f"{ch['title']}: read-back waits for your approval or correction")
+        if prior and prior.get("retry") and not self.readback_pending():
+            self._release_held_work()           # a retry ended the wait: what was held for the read-back goes on
 
     @staticmethod
     def _readback_text(data, raw):
@@ -595,6 +650,10 @@ class ChapterMixin:
         self.log("orchestrator", f"{p['title']}: read-back approved" + (" with a correction" if correction.strip() else ""))
         if correction.strip():
             self.talk("A correction to your read-back, before you act: " + correction.strip())
+        self._release_held_work()
+
+    def _release_held_work(self):
+        """The consults and the plan that waited for the read-back start."""
         self._run_deferred()
         goal = self.store.kv_get("plan_after_readback")
         if goal:

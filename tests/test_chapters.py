@@ -78,6 +78,8 @@ open(os.path.join(repo, ".aos", "TRAINING.md"), "w").write("# Test rules\n\n## 7
 CALLS = os.path.join(WORK, "calls")
 os.makedirs(CALLS)
 os.environ["AOS_TEST_CALLS"] = CALLS
+APIFAIL = os.path.join(WORK, "apifail")
+os.environ["AOS_TEST_APIFAIL"] = APIFAIL
 
 e = Engine(repo)
 c = e.cfg.data
@@ -345,6 +347,63 @@ assert len(records_text) <= 2000, len(records_text)
 assert "RULES.md (" in records_text and "STATE.md (" in records_text, records_text
 assert "- archive/: " in records_text.replace("\\", "/"), records_text
 assert "knowledge/: " in records_text.replace("\\", "/"), records_text
+
+# A first plan lists the records as the read-back does: at most 2,000 characters however many files there are.
+first = e.records_section(False, "plan")
+listed = first.split("for you):\n", 1)[1].split("\nThe state generated", 1)[0]
+assert 0 < len(listed) <= 2000, len(listed)
+assert "knowledge/: " in listed.replace("\\", "/") or "more file(s)" in listed, listed[-400:]
+
+# A close-out that cannot reach the model (an API outage) keeps the chapter open and is tried again from
+# chapter_tick; after 3 calls the chapter ends with the empty summary. The read-back is retried the same way.
+e.store.kv_set("records_curate", "")
+e.store.kv_set("records_fold", "[]")
+open(APIFAIL, "w").close()
+ch_a = e.chapter()["id"]
+close_calls = lambda: len([x for x in calls() if "## This chapter ends" in x["brief"]])
+before = close_calls()
+e.store.kv_set("chapter_close", "test: api outage")
+e.chapter_tick()
+wait(e, lambda: not e._closing, 60)
+assert e.chapter()["id"] == ch_a and e.store.kv_get("chapter_close") == "test: api outage"
+assert e.store.kv_get("chapter_close_tries") == "1" and float(e.store.kv_get("chapter_close_next")) > time.time()
+assert close_calls() == before + 1 and not os.path.exists(rec.path(f"chapters/{ch_a}.md"))
+assert any("could not reach the model (API error); retrying in 5 minutes" in x["message"] for x in e.state()["events"])
+e.chapter_tick()                                    # not due yet: no new call
+time.sleep(1)
+assert close_calls() == before + 1 and not e._closing
+e.store.kv_set("chapter_close_next", "0")
+e.chapter_tick()
+wait(e, lambda: not e._closing, 60)
+assert e.chapter()["id"] == ch_a and e.store.kv_get("chapter_close_tries") == "2" and close_calls() == before + 2
+e.store.kv_set("chapter_close_next", "0")
+e.chapter_tick()
+wait(e, lambda: e.chapter()["id"] != ch_a and not e._closing, 60)
+assert close_calls() == before + 3
+assert "(the outgoing orchestrator wrote none)" in rec.read(f"chapters/{ch_a}.md")
+assert not e.store.kv_get("chapter_close") and not e.store.kv_get("chapter_close_tries") \
+    and not e.store.kv_get("chapter_close_next")
+# The new chapter's read-back failed too: it waits for a retry, and no plan starts without it.
+rbp = e.readback_pending()
+assert rbp and rbp["retry"]["tries"] == 1, rbp
+try:
+    e.plan("anything")
+    raise AssertionError("a plan must wait for the read-back")
+except ValueError as x:
+    assert "read-back" in str(x)
+rb_calls = lambda: len([x for x in calls() if "You take over as the orchestrator" in x["brief"]])
+n_rb = rb_calls()
+e.chapter_tick()                                    # not due yet
+time.sleep(1)
+assert rb_calls() == n_rb
+os.remove(APIFAIL)                                  # the API is back
+rbp["retry"]["next"] = 0
+e.store.kv_set("readback_pending", json.dumps(rbp))
+e.chapter_tick()
+wait(e, lambda: not e._closing and not (e.readback_pending() or {}).get("retry"), 60)
+rbp = e.readback_pending()
+assert rb_calls() == n_rb + 1 and rbp and "Quiet. #999 is next." in rbp["text"], rbp
+assert not e.store.kv_get("plan_after_readback"), "a held plan is released once, and only when the wait ends"
 
 print("OK")
 sys.stdout.flush()
