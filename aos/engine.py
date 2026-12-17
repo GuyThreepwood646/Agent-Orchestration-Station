@@ -34,6 +34,7 @@ from .deadlock import DEP_DONE, DeadlockMixin
 from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
+from .surveying import SURVEY_TYPE, SurveyMixin
 from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
@@ -756,7 +757,7 @@ def _hiccup_link(item):
     return str(item["tier_reason"] or "").startswith(INFRA_REASON)
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMixin):
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMixin, SurveyMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -2757,7 +2758,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             session += "\n" + self._scratch_where(item, scratch, report)
         if item["task_type"] == VGAC_TYPE:
             session += "\n" + self._vgac_brief(item)
-        text = "\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n" + item_text
+        # The project survey's conventions and guidance come after everything the sessions of a task type share.
+        about = "" if report else self.survey_brief_text(item["task_type"])
+        text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n"
+                + (about + "\n\n" if about else "") + item_text)
         if tail:
             text += "\n\n" + tail
         with open(brief, "w", encoding="utf-8") as f:
@@ -3907,6 +3911,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("error", f"#{item['id']} could not list the VGAC files it wrote: {e}")
         self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
                           exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
+        if ok and item["task_type"] == SURVEY_TYPE:
+            try:
+                findings = self.survey_take(item, s, report)
+            except Exception as e:                                   # noqa: BLE001
+                findings = [f"1. The survey could not be stored: {e}"]
+            if findings:
+                # Not a survey: back it goes, like a send-back, with the parser's warnings as the findings.
+                text = "\n".join(findings)
+                self.store.update("work_items", item["id"], status="sent_back", review=_keep_report(report)[:4000],
+                                  notes="Sent back: the report is not a usable project survey."[:500])
+                self.log("review", f"#{item['id']} sent back: the report is not a usable project survey")
+                self._next_attempt(self.store.get("work_items", item["id"]), "survey report not usable",
+                                   "Your last report was not a usable project survey. Fix these and report the full "
+                                   "PROJECT.md text:\n" + text, None, session=None, findings=text)
+                return
         self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=_keep_report(report),
                           notes="Report ready." if ok else f"No report (exit {code}).")
         if ok:
@@ -4243,7 +4262,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
                 report=(impl["summary"] or "(no report)")[-3000:], stat=stat or "(empty)", diff=diff or "(empty)",
                 evidence=self._evidence_list(item))
-            text = static_card + "\n\n" + rules + "\n" + session + "\n\n" + item_text
+            about = self.survey_brief_text(item["task_type"])
+            text = static_card + "\n\n" + rules + "\n" + session + "\n\n" + (about + "\n\n" if about else "") + item_text
             brief = os.path.join(wt, providers.BRIEF_NAME)
             with open(brief, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -6254,6 +6274,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if k == "chapter_ask":
             self.decide_chapter_ask(True)
             return "a fresh orchestrator takes over for the new work"
+        if k == "survey_first":
+            return f"started survey item #{self.survey_run('first open, you are away')}"
         item = self.store.get("work_items", n["item"]) if n.get("item") else None
         if not item:
             return ""
@@ -6427,6 +6449,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 f"{', '.join(b['held_files'][:6])}. Nothing was changed in your checkout. Clear the way "
                                 "and Retry, or Drop the batch."})
         out += self.remote_needs()
+        out += self.survey_needs()
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
@@ -7167,7 +7190,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
-            goal=goal + tickets, existing=parts["existing"], files=flist or "(empty)",
+            goal=goal + tickets, existing=parts["existing"],
+            files=(flist or "(empty)") + "\n\n" + self.survey_plan_text(),
             dropped=parts["dropped"] or "(nothing yet)",
             reports=(parts["reports"] or "(none)") + parts["findings"])
 
@@ -8578,6 +8602,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "local_mode": self.local_mode,
             "local_applied": self.local_applied(),          # also with the setting off: held batches still need you
             "remote": self.remote_status(),                 # push and sync (aos/gitsync.py); no fetch here
+            "survey": self.survey_status(),                 # the project survey (aos/surveying.py)
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
             # Every live session, archived ones and those past the list's limit included: a restart kills them.

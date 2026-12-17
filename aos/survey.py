@@ -25,15 +25,30 @@ _FENCE_RE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
 _SEP_CELL_RE = re.compile(r"[:\- ]+")
 
 
-def brief(repo_name, overview, previous=None):
-    """The task text for a survey agent. {out} is left in for the engine to replace."""
-    lines = [
-        f"Survey the repository {repo_name} and write its project survey.",
-        "",
-        "Follow the project-survey skill. Read the repository and change nothing in it.",
-        "Write only the file {out}, in the exact format the skill gives: the headings in order,",
-        "facts only, each with a file reference, under about 250 lines.",
-        "",
+def brief(repo_name, overview, previous=None, report=False):
+    """The task text for a survey agent. {out} is left in for the engine to replace.
+    report=True (the engine's survey task type): the agent writes no file; its final report is the PROJECT.md text."""
+    if report:
+        lines = [
+            f"Survey the repository {repo_name} and write its project survey.",
+            "",
+            "Follow the project-survey skill. Read the repository and change nothing in it, and write no file.",
+            "Your final report is the full text of PROJECT.md, in the exact format the skill gives: the",
+            "'# Project survey' title first, the Surveyed line, then the headings in order, facts only, each",
+            "with a file reference, under about 250 lines. Put nothing before the title and nothing after the",
+            "last section: no preamble, no summary, no code fence around the whole file.",
+            "",
+        ]
+    else:
+        lines = [
+            f"Survey the repository {repo_name} and write its project survey.",
+            "",
+            "Follow the project-survey skill. Read the repository and change nothing in it.",
+            "Write only the file {out}, in the exact format the skill gives: the headings in order,",
+            "facts only, each with a file reference, under about 250 lines.",
+            "",
+        ]
+    lines += [
         "Repository overview from AOS (for orientation only; check it against the files):",
         str(overview),
     ]

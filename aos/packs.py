@@ -82,11 +82,11 @@ PACKS = {
         "about": "Ordinary code: features, fixes, tests, refactors, screens, reviews and build files. Always on.",
         "types": ["feature", "bugfix", "tests", "refactor", "design", "docs", "trivial", "debugging",
                   "code-review", "research", "build-config", "ui", "visual-check", "feature-review", "migration",
-                  "dependency"],
+                  "dependency", "survey"],
         "skills": {**{t: ["senior-fullstack-engineer"] for t in
                       ("feature", "bugfix", "refactor", "debugging", "tests", "code-review", "migration",
                        "dependency")},
-                   "ui": ["senior-ux-engineer"]},
+                   "ui": ["senior-ux-engineer"], "survey": ["project-survey"]},
         "sections": [],
         "requirements": list(PROVIDER_REQUIREMENTS.values()),
     },

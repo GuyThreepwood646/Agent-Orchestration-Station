@@ -1,0 +1,319 @@
+"""The project survey in the engine: the `survey` report task type, PROJECT.md in the records, the Needs you
+cards, and the text the planner and the briefs get from it (the parser and the brief are aos/survey.py).
+
+What is stored, and where:
+- <repo>/.aos/records/PROJECT.md: the survey text, committed in the records repository.
+- kv survey:meta: {"commit", "at", "item"}: the commit the survey was made at (the base commit of its session),
+  when it was written, and the item that wrote it. The stale test reads this, not the file.
+- kv survey:candidates: the parsed candidate contracts (JSON list). Only stored here; a later session wires them.
+- kv survey:settings: the parsed suggested settings (JSON object), compared with the config for the settings card.
+- kv survey:hidden, survey:stale_dismissed, survey:settings_dismissed: what "Not now" and "Dismiss" hid.
+"""
+import copy
+import hashlib
+import json
+import os
+import re
+import time
+
+from . import git_ops, packs, survey
+from .policy import cut_section
+
+SURVEY_TYPE = "survey"
+PLAN_SECTIONS = ("Layout", "Build, run and test", "Conventions")
+CONVENTIONS_LIMIT = 1200
+GUIDANCE_LIMIT = 8
+MAX_MISSING = 2                  # a survey missing more sections than this is sent back
+OPEN_STATUSES = ("queued", "proposed", "running", "needs_input", "failed")
+STATUS_TTL = 60.0
+
+
+def _clean_report(text):
+    """The PROJECT.md text inside a report: from the '# Project survey' title on, without a closing code fence."""
+    text = (text or "").strip()
+    m = re.search(r"^# Project survey[ \t]*$", text, re.M)
+    if m:
+        wrapped = "```" in text[:m.start()]               # the whole file inside a code fence: drop the closing one
+        text = text[m.start():]
+        if wrapped and text.count("```") % 2 == 1:
+            text = re.sub(r"\n[ \t]*```[ \t]*\Z", "", text).rstrip()
+    return text + "\n"
+
+
+def check_report(text):
+    """(parsed, findings): findings is empty when the report is a usable survey."""
+    parsed = survey.parse(text)
+    warnings = parsed["warnings"]
+    missing = [w for w in warnings if w.startswith("missing section:")]
+    if any("'# Project survey' title" in w for w in warnings) or len(missing) > MAX_MISSING:
+        findings = [f"{n}. {w}" for n, w in enumerate(warnings, 1)] or ["1. The report is not a project survey."]
+        findings.append(f"{len(findings) + 1}. Your final report must be the full PROJECT.md text, starting with the "
+                        "'# Project survey' title, in the exact format the project-survey skill gives.")
+        return parsed, findings
+    return parsed, []
+
+
+class SurveyMixin:
+    """Engine methods for the survey. Persistent bits live in the kv table (see the module text)."""
+
+    # ---------------------------------------------------------------- reading
+    def survey_path(self):
+        return os.path.join(self.cfg.dir, "records", "PROJECT.md")
+
+    def survey_text(self):
+        try:
+            with open(self.survey_path(), encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def survey_parsed(self):
+        """The parsed survey, or None when there is none. Parsed again only when the file changed."""
+        try:
+            stamp = os.stat(self.survey_path())
+        except OSError:
+            return None
+        key = (stamp.st_mtime_ns, stamp.st_size)
+        hit = self.__dict__.get("_survey_parse")
+        if not hit or hit[0] != key:
+            hit = (key, survey.parse(self.survey_text()))
+            self.__dict__["_survey_parse"] = hit
+        return hit[1]
+
+    def _survey_json(self, key, default):
+        raw = self.store.kv_get(key)
+        try:
+            return json.loads(raw) if raw else default
+        except ValueError:
+            return default
+
+    def survey_meta(self):
+        return self._survey_json("survey:meta", {})
+
+    def survey_item_open(self):
+        """The id of a survey item still waiting, running or failed (not cancelled), or None."""
+        marks = ",".join("?" * len(OPEN_STATUSES))
+        rows = self.store.query(f"SELECT id FROM work_items WHERE archived=0 AND task_type=? AND status IN ({marks}) "
+                                "ORDER BY id DESC LIMIT 1", (SURVEY_TYPE, *OPEN_STATUSES))
+        return rows[0]["id"] if rows else None
+
+    # ---------------------------------------------------------------- staleness
+    def _survey_git_count(self, since):
+        """Commits on the base branch since `since`, or None when git cannot say."""
+        try:
+            out = git_ops.git(self.repo, "rev-list", "--count", f"{since}..refs/heads/{self.cfg['base_branch']}",
+                              check=False)
+            out = getattr(out, "stdout", out)
+            return int(str(out).strip())
+        except Exception:                                           # noqa: BLE001
+            return None
+
+    def _survey_head(self):
+        try:
+            return git_ops.rev(self.repo, f"refs/heads/{self.cfg['base_branch']}")
+        except Exception:                                           # noqa: BLE001
+            return ""
+
+    def survey_stale_note(self):
+        """'' when the survey is fresh or there is none, else the one-line note survey.stale gives. Cached 60 s."""
+        meta = self.survey_meta()
+        if not meta.get("commit") or self.survey_parsed() is None:
+            return ""
+        head = self._survey_head()
+        hit = self.__dict__.get("_survey_stale")
+        if hit and hit[0] == (meta["commit"], head) and time.time() - hit[1] < STATUS_TTL:
+            return hit[2]
+        age = int((time.time() - float(meta.get("at") or 0)) // 86400) if meta.get("at") else None
+        note = survey.stale(meta["commit"], self._survey_git_count(meta["commit"]), age)
+        self.__dict__["_survey_stale"] = ((meta["commit"], head), time.time(), note)
+        return note
+
+    # ---------------------------------------------------------------- running a survey
+    def survey_run(self, why="you asked"):
+        """Create the survey item, approved (queued). One at a time: a survey already waiting is returned as it is."""
+        self._need_trust()
+        open_id = self.survey_item_open()
+        if open_id:
+            return open_id
+        previous = self.survey_text() or None
+        overview = self._survey_overview()
+        name = os.path.basename(self.repo.rstrip("\\/")) or "this repository"
+        iid = self.create_item(
+            "Survey again" if previous else "Survey this project", survey.brief(name, overview, previous, report=True),
+            task_type=SURVEY_TYPE, files=[], priority=3, status="queued",
+            pass_mark="The final report is the full PROJECT.md text, in the exact format of the project-survey skill.",
+            notes=f"Survey: {why}")
+        self.store.kv_set("survey:hidden", "")
+        self.log("survey", f"#{iid} survey started ({why})")
+        return iid
+
+    def _survey_overview(self):
+        from .engine import repo_overview
+        try:
+            return repo_overview(git_ops.git(self.repo, "ls-files").splitlines()) or "(empty)"
+        except Exception:                                           # noqa: BLE001
+            return "(unavailable)"
+
+    def survey_take(self, item, s, report):
+        """Called when a survey item's report arrives. [] when the survey was taken in (PROJECT.md written,
+        candidates and settings stored); else the findings that send the item back."""
+        text = _clean_report(report)
+        parsed, findings = check_report(text)
+        if findings:
+            return findings
+        records = self.records
+        with records.lock:
+            records._write("PROJECT.md", text)
+            records.commit("Project survey" + (f" at {parsed['commit']}" if parsed["commit"] else ""))
+        commit = ""
+        for ref in ((s or {}).get("base_commit") if s else None, parsed["commit"]):
+            if ref:
+                commit = str(ref)
+                break
+        commit = commit or self._survey_head()
+        self.store.kv_set("survey:meta", json.dumps({"commit": commit, "at": time.time(), "item": item["id"]}))
+        self.store.kv_set("survey:candidates", json.dumps(parsed["contracts"]))
+        self.store.kv_set("survey:settings", json.dumps(parsed["settings"]))
+        for key in ("survey:hidden", "survey:stale_dismissed"):
+            self.store.kv_set(key, "")
+        self.__dict__.pop("_survey_stale", None)
+        extra = f" ({len(parsed['warnings'])} warning(s): {'; '.join(parsed['warnings'])[:300]})" if parsed["warnings"] else ""
+        self.log("survey", f"PROJECT.md written from #{item['id']} at {commit[:10] or 'an unknown commit'}; "
+                           f"{len(parsed['contracts'])} candidate contract(s){extra}")
+        return []
+
+    # ---------------------------------------------------------------- the settings the survey suggests
+    def survey_settings_diff(self):
+        """[{"key", "label", "now", "suggested", "set"}]: what the survey suggests that the config lacks. test_command
+        replaces; packs and copy_files only add. Nothing for a value the survey left empty."""
+        sug = self._survey_json("survey:settings", None)
+        if not isinstance(sug, dict):
+            return []
+        out = []
+        cmd = sug.get("test_command")
+        now = (self.cfg["test_command"] or "").strip()
+        if isinstance(cmd, str) and cmd.strip() and cmd.strip() != now:
+            out.append({"key": "test_command", "label": "Test command", "now": now or "(none)",
+                        "suggested": cmd.strip(), "set": cmd.strip()})
+        chosen = self.cfg.data.get("packs")
+        if isinstance(chosen, list) and sug.get("packs"):
+            want = packs.normalize(sug["packs"])
+            add = [p for p in want if p not in packs.normalize(chosen)]
+            if add:
+                out.append({"key": "packs", "label": "Packs", "now": ", ".join(packs.normalize(chosen)),
+                            "suggested": "add " + ", ".join(add), "set": packs.normalize(list(chosen) + add)})
+        have = list((self.cfg["worktree_setup"] or {}).get("copy_files") or [])
+        add = [f for f in dict.fromkeys(sug.get("copy_files") or []) if f not in have]
+        if add:
+            out.append({"key": "copy_files", "label": "Worktree setup: files to copy", "now": ", ".join(have) or "(none)",
+                        "suggested": "add " + ", ".join(add), "set": have + add})
+        return out
+
+    def _settings_digest(self, diff):
+        return hashlib.sha1(json.dumps([(d["key"], d["set"]) for d in diff], sort_keys=True).encode()).hexdigest()[:10]
+
+    def survey_settings_apply(self):
+        """Apply: write the differences through the normal config update."""
+        self._need_trust()
+        diff = self.survey_settings_diff()
+        if not diff:
+            return {"applied": []}
+        data = copy.deepcopy(self.cfg.data)
+        for d in diff:
+            if d["key"] == "test_command":
+                data["test_command"] = d["set"]
+            elif d["key"] == "packs":
+                data["packs"] = d["set"]
+            elif d["key"] == "copy_files":
+                ws = data.get("worktree_setup")
+                data["worktree_setup"] = dict(ws if isinstance(ws, dict) else {}, copy_files=d["set"])
+        self.cfg.update(data)
+        self.log("survey", "applied the survey's suggested settings: " + ", ".join(d["key"] for d in diff))
+        return {"applied": [d["key"] for d in diff]}
+
+    def survey_settings_dismiss(self):
+        self.store.kv_set("survey:settings_dismissed", self._settings_digest(self.survey_settings_diff()))
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- Needs you
+    def survey_dismiss(self):
+        """Not now, on either survey card: the first-open card hides for good; the stale card until 50 more commits."""
+        if self.survey_parsed() is None:
+            self.store.kv_set("survey:hidden", "1")
+        else:
+            self.store.kv_set("survey:stale_dismissed", self._survey_head())
+        self.__dict__.pop("_survey_stale", None)
+        return {"ok": True}
+
+    def survey_needs(self):
+        out = []
+        if not self.cfg.trusted or self.survey_item_open():
+            return out
+        parsed = self.survey_parsed()
+        if parsed is None:
+            if not self.store.kv_get("survey:hidden") and self._survey_head():
+                out.append({"who": "project survey", "key": "sv0", "kind": "survey_first", "ts": time.time(),
+                            "acts": [{"id": "survey", "label": "Survey"}, {"id": "dismiss", "label": "Not now"}],
+                            "act": "survey_run", "decline": "survey_dismiss",
+                            "text": "Survey this project: an agent maps its layout, commands, conventions and guidance "
+                                    "files into PROJECT.md, so planners and agents work inside the project's own "
+                                    "framework. It reads the repository and changes nothing in it."})
+            return out
+        note = self.survey_stale_note()
+        if note:
+            gone = self.store.kv_get("survey:stale_dismissed")
+            quiet = bool(gone) and (self._survey_git_count(gone) or 0) <= survey.STALE_COMMITS
+            if not quiet:
+                meta = self.survey_meta()
+                out.append({"who": "project survey", "key": f"sv{str(meta.get('commit') or '')[:10]}",
+                            "kind": "survey_stale", "ts": float(meta.get("at") or time.time()),
+                            "acts": [{"id": "survey", "label": "Survey"}, {"id": "dismiss", "label": "Not now"}],
+                            "act": "survey_run", "decline": "survey_dismiss", "text": note})
+        diff = self.survey_settings_diff()
+        if diff and self.store.kv_get("survey:settings_dismissed") != self._settings_digest(diff):
+            out.append({"who": "project survey", "key": "ss" + self._settings_digest(diff), "kind": "survey_settings",
+                        "ts": float(self.survey_meta().get("at") or time.time()), "diff": diff,
+                        "acts": [{"id": "apply", "label": "Apply"}, {"id": "dismiss", "label": "Dismiss"}],
+                        "act": "survey_settings_apply", "decline": "survey_settings_dismiss",
+                        "text": "The survey suggests settings that differ from the config: "
+                                + "; ".join(f"{d['label']}: {d['now']} -> {d['suggested']}" for d in diff)})
+        return out
+
+    def survey_status(self):
+        """For the dashboard: whether there is a survey, when and at which commit, whether it is stale or running."""
+        meta, parsed = self.survey_meta(), self.survey_parsed()
+        return {"exists": parsed is not None, "surveyed_at": (parsed or {}).get("surveyed_at"),
+                "commit": ((meta.get("commit") or (parsed or {}).get("commit") or "")[:10]) if parsed else "",
+                "written": meta.get("at"), "stale": self.survey_stale_note() if parsed else "",
+                "running": self.survey_item_open(), "contracts": len(self._survey_json("survey:candidates", []))}
+
+    # ---------------------------------------------------------------- prompt text
+    def survey_plan_text(self):
+        """For the planner: the survey's Layout, Build, run and test and Conventions, and the stale note, cut to
+        plan_budgets.survey; one line when there is no survey. Never the guidance table."""
+        parsed = self.survey_parsed()
+        if parsed is None:
+            return "No project survey yet."
+        secs = parsed["sections"]
+        body = "\n\n".join(f"### {n}\n{secs[n]}" for n in PLAN_SECTIONS if secs.get(n))
+        note = self.survey_stale_note()
+        text = "## Project survey (.aos/records/PROJECT.md)\n" + (body or "(its sections are empty)") + \
+            (f"\n\n{note}" if note else "")
+        budget = int((self.cfg.data.get("plan_budgets") or {}).get("survey") or 3000)
+        return cut_section(text, budget, self.survey_path())
+
+    def survey_brief_text(self, task_type):
+        """For an implementer or reviewer brief: the Conventions (cut to 1200 characters) and the guidance rows
+        for this task type, at most 8, as 'Read before you start' lines. '' when there is no survey."""
+        parsed = self.survey_parsed()
+        if parsed is None or task_type == SURVEY_TYPE:
+            return ""
+        lines = []
+        conv = (parsed["sections"].get("Conventions") or "").strip()
+        if conv:
+            lines.append("## Project conventions (from the project survey)\n" + cut_section(conv, CONVENTIONS_LIMIT,
+                                                                                            self.survey_path()))
+        rows = survey.guidance_for(parsed, task_type)[:GUIDANCE_LIMIT]
+        if rows:
+            lines.append("\n".join(f"Read before you start: {r['path']}: {r['summary']}" for r in rows))
+        return "\n\n".join(lines)

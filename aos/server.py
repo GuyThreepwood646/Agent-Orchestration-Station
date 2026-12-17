@@ -530,6 +530,14 @@ def make_handler(app, port):
                     return self._send(200, eng.remote_sync_off())
                 if p == "/api/remote/check":
                     return self._send(200, {"result": eng.remote_check()})
+                if p == "/api/survey/run":
+                    return self._send(200, {"id": eng.survey_run("you asked")})
+                if p == "/api/survey/dismiss":
+                    return self._send(200, eng.survey_dismiss())
+                if p == "/api/survey/settings_apply":
+                    return self._send(200, eng.survey_settings_apply())
+                if p == "/api/survey/settings_dismiss":
+                    return self._send(200, eng.survey_settings_dismiss())
                 if p == "/api/local/done":
                     eng.local_done()
                     return self._send(200, {"ok": True})
