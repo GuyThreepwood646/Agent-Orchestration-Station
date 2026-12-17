@@ -6,6 +6,8 @@ edits to the skill or the training document take effect on the next plan, brief 
 import os
 import re
 
+from .records import knowledge_files
+
 # Used when the skill is not installed, so AOS still applies the same discipline.
 FALLBACK = {
     "route": ("Default every item to the cheapest tier. Choose a higher tier only when the task is complex "
@@ -59,6 +61,20 @@ def _read(path):
         return ""
 
 
+# Training sections a plan needs in full; the other headings are only named.
+PLAN_HEADINGS = re.compile(r"rules|plan|planning|override|never|always", re.I)
+# Largest Tried and dropped text sent with a plan, in characters.
+TRIED_CAP = 2000
+# Most database rows sent in Tried and dropped; they come before the knowledge bullets.
+DB_FIRST = 12
+# One line never takes more than this, so one long review cannot fill the cap.
+LINE_CAP = 300
+
+
+def _clip(line):
+    return line if len(line) <= LINE_CAP else line[:LINE_CAP - 3] + "..."
+
+
 class Policy:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -107,9 +123,30 @@ class Policy:
             return rules if os.path.isfile(rules) else os.path.join(self.cfg.dir, "TRAINING.md")
         return p if os.path.isabs(p) else os.path.join(self.cfg.repo, p)   # relative paths are from the repo
 
-    def training(self, limit=12000):
-        text = _read(self.training_path())
-        return text[:limit] + ("\n... (truncated)" if len(text) > limit else "")
+    def training(self, limit=6000):
+        """The training document's sections a plan needs (rules, planning, overrides, never and always),
+        up to limit characters. The other headings are named, with the path, so the plan can read them."""
+        path = self.training_path()
+        text = _read(path)
+        if not text.strip():
+            return ""
+        secs = sections(text)
+        if not secs:
+            cut = len(text) > limit
+            return text[:limit] + (f"\n... (cut at {limit} characters: read {path})" if cut else "")
+        # The text above the first heading goes first and counts toward the limit.
+        lines = text.splitlines()
+        first = next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))
+        pre = "\n".join(lines[:first]).strip()
+        keep = {h: b for h, b in secs.items() if PLAN_HEADINGS.search(h)}
+        parts = ([pre] if pre else []) + [f"## {h}\n{b}" for h, b in keep.items()]
+        body = "\n\n".join(parts)
+        if len(body) > limit:
+            body = body[:limit] + f"\n... (cut at {limit} characters: read {path})"
+        others = [h for h in secs if h not in keep]
+        if others:
+            body += ("\n\n" if body else "") + f"Other sections (read {path} when the goal concerns them): " + ", ".join(others)
+        return body
 
     def brief_background(self, limit=4000):
         """The training document's Briefs section: pasted, not paraphrased, into every brief."""
@@ -118,12 +155,31 @@ class Policy:
         return body[:limit]
 
     def tried_and_dropped(self, store, limit=30):
+        """The Tried and dropped lines for the plan, at most TRIED_CAP characters. First the bullets of the
+        knowledge files' Tried and dropped sections (newest file first), then the failed and sent-back
+        items from the database with the path of their brief. The reasons stay in the briefs."""
+        kdir = os.path.join(self.cfg.dir, "records", "knowledge")
+        # Database rows first, so the recent failed and sent-back items always get through; they may not
+        # be folded into the knowledge files yet.
         rows = store.query(
             "SELECT id, title, status, notes, review FROM work_items WHERE status IN "
             "('cancelled','failed','no_changes','test_failed','sent_back','conflict') ORDER BY id DESC LIMIT ?",
-            (limit,))
+            (min(limit, DB_FIRST),))
         lines = []
         for r in rows:
-            why = (r["review"] or r["notes"] or "").replace("\n", " ")[:200]
-            lines.append(f"- #{r['id']} {r['title']} [{r['status']}]: {why}")
-        return "\n".join(lines)
+            title = str(r["title"] or "").replace("\n", " ")[:80]
+            lines.append(_clip(f"- #{r['id']} {title} [{r['status']}] (brief: .aos/briefs/{r['id']}.md)"))
+        for path in knowledge_files(os.path.join(self.cfg.dir, "records")):
+            secs = sections(_read(path))
+            body = next((b for h, b in secs.items() if h.lower() == "tried and dropped"), "")
+            lines += [_clip(l.strip()) for l in body.splitlines() if l.strip().startswith("- ")]
+        if sum(len(l) + 1 for l in lines) <= TRIED_CAP:
+            return "\n".join(lines)
+        tail = f"Older items: {kdir}, and older items in .aos/briefs"
+        kept, size = [], 0
+        for l in lines:
+            if size + len(l) + 1 + len(tail) + 1 > TRIED_CAP:
+                break
+            kept.append(l)
+            size += len(l) + 1
+        return "\n".join(kept + [tail])
