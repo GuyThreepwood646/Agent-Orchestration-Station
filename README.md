@@ -78,8 +78,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   [Bundled skills](docs/configuration.md#bundled-skills)
 - **Questions read aloud.** Hear agents' questions, optionally in a cloned voice made on your PC, and
   dictate your answers. [Read aloud](docs/phone-and-voice.md#read-aloud-and-dictation)
-- **Jira tickets.** Name a Jira Cloud ticket in a goal, by link or key, and AOS fetches it and gives the
-  planner its text. The planner never gets Jira access. [Jira tickets](docs/configuration.md#jira-tickets)
+- **Jira tickets (optional, off by default).** Turn on Use Jira in Settings, then name a Jira Cloud ticket in
+  a goal, by link or key, and AOS fetches it and gives the planner its text. The planner never gets Jira
+  access. [Jira tickets](docs/configuration.md#jira-tickets)
 
 ## How it works
 

@@ -7013,6 +7013,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._plan_jira = {}
         try:
             from . import trackers
+            from .trackers.jira import normalize_app
+            if not normalize_app(self._app_settings().get("jira"))["use"]:
+                return ""                           # Use Jira is off: nothing is looked for, fetched or stored
             run = self.goal_run() if self.goal_run_continues(goal) else None
             if run is not None:
                 text = " ".join(t["url"] or t["key"] for t in run.get("tickets") or [])
@@ -7047,6 +7050,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def jira_auth_card(self):
         """The Needs you card for a Jira refusal (401 or 403) of the last plan, or None."""
+        from .trackers.jira import normalize_app
+        if not normalize_app(self._app_settings().get("jira"))["use"]:
+            return None                             # Use Jira is off: a stale card stays hidden
         raw = self.store.kv_get("jira_auth")
         if not raw:
             return None

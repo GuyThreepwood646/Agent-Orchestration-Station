@@ -163,6 +163,9 @@ As built, the code wins where they differ:
    same request (`aos/server.py:97-101`).
 7. Write-back is not built. `aos/trackers/jira.py` makes GET requests only (`aos/trackers/jira.py:160`), and
    there is no code for phase 2 (J5).
+8. A master switch, not in the plan: app setting `jira.use` ("Use Jira" in Settings), false by default. With it
+   off nothing is detected, fetched or asked: `trackers_for` returns no trackers, `_gather_tickets` returns
+   at once and `jira_auth_card` returns none. Many hobbyists do not use Jira and should not be prompted.
 
 ## Fetching through the Atlassian MCP server
 

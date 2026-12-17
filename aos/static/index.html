@@ -67,6 +67,7 @@
   main { padding: 24px 24px 64px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1680px; margin: 0 auto; }
   main > div[data-pane] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   main > div[data-pane].hidden { display: none; }
+  .form [hidden] { display: none !important; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: 20px 24px; box-shadow: var(--shadow); min-width: 0; }
   section h2, .form h2 { font-size: 15px; font-weight: 600; color: var(--ink); margin: 0 0 12px; letter-spacing: 0; text-transform: none; line-height: 1.4; }
   .form h2 { margin: 16px 0 4px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -588,16 +589,33 @@
     <section>
       <h2>Jira tickets <span class="info" tabindex="0" role="img" aria-label="Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only. Your API token is kept in this PC's app settings file, is never shown again, and is never sent anywhere but your Jira site." data-tip="Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only. Your API token is kept in this PC's app settings file, is never shown again, and is never sent anywhere but your Jira site."></span></h2>
       <div class="form">
+        <div class="row"><label class="shrink muted lblw">Use Jira</label>
+          <label class="shrink"><input type="checkbox" id="jiraUse" style="width:auto"> Use Jira</label>
+          <span class="muted">Off: AOS never looks for Jira tickets and never asks about Jira.</span></div>
+        <div id="jiraBody" hidden>
+        <div class="row"><label class="shrink muted lblw" for="jiraSource">Source</label>
+          <select id="jiraSource" class="shrink" style="width:auto"><option value="api">API token</option><option value="mcp">Atlassian MCP server</option></select>
+          <span class="muted">Saved with Save in the project settings below.</span></div>
         <div class="row"><label class="shrink muted lblw" for="jiraBase">Site</label>
-          <input id="jiraBase" class="shrink" style="width:320px" placeholder="https://example.atlassian.net" autocomplete="off"></div>
-        <div class="row"><label class="shrink muted lblw" for="jiraEmail">Email</label>
+          <input id="jiraBase" class="shrink" style="width:320px" placeholder="https://example.atlassian.net" autocomplete="off">
+          <span id="jiraSiteNote" class="muted" hidden>Optional.</span></div>
+        <div class="row jiraApi"><label class="shrink muted lblw" for="jiraEmail">Email</label>
           <input id="jiraEmail" class="shrink" style="width:320px" placeholder="The account the token belongs to" autocomplete="off"></div>
-        <div class="row"><label class="shrink muted lblw" for="jiraToken">API token</label>
+        <div class="row jiraApi"><label class="shrink muted lblw" for="jiraToken">API token</label>
           <input id="jiraToken" type="password" class="shrink" style="width:320px" autocomplete="off" placeholder="Paste the API token">
           <span id="jiraTokenNote" class="muted"></span></div>
+        <div class="row jiraMcp"><label class="shrink muted lblw" for="jiraMcpServer" title="The name of the server you added in Claude Code.">MCP server name</label>
+          <input id="jiraMcpServer" class="shrink" style="width:220px" placeholder="atlassian" autocomplete="off">
+          <span id="jiraMcpFound" class="muted"></span></div>
+        <div class="row jiraMcp"><label class="shrink muted lblw" for="jiraMcpModel" title="The model that runs the short read-only fetch session.">Model</label>
+          <input id="jiraMcpModel" class="shrink" style="width:220px" autocomplete="off">
+          <label class="shrink muted" for="jiraMcpTimeout">Timeout (seconds)</label>
+          <input id="jiraMcpTimeout" type="number" min="30" max="600" class="shrink" style="width:80px"></div>
+        <div class="row jiraMcp"><label class="shrink muted lblw">Read tools</label>
+          <span id="jiraMcpTools" class="muted"></span></div>
         <div class="row"><label class="shrink muted lblw">Connection</label>
           <button class="b shrink" id="jiraSave">Save</button> <button class="b shrink" id="jiraTest">Test</button>
-          <button class="b shrink" id="jiraClear">Remove token</button>
+          <button class="b shrink jiraApi" id="jiraClear">Remove token</button>
           <span id="jiraStatus" class="muted"></span></div>
         <div class="row"><label class="shrink muted lblw">This repository</label>
           <label class="shrink"><input type="checkbox" id="jiraOn" style="width:auto"> Fetch tickets named in goals</label></div>
@@ -612,6 +630,7 @@
           <label class="shrink muted" for="jiraBudget">Characters</label>
           <input id="jiraBudget" type="number" min="1000" max="100000" class="shrink" style="width:90px"></div>
         <div class="muted">Name a ticket in a goal, by link or key, and AOS gives the planner its text. The project fields are saved with Save in the project settings below.</div>
+        </div>
       </div>
     </section>
     <section>
@@ -1783,21 +1802,42 @@ $("#tgTest").onclick = async () => { tgRender(await post("/api/telegram/test"));
 $("#tgUnpair").onclick = async () => { if (confirm("Stop messaging this phone?")) tgRender(await post("/api/telegram/unpair")); };
 $("#tgClear").onclick = async () => { if (confirm("Remove the bot token and unpair?")) tgRender(await post("/api/telegram/token", {token: ""})); };
 // ---- Jira tickets: the site, email and token (never shown back), a Test, and the project's jira fields.
+let jiraSt = {};            // the last /api/jira reply
+let jiraTools = [];         // the project's read tools, shown read-only (write tools are refused by AOS)
+function jiraLayout() {
+  const on = $("#jiraUse").checked, mcp = $("#jiraSource").value === "mcp";
+  $("#jiraBody").hidden = !on;
+  document.querySelectorAll(".jiraApi").forEach(e => { e.hidden = mcp; });
+  document.querySelectorAll(".jiraMcp").forEach(e => { e.hidden = !mcp; });
+  $("#jiraSiteNote").hidden = !mcp;
+  const srv = $("#jiraMcpServer").value.trim() || "atlassian";
+  $("#jiraMcpFound").textContent = jiraSt.mcp_defined && srv === jiraSt.mcp_server ? `Server '${srv}' found in Claude Code`
+    : srv === jiraSt.mcp_server ? "Not found: add it in Claude Code, then sign in with /mcp" : "Save to check this name.";
+  $("#jiraMcpTools").textContent = (jiraTools.join(", ") || "none") + ". Tools that could write are refused.";
+}
 async function jiraRender(st) {
-  st = st || await (await fetch("/api/jira")).json();
+  st = st || await (await fetch(q("/api/jira"))).json();
+  jiraSt = st;
+  $("#jiraUse").checked = !!st.use;
   $("#jiraBase").value = st.base_url || "";
   $("#jiraEmail").value = st.email || "";
   $("#jiraToken").placeholder = st.token_set ? "saved" : "Paste the API token";
   $("#jiraTokenNote").textContent = st.token_set ? "Saved." : st.token_from_env ? "From AOS_JIRA_TOKEN." : "Not set.";
   $("#jiraClear").disabled = !st.token_set;
+  jiraLayout();
 }
+$("#jiraUse").onchange = async () => {
+  try { jiraRender(await post("/api/jira", {use: $("#jiraUse").checked})); } catch (e) { toast(e.message); jiraRender(); }
+};
+$("#jiraSource").onchange = jiraLayout;
+$("#jiraMcpServer").oninput = jiraLayout;
 $("#jiraSave").onclick = async () => {
   const body = {base_url: $("#jiraBase").value.trim(), email: $("#jiraEmail").value.trim(), token: $("#jiraToken").value};
   let st; try { st = await post("/api/jira", body); } catch (e) { return toast(e.message); }
   $("#jiraToken").value = ""; jiraRender(st); $("#jiraStatus").textContent = st.note || "Saved.";
 };
 $("#jiraTest").onclick = async () => {
-  $("#jiraStatus").textContent = "Testing...";
+  $("#jiraStatus").textContent = "Testing... (uses the source saved in the project settings)";
   try {
     const r = await post("/api/jira/test");
     $("#jiraStatus").textContent = r.ok ? `Connected as ${r.name || "your account"}.` : `Not connected: ${r.reason}.`;
@@ -1811,12 +1851,20 @@ $("#jiraClear").onclick = async () => {
 function jiraProjectRender(c) {
   const j = c.jira || {};
   $("#jiraOn").checked = j.enabled !== false;
+  $("#jiraSource").value = j.source === "mcp" ? "mcp" : "api";
+  $("#jiraMcpServer").value = j.mcp_server || "atlassian";
+  $("#jiraMcpModel").value = j.mcp_model || "";
+  $("#jiraMcpTimeout").value = j.mcp_timeout_s ?? 120;
+  jiraTools = Array.isArray(j.mcp_tools) ? j.mcp_tools : [];
   $("#jiraKeys").value = (j.project_keys || []).join(", ");
   $("#jiraAcc").value = j.acceptance_field || "";
   $("#jiraComments").value = j.comments ?? 5; $("#jiraChildren").value = j.children ?? 25; $("#jiraBudget").value = j.budget_chars ?? 8000;
+  jiraLayout();
 }
 function jiraProjectSave(c) {
-  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked,
+  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked, source: $("#jiraSource").value,
+            mcp_server: $("#jiraMcpServer").value.trim() || "atlassian", mcp_model: $("#jiraMcpModel").value.trim(),
+            mcp_timeout_s: Math.min(600, Math.max(30, Math.round(+$("#jiraMcpTimeout").value || 120))),
             project_keys: $("#jiraKeys").value.split(",").map(x => x.trim().toUpperCase()).filter(Boolean),
             acceptance_field: $("#jiraAcc").value.trim(), comments: Math.max(0, Math.round(+$("#jiraComments").value || 0)),
             children: Math.max(0, Math.round(+$("#jiraChildren").value || 0)), budget_chars: Math.max(1000, Math.round(+$("#jiraBudget").value || 8000))};

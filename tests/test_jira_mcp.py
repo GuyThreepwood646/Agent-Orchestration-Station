@@ -45,7 +45,7 @@ FAKE = os.path.join(HERE, "fake_claude_mcp.py")
 PROV = {"cmd": [sys.executable, FAKE, "-p", "--model", "{model}"], "max_turns_args": ["--max-turns", "{turns}"],
         "auth": {"signed_out": __import__("aos.providers", fromlist=["AUTH"]).AUTH["claude"]["signed_out"]}}
 CTX = {"repo": REPO, "provider": PROV}
-APP = {}
+APP = {"jira": {"use": True}}
 PROJ = {"jira": {"source": "mcp", "project_keys": ["TEST"], "comments": 3, "children": 3}}
 FAILS = []
 
@@ -236,7 +236,7 @@ try:
 except trackers.TrackerError as e:
     check("fetch without setup raises not set up", e.reason == trackers.R_NOT_SET_UP and runs() == [])
 check("source api (default) still routes to the API tracker",
-      [type(x).__name__ for x in trackers.trackers_for({"jira": {"base_url": "https://x.atlassian.net", "email": "a@b", "token": "t"}},
+      [type(x).__name__ for x in trackers.trackers_for({"jira": {"use": True, "base_url": "https://x.atlassian.net", "email": "a@b", "token": "t"}},
                                                        {"jira": {"source": "api"}}, CTX)] == ["JiraTracker"])
 check("source mcp routes to the MCP tracker", [type(x).__name__ for x in trackers.trackers_for(APP, PROJ, CTX)] == ["JiraMcpTracker"])
 res = gather("TEST-1", project={"jira": {"project_keys": ["TEST"]}})
@@ -270,7 +270,8 @@ class _Store:
 
 
 class _Stub:
-    pass
+    def _app_settings(self):
+        return {"jira": {"use": True}}
 
 
 def card(reason):
