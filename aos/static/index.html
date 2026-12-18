@@ -1145,7 +1145,11 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="localAct(${e.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${e.batch}, 'drop')">Drop</button>`;
     }
     if (e.kind === "remote_push") {
-      btns = `<button class="b primary" onclick="remotePush()">Push</button> <button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
+      // A held push shows its reason in place of the Push button; the card then only declines.
+      if (e.held) {
+        body = `<div class="muted" style="margin-top:4px">${esc(e.held)}</div>`;
+        btns = `<button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
+      } else btns = `<button class="b primary" onclick="remotePush()">Push</button> <button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
     }
     if (e.kind === "remote_failed") {
       btns = `<button class="b primary" onclick="remotePush()">Retry</button> <button class="b" onclick="remoteAct('dismiss')">Dismiss</button>`;
@@ -1259,6 +1263,8 @@ function needCard(e) {
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
     }
+    if (e.kind === "ws_landing") return wsLandingCard(e);
+    if (e.kind === "ws_push") return wsPushCard(e);
     // Every entry gives a way to act: one with no buttons of its own gets a box to tell the orchestrator.
     if (!btns) {
       body += needNote("Tell the orchestrator what to do about this");
@@ -1266,6 +1272,55 @@ function needCard(e) {
     }
     return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
 }
+// --- ws action cards: a workspace card whose buttons post to its own endpoint (ws_landing now; a push card reuses wsActionCard).
+// wsActionCard(e, url, lines, bodyOf): lines = {title, body} as HTML. One button per entry in e.acts; each posts
+// bodyOf(act), or {set, act} by default, to url with the workspace folder added. Only the card's own acts are shown.
+function wsActionCard(e, url, lines, bodyOf) {
+  const btns = (e.acts || []).map(a => {
+    const body = bodyOf ? bodyOf(a) : {set: e.set, act: a.id};
+    return `<button class="b${a.id === "retry" || a.id === "push" ? " primary" : ""}" onclick="wsCardAct(this, ${esc(JSON.stringify(url))}, ${esc(JSON.stringify(body))})">${esc(a.label)}</button>`;
+  }).join(" ");
+  return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}<div>${esc(lines.title)}</div>${lines.body || ""}`
+    + `<div class="warn cardErr" style="margin-top:4px"></div><div style="margin-top:6px">${btns}</div>`;
+}
+// The ws_landing card: which members moved, which items are held, and why (the card's text ends with the reason).
+function wsLandingCard(e) {
+  const moved = Object.entries(e.moved || {}), held = (e.held || []).join(", ");
+  const why = (e.text || "").split(`Held: ${held}. `)[1] || "";
+  const landed = moved.map(([r, v]) => `${r} (${v === "applied" ? "applied to the checkout" : "moved to " + String(v).slice(0, 10)})`).join(", ");
+  return wsActionCard(e, "/api/workspaces/landing", {
+    title: `Change set ${e.set} ${moved.length ? "is partly landed" : "did not land"}.`,
+    body: (moved.length ? `<div class="muted" style="margin-top:4px">Landed: ${esc(landed)}</div>` : "")
+      + `<div class="muted" style="margin-top:4px">Held: ${esc(held)}</div>`
+      + (why ? `<div style="margin-top:4px">${esc(why)}</div>` : "")});
+}
+// The ws_push card: the members pushed (short sha), those still waiting or skipped, and the error when it failed.
+function wsPushCard(e) {
+  const pushed = Object.entries(e.pushed || {}).map(([r, s]) => `${r} ${String(s).slice(0, 7)}`).join(", ");
+  const list = xs => (xs || []).join(", ");
+  return wsActionCard(e, "/api/workspaces/landing", {
+    title: `Change set ${e.set} ${e.state === "failed" ? "failed to push." : "is ready to push."}`,
+    body: (pushed ? `<div class="muted" style="margin-top:4px">Pushed: ${esc(pushed)}</div>` : "")
+      + (list(e.roles) ? `<div class="muted" style="margin-top:4px">Waiting: ${esc(list(e.roles))}</div>` : "")
+      + (list(e.skipped) ? `<div class="muted" style="margin-top:4px">Skipped: ${esc(list(e.skipped))}</div>` : "")
+      + (list(e.failed) ? `<div class="muted" style="margin-top:4px">Failed: ${esc(list(e.failed))}</div>` : "")
+      + (e.error ? `<div style="margin-top:4px">${esc(e.error)}</div>` : "")});
+}
+// A card button: disables the card's buttons while the request runs, shows the endpoint's error on failure,
+// and redraws the workspace on success.
+async function wsCardAct(btn, url, body) {
+  const card = btn.closest(".need"), box = card.querySelector(".cardErr"), all = [...card.querySelectorAll("button")];
+  all.forEach(b => b.disabled = true);
+  box.textContent = "";
+  try {
+    await post(url, {folder: WS.folder, ...body});
+    refreshWorkspace().catch(() => {});
+  } catch (err) {
+    box.textContent = err.message || "Failed.";
+    all.forEach(b => b.disabled = false);
+  }
+}
+// --- end ws action cards
 function needNote(ph) { return `<textarea class="needNote" rows="2" style="width:100%;margin-top:6px" placeholder="${esc(ph)}"></textarea>`; }
 // The entry a button belongs to, and the text typed in its box.
 function needOf(btn) {
