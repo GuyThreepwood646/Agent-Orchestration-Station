@@ -20,6 +20,8 @@ import time
 import urllib.error
 import urllib.request
 
+from . import setlanding
+
 API = os.environ.get("AOS_TELEGRAM_API", "https://api.telegram.org")
 HELP = ("Any message that is not a reply goes to the orchestrator, as in the dashboard's chat: ask what is "
         "happening, or what to do next. When it suggests something, reply with its number to do it, or no.\n"
@@ -31,6 +33,37 @@ HELP = ("Any message that is not a reply goes to the orchestrator, as in the das
         "/away  work without me: the orchestrator decides for you\n/back  decisions wait for you again\n"
         "/new  start a fresh conversation with the orchestrator\n/help  this message")
 YES = {"yes", "y", "ok", "okay", "approve", "approved", "go", "go ahead", "sure", "yep"}
+# A workspace card's buttons (setlanding's acts): action id -> (label, the reply a tap sends).
+WS_BUTTONS = {"retry": ("Retry", "retry"), "revert_all": ("Revert all", "revert all"), "hold": ("Hold", "hold"),
+              "push": ("Push", "push"), "dismiss": ("Dismiss", "dismiss")}
+# What a reply to a workspace card means, per card kind (a tap sends the same words).
+WS_REPLIES = {"ws_landing": {"retry": "retry", "try again": "retry", "again": "retry", "revert all": "revert_all",
+                             "revert": "revert_all", "hold": "hold", "not now": "hold"},
+              "ws_push": {"push": "push", "yes": "push", "ok": "push", "retry": "retry", "dismiss": "dismiss",
+                          "not now": "dismiss", "no": "dismiss"}}
+WS_WORDS = {"ws_landing": ["retry", "revert all", "hold"], "ws_push": ["push", "retry", "dismiss"]}
+WS_DONE = {"retry": "Retried change set {cs}.", "revert_all": "Reverted change set {cs}: its changes are out of "
+           "your checkouts.", "hold": "Held change set {cs} for a day.", "push": "Pushed change set {cs}.",
+           "dismiss": "Dismissed the push of change set {cs}."}
+
+
+def _is_ws(owner):
+    """A workspace (its cards come from setlanding), not a repository's engine."""
+    return not hasattr(owner, "repo")
+
+
+def _owner_key(owner):
+    return owner.folder if _is_ws(owner) else owner.repo
+
+
+def _or_join(words):
+    """"a", "a or b", "a, b or c"."""
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " or " + words[-1]
+
+
+def _names(eng):
+    """What "<name>:" may say for an open repository: its folder name, or its workspace role."""
+    return {os.path.basename(eng.repo).lower(), eng.workspace_role().lower()} - {""}
 
 
 class Telegram:
@@ -138,6 +171,8 @@ class Telegram:
     def _buttons(n):
         """Tap buttons for something that needs you: each is a canned reply to the message."""
         k = n["kind"]
+        if k in ("ws_landing", "ws_push"):
+            return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
         return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
                 "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
@@ -150,9 +185,13 @@ class Telegram:
 
     # ------------------------------------------------------------------ outgoing
     def _repo_tag(self, eng):
+        role = eng.workspace_role()
+        if role:                                          # a workspace member: its role names it
+            return f"[{role} in {eng.workspace.name}] "
         return f"[{os.path.basename(eng.repo)}] " if len(self.app.engines) > 1 else ""
 
     def _waiting(self):
+        """(owner, card): an engine's cards, then each trusted workspace's own cards (setlanding)."""
         out = []
         for eng in list(self.app.engines.values()):
             try:
@@ -160,9 +199,29 @@ class Telegram:
                     out.append((eng, n))
             except Exception:
                 pass
+        for ws in list(self.app.workspaces.values()):
+            try:
+                if ws.trusted:
+                    out += [(ws, n) for n in setlanding.cards(ws)]
+            except Exception:
+                pass
         return out
 
+    def _msg_meta(self, owner, n):
+        """What a sent card's message stands for, so a reply to it can be acted on."""
+        if _is_ws(owner):
+            return {"ws": owner.folder, "kind": n["kind"], "set": n["set"]}
+        return {"repo": owner.repo, "kind": n["kind"], "item": n.get("item"), "provider": n.get("provider")}
+
+    def _format_ws(self, ws, n):
+        words = [reply for _, reply in self._buttons(n)]
+        text = f"[workspace {ws.name}] {n['text']}"
+        return f"{text}\nReply {_or_join(words)}." if words else text
+
     def _format(self, eng, n):
+        """The text of one card; eng is the repository (or the workspace) it belongs to."""
+        if _is_ws(eng):
+            return self._format_ws(eng, n)
         tag = self._repo_tag(eng) + (f"{n['who']}\n" if n.get("who") else "")
         k = n["kind"]
         if k == "command_blocked":
@@ -234,15 +293,14 @@ class Telegram:
         sent = set(c.get("sent") or [])
         changed = False
         for eng, n in self._waiting():
-            key = f"{eng.repo}|{n['key']}"
+            key = f"{_owner_key(eng)}|{n['key']}"
             if key in sent:
                 continue
             mid = self.send(self._format(eng, n), buttons=self._buttons(n))
             if not mid:
                 return                                   # try again later
             sent.add(key)
-            c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"], "item": n.get("item"),
-                                                  "provider": n.get("provider")}
+            c.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
             changed = True
         for eng, m in self._replies():
             key = f"{eng.repo}|oc{m['ts']}"
@@ -312,7 +370,7 @@ class Telegram:
             if code == self.pair_code:
                 with self._lock:
                     c.update({"chat_id": chat, "user_id": user, "chat_name": (msg.get("from") or {}).get("first_name", ""),
-                              "sent": [f"{e.repo}|{n['key']}" for e, n in self._waiting()], "msgs": {}})
+                              "sent": [f"{_owner_key(e)}|{n['key']}" for e, n in self._waiting()], "msgs": {}})
                     self.pair_code = None
                     self._save()
                 waiting = len(c["sent"])
@@ -362,14 +420,16 @@ class Telegram:
         if low in ("/help", "/start", "help"):
             return HELP
         if low == "/status":
-            w = self._waiting()
+            w, summary = self._waiting(), self._workspace_status()
             if not w:
-                return "Nothing needs you right now."
+                return f"{summary}\n\nNothing needs you right now." if summary else "Nothing needs you right now."
+            if summary:
+                self.send(summary)
             for eng, n in w:                              # resend each, so each can be replied to
-                mid = self.send(self._format(eng, n))
+                # Workspace cards keep their buttons; a repository's resent card goes as it always did.
+                mid = self.send(self._format(eng, n), buttons=self._buttons(n) if _is_ws(eng) else None)
                 if mid:
-                    self.cfg.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": n["kind"],
-                                                                 "item": n.get("item"), "provider": n.get("provider")}
+                    self.cfg.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
             self._save()
             return None
         if low in ("/away", "/back"):
@@ -406,11 +466,56 @@ class Telegram:
                 if done:
                     return done
             return self._talk(eng, rest)
+        if target.get("ws"):
+            return self._act_ws(target, low)
         try:
             eng = self.app.get(target["repo"])
         except ValueError:
             return "That repository is no longer open in AOS."
         return self._act(eng, target, text, low)
+
+    def _workspace_status(self):
+        """For each open workspace: its name and each member's state ("" when none is open)."""
+        out = []
+        for ws in list(self.app.workspaces.values()):
+            rows = []
+            for m in ws.members:
+                role = ws._role(m)
+                if m["reference"]:
+                    rows.append(f"- {role}: reference only")
+                    continue
+                eng = ws.engine_of(role)
+                if not eng:
+                    rows.append(f"- {role}: closed")
+                    continue
+                try:
+                    waiting = len(eng.needs_you())
+                except Exception:
+                    waiting = 0
+                rows.append(f"- {role}: {'working' if eng.busy() else 'idle'}"
+                            + (f", {waiting} waiting for you" if waiting else ""))
+            head = f"Workspace {ws.name}" + ("" if ws.trusted else " (its file is not trusted yet)") + ":"
+            out.append("\n".join([head] + rows))
+        return "\n\n".join(out)
+
+    def _act_ws(self, t, low):
+        """A tap or reply to a workspace card: the same setlanding.act call the dashboard's buttons make."""
+        try:
+            ws = self.app.workspace(t["ws"])
+        except ValueError:
+            return "That workspace is no longer open in AOS."
+        cs = t["set"]
+        what = WS_REPLIES.get(t["kind"], {}).get(low)
+        if not what:
+            return f"Reply {_or_join(WS_WORDS[t['kind']])}."
+        try:
+            res = setlanding.act(ws, cs, what)
+        except ValueError as e:
+            return f"Could not do that: {e}"
+        push = ((res or {}).get("record") or {}).get("push") or {}
+        if push.get("failed"):
+            return f"The push of change set {cs} failed: {push.get('error', '')}"
+        return WS_DONE[what].format(cs=cs)
 
     def _pick(self, text):
         """(engine, text) for a message, taking a leading "<repo>:" when several repos are open; or
@@ -420,7 +525,7 @@ class Telegram:
             return "No repository is open in AOS.", None
         m = re.match(r"^([\w .-]+?):\s*(.*)$", text, re.S)
         if m and len(engines) > 1:
-            eng = next((e for e in engines if os.path.basename(e.repo).lower() == m.group(1).strip().lower()), None)
+            eng = next((e for e in engines if m.group(1).strip().lower() in _names(e)), None)
             if eng:
                 return eng, m.group(2)
         if len(engines) == 1:
@@ -551,7 +656,7 @@ class Telegram:
         m = re.match(r"^([\w .-]+?):\s+(.+)$", rest, re.S)
         if m and len(engines) > 1:
             name = m.group(1).strip().lower()
-            eng = next((e for e in engines if os.path.basename(e.repo).lower() == name), None)
+            eng = next((e for e in engines if name in _names(e)), None)
             rest = m.group(2)
         if not eng:
             names = ", ".join(os.path.basename(e.repo) for e in engines)

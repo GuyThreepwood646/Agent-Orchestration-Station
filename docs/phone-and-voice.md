@@ -39,6 +39,15 @@ account and the chat. The pairing code is 8 digits, lasts 10 minutes and is void
 Anyone else who messages the bot is ignored, and you are told once a day per sender. To stop strangers
 adding the bot to groups, send /setjoingroups to @BotFather and choose Disable.
 
+### Workspaces
+
+With a workspace open (several repositories, see the plan in docs/plan-multi-repo-workspaces.md), each card names its member, as "[web in Deck]",
+and a workspace's own cards name the workspace, as "[workspace Deck]". Those cards are the held change set
+cards (Retry, Revert all in Local Mode, Hold) and the push cards (Push or Retry, Dismiss). A tap or a reply
+does what the dashboard's button does. /status first lists the workspace and each member: working, idle,
+closed, or reference only, with how many cards wait for you. A message can start with the member's role,
+as "web: ", as well as the folder name.
+
 ## Read aloud and dictation
 
 In the chat window, "Read aloud" speaks each new question, and "Speak" dictates your
