@@ -20,6 +20,7 @@ from . import contracts as C
 from .policy import cut_section
 
 CONTRACTS_FILE = "contracts.json"
+SETTLED = ("merged", "applied", "reported", "no_changes", "cancelled")
 STUB_HEAD = "# Contract: {name}\n"
 SECTION_RE = re.compile(r"^## Contract[ \t]+(.+?)[ \t]*$", re.M)
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
@@ -27,7 +28,8 @@ LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
 RESEND_CONTRACTS = """Your plan breaks the project's contract rules:
 {problems}
 Send the whole plan again, as ONLY one JSON object and nothing else, with the missing items added (or the claimed
-files changed). Do not read any files or run anything first."""
+files changed). When a contract's users need no change, add "contract_notes": {{"<contract name>": "<why>"}}
+beside "work_items" instead of an item. Do not read any files or run anything first."""
 
 IMPLEMENTER_NOTE = ("You cannot write under .aos, so the contract docs are updated by AOS from your report. Your change "
                     "touches the contracts above: end your final report with one section per contract you changed, "
@@ -246,7 +248,25 @@ class ContractMixin:
     def contracts_status(self):
         items, warnings = self.contracts_loaded()
         return {"items": items, "warnings": warnings, "candidates": self.contract_candidates(),
-                "plan_warning": self._kv_json("contracts:plan_warning", None)}
+                "plan_warning": self._plan_warning()}
+
+    def _plan_warning(self):
+        """The warning on the latest plan, while any of its items (or a later attempt) is still unfinished."""
+        w = self._kv_json("contracts:plan_warning", None)
+        if not w:
+            return None
+        last = [self._latest_attempt(i) for i in w.get("items") or []]
+        return w if any(i and not i["archived"] and i["status"] not in SETTLED for i in last) else None
+
+    def contracts_plan_warning(self, act):
+        """Your answer to that warning: "plan" has the orchestrator plan the missing items, "dismiss" hides it."""
+        w = self._plan_warning()
+        if act == "plan" and w:
+            self.plan("Items " + ", ".join(f"#{i}" for i in w["items"]) + " change contracts without matching work for "
+                      "their users. Plan only the missing matching items, or none if the users need no change:\n"
+                      + "\n".join(f"- {p}" for p in w["problems"]))
+        self.store.kv_set("contracts:plan_warning", "")
+        return {"ok": True}
 
     # ---------------------------------------------------------------- the planner
     def contracts_plan_text(self):
@@ -256,7 +276,8 @@ class ContractMixin:
             return ""
         lines = ["## Contracts (.aos/contracts.json)",
                  "Other work relies on these staying as they are. An item that claims a contract's files needs, for "
-                 "'with-users', matching items for every user in the same plan; for 'approve', the user approves it "
+                 "'with-users', matching items for every user in the same plan, or \"contract_notes\": "
+                 "{\"<name>\": \"<why its users need no change>\"} beside work_items; for 'approve', the user approves it "
                  "before it starts."]
         for c in items:
             lines.append(f"- {c['name']} ({c['kind']}); owner: {c.get('owner') or 'not set'}; "
@@ -270,11 +291,14 @@ class ContractMixin:
         text = self.contracts_plan_text()
         return "\n\n" + text if text else ""
 
-    def _plan_problems(self, work_items):
+    def _plan_problems(self, work_items, notes=None):
         """Problem lines for a parsed plan's work_items (items are named by their titles, as they have no ids yet)."""
         items = self.contracts_list()
         if not items or not isinstance(work_items, list):
             return []
+        # A contract whose users need no change, with the planner's reason.
+        notes = notes if isinstance(notes, dict) else {}
+        items = [c for c in items if len(str(notes.get(c["name"]) or "").strip()) < 12]
         plan = []
         for w in work_items:
             if isinstance(w, dict):
@@ -284,7 +308,8 @@ class ContractMixin:
 
     def contracts_plan_check(self, data):
         """For _orch_call: the problems of a parsed plan reply, [] when it is fine."""
-        return self._plan_problems((data or {}).get("work_items"))
+        data = data or {}
+        return self._plan_problems(data.get("work_items"), data.get("contract_notes"))
 
     def contracts_plan_done(self, data, made, sid):
         """After a plan is made: remember which session planned the items, and set or clear the plan warning."""
@@ -293,8 +318,11 @@ class ContractMixin:
             return
         for iid in made:
             self.store.kv_set(f"plan_sid:{iid}", str(sid))
-        problems = self._plan_problems(data.get("work_items"))
+        problems = self._plan_problems(data.get("work_items"), data.get("contract_notes"))
         if problems:
+            # Only the items the problems name, not the whole plan.
+            made = [i for i in made if any(f'"{(self.store.get("work_items", i) or {}).get("title")}"' in p
+                                           for p in problems)] or made
             self.store.kv_set("contracts:plan_warning", json.dumps({"ts": time.time(), "items": made,
                                                                     "problems": problems}))
             for iid in made:

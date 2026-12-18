@@ -514,7 +514,8 @@ class Workspace:
         for m in self.working:
             eng = self.engine_of(self._role(m))
             if eng:
-                problems += eng._plan_problems([w for w, r in zip(items, rows) if r["member"] == self._role(m)])
+                problems += eng._plan_problems([w for w, r in zip(items, rows) if r["member"] == self._role(m)],
+                                               (data or {}).get("contract_notes"))
         return problems + self._cross_problems(items, rows)
 
     def _cross_problems(self, items, rows):

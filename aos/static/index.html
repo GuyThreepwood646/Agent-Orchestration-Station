@@ -478,7 +478,7 @@
     </section>
     <div class="grid2">
       <section class="orchCard">
-        <h2>Orchestrator <span class="info" tabindex="0" role="img" aria-label="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons that do nothing until you press them. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one." data-tip="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons that do nothing until you press them. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one."></span></h2>
+        <h2>Orchestrator <span class="info" tabindex="0" role="img" aria-label="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons. Merges run by themselves when automatic batches are on, and most others when AOS works without you; the rest wait for you. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one." data-tip="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons. Merges run by themselves when automatic batches are on, and most others when AOS works without you; the rest wait for you. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one."></span></h2>
         <div class="form">
           <div class="muted" id="orchInfo"></div>
           <div id="orchConv" aria-live="polite"><div id="orchThread"></div><div id="orchStatus" class="muted"></div></div>
@@ -1776,7 +1776,7 @@ function orchState() {
   const busy = S.orch_busy && S.orch_busy !== "your message" ? S.orch_busy : "";
   const status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : S.orch_partial ? "The orchestrator is writing its answer..." : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
     : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
-    : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons; nothing happens until you press one.";
+    : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons. Merges run by themselves when automatic batches are on, and most others when AOS works without you.";
   return {thread, waiting, status};
 }
 function actsHtml(m) {
@@ -2958,7 +2958,9 @@ function renderPlanWarn() {
   const w = (S.contracts || {}).plan_warning, el = $("#planWarn");
   if (!w || !w.problems || !w.problems.length) { el.style.display = "none"; return; }
   el.style.display = "";
-  el.textContent = "The plan breaks contract rules (items " + w.items.map(i => "#" + i).join(", ") + "): " + w.problems.join(" ");
+  setHTML("#planWarn", esc("The plan breaks contract rules (items " + w.items.map(i => "#" + i).join(", ") + "): " + w.problems.join(" "))
+    + ` <button class="b shrink" title="The orchestrator plans the matching items this plan left out" onclick="contractsPost('plan_missing', {}, 'Planning the missing items.')">Plan the missing items</button>`
+    + ` <button class="b shrink" title="Hide this warning; the plan goes on as it is" onclick="contractsPost('plan_dismiss', {}, 'Dismissed.')">Dismiss</button>`);
 }
 async function remotePush() {
   const j = await post("/api/remote/push", {}), r = j.result || {};
