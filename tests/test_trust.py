@@ -477,6 +477,7 @@ def case_hand_edit_while_open():
     os.environ["AOS_SETTINGS"] = os.path.join(WORK, "app.json")
     a = appmod.App.__new__(appmod.App)
     a.engines, a.lock, a._save_lock = {}, threading.Lock(), threading.Lock()
+    a.workspaces, a._ws_opened, a._joining = {}, {}, {}      # App.__init__ sets these; open() reads them
     a.settings, a.hw, a.services = {"open": [], "recent": []}, None, None
     eng = a.open(repo2)
     try:
