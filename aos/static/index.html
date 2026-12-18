@@ -443,6 +443,13 @@
   </section>
 
   <div id="wsView" class="hidden"></div>
+  <div id="wsReports" class="hidden">
+    <section><h2>Workspace totals <span class="actions">
+          <select id="wsRepHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+          <button class="b shrink" id="wsRepRefresh">Refresh</button></span></h2>
+      <div class="muted intro">Each member's own Reports added up. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
+      <div id="wsRepBody"></div></section>
+  </div>
   <section id="wsContractForm" style="display:none">
     <h2>Contract between members</h2>
     <input type="hidden" id="wcfOld">
@@ -2338,6 +2345,48 @@ async function loadReports() {
     : `<div class="empty">No consults yet.</div>`;
   rtable("#repCons");
 }
+// ---- Workspace totals: Reports while a workspace is chosen (repository reports are separate and unchanged)
+let wsRepFor = "";
+const runTime = s => !s ? "0 min" : s < 3600 ? Math.max(1, Math.round(s / 60)) + " min" : (s / 3600).toFixed(1) + " h";
+function wsReportsHtml(r) {
+  const T = r.total, c = r.sets, n = r.integration, open = r.members.filter(m => m.open);
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ""}</div></div>`;
+  const money = x => usd(x) || "$0.00", tok = x => ktok(x) || "0";
+  const price = s => money(s.cost) + (s.unpriced ? ` <span class="muted" title="Sessions without a price">+${s.unpriced} unpriced</span>` : "");
+  const closed = r.members.filter(m => !m.open).map(m => m.role);
+  const work = w => `<td class="num">${w.items}</td><td class="num">${w.merged}</td><td class="num">${w.first_try}</td><td class="num">${w.retried}</td><td class="num">${w.escalated}</td><td class="num">${w.dropped}</td><td class="num">${w.open}</td><td class="num">${w.attempts}</td><td class="num mono">${tok(w.tokens)}</td><td class="num mono">${tok(w.wasted_tokens)}</td><td class="num mono">${money(w.cost)}</td>`;
+  const spend = s => `<td class="num">${s.sessions}</td><td class="num mono">${tok(s.tokens)}</td><td class="num mono">${price(s)}</td><td class="num mono" data-v="${s.run_s}">${runTime(s.run_s)}</td>`;
+  const table = (id, heads, cells, foot) => `<div id="${id}" class="tablewrap"><table><thead><tr><th>Member</th>${heads.map(h => `<th class="num">${h}</th>`).join("")}</tr></thead><tbody>` +
+    open.map(m => `<tr data-member="${esc(m.role)}"><td>${esc(m.role)}</td>${cells(m)}</tr>`).join("") +
+    `</tbody><tfoot><tr data-member="total"><td><b>Total</b></td>${foot}</tr></tfoot></table></div>`;
+  return (closed.length ? `<div class="warn">Not open, so not counted: ${esc(closed.join(", "))}.</div>` : "") +
+    `<div class="tiles">` +
+      tile("List price in this range", money(T.spend.cost), `${tok(T.spend.tokens)} tokens, ${T.spend.sessions} sessions, ${runTime(T.spend.run_s)} running`) +
+      tile("Items merged", T.work.merged, `of ${T.work.items} items, ${T.work.attempts} attempts, all time`) +
+      tile("Change sets landed", c.landed, `of ${c.total}; ${c.held} held, ${c.sent_back} sent back`) +
+      tile("Integration check failures", n.failed, n.runs ? `${n.runs} run(s), ${rate(n.pass_rate)} passed, ${runTime(n.seconds)} in all` : "no runs yet") +
+      tile("Test failures", T.test_failures, "items whose own tests failed; integration failures are not in this") +
+    `</div>` +
+    (open.length ? `<h3>Work, all time</h3>` + table("wsRepWork", ["Items", "Merged", "First try", "Retried", "Escalated", "Dropped", "Open", "Attempts", "Tokens", "Wasted tokens", "List price"], m => work(m.work), work(T.work)) +
+      `<h3>Spend in this range</h3>` + table("wsRepSpend", ["Sessions", "Tokens", "List price", "Running time"], m => spend(m.spend), spend(T.spend)) +
+      `<h3>Test failures, all time</h3>` + table("wsRepFail", ["Test failures"], m => `<td class="num">${m.test_failures}</td>`, `<td class="num">${T.test_failures}</td>`)
+      : `<div class="empty">No member is open.</div>`);
+}
+async function loadWsReports() {
+  const folder = wsFolder;
+  if (!folder) return;
+  if (wsRepFor !== folder) $("#wsRepBody").innerHTML = `<div class="muted">Loading...</div>`;
+  wsRepFor = folder;
+  const res = await fetch("/api/workspace/reports?folder=" + encodeURIComponent(folder) + "&hours=" + $("#wsRepHours").value);
+  const r = await res.json().catch(() => ({}));
+  if (folder !== wsFolder) return;                  // another workspace was chosen meanwhile
+  if (!res.ok) return $("#wsRepBody").innerHTML = `<div class="warn">${esc(r.error || "The totals could not be read.")}</div>`;
+  $("#wsRepBody").innerHTML = wsReportsHtml(r);
+  ["#wsRepWork", "#wsRepSpend", "#wsRepFail"].forEach(rtable);
+}
+$("#wsRepHours").onchange = loadWsReports;
+$("#wsRepRefresh").onclick = loadWsReports;
+document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadWsReports);
 // ---- Metrics: spend and tokens per hour, by session type, tuning, reviewers
 const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)", "var(--c7)"];
 const rate = x => x == null ? "" : Math.round(100 * x) + "%";
@@ -3198,7 +3247,8 @@ let curTab = "work";
 function showPanes() {
   const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
   document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
-  $("#wsView").classList.toggle("hidden", none || !wsOn);
+  $("#wsView").classList.toggle("hidden", none || !wsOn || curTab === "reports");
+  $("#wsReports").classList.toggle("hidden", none || !wsOn || curTab !== "reports");
   if (none || !wsOn) $("#wsContractForm").style.display = "none";
 }
 // Rebuilding the tables every 2 seconds would close an open dropdown or clear selected text, so
@@ -3290,7 +3340,7 @@ async function refresh() {
     $("#awayBtn").textContent = A.away ? "Working without you" : "Work without me";
     $("#awayBtn").classList.toggle("primary", !!A.away);
     renderServices();
-    if (wsFolder) { await refreshWorkspace(); return; }
+    if (wsFolder) { await refreshWorkspace(); if (curTab === "reports" && wsRepFor !== wsFolder) await loadWsReports(); return; }
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.

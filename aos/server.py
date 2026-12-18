@@ -11,6 +11,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import wsreports
 from .app import browse_file, browse_folder
 try:
     from .app import CONTROL_DIR
@@ -291,6 +292,12 @@ def make_handler(app, port):
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
                 if path == "/api/workspace":
                     return self._send(200, app.workspace(q.get("folder", "")).state(app))
+                if path == "/api/workspace/reports":
+                    try:
+                        hours = int(q.get("hours") or 24)
+                    except ValueError:
+                        hours = 24
+                    return self._send(200, wsreports.totals(app.workspace(q.get("folder", "")), hours))
                 if path == "/api/state":
                     st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
                     st["boot_id"] = BOOT_ID
