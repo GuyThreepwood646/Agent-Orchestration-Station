@@ -62,6 +62,8 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\live_check.py` runs real Claude and Antigravity sessions on a throwaway repo (costs a few cents).
 `tests\live_ollama.py` runs two real Ollama text-mode items and a batch; `tests\live_question.py` a real question and answer resuming the same conversation.
 
+A test that needs a third-party application (Blender, Unity, node, Ollama, a Playwright browser, the `claude` or `agy` CLI) skips that check when the application is missing: it prints `SKIP: <tool> not found` and the file still passes. Use `tests\tool_skip.py` (`have`) for this; stubs and fakes always run.
+
 ## Prompt size
 
 Every text pasted into a prompt has a character limit and names the file that holds the rest. Prefer a path the agent reads over pasted text.
