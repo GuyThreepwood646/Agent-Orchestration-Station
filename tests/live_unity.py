@@ -7,10 +7,16 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos.engine import Engine  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 repo = os.path.join(os.path.dirname(HERE), ".tmp", "unity-real")
+if not os.path.isdir(repo):
+    print(f"SKIP: {repo} is not set up (the Unity project this check needs)")
+    sys.exit(0)
 PY = sys.executable
 e = Engine(repo)
+if not have("Unity", e.tools.exe("unity")):
+    sys.exit(0)
 c = e.cfg.data
 agent = [PY, os.path.join(HERE, "fake_agent.py"), "1"]
 c["providers"]["fake"] = {"kind": "text", "cmd": agent, "plan_cmd": agent, "prompt_via": "stdin", "local": False,

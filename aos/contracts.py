@@ -237,6 +237,15 @@ def touching(contracts, files):
             if any(_hit(p, pat) for p in paths for pat in _strs(c.get("files")))]
 
 
+def _covers(path, user):
+    """True when a claimed path is the work of a contract's user. The survey may name a user by its module
+    ("tests", "ui") instead of a path; a module is matched by a folder of that name anywhere in the path."""
+    if _hit(path, user):
+        return True
+    name = _norm(user)
+    return bool(name) and not re.search(r"[/*?\[.:]", name) and name.lower() in _norm(path).lower().split("/")
+
+
 def users_of(contract, items):
     """For each used_by pattern of a contract, the ids of the plan items whose files match it.
     A pattern no item matches maps to []."""
@@ -244,7 +253,7 @@ def users_of(contract, items):
     out = {}
     for pattern in _strs(contract.get("used_by")) if isinstance(contract, dict) else []:
         out[pattern] = [item_id for item_id, files in plan
-                        if any(_hit(f, pattern) for f in files)]
+                        if any(_covers(f, pattern) for f in files)]
     return out
 
 
@@ -259,7 +268,7 @@ def plan_check(contracts, items):
                 continue
             for pattern in _strs(c.get("used_by")):
                 # the item itself counts when its own files hit the user pattern (one-repository change sets)
-                covered = any(any(_hit(f, pattern) for f in other_files)
+                covered = any(any(_covers(f, pattern) for f in other_files)
                               for _other_id, other_files in plan)
                 if not covered:
                     problems.append(

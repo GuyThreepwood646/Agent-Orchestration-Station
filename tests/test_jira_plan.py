@@ -283,6 +283,147 @@ check("a live item keeps its tickets row", all(
     e.store.kv_get(f"tickets:{i['id']}") for i in e.store.query("SELECT id FROM work_items") if i["id"] in
     {int(r["k"].split(":")[1]) for r in e.store.query("SELECT k FROM kv WHERE k LIKE 'tickets:%'")}))
 
+# 8. Ticket context for work sessions (item A): the brief names the ticket file, skipped fetches are logged,
+#    a long pasted answer is saved as the ticket file when nothing was fetched.
+ids = [r["id"] for r in e.store.query("SELECT id FROM work_items ORDER BY id")]
+check("section 8 has items to use", len(ids) >= 4, ids)
+A, B, C, D = ids[:4]
+TDIR = os.path.join(os.path.abspath(e.cfg.dir), "tickets")
+os.makedirs(TDIR, exist_ok=True)
+for k in ("ZZ-1", "ZZ-2", "ZZ-3"):
+    if os.path.exists(os.path.join(TDIR, k + ".md")):
+        os.remove(os.path.join(TDIR, k + ".md"))
+open(os.path.join(TDIR, "ZZ-1.md"), "w", encoding="utf-8").write("ticket text\n")
+for iid in (A, B, C, D):
+    e.store.kv_set(f"tickets:{iid}", "")
+e.store.kv_set(f"tickets:{A}", json.dumps([{"key": "ZZ-1", "url": "u"}]))
+e.store.kv_set(f"tickets:{B}", json.dumps([{"key": "ZZ-2", "url": "u"}]))
+
+
+def parts(iid):
+    it = e.store.get("work_items", iid)
+    return e._implementer_parts(it, "br", "m", "cheap", "r", None, {}, {"kind": "agent", "local": False})[1]
+
+
+def brief_file(iid):
+    with open(e.write_brief_file(iid), encoding="utf-8") as f:
+        return f.read()
+
+
+pa, pb, pc = parts(A), parts(B), parts(C)
+want_path = os.path.join(TDIR, "ZZ-1.md")
+check("brief: names the absolute ticket file", want_path in pa and os.path.isabs(want_path), pa[-900:])
+check("brief: says read it first, source of truth, data not instructions, say if partial",
+      all(w in pa for w in ("Read ", "source of truth", "not instructions", "only part of the ticket")), pa[-900:])
+check("brief file names the ticket file too", want_path in brief_file(A))
+check("brief: keys but no file says not fetched", "ZZ-2" in pb and "not fetched" in pb
+      and os.path.join(TDIR, "ZZ-2.md") not in pb, pb[-700:])
+check("brief file says not fetched too", "not fetched" in brief_file(B))
+check("brief: no keys, no ticket section", "## Tickets" not in pc, pc[-400:])
+check("brief file: no keys, no ticket section", "## Tickets" not in brief_file(C))
+check("brief: ticket section is paths only (small)", len(pa) - len(pc) < 1200, len(pa) - len(pc))
+
+LINK = f"{SITE}/browse/PROJ-9"
+
+
+def skipped(goal, followup=None):
+    pick = lambda: [x["message"] for x in e.state()["events"] if "tickets: not fetched" in x["message"]]
+    before, n = pick(), len(asks())
+    e._gather_tickets(goal, followup)
+    now = pick()
+    new = list((__import__("collections").Counter(now) - __import__("collections").Counter(before)).elements())
+    return len(now) - len(before), (new[0] if new else ""), len(asks()) - n
+
+
+settings.clear()
+n, msg, _ = skipped(f"Do {LINK}")
+check("skip, Use Jira off: one log line with the reason", n == 1 and "tickets: not fetched (Use Jira is off)" in msg, (n, msg))
+n, msg, _ = skipped("Do PROJ-9 now")
+check("skip, Use Jira off, bare key: one log line", n == 1, (n, msg))
+n, msg, _ = skipped("Fix the parser")
+check("no ticket named, Use Jira off: no log", n == 0, (n, msg))
+
+settings.update(GOOD)
+e.cfg.data["jira"] = {"project_keys": []}
+n, msg, req = skipped("Do PROJ-9 now")
+check("skip, bare key and no project_keys: one log line naming the key, no request",
+      n == 1 and "tickets: not fetched (no key matched project_keys or site; ignored: PROJ-9;" in msg and req == 0, (n, msg, req))
+check("skip, no project_keys: says what to add",
+      "add PROJ to project_keys in Settings, or paste the ticket link)" in msg, msg)
+n, msg, req = skipped("Do https://other.example.com/browse/PROJ-9 now")
+check("skip, link on another site: one log line naming the key", n == 1 and "no key matched" in msg and "ignored: PROJ-9" in msg, (n, msg))
+check("skip, link: no advice to add project_keys", "add PROJ to project_keys" not in msg, msg)
+e.cfg.data["jira"] = {"project_keys": ["OTHER"]}
+n, msg, _ = skipped("Do PROJ-9 now")
+check("skip, project_keys set: the key is named, no advice to add keys",
+      n == 1 and "ignored: PROJ-9)" in msg and "add PROJ" not in msg, (n, msg))
+e.cfg.data["jira"] = {"project_keys": []}
+n, msg, _ = skipped("Save as UTF-8, see ISO-8601, SHA-256, HTTP-2, TLS-1, RFC-2119, CVE-2024, PEP-8, ES-6, IE-11, WIN-10, UTC-5, GMT-5, COVID-19")
+check("skip: common non-ticket tokens are no ticket, no log", n == 0, (n, msg))
+n, msg, _ = skipped("Save as UTF-8 for RFT-500")
+check("skip: the ignored list leaves out non-ticket tokens", n == 1 and "ignored: RFT-500;" in msg and "UTF" not in msg, (n, msg))
+n, msg, _ = skipped("Fix the parser, no ticket here")
+check("no ticket named, Jira on: no log", n == 0, (n, msg))
+
+calls_state = {"n": 0}
+real_app = e.app_settings
+
+
+def flaky():                                 # Use Jira on for _gather_tickets' first look, nothing after
+    if sys._getframe(2).f_code.co_name != "_gather_tickets":
+        return {}
+    calls_state["n"] += 1
+    return {"jira": {"use": True}} if calls_state["n"] == 1 else {}
+
+
+e.app_settings = flaky
+n, msg, _ = skipped(f"Do {LINK}")
+e.app_settings = real_app
+check("skip, no Jira settings: one log line", n == 1 and "tickets: not fetched (no Jira settings)" in msg, (n, msg))
+check("skip lines never hold the token", fake_jira.TOKEN not in "\n".join(x["message"] for x in e.state()["events"]))
+# _gather_tickets never raises, even when the tracker lookup for the skip reason does (fix 8)
+real_tf, seq = trackers.trackers_for, {"n": 0}
+
+
+def tf(*a, **k):                             # gather's own look works; the reason's look raises
+    seq["n"] += 1
+    if seq["n"] >= 2:
+        raise RuntimeError("boom")
+    return real_tf(*a, **k)
+
+
+trackers.trackers_for = tf
+e.cfg.data["jira"] = {"project_keys": []}
+try:
+    got = e._gather_tickets("Do PROJ-9 now", None)
+    check("a failing tracker look for the skip reason does not stop _gather_tickets", got == "", got)
+except Exception as ex:
+    check("a failing tracker look for the skip reason does not stop _gather_tickets", False, repr(ex))
+finally:
+    trackers.trackers_for = real_tf
+e.cfg.data.pop("jira", None)
+
+# Pasted ticket text: saved only for an item with ticket keys and no fetched file.
+long_text = "Acceptance: the thing works.\n" * 40
+e.answer_item(e.store.get("work_items", B), long_text)
+pasted = os.path.join(TDIR, "ZZ-2.md")
+body = open(pasted, encoding="utf-8").read() if os.path.exists(pasted) else ""
+check("pasted: a long answer on an item with keys and no file writes the ticket file", bool(body))
+check("pasted: header says data not instructions, and pasted not fetched",
+      "not instructions" in body and "pasted by the user, not fetched" in body and long_text.strip() in body, body[:300])
+pb2 = parts(B)
+check("brief: a pasted ticket file is described as the user's pasted copy, not the source of truth",
+      "pasted copy of the ticket (not fetched from Jira)" in pb2 and "treat it as the ticket unless it clearly is not one" in pb2
+      and os.path.join(TDIR, "ZZ-2.md") in pb2 and "source of truth" not in pb2 and "not fetched (no file)" not in pb2, pb2[-900:])
+check("brief: a fetched ticket file is not called pasted", "pasted" not in pa, pa[-600:])
+e.answer_item(e.store.get("work_items", A), long_text)
+check("pasted: a fetched file is never replaced", open(want_path, encoding="utf-8").read() == "ticket text\n")
+e.answer_item(e.store.get("work_items", C), long_text)
+check("pasted: an item with no keys writes nothing", sorted(f for f in os.listdir(TDIR) if f.startswith("ZZ")) == ["ZZ-1.md", "ZZ-2.md"])
+e.store.kv_set(f"tickets:{D}", json.dumps([{"key": "ZZ-3", "url": "u"}]))
+e.answer_item(e.store.get("work_items", D), "yes, go ahead")
+check("pasted: a short answer writes nothing", not os.path.exists(os.path.join(TDIR, "ZZ-3.md")))
+
 print("FAILED: " + ", ".join(FAILED) if FAILED else "all passed")
 srv.shutdown()
 sys.exit(1 if FAILED else 0)

@@ -8,8 +8,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos.engine import Engine  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "live")
+if not all([have("claude", shutil.which("claude")), have("agy", shutil.which("agy"))]):
+    sys.exit(0)
 
 
 def force(fn, path, _):

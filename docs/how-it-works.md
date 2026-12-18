@@ -237,9 +237,11 @@ Accepting copies them into `contracts.json`; Dismiss means they are not offered 
 contract in Settings.
 
 The plan check: when a plan has an item that claims a contract's files, the plan must also have an item
-claiming each `with-users` user of that contract. If it does not, AOS asks the orchestrator once more in
+claiming each `with-users` user of that contract (a path, or a module name such as `tests`, which any
+folder of that name matches), or a reason under `contract_notes` why its users need no change. If it does not, AOS asks the orchestrator once more in
 the same conversation, listing the problems. If the second plan still breaks the rule, AOS keeps it,
-adds a contract warning to each item's notes, and shows a warning.
+adds a contract warning to the notes of the items concerned, and shows a warning with **Plan the missing
+items** and **Dismiss**. The warning goes away by itself once those items are merged or dropped.
 
 The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
 reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**
@@ -422,6 +424,8 @@ A problem or an idea an agent reports is kept until work acts on it, so it is no
 - With Work without me on, the plan for the next work takes open defects before new stories. In a game
   goal run, the checks after each wave feed the next wave the same way ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)).
 
+Items that ended with no changes (ALREADY DONE) also give findings: their FINDING: and IDEA: lines are read from the implementer's session summary, as for merged items, and appear in the open list and .aos/findings.md. A no_changes item never adds a REPORT entry.
+
 ## What review checks
 
 Reviewers judge by reading. Proof that needs running (compiling, tests, timing) is the batch's job, so
@@ -429,6 +433,17 @@ a reviewer that finds no defect accepts and says what the batch's test run shoul
 sends back only because something is unproven. If a review sends back an attempt that changed nothing
 since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
 settle waits for you to accept or send back.
+
+A session that changes no file and starts its report with `ALREADY DONE:` is not taken at its word. The
+item goes to the reviewer, which has no diff: it gets the item, its pass mark, the ticket file (when the
+item was planned from a ticket) and the report, and checks each claim in the repository at the file and
+line the report cites. It sends the claim back when a claim does not hold there, or when the pass mark
+or the ticket asks for something the report calls not done, left undone, out of scope or a follow-up.
+Accepted, the item ends as *no_changes*; sent back, it goes through the usual send-back rules (the next
+attempt gets the findings, tiers and rounds as for any send-back, and a "scope" send-back asks the
+orchestrator). With review off, or no reviewer that can run, or a review that fails or gives no verdict,
+the claim is accepted as before and the activity log says why. Your own **Accept** on such an item ends it as
+*no_changes* too (there is nothing for a batch to merge).
 
 ## Working on its own
 
@@ -453,12 +468,16 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
   sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
   to you, with its question.
+- An item still marked running after its session ended (AOS stopped in the middle of finishing it) is
+  found at startup, or within about two minutes: AOS finishes it from the session's log, or tries it again.
 - Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
   "Retry all failed" retries everything failed at once.
 
 **Work without me** (top bar) lets the orchestrator stand in for you in every open repo: plans are
 queued, batches merge, failed items get one more try, and questions and stuck reviews are settled by
-the orchestrator. Trust, command grants, protected files and sign-ins still wait for you. Once you
+the orchestrator. What the orchestrator suggests in the chat (plan, retry, answer, approve, merge) is
+carried out without a click; cancelling, pausing and resuming stay buttons. A suggested merge also runs
+by itself whenever automatic batches are on. Trust, command grants, protected files and sign-ins still wait for you. Once you
 have answered a question on an item, a repeat question gets up to `autonomy.answered_question_consults`
 (4) more consults before it comes back to you.
 
@@ -487,6 +506,21 @@ phone: reply commit or stash).
   in the same worktree, with the question and answer in the brief. The orchestrator may return up to 3
   `questions` with a plan when the goal leaves a choice open; it plans what does not depend on them, and
   your answers send it back to plan the rest in the same conversation.
+- **A long answer is checked against the plan.** An answer from you of 400 characters or more (a pasted
+  ticket, a spec) may bring scope the item was planned without. The item does not go on at once: the
+  orchestrator is consulted (situation `rescope`) with the item's description, pass mark, files and type and
+  your answer, or, for a long answer (as here), the path of the file it was saved to (see
+  [Jira tickets](configuration.md#jira-tickets)). It can **keep** the item as it is,
+  **rewrite** its description, pass mark and/or files, **add_items** for the part the item does not cover
+  (proposed, for you to approve like a plan; the item goes on as it is), or **ask_user** (your answer stays
+  with the item and the item waits for your next one). Then the item continues with your answer as usual.
+  The answer is saved as `.aos\answers\<item id>-<n>.md`, and the description and later briefs refer to that
+  file instead of copying the text; your answer is also kept in the item's chat, before any question the
+  orchestrator asks you. A decision that arrives after the item has moved on (cancelled, say) is dropped and
+  logged.
+  When the consult cannot run (orchestrator consults off or used up, a failed or unreadable reply), the item
+  goes on with your answer and its old scope, and the item log says the check fell back. Shorter answers and
+  answers from the orchestrator or coordinator go on at once.
 - **Jira sign-in.** When Jira refuses a ticket the goal names (401 or 403), Needs you says "Jira refused
   PROJ-123" and the plan goes ahead without that ticket's text. **Open Settings** opens the Jira settings,
   and **Dismiss** hides the card. The card clears when a later plan fetches its tickets and none is

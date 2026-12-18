@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from tool_skip import have
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(ROOT, ".tmp", "landing-card-ui")
@@ -142,8 +144,9 @@ with open(script, "w", encoding="utf-8") as f:
             + "})().catch(e => { console.error(e); process.exit(1); });\n")
 
 node = shutil.which("node")
-if not node:
-    sys.exit("node is needed to run the card's functions")
+if not have("node", node):
+    shutil.rmtree(WORK, ignore_errors=True)
+    sys.exit(0)
 res = subprocess.run([node, script], capture_output=True, text=True)
 sys.stdout.write(res.stdout)
 if res.returncode != 0:

@@ -1,4 +1,4 @@
-"""Headless tools and report items: real Blender, a stand-in Unity (lock and reservation), report flow."""
+"""Headless tools and report items: real Blender (skipped when not installed), a stand-in Unity (lock and reservation), report flow."""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import shutil
@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos import tools as toolmod  # noqa: E402
 from aos.engine import Engine  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "tools-test")
 PY = sys.executable
@@ -73,16 +74,19 @@ e.cfg.update(c)
 
 st = e.tools.status()
 print("tools:", {k: (v["exe"], v.get("project")) for k, v in st.items()})
-assert st["blender"]["exe"] and st["unity"]["project"] == ""
+assert st["unity"]["project"] == ""
 
 # 1. Real headless Blender as a targeted check: a good script passes, a failing one sends the item back.
-good = e.create_item("add fg", task_type="t", files=["g.py"], tests="blender -P good_check.py")
-bad = e.create_item("add fb", task_type="t", files=["b.py"], tests="blender -P bad_check.py")
-wait(e, lambda: e.store.get("work_items", good)["status"] == "ready", 180)
-out = e.store.get("sessions", e.store.get("work_items", good)["session_id"])["tests_output"]
-assert "exit 0" in out and "blender 3." in out, out[-500:]
-wait(e, lambda: e.store.query("SELECT id FROM work_items WHERE parent_id=?", (bad,)), 180)
-assert "planted failure" in e.store.get("work_items", bad)["review"]
+#    Needs Blender: without it this part skips (SKIP line) and the Unity parts below still run.
+if have("blender", e.tools.exe("blender")):
+    assert st["blender"]["exe"]
+    good = e.create_item("add fg", task_type="t", files=["g.py"], tests="blender -P good_check.py")
+    bad = e.create_item("add fb", task_type="t", files=["b.py"], tests="blender -P bad_check.py")
+    wait(e, lambda: e.store.get("work_items", good)["status"] == "ready", 180)
+    out = e.store.get("sessions", e.store.get("work_items", good)["session_id"])["tests_output"]
+    assert "exit 0" in out and "blender 3." in out, out[-500:]
+    wait(e, lambda: e.store.query("SELECT id FROM work_items WHERE parent_id=?", (bad,)), 180)
+    assert "planted failure" in e.store.get("work_items", bad)["review"]
 
 # 2. Unity is batch-only by default: an item check naming it is not run.
 u = e.create_item("add fu", task_type="t", files=["u.py"], tests="unity -executeMethod Foo.Bar")

@@ -39,6 +39,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_chapters.py` checks records, the knowledge fold-in, rule proposals, close-out and read-back, and the chapter triggers.
 `tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions, the chapter conversation and the chat reply shown as it is written.
 `tests\test_resume_retry.py` and `tests\test_resumed_cost.py` check same-tier retries resuming the conversation, and the cost of resumed runs.
+`tests\test_unattended.py` checks finishing an item a restart left running, chat suggestions carried out without a click, merges that free files, and the plan contract warning.
 `tests\test_away.py` checks Work without me; `tests\test_repeat_questions.py` that answered questions do not come back.
 `tests\test_untracked.py` checks untracked files in a batch's way; `tests\test_guard.py` the guard's shell decisions.
 `tests\test_trust.py` checks the repo-config trust gate, MCP precedence, protected paths and clickjacking headers.
@@ -61,6 +62,8 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\live_unity.py` runs real headless Unity in a batch (needs a small committed Unity project in `.tmp\unity-real`).
 `tests\live_check.py` runs real Claude and Antigravity sessions on a throwaway repo (costs a few cents).
 `tests\live_ollama.py` runs two real Ollama text-mode items and a batch; `tests\live_question.py` a real question and answer resuming the same conversation.
+
+A test that needs a third-party application (Blender, Unity, node, Ollama, a Playwright browser, the `claude` or `agy` CLI) skips that check when the application is missing: it prints `SKIP: <tool> not found` and the file still passes. Use `tests\tool_skip.py` (`have`) for this; stubs and fakes always run.
 
 ## Prompt size
 

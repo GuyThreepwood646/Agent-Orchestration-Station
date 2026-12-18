@@ -11,10 +11,13 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos.engine import Engine  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "live-guard")
 CLAUDE = sys.argv[1] if len(sys.argv) > 1 else "claude-haiku-5-5"
 AGY = sys.argv[2] if len(sys.argv) > 2 else "gemini-4-neon-low"
+if not all([have("claude", shutil.which("claude")), have("agy", shutil.which("agy"))]):
+    sys.exit(0)
 
 
 def sh(cwd, *cmd):
