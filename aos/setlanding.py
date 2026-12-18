@@ -5,7 +5,11 @@ the set is held or already landed, land() builds each member's integration workt
 integration check, and moves the members one by one. Moving several branches is not atomic: when a member cannot
 move, the rest stay held and the workspace shows a card (cards(), act()). A branch already moved is never
 rewritten. In Local Mode "moving" is applying the member's patch to its checkout, and the applied ones can be
-reverted together."""
+reverted together.
+
+Once a set is in every member, the members with remote.push on are pushed together (landed, push_set). Pushing
+several remotes is not atomic either: a failure is kept in the set's record and shown as one card. While a set is
+only partly moved, no member that already moved may push its base (hold_reason)."""
 import os
 import re
 import subprocess
@@ -115,9 +119,133 @@ def land(ws, cs):
 
 def landed(ws, cs, engines):
     """Called once, with no batch lock held, when a set is in every member: engines are those whose base it
-    moved (on this attempt or an earlier partial one). Each does what it does after a batch lands."""
+    moved (on this attempt or an earlier partial one). Those with push on are pushed together: at once when all
+    of them say auto, else after one card for the set."""
+    on, skipped = [], []
     for eng in engines:
-        eng._after_landing()
+        eng._rstat = None
+        (on if eng.remote_eff()[1] != "off" else skipped).append(eng)
+    if not on:
+        return
+    push = {"roles": [e.workspace_role() for e in on], "skipped": [e.workspace_role() for e in skipped],
+            "pushed": {}, "failed": "", "error": "", "at": time.time()}
+    if skipped:
+        on[0].log("batch", f"change set {cs}: not pushed, push is off: {', '.join(push['skipped'])}")
+    auto = all(e.remote_eff()[1] == "auto" for e in on)
+    broken = next((e for e in on if e.remote_fail()), None) if auto else None
+    if broken:                                   # a failed push is never retried by itself
+        push.update(failed=broken.workspace_role(), error="an earlier push failed: " + broken.remote_fail()["message"])
+    _record(ws, cs, {"push": push})
+    if auto and not broken:
+        try:
+            push_set(ws, cs)
+        except Exception as e:                                  # noqa: BLE001
+            on[0].log("batch", f"change set {cs}: push not done: {e}"[:300])
+
+
+# ---------------------------------------------------------------- pushing a set
+def hold_reason(ws, role):
+    """Why this member's base may not be pushed now: it holds commits of a set that is only partly moved."""
+    for cs, rec in _records(ws).items():
+        if role not in (rec.get("moved") or {}) and role not in (rec.get("moving") or []):
+            continue
+        rows = ws.change_sets().get(cs, [])
+        closed = [r for r, eng in _members(ws) if not eng]
+        behind = sorted({r["member"] for r in rows if r["status"] not in DEP_DONE}) or closed
+        if behind:                                               # else it is all in, or was given up
+            return (f"change set {cs} is only partly landed (waiting for {', '.join(behind)}), so its commits "
+                    "are not pushed alone")
+    return ""
+
+
+def _unpushed(rec):
+    """The roles a set's push still has to reach."""
+    push = None if rec.get("state") else rec.get("push")
+    return [r for r in push["roles"] if r not in push["pushed"]] if push else []
+
+
+def covered(ws, role):
+    """True while a set's own push (or its card) speaks for this member."""
+    return any(role in _unpushed(rec) for rec in _records(ws).values())
+
+
+def _has_work(eng):
+    """Whether the member still has something of the set to push (an unreadable remote counts as yes)."""
+    if eng.remote_eff()[1] == "off":
+        return False
+    st = eng.remote_status()
+    return bool(st["ahead"] or st["error"])
+
+
+def push_set(ws, cs):
+    """Push each member of the set that is not up yet, in order; stop at the first failure. Plain pushes only."""
+    with ws.__dict__.setdefault("set_push_lock", threading.Lock()):
+        rec = _records(ws).get(cs) or {}
+        left = _unpushed(rec)
+        if not left:
+            raise ValueError(f"change set {cs} has nothing waiting to be pushed")
+        engines = dict(_members(ws))
+        closed = [r for r in left if not engines.get(r)]
+        if closed:
+            raise ValueError("open these workspace members first: " + ", ".join(closed))
+        push = rec["push"]
+        push.update(failed="", error="")
+        for role in left:
+            eng = engines[role]
+            eng._rstat = None
+            try:
+                if _has_work(eng):
+                    res = eng.push_now()
+                    if not res["ok"]:
+                        raise ValueError(f"{res['kind']}: {res['message']}")
+                if eng.remote_eff()[1] == "off":
+                    push["roles"].remove(role)
+                    push["skipped"].append(role)
+                else:
+                    push["pushed"][role] = git_ops.rev(eng.repo, eng.cfg["base_branch"])
+            except Exception as e:                              # noqa: BLE001
+                push.update(failed=role, error=str(e)[:600], at=time.time())
+                _record(ws, cs, rec)
+                eng.log("error", f"change set {cs}: push of {role} failed: {e}"[:400])
+                return push
+            _record(ws, cs, rec)
+        _record(ws, cs, None)
+        return push
+
+
+def _push_card(ws, cs, rec):
+    push, engines = rec["push"], dict(_members(ws))
+    left = [r for r in _unpushed(rec) if not engines.get(r) or _has_work(engines[r])]
+    if not left:                                                 # pushed some other way
+        _record(ws, cs, None)
+        return None
+    failed = push["failed"]
+    up = ", ".join(f"{r} ({v[:10]})" for r, v in push["pushed"].items())
+    text = (f"Change set {cs} landed, but pushing {failed} failed. Pushed: {up or 'none'}. Not pushed: "
+            f"{', '.join(left)}. {push['error']}" if failed else
+            f"Change set {cs} landed. Push it: {', '.join(left)}.")
+    if push["skipped"]:
+        text += f" Push is off for {', '.join(push['skipped'])}."
+    return {"who": "workspace " + ws.name, "member": "", "key": f"setpush-{cs}-{int(push['at'])}",
+            "kind": "ws_push", "ts": push["at"], "set": cs, "state": "failed" if failed else "ask",
+            "roles": left, "pushed": push["pushed"], "skipped": push["skipped"], "failed": failed,
+            "error": push["error"], "text": text,
+            "acts": [{"id": "retry", "label": "Retry push"} if failed else {"id": "push", "label": "Push"},
+                     {"id": "dismiss", "label": "Not now"}]}
+
+
+def _push_act(ws, cs, rec, what):
+    if what in ("push", "retry"):
+        push_set(ws, cs)
+    elif what == "dismiss":
+        engines = dict(_members(ws))
+        for role in _unpushed(rec):
+            if engines.get(role):
+                engines[role].remote_dismiss()
+        _record(ws, cs, None)
+    else:
+        raise ValueError(f"unknown action {what!r}")
+    return {"set": cs, "record": _records(ws).get(cs)}
 
 
 class _critical:
@@ -170,8 +298,11 @@ def _land(ws, cs, members):
                 f.seek(start)
                 tail = f.read()[-4000:]
             _send_back(cs, members, parts, str(e), tail)
-            _record(ws, cs, None)
+            rec.pop("passed", None)
+            _record(ws, cs, rec if rec.get("moved") else None)   # an earlier partial move still holds pushes
             return
+        rec.pop("push", None)
+        rec["moving"] = list(parts)              # from here a base may move before "moved" says so
         _record(ws, cs, rec)
         for role, items in parts.items():
             eng, b = members[role], built[role]
@@ -386,6 +517,7 @@ def _move(eng, items, b, rec, role, log_path, note):
 
 def _block(ws, cs, members, error):
     rec = _records(ws).get(cs) or {}
+    rec.pop("moving", None)
     rec.update(state="blocked", error=error[:600], at=time.time())
     _record(ws, cs, rec)
     next(iter(members.values())).log("error", f"change set {cs} is held: {error}"[:400])
@@ -395,6 +527,10 @@ def _block(ws, cs, members, error):
 def cards(ws):
     out = []
     for cs, rec in _records(ws).items():
+        if _unpushed(rec):
+            card = _push_card(ws, cs, rec)
+            if card:
+                out.append(card)
         if rec.get("state") not in ("blocked", "snoozed"):
             continue
         held = [f"{role} #{i['id']}" for role, eng in _members(ws) if eng for i in held_items(eng, cs)]
@@ -420,9 +556,11 @@ def cards(ws):
 
 
 def act(ws, cs, what):
-    """A button on the card: retry, hold, or revert_all (Local Mode)."""
+    """A button on a set's card: retry, hold, or revert_all (Local Mode); push, retry or dismiss once landed."""
     ws._need_trust()
     rec = _records(ws).get(cs)
+    if rec and _unpushed(rec):
+        return _push_act(ws, cs, rec, what)
     if not rec or rec.get("state") not in ("blocked", "snoozed"):
         raise ValueError(f"change set {cs} is not waiting for you")
     if what == "hold":

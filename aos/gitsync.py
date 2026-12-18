@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from . import git_ops
+from . import git_ops, setlanding
 
 TIMEOUT = 60                 # seconds a fetch or push may take before it counts as unreachable
 PUSH_MODES = ("off", "ask", "auto")
@@ -241,6 +241,15 @@ class RemoteMixin:
         return {"ok": True}
 
     # ---------------------------------------------------------------- push
+    def _set_hold_reason(self):
+        """Why a change set of this member's workspace forbids pushing its base now, or ''."""
+        role = self.workspace_role()
+        return setlanding.hold_reason(self.workspace, role) if role else ""
+
+    def _set_covers(self):
+        role = self.workspace_role()
+        return bool(role) and setlanding.covered(self.workspace, role)
+
     def push_now(self):
         """Push the base branch when it is ahead of the remote's. ValueError when there is nothing to push or
         pushing is not allowed; a push git refuses comes back as {"ok": False, "kind", "message"} and a card."""
@@ -250,6 +259,9 @@ class RemoteMixin:
         name, push_mode, _ = self.remote_eff()
         if push_mode == "off":
             raise ValueError("pushing is off: turn it on in Settings, Remote")
+        held = self._set_hold_reason()
+        if held:
+            raise ValueError(held)
         base = self.cfg["base_branch"]
         if git_ops.git(self.repo, "rev-parse", "--verify", "-q", f"refs/heads/{base}", check=False).returncode:
             raise ValueError(f"there is no branch {base} to push")
@@ -281,7 +293,7 @@ class RemoteMixin:
         failed push is never retried by itself: the failure card must be dealt with first."""
         self._rstat = None
         try:
-            if self.remote_eff()[1] == "auto" and not self.remote_fail():
+            if self.remote_eff()[1] == "auto" and not self.remote_fail() and not self._set_covers():
                 self.push_now()
         except Exception as e:                                      # noqa: BLE001
             self.log("batch", f"push not done: {e}"[:300])
@@ -309,7 +321,18 @@ class RemoteMixin:
                                 f"({plural(hold['ahead'])} here that {name} lacks, {plural(hold['behind'])} there that "
                                 "AOS lacks). AOS does not merge or rebase your remote history. Bring them together "
                                 f"yourself in your checkout, then Check again, or turn sync off."})
-        if push_mode != "off" and fail:
+        held = self._set_hold_reason() if push_mode != "off" else ""
+        if held:
+            st = self.remote_status()
+            head = self._rstat[2] if self._rstat else ""
+            if st["ahead"] and head and self.store.kv_get("remote_push_dismissed") != head:
+                out.append({"who": f"push: {name}/{base}", "key": f"rh{head[:10]}", "kind": "remote_push",
+                            "ts": time.time(), "ahead": st["ahead"], "remote": name, "branch": base, "held": held,
+                            "acts": [{"id": "dismiss", "label": "Not now"}], "decline": "remote_dismiss",
+                            "text": f"Push of {base} to {name}/{base} is held: {held}."})
+        elif push_mode != "off" and self._set_covers():
+            pass                                 # the set's own card (setlanding.cards) speaks for this member
+        elif push_mode != "off" and fail:
             tail = {"auth": f" Push once yourself from a terminal in {self.repo} to sign in (git push {name} {base}), "
                             "then Retry.",
                     "rejected": f" {name} has commits {base} here lacks. AOS never forces a push or rebases: bring "
