@@ -31,6 +31,7 @@ import psutil
 from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
+from .unattended import UnattendedMixin
 from .findings import FindingsMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
@@ -765,7 +766,7 @@ def _hiccup_link(item):
     return str(item["tier_reason"] or "").startswith(INFRA_REASON)
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMixin, SurveyMixin,
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
              ContractMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
@@ -862,6 +863,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         self._handover = False
         self._crit_n = 0
         self._crit_lock = threading.Lock()
+        self._finishing = set()    # session ids whose finish is running now (see unattended.orphan_tick)
         self._load_state()
         if moved:
             self.log("engine", f"renamed app: {moved}")
@@ -979,6 +981,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         with self.store.lock:
             self.store.db.execute("UPDATE work_items SET status='ready' WHERE status='merging'")
             self.store.db.commit()
+        # A finish the old process began but did not complete: its session is over, its item still "running".
+        self.orphan_tick(after=0)
 
     def _adopt(self, s):
         """Take over a live implementer/report session row. False when it cannot be (pid reused, no pid,
@@ -1195,6 +1199,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                     self.goal_run_tick()
                     self.idle_tick()
                     self.deadlock_tick()
+                    self.orphan_tick()
+                    self.chat_actions_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -1735,15 +1741,20 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         return False
 
     def _ready_blocks_queued(self, ready):
-        """Whether a queued item waits on one of the ready items (or an earlier attempt of one): it can only
-        start once they merge, so holding the batch for more items holds it too."""
+        """Whether a queued item waits on one of the ready items: it depends on one (or on an earlier attempt of
+        one), or the files it claims are held by ready items only. It can only start once they merge, so holding
+        the batch for more items holds it too."""
         ready_ids = {it["id"] for it in ready}
-        for it in self.store.query("SELECT id, depends_on FROM work_items WHERE status='queued'"):
+        for it in self.store.query("SELECT * FROM work_items WHERE status='queued' AND archived=0"):
             deps = it["depends_on"] if isinstance(it["depends_on"], list) else json.loads(it["depends_on"] or "[]")
-            for d in deps:
-                last = self._latest_attempt(d)
-                if last and last["id"] in ready_ids:
-                    return True
+            waits = [last for last in map(self._latest_attempt, deps) if last and last["status"] not in DEP_DONE]
+            if any(last["id"] in ready_ids for last in waits):
+                return True
+            if waits or self.is_report(it):
+                continue                     # waits for other work too, or holds no files
+            holders = {other for _, other in self.lock_conflicts(it)}
+            if holders and holders <= ready_ids:
+                return True
         return False
 
     def _latest_attempt(self, iid):
@@ -3792,12 +3803,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if self._handover:
                 return                         # the next AOS process finishes it, from the log
             self._crit_n += 1
+            self._finishing.add(sid)
         try:
             # procs keeps the entry until the critical section has begun, so drained() cannot see a gap.
             self.procs.pop(sid, None)
             self._finish_guarded(sid, code)
         finally:
             with self._crit_lock:
+                self._finishing.discard(sid)
                 self._crit_n -= 1
 
     def _finish_guarded(self, sid, code):
@@ -6315,7 +6328,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             history = "\n".join(self._chat_line(m) for m in thread[:-1][-16:]) or "(this is the first message)"
             text = providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
                 now=now, planning=self.planning, paused=self.paused, items=items, needs=needs, events=events,
-                spend=spend, history=history, message=message, goal_run=self.goal_run_line() or "none")
+                spend=spend, history=history, message=message, goal_run=self.goal_run_line() or "none",
+                by_itself=self.chat_auto_line())
         else:
             items, needs, events, spend, snap = self._talk_context(saved)
             since = float(saved.get("ts") or 0)
@@ -6334,7 +6348,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 extra += "\n### The buttons you offered last time, and what the user did\n" + "\n".join(offered) + "\n"
             text = providers.TALK_FOLLOWUP.format(now=now, planning=self.planning, paused=self.paused, items=items,
                                                   needs=needs, events=events, spend=spend, between=extra,
-                                                  message=message, goal_run=self.goal_run_line() or "none")
+                                                  message=message, goal_run=self.goal_run_line() or "none",
+                                                  by_itself=self.chat_auto_line())
         snap["ts"] = thread[-1]["ts"] if thread else time.time()
         return text, snap
 
@@ -6439,7 +6454,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         with self._action_lock:
             return self._talk_action(ts, aid, do)
 
-    def _talk_action(self, ts, aid, do):
+    def _talk_action(self, ts, aid, do, auto=False):
         thread = self._orch_chat()
         msg = next((m for m in thread if m.get("who") == "orchestrator" and abs(m.get("ts", 0) - float(ts)) < 1e-3), None)
         a = next((x for x in (msg or {}).get("actions", []) if x.get("id") == int(aid)), None)
@@ -6469,13 +6484,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif t == "approve_all":
                 result = f"approved {len(self.approve_all())}"
             elif t == "merge":
-                bid = self.run_batch()
+                bid = self._auto_merge() if auto else self.run_batch()
                 result = f"batch {bid} started" if bid else "nothing ready to merge"
             elif t in ("pause", "resume"):
                 self.set_paused(t == "pause")
         a["status"], a["result"] = ("done" if do else "declined"), result
         self._save_orch_chat(thread)
-        self.log("orchestrator", f"chat suggestion {'carried out' if do else 'declined'}: {a['label']}")
+        self.log("orchestrator", f"chat suggestion {'carried out' if do else 'declined'}"
+                                 f"{' without you' if auto else ''}: {a['label']}")
         return a
 
     def _who(self, item=None, role=None, sid=None, about=None, roles=None):
@@ -7861,7 +7877,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return tier, reason if tier != default else ""
 
     # ------------------------------------------------------------------ batch merge and test
-    def maybe_auto_batch(self):
+    def maybe_auto_batch(self, now=False):
+        """Start a batch when one is due; now skips the wait for more items, not the holds. Returns the batch id."""
         if self.workspace_role() and not (self.paused or self._draining):
             setlanding.kick(self.workspace)      # a set that waited for a busy member, or across a restart
         b = self.cfg["batch"]
@@ -7897,9 +7914,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # Batching only saves time by sharing one test run. With nothing to run, every wait is lost time.
         untested = not any(c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]])
         if len(ready) >= b["min_items"] or oldest_wait >= b["max_wait_minutes"] or nothing_else_coming \
-                or untested or self._ready_blocks_queued(ready):
+                or untested or now or self._ready_blocks_queued(ready):
             try:
-                self.run_batch()
+                return self.run_batch()
             except ValueError as e:
                 self.batch_hold = (time.time() + 300, str(e))
                 self.log("batch", f"auto batch held for 5 minutes: {e}")

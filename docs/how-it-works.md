@@ -237,9 +237,11 @@ Accepting copies them into `contracts.json`; Dismiss means they are not offered 
 contract in Settings.
 
 The plan check: when a plan has an item that claims a contract's files, the plan must also have an item
-claiming each `with-users` user of that contract. If it does not, AOS asks the orchestrator once more in
+claiming each `with-users` user of that contract (a path, or a module name such as `tests`, which any
+folder of that name matches), or a reason under `contract_notes` why its users need no change. If it does not, AOS asks the orchestrator once more in
 the same conversation, listing the problems. If the second plan still breaks the rule, AOS keeps it,
-adds a contract warning to each item's notes, and shows a warning.
+adds a contract warning to the notes of the items concerned, and shows a warning with **Plan the missing
+items** and **Dismiss**. The warning goes away by itself once those items are merged or dropped.
 
 The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
 reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**
@@ -453,12 +455,16 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
   sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
   to you, with its question.
+- An item still marked running after its session ended (AOS stopped in the middle of finishing it) is
+  found at startup, or within about two minutes: AOS finishes it from the session's log, or tries it again.
 - Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
   "Retry all failed" retries everything failed at once.
 
 **Work without me** (top bar) lets the orchestrator stand in for you in every open repo: plans are
 queued, batches merge, failed items get one more try, and questions and stuck reviews are settled by
-the orchestrator. Trust, command grants, protected files and sign-ins still wait for you. Once you
+the orchestrator. What the orchestrator suggests in the chat (plan, retry, answer, approve, merge) is
+carried out without a click; cancelling, pausing and resuming stay buttons. A suggested merge also runs
+by itself whenever automatic batches are on. Trust, command grants, protected files and sign-ins still wait for you. Once you
 have answered a question on an item, a repeat question gets up to `autonomy.answered_question_consults`
 (4) more consults before it comes back to you.
 

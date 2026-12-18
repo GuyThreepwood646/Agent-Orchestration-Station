@@ -39,6 +39,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_chapters.py` checks records, the knowledge fold-in, rule proposals, close-out and read-back, and the chapter triggers.
 `tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions, the chapter conversation and the chat reply shown as it is written.
 `tests\test_resume_retry.py` and `tests\test_resumed_cost.py` check same-tier retries resuming the conversation, and the cost of resumed runs.
+`tests\test_unattended.py` checks finishing an item a restart left running, chat suggestions carried out without a click, merges that free files, and the plan contract warning.
 `tests\test_away.py` checks Work without me; `tests\test_repeat_questions.py` that answered questions do not come back.
 `tests\test_untracked.py` checks untracked files in a batch's way; `tests\test_guard.py` the guard's shell decisions.
 `tests\test_trust.py` checks the repo-config trust gate, MCP precedence, protected paths and clickjacking headers.

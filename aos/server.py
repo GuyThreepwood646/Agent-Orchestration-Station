@@ -651,6 +651,8 @@ def make_handler(app, port):
                     what = p[len("/api/contracts/"):]
                     if what == "accept":
                         return self._send(200, eng.contracts_accept(b.get("names")))
+                    if what in ("plan_missing", "plan_dismiss"):
+                        return self._send(200, eng.contracts_plan_warning(what[len("plan_"):].replace("missing", "plan")))
                     if what == "drop":
                         return self._send(200, eng.contracts_drop(b.get("names")))
                     if what == "save":
