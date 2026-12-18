@@ -10,9 +10,13 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos.engine import Engine  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 PROV = sys.argv[1] if len(sys.argv) > 1 else "antigravity"
 MODEL = sys.argv[2] if len(sys.argv) > 2 else "gemini-4-neon-medium"
+CLI = {"antigravity": "agy"}.get(PROV, PROV)
+if not have(CLI, shutil.which(CLI)):
+    sys.exit(0)
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "live-orch")
 
 

@@ -11,6 +11,8 @@ import sys
 import threading
 from contextlib import redirect_stdout
 
+from tool_skip import have
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
@@ -49,6 +51,9 @@ def main():
         return 0
     if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
         print("SKIP: PLAYWRIGHT_BROWSERS_PATH is not set (choose the folder in AOS Settings).")
+        return 0
+    bdir = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+    if not have("Playwright chromium", os.path.isdir(bdir) and any(n.startswith("chromium") for n in os.listdir(bdir))):
         return 0
     from aos import browse
     os.makedirs(WORK, exist_ok=True)
