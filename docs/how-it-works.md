@@ -133,6 +133,13 @@ What it costs:
 - If you commit part of a ticket and edit the rest by hand, AOS cannot tell which items you kept.
 - A file you edit by hand while a batch runs can make that batch hold.
 
+## Workspaces
+
+A workspace joins several repositories that make one product. Each working member keeps the flow above.
+The workspace adds one orchestrator that plans across members, dependencies between members, and change
+sets that land together after one integration check. Local Mode applies to the whole workspace or per
+repository. Details, limits and the landing card are in [Workspaces](workspaces.md).
+
 ## Pushing and syncing
 
 Pushing and syncing are for committed mode, and both are off by default. They are set by the `remote`

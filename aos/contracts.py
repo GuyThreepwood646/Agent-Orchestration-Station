@@ -321,6 +321,37 @@ def user_part(contracts, files):
     return "\n".join(lines)
 
 
+def split_ref(ref, roles):
+    """("backend", "src/x.py") for "backend:src/x.py" when "backend" is one of the roles (any case), else ("", ref).
+    A bare role gives (role, ""). A drive letter or a "file.py:12" line suffix is not a role."""
+    ref = ref.strip() if isinstance(ref, str) else ""
+    head, _sep, rest = ref.partition(":")
+    role = {r.lower(): r for r in _strs(roles)}.get(head.strip().lower())
+    return (role, rest.strip()) if role else ("", ref)
+
+
+def member_view(contracts, role, roles):
+    """Contracts between workspace members as one member sees them: [(contract, files, uses)] for those that
+    name the role. files are the member's own paths that define it; uses are the member's paths that rely on it
+    ("**" when used_by names the whole member). A file with no "role:" prefix belongs to the owner."""
+    mine = role.lower()
+    out = []
+    for c in _each(contracts):
+        owns = str(c.get("owner") or "").strip().lower() == mine
+        files, uses = [], []
+        for ref in _strs(c.get("files")):
+            r, path = split_ref(ref, roles)
+            if path and (r.lower() == mine or (not r and owns)):
+                files.append(path)
+        for ref in _strs(c.get("used_by")):
+            r, path = split_ref(ref, roles)
+            if r.lower() == mine:
+                uses.append(path or "**")
+        if files or uses:
+            out.append((c, files, uses))
+    return out
+
+
 def drift(contracts, changed_files, planned_files):
     """Contracts the changed files touch where none of those touching files is covered by a planned path.
     Each is {"name", "files": [the touching changed files]}."""
@@ -333,3 +364,41 @@ def drift(contracts, changed_files, planned_files):
         if not any(_hit(p, f) for p in planned for f in hit_files):
             out.append({"name": c.get("name"), "files": hit_files})
     return out
+
+
+def cross_plan_check(contracts, roles, items):
+    """Problem lines for one workspace plan. items: [{"key", "id", "member", "files", "linked"}], where "linked"
+    holds the keys of the plan items joined to it by depends_on_external (in either direction) and "member" is a
+    role. A with-users contract whose provider side (its files in the item's member) an item changes needs, for
+    each user ref, an item in that member that hits the user path (or any item there when the path is the whole
+    member), or a linked item there. An item of the same member counts as itself, as in plan_check. Empty when fine."""
+    problems = []
+    plan = [it for it in items if isinstance(it, dict)]
+    for it in plan:
+        files = _strs(it.get("files"))
+        linked = set(it.get("linked") or [])
+        for c in _each(contracts):
+            if c.get("change") != "with-users":
+                continue
+            views = member_view([c], it.get("member") or "", roles)
+            if not views:
+                continue
+            provided = views[0][1]
+            if not any(_hit(f, p) for f in files for p in provided):
+                continue
+            for ref in _strs(c.get("used_by")):
+                role, path = split_ref(ref, roles)
+                target = role or it.get("member")
+
+                def covers(o):
+                    if o.get("member") != target:
+                        return False
+                    if not path or any(_hit(f, path) for f in _strs(o.get("files"))):
+                        return True
+                    return o.get("key") in linked
+
+                if not any(covers(o) for o in plan):
+                    problems.append(
+                        f"{it.get('id')} changes contract {c.get('name')} ({c.get('kind')}); plan a matching "
+                        f"item for its users in {ref}, or link one with depends_on_external.")
+    return problems

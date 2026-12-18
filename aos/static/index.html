@@ -443,6 +443,25 @@
   </section>
 
   <div id="wsView" class="hidden"></div>
+  <div id="wsReports" class="hidden">
+    <section><h2>Workspace totals <span class="actions">
+          <select id="wsRepHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+          <button class="b shrink" id="wsRepRefresh">Refresh</button></span></h2>
+      <div class="muted intro">Each member's own Reports added up. Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
+      <div id="wsRepBody"></div></section>
+  </div>
+  <section id="wsContractForm" style="display:none">
+    <h2>Contract between members</h2>
+    <input type="hidden" id="wcfOld">
+    <div class="row"><label class="shrink muted lblw">Name</label><input id="wcfName" placeholder="save-api"></div>
+    <div class="row"><label class="shrink muted lblw">Kind</label><select id="wcfKind"><option>api</option><option>types</option><option>schema</option><option>spec</option><option>tokens</option><option>golden</option><option>env</option></select></div>
+    <div class="row"><label class="shrink muted lblw">Owner</label><input id="wcfOwner" placeholder="the role of the member that defines it"></div>
+    <div class="row"><label class="shrink muted lblw">Used by</label><input id="wcfUsers" placeholder="roles, or role:path, comma separated"></div>
+    <div class="row"><label class="shrink muted lblw">Files</label><input id="wcfFiles" placeholder="role:path or role:glob, comma separated"></div>
+    <div class="row"><label class="shrink muted lblw">Change rule</label><select id="wcfChange"><option value="">default for the kind</option><option>with-users</option><option>approve</option><option>free</option></select></div>
+    <div class="row"><label class="shrink muted lblw">Doc</label><input id="wcfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div>
+    <div class="row"><button class="b primary shrink" onclick="wsContractSave()">Save</button> <button class="b shrink" onclick="$('#wsContractForm').style.display='none'">Cancel</button></div>
+  </section>
   <div data-pane="work">
     <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
     <div id="remoteLine" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"></div>
@@ -616,7 +635,7 @@
         <div id="jiraBody" hidden>
         <div class="row"><label class="shrink muted lblw" for="jiraSource">Source</label>
           <select id="jiraSource" class="shrink" style="width:auto"><option value="api">API token</option><option value="mcp">Atlassian MCP server</option></select>
-          <span class="muted">Saved with Save in the project settings below.</span></div>
+          <span class="muted">Saved for this repository by the Save below.</span></div>
         <div class="row"><label class="shrink muted lblw" for="jiraBase">Site</label>
           <input id="jiraBase" class="shrink" style="width:320px" placeholder="https://example.atlassian.net" autocomplete="off">
           <span id="jiraSiteNote" class="muted" hidden>Optional.</span></div>
@@ -1133,7 +1152,11 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="localAct(${e.batch}, 'retry')">Retry</button> <button class="b" onclick="localAct(${e.batch}, 'drop')">Drop</button>`;
     }
     if (e.kind === "remote_push") {
-      btns = `<button class="b primary" onclick="remotePush()">Push</button> <button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
+      // A held push shows its reason in place of the Push button; the card then only declines.
+      if (e.held) {
+        body = `<div class="muted" style="margin-top:4px">${esc(e.held)}</div>`;
+        btns = `<button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
+      } else btns = `<button class="b primary" onclick="remotePush()">Push</button> <button class="b" onclick="remoteAct('dismiss')">Not now</button>`;
     }
     if (e.kind === "remote_failed") {
       btns = `<button class="b primary" onclick="remotePush()">Retry</button> <button class="b" onclick="remoteAct('dismiss')">Dismiss</button>`;
@@ -1147,6 +1170,13 @@ function needCard(e) {
     if (e.kind === "contract_candidates") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
       btns = `<button class="b primary" onclick="contractsPost('accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="contractsPost('drop', {}, 'Dismissed.')">Dismiss</button>`;
+    }
+    if (e.kind === "ws_map") {
+      btns = `<button class="b primary" onclick="wsPost('map', {}, 'Map item queued.')">Map</button> <button class="b" onclick="wsPost('map_dismiss', {}, 'Done.')">Not now</button>`;
+    }
+    if (e.kind === "ws_candidates") {
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
+      btns = `<button class="b primary" onclick="wsPost('contracts/accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="wsPost('contracts/drop', {}, 'Dismissed.')">Dismiss</button>`;
     }
     if (e.kind === "contract_approve") {
       btns = `<button class="b primary" onclick="contractsPost('approve', {item: ${e.item}}, 'Approved.')">Approve</button> <button class="b" onclick="contractsPost('refuse', {item: ${e.item}}, 'Item cancelled.')">Refuse</button> <button class="b" onclick="showItems(${e.item})">Details</button>`;
@@ -1240,6 +1270,8 @@ function needCard(e) {
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
     }
+    if (e.kind === "ws_landing") return wsLandingCard(e);
+    if (e.kind === "ws_push") return wsPushCard(e);
     // Every entry gives a way to act: one with no buttons of its own gets a box to tell the orchestrator.
     if (!btns) {
       body += needNote("Tell the orchestrator what to do about this");
@@ -1247,6 +1279,55 @@ function needCard(e) {
     }
     return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
 }
+// --- ws action cards: a workspace card whose buttons post to its own endpoint (ws_landing now; a push card reuses wsActionCard).
+// wsActionCard(e, url, lines, bodyOf): lines = {title, body} as HTML. One button per entry in e.acts; each posts
+// bodyOf(act), or {set, act} by default, to url with the workspace folder added. Only the card's own acts are shown.
+function wsActionCard(e, url, lines, bodyOf) {
+  const btns = (e.acts || []).map(a => {
+    const body = bodyOf ? bodyOf(a) : {set: e.set, act: a.id};
+    return `<button class="b${a.id === "retry" || a.id === "push" ? " primary" : ""}" onclick="wsCardAct(this, ${esc(JSON.stringify(url))}, ${esc(JSON.stringify(body))})">${esc(a.label)}</button>`;
+  }).join(" ");
+  return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}<div>${esc(lines.title)}</div>${lines.body || ""}`
+    + `<div class="warn cardErr" style="margin-top:4px"></div><div style="margin-top:6px">${btns}</div>`;
+}
+// The ws_landing card: which members moved, which items are held, and why (the card's text ends with the reason).
+function wsLandingCard(e) {
+  const moved = Object.entries(e.moved || {}), held = (e.held || []).join(", ");
+  const why = (e.text || "").split(`Held: ${held}. `)[1] || "";
+  const landed = moved.map(([r, v]) => `${r} (${v === "applied" ? "applied to the checkout" : "moved to " + String(v).slice(0, 10)})`).join(", ");
+  return wsActionCard(e, "/api/workspaces/landing", {
+    title: `Change set ${e.set} ${moved.length ? "is partly landed" : "did not land"}.`,
+    body: (moved.length ? `<div class="muted" style="margin-top:4px">Landed: ${esc(landed)}</div>` : "")
+      + `<div class="muted" style="margin-top:4px">Held: ${esc(held)}</div>`
+      + (why ? `<div style="margin-top:4px">${esc(why)}</div>` : "")});
+}
+// The ws_push card: the members pushed (short sha), those still waiting or skipped, and the error when it failed.
+function wsPushCard(e) {
+  const pushed = Object.entries(e.pushed || {}).map(([r, s]) => `${r} ${String(s).slice(0, 7)}`).join(", ");
+  const list = xs => (xs || []).join(", ");
+  return wsActionCard(e, "/api/workspaces/landing", {
+    title: `Change set ${e.set} ${e.state === "failed" ? "failed to push." : "is ready to push."}`,
+    body: (pushed ? `<div class="muted" style="margin-top:4px">Pushed: ${esc(pushed)}</div>` : "")
+      + (list(e.roles) ? `<div class="muted" style="margin-top:4px">Waiting: ${esc(list(e.roles))}</div>` : "")
+      + (list(e.skipped) ? `<div class="muted" style="margin-top:4px">Skipped: ${esc(list(e.skipped))}</div>` : "")
+      + (list(e.failed) ? `<div class="muted" style="margin-top:4px">Failed: ${esc(list(e.failed))}</div>` : "")
+      + (e.error ? `<div style="margin-top:4px">${esc(e.error)}</div>` : "")});
+}
+// A card button: disables the card's buttons while the request runs, shows the endpoint's error on failure,
+// and redraws the workspace on success.
+async function wsCardAct(btn, url, body) {
+  const card = btn.closest(".need"), box = card.querySelector(".cardErr"), all = [...card.querySelectorAll("button")];
+  all.forEach(b => b.disabled = true);
+  box.textContent = "";
+  try {
+    await post(url, {folder: WS.folder, ...body});
+    refreshWorkspace().catch(() => {});
+  } catch (err) {
+    box.textContent = err.message || "Failed.";
+    all.forEach(b => b.disabled = false);
+  }
+}
+// --- end ws action cards
 function needNote(ph) { return `<textarea class="needNote" rows="2" style="width:100%;margin-top:6px" placeholder="${esc(ph)}"></textarea>`; }
 // The entry a button belongs to, and the text typed in its box.
 function needOf(btn) {
@@ -1901,8 +1982,10 @@ function jiraLayout() {
   document.querySelectorAll(".jiraMcp").forEach(e => { e.hidden = !mcp; });
   $("#jiraSiteNote").hidden = !mcp;
   const srv = $("#jiraMcpServer").value.trim() || "atlassian";
-  $("#jiraMcpFound").textContent = jiraSt.mcp_defined && srv === jiraSt.mcp_server ? `Server '${srv}' found in Claude Code`
-    : srv === jiraSt.mcp_server ? "Not found: add it in Claude Code, then sign in with /mcp" : "Save to check this name.";
+  // The server only checks the name the project has saved, and only when its saved source is mcp.
+  const checked = jiraSt.source === "mcp" && srv === jiraSt.mcp_server;
+  $("#jiraMcpFound").textContent = !checked ? "Press Save to check this name."
+    : jiraSt.mcp_defined ? `Server '${srv}' found in Claude Code` : "Not found: add it in Claude Code, then sign in with /mcp";
   $("#jiraMcpTools").textContent = (jiraTools.join(", ") || "none") + ". Tools that could write are refused.";
 }
 async function jiraRender(st) {
@@ -1923,7 +2006,9 @@ $("#jiraSource").onchange = jiraLayout;
 $("#jiraMcpServer").oninput = jiraLayout;
 $("#jiraSave").onclick = async () => {
   const body = {base_url: $("#jiraBase").value.trim(), email: $("#jiraEmail").value.trim(), token: $("#jiraToken").value};
+  if (cfgLoaded) Object.assign(body, {project: jiraConnectionFields(), _base_rev: cfgRev});   // a repository's settings are open
   let st; try { st = await post("/api/jira", body); } catch (e) { return toast(e.message); }
+  if (st.config_rev) cfgRev = st.config_rev;   // the project form's own Save stays valid
   $("#jiraToken").value = ""; jiraRender(st); $("#jiraStatus").textContent = st.note || "Saved.";
 };
 $("#jiraTest").onclick = async () => {
@@ -1952,10 +2037,14 @@ function jiraProjectRender(c) {
   jiraLayout();
   jiraRender().then(() => { $("#jiraUse").dataset.ready = "1"; }, () => {});   // the status (source, server found) is per repository
 }
+// The project's connection fields, which the Jira Save button saves as well as the project settings Save.
+function jiraConnectionFields() {
+  return {source: $("#jiraSource").value, mcp_server: $("#jiraMcpServer").value.trim() || "atlassian",
+          mcp_model: $("#jiraMcpModel").value.trim(),
+          mcp_timeout_s: Math.min(600, Math.max(30, Math.round(+$("#jiraMcpTimeout").value || 120)))};
+}
 function jiraProjectSave(c) {
-  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked, source: $("#jiraSource").value,
-            mcp_server: $("#jiraMcpServer").value.trim() || "atlassian", mcp_model: $("#jiraMcpModel").value.trim(),
-            mcp_timeout_s: Math.min(600, Math.max(30, Math.round(+$("#jiraMcpTimeout").value || 120))),
+  c.jira = {...(c.jira || {}), enabled: $("#jiraOn").checked, ...jiraConnectionFields(),
             project_keys: $("#jiraKeys").value.split(",").map(x => x.trim().toUpperCase()).filter(Boolean),
             acceptance_field: $("#jiraAcc").value.trim(), comments: Math.max(0, Math.round(+$("#jiraComments").value || 0)),
             children: Math.max(0, Math.round(+$("#jiraChildren").value || 0)), budget_chars: Math.max(1000, Math.round(+$("#jiraBudget").value || 8000))};
@@ -2256,6 +2345,48 @@ async function loadReports() {
     : `<div class="empty">No consults yet.</div>`;
   rtable("#repCons");
 }
+// ---- Workspace totals: Reports while a workspace is chosen (repository reports are separate and unchanged)
+let wsRepFor = "";
+const runTime = s => !s ? "0 min" : s < 3600 ? Math.max(1, Math.round(s / 60)) + " min" : (s / 3600).toFixed(1) + " h";
+function wsReportsHtml(r) {
+  const T = r.total, c = r.sets, n = r.integration, open = r.members.filter(m => m.open);
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ""}</div></div>`;
+  const money = x => usd(x) || "$0.00", tok = x => ktok(x) || "0";
+  const price = s => money(s.cost) + (s.unpriced ? ` <span class="muted" title="Sessions without a price">+${s.unpriced} unpriced</span>` : "");
+  const closed = r.members.filter(m => !m.open).map(m => m.role);
+  const work = w => `<td class="num">${w.items}</td><td class="num">${w.merged}</td><td class="num">${w.first_try}</td><td class="num">${w.retried}</td><td class="num">${w.escalated}</td><td class="num">${w.dropped}</td><td class="num">${w.open}</td><td class="num">${w.attempts}</td><td class="num mono">${tok(w.tokens)}</td><td class="num mono">${tok(w.wasted_tokens)}</td><td class="num mono">${money(w.cost)}</td>`;
+  const spend = s => `<td class="num">${s.sessions}</td><td class="num mono">${tok(s.tokens)}</td><td class="num mono">${price(s)}</td><td class="num mono" data-v="${s.run_s}">${runTime(s.run_s)}</td>`;
+  const table = (id, heads, cells, foot) => `<div id="${id}" class="tablewrap"><table><thead><tr><th>Member</th>${heads.map(h => `<th class="num">${h}</th>`).join("")}</tr></thead><tbody>` +
+    open.map(m => `<tr data-member="${esc(m.role)}"><td>${esc(m.role)}</td>${cells(m)}</tr>`).join("") +
+    `</tbody><tfoot><tr data-member="total"><td><b>Total</b></td>${foot}</tr></tfoot></table></div>`;
+  return (closed.length ? `<div class="warn">Not open, so not counted: ${esc(closed.join(", "))}.</div>` : "") +
+    `<div class="tiles">` +
+      tile("List price in this range", money(T.spend.cost), `${tok(T.spend.tokens)} tokens, ${T.spend.sessions} sessions, ${runTime(T.spend.run_s)} running`) +
+      tile("Items merged", T.work.merged, `of ${T.work.items} items, ${T.work.attempts} attempts, all time`) +
+      tile("Change sets landed", c.landed, `of ${c.total}; ${c.held} held, ${c.sent_back} sent back`) +
+      tile("Integration check failures", n.failed, n.runs ? `${n.runs} run(s), ${rate(n.pass_rate)} passed, ${runTime(n.seconds)} in all` : "no runs yet") +
+      tile("Test failures", T.test_failures, "items whose own tests failed; integration failures are not in this") +
+    `</div>` +
+    (open.length ? `<h3>Work, all time</h3>` + table("wsRepWork", ["Items", "Merged", "First try", "Retried", "Escalated", "Dropped", "Open", "Attempts", "Tokens", "Wasted tokens", "List price"], m => work(m.work), work(T.work)) +
+      `<h3>Spend in this range</h3>` + table("wsRepSpend", ["Sessions", "Tokens", "List price", "Running time"], m => spend(m.spend), spend(T.spend)) +
+      `<h3>Test failures, all time</h3>` + table("wsRepFail", ["Test failures"], m => `<td class="num">${m.test_failures}</td>`, `<td class="num">${T.test_failures}</td>`)
+      : `<div class="empty">No member is open.</div>`);
+}
+async function loadWsReports() {
+  const folder = wsFolder;
+  if (!folder) return;
+  if (wsRepFor !== folder) $("#wsRepBody").innerHTML = `<div class="muted">Loading...</div>`;
+  wsRepFor = folder;
+  const res = await fetch("/api/workspace/reports?folder=" + encodeURIComponent(folder) + "&hours=" + $("#wsRepHours").value);
+  const r = await res.json().catch(() => ({}));
+  if (folder !== wsFolder) return;                  // another workspace was chosen meanwhile
+  if (!res.ok) return $("#wsRepBody").innerHTML = `<div class="warn">${esc(r.error || "The totals could not be read.")}</div>`;
+  $("#wsRepBody").innerHTML = wsReportsHtml(r);
+  ["#wsRepWork", "#wsRepSpend", "#wsRepFail"].forEach(rtable);
+}
+$("#wsRepHours").onchange = loadWsReports;
+$("#wsRepRefresh").onclick = loadWsReports;
+document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadWsReports);
 // ---- Metrics: spend and tokens per hour, by session type, tuning, reviewers
 const MET_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)", "var(--c7)"];
 const rate = x => x == null ? "" : Math.round(100 * x) + "%";
@@ -3116,7 +3247,9 @@ let curTab = "work";
 function showPanes() {
   const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
   document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
-  $("#wsView").classList.toggle("hidden", none || !wsOn);
+  $("#wsView").classList.toggle("hidden", none || !wsOn || curTab === "reports");
+  $("#wsReports").classList.toggle("hidden", none || !wsOn || curTab !== "reports");
+  if (none || !wsOn) $("#wsContractForm").style.display = "none";
 }
 // Rebuilding the tables every 2 seconds would close an open dropdown or clear selected text, so
 // wait while the user is in a control or has text selected.
@@ -3207,7 +3340,7 @@ async function refresh() {
     $("#awayBtn").textContent = A.away ? "Working without you" : "Work without me";
     $("#awayBtn").classList.toggle("primary", !!A.away);
     renderServices();
-    if (wsFolder) { await refreshWorkspace(); return; }
+    if (wsFolder) { await refreshWorkspace(); if (curTab === "reports" && wsRepFor !== wsFolder) await loadWsReports(); return; }
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
@@ -3242,7 +3375,7 @@ async function closeRepo(p) {
 }
 // Workspaces: a folder of several repositories, chosen in the picker. While one is chosen its view replaces
 // the Work tab; repository views do not change.
-function switchWorkspace(folder) { wsFolder = folder; WS = null; panelForced = false; refresh(); }
+function switchWorkspace(folder) { $("#wsContractForm").style.display = "none"; wsFolder = folder; WS = null; panelForced = false; refresh(); }
 function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
 async function refreshWorkspace() {
   const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder));
@@ -3260,7 +3393,7 @@ function renderWorkspace() {
     + `<td>${m.reference ? '<span class="muted">Context only</span>' : m.open ? "Yes" : "No"}</td><td>${m.busy ? "Busy" : ""}</td>`
     + `<td style="white-space:nowrap">${m.open && !m.reference ? `<button class="b" onclick="switchRepo(${J(m.path)})">View</button>` : ""}</td></tr>`).join("");
   const needs = W.needs_you.length
-    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member))}</div>${needCard(e)}</div>`).join("")
+    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member) || W.name)}</div>${needCard(e)}</div>`).join("")
     : `<div class="empty">Nothing needs you right now.</div>`;
   const opts = `<option value="">All members</option>` + W.members.map(m => `<option value="${esc(m.path)}" ${m.path === wsItemMember ? "selected" : ""}>${esc(wsLabel(m.path))}</option>`).join("");
   const items = W.items.filter(i => !wsItemMember || i.member === wsItemMember)
@@ -3270,8 +3403,35 @@ function renderWorkspace() {
     <h3>Needs you (${W.needs_you.length})</h3><div id="wsNeeds">${needs}</div>
     <h3>Items</h3><div class="row"><select id="wsItemSel" onchange="wsItemFilter(this.value)" style="width:auto">${opts}</select></div>
     <table><thead><tr><th>#</th><th>Member</th><th>Title</th><th>Status</th><th>Type</th></tr></thead><tbody>${items}</tbody></table>
-    <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label></section>`);
+    <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label>
+    <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.map.running ? `A workspace map is waiting or running (item #${esc(W.map.running)}).` : W.map.exists ? "MAP.md is in the workspace records." : "No workspace map yet."}</span><button class="b shrink" onclick="wsPost('map', {}, 'Map item queued.')" ${W.trusted && !W.map.running ? "" : "disabled"}>Map the workspace</button></div>
+    <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.contracts.items.length ? `${W.contracts.items.length} contract(s) between members.` : "No contracts between members yet."} <span class="warn">${esc(W.contracts.warnings.join(" "))}</span></span><button class="b shrink" onclick="wsContractForm()">Add a contract</button></div>
+    ${W.contracts.items.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), change: ${esc(c.change)}<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc(c.used_by.join(", ") || "none")}; files: ${esc(c.files.join(", ") || "none")}; doc: ${esc(c.doc || "none")}</div></div><button class="b shrink" onclick="wsContractForm(${n})">Edit</button> <button class="b shrink" onclick="wsContractRemove(${n})">Remove</button></div>`).join("")}
+    </section>`);
   renderNeeds();
+}
+async function wsPost(what, body, msg) {
+  try { await post(`/api/workspaces/${what}`, {folder: WS.folder, ...body}); toast(msg); } catch (e) {}
+  refresh();
+}
+function wsContractForm(n) {
+  const c = n === undefined ? {name: "", kind: "api", owner: "", used_by: [], files: [], change: "", doc: ""} : WS.contracts.items[n];
+  $("#wcfOld").value = n === undefined ? "" : c.name;
+  $("#wcfName").value = c.name; $("#wcfKind").value = c.kind; $("#wcfOwner").value = c.owner || "";
+  $("#wcfUsers").value = c.used_by.join(", "); $("#wcfFiles").value = c.files.join(", ");
+  $("#wcfChange").value = n === undefined ? "" : c.change; $("#wcfDoc").value = c.doc || "";
+  $("#wsContractForm").style.display = "";
+}
+async function wsContractSave() {
+  const list = id => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
+  const contract = {name: $("#wcfName").value.trim(), kind: $("#wcfKind").value, owner: $("#wcfOwner").value.trim(),
+    used_by: list("#wcfUsers"), files: list("#wcfFiles"), change: $("#wcfChange").value, doc: $("#wcfDoc").value.trim()};
+  await wsPost("contracts/save", {contract, old: $("#wcfOld").value}, "Contract saved.");
+  $("#wsContractForm").style.display = "none";
+}
+function wsContractRemove(n) {
+  const c = WS.contracts.items[n];
+  if (confirm(`Remove contract ${c.name}? Its doc stays in the records.`)) wsPost("contracts/remove", {name: c.name}, "Contract removed.");
 }
 function wsItemFilter(v) { wsItemMember = v; renderWorkspace(); }
 async function wsTrust() { try { await post("/api/workspaces/trust", {folder: WS.folder}); } catch (e) {} refresh(); }

@@ -28,7 +28,7 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .findings import FindingsMixin
@@ -44,6 +44,13 @@ from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+RESEND_SPLIT = """Your split breaks the workspace's rules:
+{problems}
+Send the same kind of JSON object again with the split corrected."""
+RESEND_WORKSPACE = """Your plan breaks the workspace's rules:
+{problems}
+Send the whole plan again, as ONLY one JSON object and nothing else, with these put right. Do not read any
+files or run anything first."""
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
@@ -1111,6 +1118,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         return f
 
     def stop(self, kill_sessions=False):
+        if self.workspace is not None:
+            self.workspace.detach(self)
         self.stopped = True
         self._stop_dev_servers()               # AOS's own children: they never outlive it
         if kill_sessions:
@@ -1191,6 +1200,149 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
             time.sleep(2)
 
     # ------------------------------------------------------------------ work items
+    # ------------------------------------------------------------------ workspace membership
+    _workspace = None
+
+    @property
+    def workspace(self):
+        """The open, trusted workspace this repository is a working member of, or None (set by App)."""
+        return self._workspace
+
+    @workspace.setter
+    def workspace(self, ws):
+        if self._workspace is not None and self._workspace is not ws:
+            self._workspace.detach(self)
+        self._workspace = ws
+        if ws is not None:
+            ws.attach(self)
+
+    def workspace_role(self):
+        """This repository's role in its workspace, or '' outside one."""
+        return self.workspace.role_of(self.repo) if self.workspace else ""
+
+    def orch_home(self):
+        """The engine that holds this repository's orchestrator conversation and its lock: the workspace's
+        host member while this repository is a working member, else this one."""
+        if self.workspace_role():
+            return self.workspace.host() or self
+        return self
+
+    @contextlib.contextmanager
+    def orch_session(self):
+        """The orchestrator's lock, held on orch_home(); only that one lock is ever taken."""
+        while True:
+            home = self.orch_home()
+            home.orch_lock.acquire()
+            if home is self.orch_home():    # membership may have changed while waiting
+                break
+            home.orch_lock.release()
+        try:
+            yield home
+        finally:
+            home.orch_lock.release()
+
+    def workspace_members(self):
+        """[(role, engine)] of the open working members; [("", self)] outside a workspace."""
+        if not self.workspace_role():
+            return [("", self)]
+        ws = self.workspace
+        roles = [r for r in ws.roles if ws.engine_of(r)]
+        return [(r, ws.engine_of(r)) for r in roles]
+
+    def _split_rows(self, items, role, files=()):
+        """A split's parts as plan_check reads them: each with its member (this one unless it names another)."""
+        out = []
+        for w in items[:8]:
+            w = dict(w) if isinstance(w, dict) else {}
+            w.pop("depends_on", None)
+            w.pop("depends_on_external", None)      # the order of the parts is their dependency
+            w["member"] = str(w.get("member") or role)
+            if not w.get("files") and w["member"].lower() == role.lower():
+                w["files"] = list(files)
+            out.append(w)
+        return out
+
+    def _split_across(self, item, data, reason, status):
+        """A split in a workspace: each part is made in its member, chained across members where the order
+        needs it, and whatever waited for the item waits for the parts. Returns why it cannot be done."""
+        ws, role = self.workspace, self.workspace_role()
+        parts = self._split_rows(data["items"], role, item["files"])
+        _, refusals = ws.read_plan(parts)
+        engines = [ws.engine_of(w["member"]) for w in parts]
+        closed = [w["member"] for w, e in zip(parts, engines) if not e]
+        if refusals or closed:
+            return " ".join(refusals) or "members not open: " + ", ".join(closed)
+        parallel = data.get("parallel") is True
+        inherited = [(role, d) for d in item["depends_on"]] \
+            + [(d["member"], d["item"]) for d in item["depends_on_external"]]
+        roles = {r.lower(): r for r, _ in self.workspace_members()}
+        made = []
+        for w, eng in zip(parts, engines):
+            there = roles[w["member"].lower()]
+            tt = next(t for t in (w.get("task_type"), item["task_type"], *eng.cfg["task_types"])
+                      if t in eng.cfg["task_types"])
+            before = inherited if parallel or not made else [made[-1][:2]]
+            iid = eng.create_item(
+                str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
+                w.get("files") or [],
+                [i for r, i in before if r.lower() == there.lower()], item["priority"], status,
+                notes=f"Split from {role} #{item['id']} by the orchestrator",
+                pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests") or ""),
+                depends_on_external=[{"member": r, "item": i} for r, i in before if r.lower() != there.lower()])
+            made.append((there, iid, eng, w))
+        if item["change_set"]:
+            made[-1][2].store.update("work_items", made[-1][1], change_set=item["change_set"])
+        ws.link_change_sets([(r, i) for r, i, _, _ in made])
+        for eng in dict.fromkeys(engines):
+            mine = [(i, w) for _, i, e, w in made if e is eng]
+            eng.contracts_plan_done({"work_items": [w for _, w in mine]}, [i for i, _ in mine], "consult")
+        self.store.update("work_items", item["id"], status="cancelled",
+                          notes=("Split by the orchestrator into " + ", ".join(f"{r} #{i}" for r, i, _, _ in made)
+                                 + f"{' (in parallel)' if parallel else ' (in order)'}: {reason}")[:500])
+        self._repoint_across(item["id"], [(r, i) for r, i, _, _ in (made if parallel else made[-1:])])
+        return ""
+
+    def _repoint_across(self, old, targets):
+        """_repoint_deps for new items [(role, id)] that may be in other members."""
+        role = self.workspace_role()
+        for r, eng in self.workspace_members():
+            for it in eng.store.query("SELECT id, depends_on, depends_on_external FROM work_items WHERE status "
+                                      f"NOT IN ({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
+                if (r, it["id"]) in targets:
+                    continue
+                before = [(r, d) for d in it["depends_on"]] \
+                    + [(d["member"], d["item"]) for d in it["depends_on_external"]]
+                after, moved = [], False
+                for m, d in before:
+                    hit = m.lower() == role.lower() and self._root_of(d, old)
+                    moved = moved or bool(hit)
+                    after += [x for x in (targets if hit else [(m, d)]) if x not in after]
+                if moved:
+                    eng.store.update("work_items", it["id"], depends_on=[d for m, d in after if m == r],
+                                     depends_on_external=[{"member": m, "item": d} for m, d in after if m != r])
+                    eng.write_brief_file(it["id"])
+                    eng.log("item", f"#{it['id']} now waits for {', '.join(f'{m} #{d}' for m, d in targets)} "
+                                    f"in place of {role} #{old}")
+
+    def _workspace_contract_docs(self, item, s):
+        """A merged item's "## Contract" report sections go to the workspace's contract docs too."""
+        write = getattr(self.workspace, "contract_docs_after_merge", None) if self.workspace_role() else None
+        if not write:
+            return
+        key = f"ws_contract_report:{item['id']}"
+        report = self.store.kv_get(key) or ""
+        self.store.kv_set(key, "")
+        if report:
+            write(self.workspace_role(), item["id"], report, (s or {}).get("touched"))
+
+    def external_wait(self, item):
+        deps = item.get("depends_on_external") or []
+        if not deps:
+            return ""
+        if not self.workspace_role():
+            return "waits for another workspace member, but this repository is not in an open workspace"
+        return self.workspace.external_wait(deps)
+
     def _with_dependency_files(self, files):
         """A dependency item claims the manifests and lockfiles the repository has (root or one folder
         down), so file locks keep two package changes from running at once. Missing ones are added."""
@@ -1210,7 +1362,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
 
     def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
                     priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
-                    round_=1, pass_mark="", tests="", start_from=None, resume=None):
+                    round_=1, pass_mark="", tests="", start_from=None, resume=None, depends_on_external=None):
         if task_type not in self.cfg["task_types"]:
             raise ValueError(f"unknown task type '{task_type}'")
         default = self.cfg["task_types"][task_type]["default_tier"]
@@ -1219,12 +1371,16 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         files = [_clean(f) for f in files if f.strip()]
         if task_type == DEPENDENCY_TYPE:
             files = self._with_dependency_files(files)
+        parent = self.store.get("work_items", parent_id) if parent_id else None
+        if depends_on_external is None:                     # a later attempt keeps its links and change set
+            depends_on_external = (parent or {}).get("depends_on_external") or []
         iid = self.store.insert("work_items", title=title, description=description, task_type=task_type,
                                 files=files, depends_on=list(depends_on),
                                 priority=int(priority), status=status, parent_id=parent_id, notes=notes,
                                 created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
-                                start_from=start_from, resume=resume)
+                                start_from=start_from, resume=resume, depends_on_external=list(depends_on_external),
+                                change_set=(parent or {}).get("change_set"))
         self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
         self.write_brief_file(iid)
         return iid
@@ -1263,6 +1419,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                 upd["files"] = [_clean(str(f)) for f in ch["files"] if str(f).strip()]
             if "depends_on" in ch:
                 upd["depends_on"] = [int(str(d).strip("#")) for d in ch["depends_on"] if str(d).strip("# ").isdigit()]
+            if "depends_on_external" in ch:
+                upd["depends_on_external"] = [
+                    {"member": str(d["member"]), "item": int(str(d["item"]).strip("# "))}
+                    for d in ch["depends_on_external"] if str(d.get("item", "")).strip("# ").isdigit()]
             if "priority" in ch:
                 upd["priority"] = int(ch["priority"])
             if ch.get("task_type") in self.cfg["task_types"]:
@@ -1357,9 +1517,19 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         """Report task types read and report; they hold no files and never merge."""
         return self.cfg["task_types"].get(item["task_type"], {}).get("produces") == "report"
 
+    def _held_mates(self, item):
+        """This repository's held items of item's change set. The set lands only once item is done too, so
+        item must not wait for them: it starts from their changes, and their file claims do not stop it."""
+        if not (item["change_set"] and self.workspace_role()):
+            return []
+        return [h for h in setlanding.held_items(self, item["change_set"]) if h["id"] != item["id"]]
+
     def lock_conflicts(self, item):
         hits = []
+        mates = {h["id"] for h in self._held_mates(item)}
         for other_id, claims in self.active_claims(item["id"]).items():
+            if other_id in mates:
+                continue
             for f in item["files"]:
                 if file_claimed(f, claims):
                     hits.append((f, other_id))
@@ -1618,6 +1788,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                 out.append(f"#{d} via retry #{last['id']} [{last['status']}]")
             else:
                 out.append(f"#{d} [{last['status']}]")
+        for d in item.get("depends_on_external") or []:
+            out.append(self.workspace.external_note(d) if self.workspace else f"{d['member']} #{d['item']}")
         return ("; after " + ", ".join(out)) if out else ""
 
     def _retried_note(self, item):
@@ -1665,6 +1837,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
     def _repoint_deps(self, old, new_ids):
         """Items not yet finished that depend on old (or on an earlier attempt that led to it) depend
         on new_ids instead: old was replaced, for example split into parts."""
+        if self.workspace_role():
+            self.workspace.repoint(self.workspace_role(), old, list(new_ids))
         for it in self.store.query("SELECT id, depends_on FROM work_items WHERE status NOT IN "
                                    f"({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
             if it["id"] in new_ids or not any(self._root_of(d, old) for d in it["depends_on"]):
@@ -1730,6 +1904,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                 deps = [d for d in row["depends_on"] if d not in chain_ids]
                 deps += [d for d in inherited if d not in deps and d not in new]
                 self.store.update("work_items", n, depends_on=deps)
+                links = row["depends_on_external"]
+                links = links + [d for d in chain[0]["depends_on_external"] if d not in links]
+                self.store.update("work_items", n, depends_on_external=links)
             for c in chain:
                 self._repoint_deps(c["id"], new)
             self.log("orchestrator", f"#{old} replaced by {names}")
@@ -1762,13 +1939,18 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                     "or move this item to a tier that uses another provider")
         # A dependency counts as merged when it, or a later attempt at it, has merged (or found its work
         # already done: see DEP_DONE).
-        pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
+        mates = {h["id"] for h in self._held_mates(item)}
+        pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)
+                   and (self._latest_attempt(d) or {}).get("id") not in mates]
         if pending:
             return self._dep_wait(item, pending)
         for d in item["depends_on"]:
             wait = self._vgac_wait(d)
             if wait:
                 return wait
+        wait = self.external_wait(item)
+        if wait:
+            return wait
         if prov.get("service") and self.services and not self.services.running(pname):
             return f"{pname} is not running: start it from the Machine panel, or move this item to another tier"
         why = self.auth_blocked(pname)
@@ -1950,8 +2132,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
 
     def _run_deferred(self):
         """Consults held back while their provider was signed out run once it is signed in."""
-        if (not self._deferred_consults or self._draining or self.readback_pending()
-                or self.auth_blocked(self.cfg["orchestrator"]["provider"])):
+        home = self.orch_home()
+        if (not self._deferred_consults or self._draining or home.readback_pending()
+                or home.auth_blocked(home.cfg["orchestrator"]["provider"])):
             return
         todo, self._deferred_consults = self._deferred_consults, []
         self._save_state()
@@ -2649,6 +2832,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         res = json.loads(item["resume"] or "null")
         if res and not os.path.isdir(res["worktree"]):
             res = None
+        held = self._held_mates(item)
         if res:
             base_commit = res["base_commit"]
         elif item["start_from"] and not local:
@@ -2671,9 +2855,26 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if local:
                 branch = None                               # no branch: a detached worktree
                 git_ops.add_detached_worktree(self.repo, wt, base_commit)
+                if held:
+                    for h in held:
+                        patch = self._read_patch(h["id"])
+                        if git_ops.check_patch(wt, patch)[0]:
+                            git_ops.apply_patch(wt, patch)
+                    git_ops.git(wt, "add", "-A", "--", ".", ":(exclude).aos-task.md")
+                    base_commit = git_ops.git(wt, "stash", "create", ident=True) or base_commit
+                    self.store.update("sessions", sid, base_commit=base_commit)
                 self._carry_attempt(item, wt)
             else:
                 git_ops.add_worktree(self.repo, wt, branch, base_commit)
+                if held:
+                    for h in held:
+                        br = self.store.get("sessions", h["session_id"])["branch"]
+                        if git_ops.git(wt, "merge", "--no-edit", br, check=False,
+                                       ident=not git_ops.has_identity(wt)).returncode:
+                            git_ops.git(wt, "merge", "--abort", check=False)      # the batch reports the conflict
+                    if not item["start_from"]:
+                        base_commit = git_ops.rev(wt, "HEAD")
+                        self.store.update("sessions", sid, base_commit=base_commit)
         scratch = self._open_scratch(wt, fresh=not res)
         prep_env, prep_line = {}, self._fill_lfs(wt, f"#{item['id']}")
         if self._ws_active(self._wt_kind(wt)):
@@ -2768,6 +2969,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         contract_text = "" if report else self.contracts_brief_text(item, "implementer")
         if contract_text:
             about = (about + "\n\n" if about else "") + contract_text
+        if item.get("depends_on_external") and self.workspace_role():
+            external = self.workspace.external_brief(item["depends_on_external"])
+            if external:
+                about = (about + "\n\n" if about else "") + external
         text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n"
                 + (about + "\n\n" if about else "") + item_text)
         if tail:
@@ -3729,6 +3934,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("guard", f"s{sid}: refused {len(denials)} call(s): " + "; ".join(
                 d["reason"][:80] for d in denials[:3]))
         self.contracts_stash_docs(item, result)         # from the full report, before it is cut to 3000
+        if self.workspace_role() and "## contract" in (result or "").lower():
+            self.store.kv_set(f"ws_contract_report:{item['id']}", result)   # for the workspace's contract docs
         summary = (result or "").strip()[-3000:]
         status = "done" if code == 0 else "failed"
         self._record_usage(sid, out)
@@ -3929,11 +4136,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 # Not a survey: back it goes, like a send-back, with the parser's warnings as the findings.
                 text = "\n".join(findings)
                 self.store.update("work_items", item["id"], status="sent_back", review=_keep_report(report)[:4000],
-                                  notes="Sent back: the report is not a usable project survey."[:500])
-                self.log("review", f"#{item['id']} sent back: the report is not a usable project survey")
+                                  notes="Sent back: the report is not a usable survey.")
+                self.log("review", f"#{item['id']} sent back: the report is not a usable survey")
                 self._next_attempt(self.store.get("work_items", item["id"]), "survey report not usable",
-                                   "Your last report was not a usable project survey. Fix these and report the full "
-                                   "PROJECT.md text:\n" + text, None, session=None, findings=text)
+                                   self.survey_retry_text(item) + "\n" + text, None, session=None, findings=text)
                 return
         self.store.update("work_items", item["id"], status="reported" if ok else "failed", review=_keep_report(report),
                           notes="Report ready." if ok else f"No report (exit {code}).")
@@ -4817,7 +5023,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                           if done else "")
             return
         self.consulting.add(item["id"])
-        if self._draining or self.readback_pending():
+        if self._draining or self.orch_home().readback_pending():
             # Parked like a consult waiting for a sign-in: kept in kv, run by the next process, or once
             # you have approved the new orchestrator's read-back.
             self._deferred_consults.append((item["id"], situation, detail, root))
@@ -4840,8 +5046,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _consult_run(self, iid, situation, detail, root):
         sid = None
         action, reason, data = "ask_user", "", {}
-        with self.orch_lock:
-            self.orch_busy = f"a consult on #{iid}"
+        with self.orch_session() as home:
+            role = self.workspace_role()
+            name = f"{role} #{iid}" if role else f"#{iid}"
+            home.orch_busy = f"a consult on {name}"
             try:
                 item = self.store.get("work_items", iid)
                 history = []
@@ -4863,27 +5071,47 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
                                        for q, w, a in self._answered(item)) or "(none)",
                     grants=", ".join(_grant_labels(self._grants(item))) or "(none)")
+                background = self.policy.brief_background() or "(none)"
+                check = None
+                if role:
+                    ws = self.workspace
+                    others = ", ".join(f"{r} ({e.repo})" for r, e in self.workspace_members() if e is not self)
+                    head = (f"## Workspace member: {role}\nThis item belongs to the member \"{role}\" of the "
+                            f"workspace {ws.name}, in {self.repo}: its files are relative to that folder. Other "
+                            f"members: {others or '(none open)'}. In \"split\", an item for another member also "
+                            f"carries \"member\": its role.\n\n")
+                    built_on = ws.external_brief(item["depends_on_external"]) if item["depends_on_external"] else ""
+                    item_text = head + (built_on + "\n\n" if built_on else "") + item_text
+
+                    def check(got):
+                        if str(got.get("action")) != "split" or not isinstance(got.get("items"), list):
+                            return []
+                        return ws.plan_check({"work_items": self._split_rows(got["items"], role, item["files"])})
 
                 def make_text(resumed, seen):
                     # What a consult is, the background, the options and the reply format first (the same
                     # for every consult in this situation); the item and its history last. A conversation
                     # that has been consulted before already holds the rules: only the options and the item.
+                    # The members whose background the conversation holds, so each is sent once.
+                    held = (home.chapter()["state"].get("consult_seen") or []) if seen else []
+                    snap = held + [role] if role and role not in held else (held if role else None)
                     if seen:
-                        return providers.CONSULT_NEXT.format(options=options) + item_text, None
-                    rules = providers.CONSULT_BRIEF.format(
-                        background=self.policy.brief_background() or "(none)", options=options)
-                    return rules + "\n" + item_text, None
+                        extra = f"## {role}'s background\n{background}\n\n" if role and role not in held else ""
+                        return providers.CONSULT_NEXT.format(options=options) + extra + item_text, snap
+                    rules = providers.CONSULT_BRIEF.format(background=background, options=options)
+                    return rules + "\n" + item_text, snap
 
                 self.log("orchestrator", f"consulted on #{iid} ({situation})")
-                r = self._orch_call("consult", make_text, f"consult on #{iid}: {situation}",
-                                    max_turns=self.cfg["orchestrator"].get("max_turns", 15), about_item=iid,
-                                    log_name="consult")
+                r = home._orch_call("consult", make_text, f"consult on {name}: {situation}",
+                                    max_turns=home.cfg["orchestrator"].get("max_turns", 15),
+                                    about_item=iid if home is self else None, log_name="consult", about=self,
+                                    check=check, resend_text=RESEND_SPLIT)
                 sid, out, code = r["sid"], r["out"], r["code"]
                 if r["killed"]:
                     raise RuntimeError("the consult was stopped")
                 data = providers.extract_json(r["result"] or "") or providers.extract_json(out) or {}
                 action, reason = str(data.get("action", "")), str(data.get("reason", ""))
-                self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
+                home.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                                   exit_code=code, summary=f"{action}: {reason}"[:3000])
             except _SignedOut as e:
                 # The item stays with the orchestrator (hidden from Needs you) and the consult runs again
@@ -4896,11 +5124,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("error", f"consult on #{iid}: {e}")
                 action, reason = "ask_user", f"the consult failed: {e}"
                 if sid:
-                    self.store.update("sessions", sid, status="failed", ended=time.time())
+                    home.store.update("sessions", sid, status="failed", ended=time.time())
             finally:
-                self.orch_busy = ""
+                home.orch_busy = ""
         item = self.store.get("work_items", iid)
-        self.store.insert("consults", ts=time.time(), root_id=root["id"], item_id=iid, session_id=sid,
+        self.store.insert("consults", ts=time.time(), root_id=root["id"], item_id=iid,
+                          session_id=sid if home is self else None,
                           title=root["title"], task_type=item["task_type"] if item else "", situation=situation,
                           action=action or "none", reason=reason[:1000], detail=json.dumps(data)[:4000])
         try:
@@ -4977,6 +5206,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return
         if action == "split" and situation in ("exhausted", "blocked_dependency", "unclear_pass_mark", "scope_creep") and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            if self.workspace_role():
+                problem = self._split_across(item, data, reason, status)
+                if problem:
+                    self._to_user(item, situation, detail, f"The orchestrator's split could not be made: {problem}")
+                return
             # Parts run one after another in the order given (each after the previous), unless the
             # orchestrator says they are independent; the split item's own dependencies hold the first
             # part (or every part when parallel).
@@ -4988,7 +5222,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 made.append(self.create_item(str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
                                              w.get("files") or item["files"], deps, item["priority"], status,
                                              notes=f"Split from #{iid} by the orchestrator", pass_mark=str(w.get("pass_mark", "")),
-                                             tests=str(w.get("tests", "")) if w.get("tests") else ""))
+                                             tests=str(w.get("tests", "")) if w.get("tests") else "",
+                                             depends_on_external=item["depends_on_external"]
+                                             if parallel or len(made) == 0 else []))
+                if item["change_set"]:
+                    self.store.update("work_items", made[-1], change_set=item["change_set"])
             self.store.update("work_items", iid, status="cancelled",
                               notes=f"Split by the orchestrator into {', '.join('#' + str(m) for m in made)}"
                                     f"{' (in parallel)' if parallel else ' (in order)'}: {reason}"[:500])
@@ -5123,12 +5361,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return nxt["id"]
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
-                   on_text=None, check=None):
+                   on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
         before (its rules and reply format are in it already). A conversation the CLI no longer has is
         asked again once, fresh. Returns a dict: sid, code, out, result, killed.
+        about: the workspace member the request concerns, when this engine holds its conversation.
         check(data) -> problem lines: a readable reply with problems is asked for again once, in the same
         conversation (the second reply is kept if it has a work_items list, else the first).
         on_text(log):
@@ -5137,6 +5376,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         Raises _SignedOut when the orchestrator's provider needs a sign-in."""
         o = self.cfg["orchestrator"]
         pname, model = o["provider"], o["model"]
+        about = about or self
         prov = self.cfg["providers"][pname]
         if self.auth_blocked(pname):
             raise _SignedOut(pname)
@@ -5156,8 +5396,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 text = resend                          # the same conversation: it holds the request already
             else:
                 body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
-                offered = self._fold_list() if self.records_on() else []
-                body += self.records_section(bool(conv), kind)
+                offered = about._fold_list() if about.records_on() else []
+                body += self.records_section(bool(conv), kind, about)
                 text = body if conv else card + "\n\n" + body
             sid = self.store.insert("sessions", role="orchestrator", about_item=about_item, provider=pname,
                                     model=model, status="starting", worktree=self.repo, started=time.time(),
@@ -5223,15 +5463,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                                                      "the same conversation.")
                     self.log("orchestrator", f"{reason[:80]}: {len(problems)} contract problem(s); asking for the plan again")
                     first = (result, out)
-                    conv, resend = again, RESEND_CONTRACTS.format(problems="\n".join(f"- {p}" for p in problems))
+                    conv, resend = again, resend_text.format(problems="\n".join(f"- {p}" for p in problems))
                     continue
             break
         if first:
             again_data = providers.extract_json(result or "") or providers.extract_json(out)
-            if not again_data or not isinstance(again_data.get("work_items"), list):
+            if not again_data or not (isinstance(again_data.get("work_items"), list) or again_data.get("action")):
                 result, out = first
         try:
-            self._take_records(providers.extract_json(result or "") or providers.extract_json(out), kind, offered)
+            self._take_records(providers.extract_json(result or "") or providers.extract_json(out), kind, offered,
+                               about)
         except Exception as e:
             self.log("error", f"applying the orchestrator's records changes: {e}")
         keep = (new_conv or conv) if prov.get("resume_args") else None
@@ -5996,20 +6237,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         text = (text or "").strip()
         if not text:
             raise ValueError("write a message first")
-        if self.orchestrator_questions():
-            self.answer_orchestrator(text)
+        home = self.orch_home()
+        if home.orchestrator_questions():
+            home.answer_orchestrator(text)
             return "answered"
         with self._plan_lock:
             if self.talking:
                 raise ValueError("the orchestrator is still answering your last message")
             self.talking = True      # claimed now, so a second message sent during the checks is refused
         try:
-            o = self.cfg["orchestrator"]
-            miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
+            o = home.cfg["orchestrator"]
+            miss = providers.cli_missing(home.cfg["providers"].get(o["provider"], {}))
             if miss:
                 raise ValueError(f"the orchestrator runs on {o['provider']}, which is not installed ('{miss}' is "
                                  "not on PATH). Install it, or pick another orchestrator in Settings")
-            if self.auth_blocked(o["provider"]):
+            if home.auth_blocked(o["provider"]):
                 raise ValueError(f"the orchestrator's provider ({o['provider']}) is signed out. Sign in from "
                                  "Needs you, then send your message again")
             self._need_open()
@@ -6100,28 +6342,40 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Answer one chat message in the chapter's conversation, after any plan or consult running now.
         A conversation that has chatted before gets only what changed and the new message. The reply
         shows in the chat as it is written."""
-        sid, msg = None, None
+        sid, msg, home = None, None, self
         self.talk_partial = ""
 
         def shown(log):
             self.talk_partial = providers.stream_reply(log)
 
         try:
-            with self.orch_lock:
-                self.orch_busy = "your message"
+            with self.orch_session() as home:
+                home.orch_busy = "your message"
                 try:
-                    ch = self.chapter()
+                    ch = home.chapter()
                     tag = f"ch{ch['id']}"
-                    max_turns = self.cfg["orchestrator"].get("max_turns", 15)
-                    r = self._orch_call(
-                        "talk", lambda resumed, seen: self._talk_brief(
-                            message, (ch["state"].get("talk_seen") or {}) if seen else None, tag),
-                        "chat with you", max_turns=max_turns, log_name="talk", on_text=shown)
+                    role = self.workspace_role()
+                    max_turns = home.cfg["orchestrator"].get("max_turns", 15)
+
+                    def make_text(resumed, seen):
+                        held = (ch["state"].get("talk_seen") or {}) if seen else None
+                        if not role:
+                            return self._talk_brief(message, held, tag)
+                        # Each member has its own chat and state, so its own "what was seen" too.
+                        by = (held or {}).get("by_member") or {}
+                        text, snap = self._talk_brief(message, by.get(role), tag)
+                        head = (f"## Workspace member: {role}\nThis message is from the chat of the member "
+                                f"\"{role}\", in {self.repo}: the items and ids below are that repository's.\n\n")
+                        return head + text, {"by_member": dict(by, **{role: snap})}
+
+                    r = home._orch_call("talk", make_text, f"chat with you ({role})" if role else "chat with you",
+                                        max_turns=max_turns, log_name="talk", on_text=shown, about=self)
                 finally:
-                    self.orch_busy = ""
+                    home.orch_busy = ""
             sid, out, code, result = r["sid"], r["out"], r["code"], r["result"]
             if r["killed"]:
-                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid, "text": "(Stopped.)"}
+                msg = {"who": "orchestrator", "ts": time.time(), "sid": sid if home is self else None,
+                       "text": "(Stopped.)"}
                 return
             data = providers.extract_json(result or "")
             if not (isinstance(data, dict) and "reply" in data):
@@ -6133,8 +6387,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 reply += (f"\n\n(I stopped at the cap of {max_turns} turns for one answer, so this may be "
                           "incomplete. Ask again to continue, or raise the cap in Settings.)")
             actions, more = self._talk_actions(data.get("actions"))
-            self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
-            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid, "chat": tag}
+            home.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
+            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid if home is self else None,
+                   "chat": tag}
             if actions:
                 msg["actions"] = actions
                 if more:
@@ -6146,7 +6401,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except Exception as e:
             self.log("error", f"orchestrator chat: {e}")
             if sid:
-                self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
+                home.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
             msg = {"who": "orchestrator", "text": f"(I could not answer: {e})", "ts": time.time()}
         finally:
             self._save_orch_chat(self._orch_chat() + [msg or {"who": "orchestrator", "text": "(no reply)",
@@ -6808,6 +7063,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if self.talking:
             raise ValueError("the orchestrator is answering a message; try again when it has replied")
         self.store.kv_set("orch_chat", "[]")
+        if self.orch_home() is not self:
+            return self.orch_home().reset_orchestrator()
         ch = self.chapter()
         if ch["conv"]:
             self.request_new_chapter("you asked for a new orchestrator")
@@ -6903,6 +7160,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal, followup=None):
+        # A workspace member's plan is the workspace's: made by its host member, which holds the conversation.
+        host = self.workspace.host() if self.workspace_role() else None
+        if host is not None and host is not self and not self.goal_run_continues(goal):
+            return host.plan(goal, followup)
         self._need_trust()
         if self.readback_pending():
             raise ValueError("the new orchestrator's read-back waits for your approval in Needs you; plan once "
@@ -6918,6 +7179,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             raise
 
     def _start_plan(self, goal, followup):
+        if self.workspace_role():
+            self.workspace.require_open()
         o = self.cfg["orchestrator"]
         miss = providers.cli_missing(self.cfg["providers"].get(o["provider"], {}))
         if miss:
@@ -7093,8 +7356,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _plan_existing(self):
         """Work still going (or waiting to go): only that can be duplicated or collide on files."""
-        existing = self.store.query(f"SELECT id,title,status,files,depends_on FROM work_items WHERE archived=0 AND "
-                                    f"status IN {IN_FLIGHT} ORDER BY id")
+        existing = self.store.query(f"SELECT id,title,status,files,depends_on,depends_on_external FROM work_items "
+                                    f"WHERE archived=0 AND status IN {IN_FLIGHT} ORDER BY id")
         for i in existing:
             self.write_brief_file(i["id"])
         listed = "\n".join(f"- #{i['id']} [{i['status']}] {i['title']} ({', '.join(i['files'][:6])})"
@@ -7222,13 +7485,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             type_notes += ("\n## The game's design brief (" + self.cfg["design_brief"] + ")\n"
                            + (game or DESIGN_BRIEF_PLAN_NOTE.format(path=self.cfg["design_brief"])) + "\n")
         parts = self._plan_parts(goal)
-        flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
+        if self.workspace_role():
+            repo_part = self.workspace.plan_text()
+        else:
+            flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
+            repo_part = (flist or "(empty)") + "\n\n" + self.survey_plan_text() + self._contracts_plan_part()
         return providers.PLAN_BRIEF.format(
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal + tickets, existing=parts["existing"],
-            files=(flist or "(empty)") + "\n\n" + self.survey_plan_text() + self._contracts_plan_part(),
+            files=repo_part,
             dropped=parts["dropped"] or "(nothing yet)",
             reports=(parts["reports"] or "(none)") + parts["findings"])
 
@@ -7282,17 +7549,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 snap = taken["snap"] = self._plan_snapshot()
                 ch = self.chapter()
                 last = ch["state"].get("plan_seen")
+                ws_part = ""
+                if self.workspace_role():
+                    snap["ws"] = True
+                    if seen:        # a conversation that planned before it joined needs the whole part once
+                        ws_part = "\n\n" + self.workspace.plan_text(brief=bool((last or {}).get("ws")))
                 if seen and followup and followup.get("chapter") == ch["id"]:
                     return providers.PLAN_FOLLOWUP.format(
                         goal=(followup.get("goal") or goal) + tickets, questions=followup["questions"],
-                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))), snap
+                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))) + ws_part, snap
                 if seen:
                     index, total = self.write_reports_index()
                     parts = self._next_parts(last)
                     return providers.PLAN_NEXT.format(
                         changes=parts["changes"], dropped=parts["dropped"] or "(none added)",
                         findings=parts["findings"] or "(none added)", index=index, total=total,
-                        existing=parts["existing"], goal=goal + tickets), snap
+                        existing=parts["existing"], goal=goal + tickets) + ws_part, snap
                 return self._plan_body(goal, tickets), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
@@ -7301,11 +7573,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return
             self.log("orchestrator", f"planning with {pname}/{model}: {goal[:120]}")
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
+            floors = {r: e.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
+                      for r, e in self.workspace_members() if e is not self}
             with self.orch_lock:
                 self.orch_busy = "planning"
                 try:
+                    ws = self.workspace if self.workspace_role() else None
                     r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator",
-                                        check=self.contracts_plan_check)
+                                        check=ws.plan_check if ws else self.contracts_plan_check,
+                                        resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS)
                 except _SignedOut:
                     raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
                 finally:
@@ -7345,99 +7621,175 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     "goal": goal, "questions": qs, "sid": sid, "ts": time.time(), "seen": snap,
                     "base_goal": (followup or {}).get("goal") or goal, "chapter": chapter_id}))
                 self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
-            status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+            # A workspace plan makes each item in its member's engine; any other plan makes them all here.
+            items = data["work_items"]
+            if ws:
+                placed, refusals = ws.read_plan(items)
+                if refusals:
+                    raise ValueError("the plan was refused: " + " ".join(refusals) + f" Log: {log_path}")
+                engines = [ws.engine_of(p["member"]) for p in placed]
+                roles = [p["member"] for p in placed]
+            else:
+                placed = [{"deps": w.get("depends_on") or [], "ext": []} for w in items]
+                engines, roles = [self] * len(items), [""] * len(items)
             # Titles may name items later in the list or work already in flight, so create every item
             # first (held as proposed), then wire the dependencies, then release them.
             # depends_on may name, by title, any item not merged or cancelled (as before the brief's
             # in-flight list was narrowed), not only the ones the brief listed.
-            by_title = {i["title"].strip().lower(): i["id"] for i in self.store.query(
+            by_title = {eng: {i["title"].strip().lower(): i["id"] for i in eng.store.query(
                 "SELECT id, title FROM work_items WHERE status NOT IN ('merged','applied','cancelled') ORDER BY id")}
-            made, wanted, replaces = [], [], {}
-            in_use = self.plan_types()
-            for w in data["work_items"]:
-                tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
-                if tt != w.get("task_type"):
-                    self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': unknown task type "
-                                             f"'{str(w.get('task_type'))[:40]}', planned as {tt}")
-                elif not in_use[tt]["in"]:
-                    self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': task type {tt} is not in "
-                                             f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
-                tier, reason = self._planned_tier(tt, w)
-                title = str(w.get("title", "untitled"))[:200]
-                desc = _cap_description(str(w.get("description", "")))
-                if desc != str(w.get("description", "")):
-                    self.log("orchestrator", f"warning: '{title[:80]}': its description was cut to "
-                                             f"{DESCRIPTION_LIMIT} characters")
-                    w["description"] = desc
-                pass_mark, added = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
-                if added:
-                    self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
-                iid = self.create_item(title, str(w.get("description", "")), tt,
-                                       [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
-                                       notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
-                                       pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
-                if self._plan_jira.get("tickets"):
-                    self.store.kv_set(f"tickets:{iid}", json.dumps(self._plan_jira["tickets"]))
-                by_title[title.strip().lower()] = iid
-                made.append(iid)
-                wanted.append(w.get("depends_on") or [])
-                replaces[iid] = _replace_ids(w.get("replaces"))
-            stated, unknowns = {}, {}
-            for iid, deps_in in zip(made, wanted):
-                deps, unknown = [], []
-                for d in deps_in:
-                    if isinstance(d, int) or (isinstance(d, str) and re.fullmatch(r"#?\d+", d.strip())):
-                        deps.append(int(str(d).strip("#")))
-                    elif str(d).strip().lower() in by_title:
-                        deps.append(by_title[str(d).strip().lower()])
-                    else:
+                for eng in dict.fromkeys(engines)}
+            made, replaces = [], {}
+            for w, eng, role in zip(items, engines, roles):
+                iid = eng._plan_item(w, sid, self._plan_jira)
+                by_title[eng][eng.store.get("work_items", iid)["title"].strip().lower()] = iid
+                made.append((eng, role, iid))
+                replaces[eng, iid] = _replace_ids(w.get("replaces"))
+
+            def find(eng, ref):
+                if isinstance(ref, int) or (isinstance(ref, str) and re.fullmatch(r"#?\d+", ref.strip())):
+                    return int(str(ref).strip("#"))
+                return by_title.get(eng, {}).get(str(ref).strip().lower())
+
+            stated, unknowns, external = {}, {}, {}
+            for (eng, role, iid), p in zip(made, placed):
+                deps, unknown, ext = [], [], []
+                for d in p["deps"]:
+                    n = find(eng, d)
+                    if n is None:
                         unknown.append(str(d))
-                stated[iid], unknowns[iid] = [d for d in deps if d != iid], unknown
-            plan = []
-            for iid, w in zip(made, data["work_items"]):
-                row = self.store.get("work_items", iid)
-                # Independence counts only with a reason; a bare claim still gets dependencies inferred.
-                reason = str(w.get("independent_reason") or "").strip()
-                plan.append({"id": iid, "title": row["title"], "task_type": row["task_type"], "files": row["files"],
-                             "description": row["description"] or "", "independent": w.get("independent") is True and bool(reason),
-                             "bare_claim": w.get("independent") is True and not reason, "independent_reason": reason})
-            inferred = self._infer_plan_deps(plan, stated)
-            for p in plan:
-                iid, unknown = p["id"], unknowns[p["id"]]
-                guessed = inferred.get(iid, {})
-                note = f"Planned by orchestrator s{sid}." + (f" Unknown dependency: {', '.join(unknown)}." if unknown else "")
-                if p["bare_claim"]:
-                    note += " The planner claimed independence without a reason, so dependencies were inferred."
-                if guessed:
-                    note += (" Inferred dependency (the planner named none): "
-                             + "; ".join(f"#{d}: {why}" for d, why in guessed.items())
-                             + ". Edit the item to remove a wrong one.")
-                    self.store.kv_set(f"deps_inferred:{iid}", json.dumps({str(d): why for d, why in guessed.items()}))
-                elif p["independent"]:
-                    note += f" Independent: {p['independent_reason'][:200]}."
-                self.store.update("work_items", iid, depends_on=stated[iid] + list(guessed), status=status,
-                                  notes=note[:1000])
+                    else:
+                        deps.append(n)
+                for other, d in p["ext"]:
+                    there = ws.engine_of(other)
+                    if there not in by_title:           # a member this plan puts nothing in
+                        by_title[there] = {i["title"].strip().lower(): i["id"] for i in there.store.query(
+                            "SELECT id, title FROM work_items WHERE status NOT IN ('merged','applied','cancelled') "
+                            "ORDER BY id")}
+                    n = find(there, d)
+                    if n is None:
+                        unknown.append(f"{other}: {d}")
+                    else:
+                        ext.append({"member": other, "item": n})
+                stated[eng, iid], unknowns[eng, iid] = [d for d in deps if d != iid], unknown
+                external[eng, iid] = ext
+            # What waits on what across members, so an inferred dependency cannot close a circle.
+            graph = {(role, iid): [(role, d) for d in stated[eng, iid]]
+                     + [(e["member"], e["item"]) for e in external[eng, iid]] for eng, role, iid in made}
+
+            def reaches(a, b):
+                todo, seen_keys = [a], set()
+                while todo:
+                    x = todo.pop()
+                    if x == b:
+                        return True
+                    if x not in seen_keys:
+                        seen_keys.add(x)
+                        todo += graph.get(x, [])
+                return False
+
+            for eng in dict.fromkeys(engines):
+                plan = []
+                for (e, role, iid), w in zip(made, items):
+                    if e is not eng:
+                        continue
+                    row = eng.store.get("work_items", iid)
+                    # Independence counts only with a reason; a bare claim still gets dependencies inferred.
+                    reason = str(w.get("independent_reason") or "").strip()
+                    plan.append({"id": iid, "role": role, "title": row["title"], "task_type": row["task_type"],
+                                 "files": row["files"], "description": row["description"] or "",
+                                 "independent": w.get("independent") is True and bool(reason),
+                                 "bare_claim": w.get("independent") is True and not reason,
+                                 "independent_reason": reason})
+                inferred = eng._infer_plan_deps(plan, {p["id"]: stated[eng, p["id"]] for p in plan})
+                status = "queued" if eng.cfg["auto_approve_plans"] else "proposed"
+                for p in plan:
+                    iid, unknown = p["id"], unknowns[eng, p["id"]]
+                    guessed = {}
+                    for d, why in inferred.get(iid, {}).items():
+                        if not reaches((p["role"], d), (p["role"], iid)):
+                            guessed[d] = why
+                            graph[p["role"], iid].append((p["role"], d))
+                    note = f"Planned by orchestrator s{sid}." + (
+                        f" Unknown dependency: {', '.join(unknown)}." if unknown else "")
+                    if p["bare_claim"]:
+                        note += " The planner claimed independence without a reason, so dependencies were inferred."
+                    if guessed:
+                        note += (" Inferred dependency (the planner named none): "
+                                 + "; ".join(f"#{d}: {why}" for d, why in guessed.items())
+                                 + ". Edit the item to remove a wrong one.")
+                        eng.store.kv_set(f"deps_inferred:{iid}", json.dumps({str(d): why for d, why in guessed.items()}))
+                    elif p["independent"]:
+                        note += f" Independent: {p['independent_reason'][:200]}."
+                    # The external links go in with the release, so no item can start without them.
+                    eng.store.update("work_items", iid, depends_on=stated[eng, iid] + list(guessed), status=status,
+                                     depends_on_external=external[eng, iid], notes=note[:1000])
+            if ws:
+                ws.link_change_sets([(role, iid) for _, role, iid in made])
+                for eng, _, iid in made:
+                    eng.write_brief_file(iid)
             # "replaces": the old items each new item takes the place of. Done after every new item exists,
             # so the cancelled items can hand their dependents over to the new ones.
-            swaps = {}
-            for iid in made:
-                for old in replaces.get(iid, []):
-                    if old not in made:
-                        swaps.setdefault(old, []).append(iid)
-            if swaps:
-                self._apply_replaces(swaps)
+            for eng in dict.fromkeys(engines):
+                new_here = [iid for e, _, iid in made if e is eng]
+                swaps = {}
+                for iid in new_here:
+                    for old in replaces.get((eng, iid), []):
+                        if old not in new_here:
+                            swaps.setdefault(old, []).append(iid)
+                if swaps:
+                    eng._apply_replaces(swaps)
+            theirs = {eng: {"work_items": [w for w, e in zip(items, engines) if e is eng]}
+                      for eng in dict.fromkeys(engines)}
+            for eng, part in theirs.items():
+                if eng is not self:
+                    eng.contracts_plan_done(part, [iid for e, _, iid in made if e is eng], sid)
+            if ws and hasattr(ws, "plan_warn"):       # problems of contracts between members, on the items
+                ws.plan_warn(data, [(role, iid) for _, role, iid in made])
+            mine = [iid for e, _, iid in made if e is self]
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
-                              summary=f"Planned {len(made)} item(s): " + ", ".join(f"#{i}" for i in made))
-            self.log("orchestrator", f"planned {len(made)} item(s) as {status}")
-            self.contracts_plan_done(data, made, sid)
-            self.goal_run_after_plan(goal, data, made, int(snap.get("max_id") or 0), followup)
-            self.chapter_after_plan(made)
+                              summary=f"Planned {len(made)} item(s): "
+                                      + ", ".join(f"{r} #{i}".strip() for _, r, i in made))
+            self.log("orchestrator", f"planned {len(made)} item(s) as "
+                                     f"{'queued' if self.cfg['auto_approve_plans'] else 'proposed'}")
+            self.contracts_plan_done(theirs.get(self, {"work_items": []}) if ws else data, mine, sid)
+            self.goal_run_after_plan(goal, data, [i for _, _, i in made], int(snap.get("max_id") or 0), followup,
+                                     floors)
+            self.chapter_after_plan(mine)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
             if sid:
                 self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
         finally:
             self.planning = False
+
+    def _plan_item(self, w, sid, jira):
+        """Create one planned item here, held as proposed and with no dependencies yet. Returns its id."""
+        in_use = self.plan_types()
+        tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else next(iter(self.cfg["task_types"]))
+        if tt != w.get("task_type"):
+            self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': unknown task type "
+                                     f"'{str(w.get('task_type'))[:40]}', planned as {tt}")
+        elif not in_use[tt]["in"]:
+            self.log("orchestrator", f"'{str(w.get('title', 'untitled'))[:80]}': task type {tt} is not in "
+                                     f"use for this project's plans ({in_use[tt]['why']}), kept as {tt}")
+        tier, reason = self._planned_tier(tt, w)
+        title = str(w.get("title", "untitled"))[:200]
+        desc = _cap_description(str(w.get("description", "")))
+        if desc != str(w.get("description", "")):
+            self.log("orchestrator", f"warning: '{title[:80]}': its description was cut to "
+                                     f"{DESCRIPTION_LIMIT} characters")
+            w["description"] = desc
+        pass_mark, added = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
+        if added:
+            self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
+        iid = self.create_item(title, str(w.get("description", "")), tt,
+                               [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
+                               notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
+                               pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
+        if jira.get("tickets"):
+            self.store.kv_set(f"tickets:{iid}", json.dumps(jira["tickets"]))
+        return iid
 
     def _is_unity_type(self, task_type):
         tt = self.cfg["task_types"].get(task_type) or {}
@@ -7510,6 +7862,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     # ------------------------------------------------------------------ batch merge and test
     def maybe_auto_batch(self):
+        if self.workspace_role() and not (self.paused or self._draining):
+            setlanding.kick(self.workspace)      # a set that waited for a busy member, or across a restart
         b = self.cfg["batch"]
         if not (b["auto"] or self.away) or self.batch_lock.locked() or self.paused or self._draining \
                 or not self.cfg.trusted:
@@ -8026,6 +8380,138 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except Exception as e:                                  # noqa: BLE001
             self.log("batch", f"#{it['id']}: change size not recorded: {e}"[:300])
 
+    def _integration_wt(self, base_head):
+        """The integration worktree, made at base_head when it is missing."""
+        wt = os.path.join(self.cfg.worktree_root, "_integration")
+        if not os.path.isdir(wt):
+            git_ops.git(self.repo, "worktree", "prune", check=False)
+            if self.local_mode:
+                git_ops.add_detached_worktree(self.repo, wt, base_head)
+            else:
+                git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
+        return wt
+
+    def _integration_ops(self, wt, base_head, sessions, note, bid=None):
+        """(build, test, state) on the integration worktree. build(items) resets it to base_head and merges
+        them, returning those that conflict; test(items) builds and runs the checks. state counts the runs."""
+        local = self.local_mode
+        state = {"runs": 0, "probing": False}
+        lfs_checked = []
+
+        def build(subset):
+            if local:
+                git_ops.git(wt, "checkout", "-q", "-f", "--detach", base_head)
+            else:
+                git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
+            git_ops.git(wt, "clean", "-q", "-fd")
+            conflicts = []
+            for it in subset:
+                if local:
+                    patch = self._read_patch(it["id"])
+                    ok, msg = git_ops.check_patch(wt, patch)
+                    if ok:
+                        git_ops.apply_patch(wt, patch)
+                    else:
+                        conflicts.append(it)
+                        note(f"conflict applying #{it['id']}'s patch: {msg[:300]}")
+                    continue
+                br = sessions[it["id"]]["branch"]
+                r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge #{it['id']} {it['title']}",
+                                br, check=False, ident=not git_ops.has_identity(wt))
+                if r.returncode != 0:
+                    git_ops.git(wt, "merge", "--abort", check=False)
+                    conflicts.append(it)
+                    note(f"conflict merging #{it['id']} ({br})")
+            if not lfs_checked:                  # once a batch: the checks must see real assets
+                lfs_checked.append(True)
+                line = self._fill_lfs(wt, "the integration worktree")
+                if line:
+                    note(line)
+            return conflicts
+
+        def test(subset):
+            try:
+                return test_run(subset)
+            finally:
+                self._stop_dev_server(0)       # the batch's dev server (for_batch) never outlives the checks
+
+        def test_run(subset):
+            if build(subset):
+                return False
+            checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
+            if not checks:
+                return True
+            if bid and not state['probing']:
+                state['runs'] += 1
+                self.store.update("batches", bid, test_runs=state['runs'])
+            ids = ", ".join(f"#{i['id']}" for i in subset)
+            note(f"\n=== {'probe run (not counted)' if state['probing'] else 'test run ' + str(state['runs'])}: "
+                 f"base + {ids or 'nothing'} ===")
+            timeout = self.cfg["test_timeout_minutes"] * 60
+            cmd, legacy = self._ws_install()
+            run_env = None
+            if self._ws_active("integration"):
+                # The install rule: once per new integration worktree, and again when a lockfile changed.
+                try:
+                    prep = self._prepare_worktree(wt, "integration", os.path.join(self.logs, "prep-integration.log"),
+                                                  "integration")
+                except wtsetup.SetupError as e:
+                    note(f"preparing the integration worktree failed: {e}")
+                    raise RuntimeError(f"preparing the integration worktree failed: {e}") from e
+                if prep["info"]["ran"]:
+                    note(f"installed in {prep['info']['secs']} s ({cmd})")
+                run_env = {**os.environ, **prep["env"]}
+                dv = self.cfg["dev_server"]
+                if dv["for_batch"] and (dv["command"] or "").strip():
+                    try:
+                        self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
+                    except wtsetup.SetupError as e:
+                        note(f"the dev server did not start: {e}")
+                        raise RuntimeError(f"the dev server did not start: {e}") from e
+            for c in [cmd if legacy else "", *checks]:
+                if not c:
+                    continue
+                note(f"$ {c}")
+                tool = self.tools.tool_of(split_command(c))
+                if tool:
+                    t = self.tools.spec(tool)
+                    argv = split_command(c)
+                    if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
+                            and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
+                        code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
+                    else:
+                        code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
+                    note(out[-20000:])
+                    if tool == "unity":
+                        st = git_ops.git(wt, "status", "--porcelain", "--untracked-files=all", check=False).stdout
+                        metas = [l[3:] for l in st.splitlines() if l.startswith("??") and l.endswith(".meta")]
+                        if metas:
+                            note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
+                                 "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
+                elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
+                    code, out = res
+                    note(out[-20000:])
+                    if code == "timeout":
+                        note("timed out")
+                        return False
+                else:
+                    try:
+                        p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
+                                           encoding="utf-8", errors="replace", timeout=timeout,
+                                           creationflags=NO_WINDOW, env=run_env)
+                    except subprocess.TimeoutExpired:
+                        note("timed out")
+                        return False
+                    note((p.stdout + p.stderr)[-20000:])
+                    code = p.returncode
+                if code != 0:
+                    note(f"exit {code}: FAIL")
+                    return False
+            note("PASS")
+            return True
+
+        return build, test, state
+
     def _batch(self, bid, items):
         log_path = os.path.join(self.logs, f"batch-{bid}.log")
         self.store.update("batches", bid, log_path=log_path)
@@ -8037,136 +8523,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
         sessions = {i["id"]: self.store.get("sessions", i["session_id"]) for i in items}
         base = self.cfg["base_branch"]
-        wt = os.path.join(self.cfg.worktree_root, "_integration")
         local = self.local_mode
-        runs = 0
-        probing = False                     # a diagnostic run for the failure record: not a bisect run
+        state = {"runs": 0, "probing": False}
         landed = False                     # the base branch moved: push it (remote.push) once the lock is free
         try:
             if not local:
                 self._sync_before_batch(note)       # remote.sync: fast-forward to the remote, or hold if diverged
             # Local Mode: the integration worktree is detached at a snapshot of the checkout as it is now.
             base_head = git_ops.snapshot(self.repo) if local else git_ops.rev(self.repo, base)
-            if not os.path.isdir(wt):
-                git_ops.git(self.repo, "worktree", "prune", check=False)
-                if local:
-                    git_ops.add_detached_worktree(self.repo, wt, base_head)
-                else:
-                    git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
-            lfs_checked = []
+            wt = self._integration_wt(base_head)
 
-            def build(subset):
-                if local:
-                    git_ops.git(wt, "checkout", "-q", "-f", "--detach", base_head)
-                else:
-                    git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
-                git_ops.git(wt, "clean", "-q", "-fd")
-                conflicts = []
-                for it in subset:
-                    if local:
-                        patch = self._read_patch(it["id"])
-                        ok, msg = git_ops.check_patch(wt, patch)
-                        if ok:
-                            git_ops.apply_patch(wt, patch)
-                        else:
-                            conflicts.append(it)
-                            note(f"conflict applying #{it['id']}'s patch: {msg[:300]}")
-                        continue
-                    br = sessions[it["id"]]["branch"]
-                    r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge #{it['id']} {it['title']}",
-                                    br, check=False, ident=not git_ops.has_identity(wt))
-                    if r.returncode != 0:
-                        git_ops.git(wt, "merge", "--abort", check=False)
-                        conflicts.append(it)
-                        note(f"conflict merging #{it['id']} ({br})")
-                if not lfs_checked:                  # once a batch: the checks must see real assets
-                    lfs_checked.append(True)
-                    line = self._fill_lfs(wt, "the integration worktree")
-                    if line:
-                        note(line)
-                return conflicts
-
-            def test(subset):
-                try:
-                    return test_run(subset)
-                finally:
-                    self._stop_dev_server(0)       # the batch's dev server (for_batch) never outlives the checks
-
-            def test_run(subset):
-                nonlocal runs
-                if build(subset):
-                    return False
-                checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
-                if not checks:
-                    return True
-                if not probing:
-                    runs += 1
-                    self.store.update("batches", bid, test_runs=runs)
-                ids = ", ".join(f"#{i['id']}" for i in subset)
-                note(f"\n=== {'probe run (not counted)' if probing else f'test run {runs}'}: "
-                     f"base + {ids or 'nothing'} ===")
-                timeout = self.cfg["test_timeout_minutes"] * 60
-                cmd, legacy = self._ws_install()
-                run_env = None
-                if self._ws_active("integration"):
-                    # The install rule: once per new integration worktree, and again when a lockfile changed.
-                    try:
-                        prep = self._prepare_worktree(wt, "integration", os.path.join(self.logs, "prep-integration.log"),
-                                                      "integration")
-                    except wtsetup.SetupError as e:
-                        note(f"preparing the integration worktree failed: {e}")
-                        raise RuntimeError(f"preparing the integration worktree failed: {e}") from e
-                    if prep["info"]["ran"]:
-                        note(f"installed in {prep['info']['secs']} s ({cmd})")
-                    run_env = {**os.environ, **prep["env"]}
-                    dv = self.cfg["dev_server"]
-                    if dv["for_batch"] and (dv["command"] or "").strip():
-                        try:
-                            self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
-                        except wtsetup.SetupError as e:
-                            note(f"the dev server did not start: {e}")
-                            raise RuntimeError(f"the dev server did not start: {e}") from e
-                for c in [cmd if legacy else "", *checks]:
-                    if not c:
-                        continue
-                    note(f"$ {c}")
-                    tool = self.tools.tool_of(split_command(c))
-                    if tool:
-                        t = self.tools.spec(tool)
-                        argv = split_command(c)
-                        if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
-                                and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
-                            code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
-                        else:
-                            code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
-                        note(out[-20000:])
-                        if tool == "unity":
-                            st = git_ops.git(wt, "status", "--porcelain", "--untracked-files=all", check=False).stdout
-                            metas = [l[3:] for l in st.splitlines() if l.startswith("??") and l.endswith(".meta")]
-                            if metas:
-                                note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
-                                     "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
-                    elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
-                        code, out = res
-                        note(out[-20000:])
-                        if code == "timeout":
-                            note("timed out")
-                            return False
-                    else:
-                        try:
-                            p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
-                                               encoding="utf-8", errors="replace", timeout=timeout,
-                                               creationflags=NO_WINDOW, env=run_env)
-                        except subprocess.TimeoutExpired:
-                            note("timed out")
-                            return False
-                        note((p.stdout + p.stderr)[-20000:])
-                        code = p.returncode
-                    if code != 0:
-                        note(f"exit {code}: FAIL")
-                        return False
-                note("PASS")
-                return True
+            # A workspace's change-set items are tested here but land with the rest of their set.
+            units = self._set_units(items, sessions)
+            build, test, state = self._integration_ops(wt, base_head, sessions, note, bid)
 
             # 1. Merge everything once; anything that conflicts drops out of the batch.
             conflicted = build(items)
@@ -8179,27 +8548,38 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             def resolve(good, cand):
                 if not cand:
                     return good, []
-                ok = test(good + cand)
+                flat = [i for unit in cand for i in unit]
+                ok = test(good + flat)
                 if seen["whole"] is None:
                     seen["whole"] = ok
                 if ok:
-                    return good + cand, []
-                if len(cand) == 1:
-                    context[cand[0]["id"]] = [g["id"] for g in good]
-                    return good, cand
+                    return good + flat, []
+                if len(cand) == 1:                  # one item, or one change set's part: it stays together
+                    for i in flat:
+                        context[i["id"]] = [g["id"] for g in good]
+                    return good, flat
                 mid = len(cand) // 2
                 good, fa = resolve(good, cand[:mid])
                 good, fb = resolve(good, cand[mid:])
                 return good, fa + fb
 
-            good, failing = resolve([], candidates)
+            alive = [i for i in candidates if not i["change_set"] or i["change_set"] not in units]
+            good, failing = resolve([], [[i] for i in alive])
+            # Then each change set's part (what is already held included), on top of what lands.
+            parts = []
+            for cs, held in units.items():
+                new = [i for i in candidates if i["change_set"] == cs]
+                if new:
+                    parts.append(held + new)
+            with_sets, set_failing = resolve(good, parts)
+            set_good = with_sets[len(good):]
+            failing += set_failing
             def probe(subset):
-                nonlocal probing
-                probing = True
+                state["probing"] = True
                 try:
                     return test(subset)
                 finally:
-                    probing = False
+                    state["probing"] = False
 
             try:                            # a record only: nothing below depends on it
                 failure = self._classify_failure(candidates, conflicted, good, failing, seen["whole"], context,
@@ -8247,6 +8627,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self._record_applied(it, self._read_patch(it["id"]))
                     if applied_ok:
                         self.contracts_after_merge(it, s)
+                        self._workspace_contract_docs(it, s)
                     git_ops.remove_worktree(self.repo, s["worktree"], None)
                     self.store.update("sessions", s["id"], worktree=None)
                     continue
@@ -8254,9 +8635,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 s = sessions[it["id"]]
                 self._record_merge(it, s, new_head, base_head)
                 self.contracts_after_merge(it, s)
+                self._workspace_contract_docs(it, s)
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)
+            if set_good:
+                # The base as it is once the other items have landed: what the landing compares against.
+                now = (git_ops.snapshot(self.repo) if local else base) if good and applied_ok else base_head
+                tree = git_ops.rev(self.repo, f"{now}^{{tree}}")
+                for it in set_good:
+                    cs = it["change_set"]
+                    self.store.kv_set(f"set_base:{cs}", tree)
+                    self.store.update("work_items", it["id"], status="held",
+                                      notes=f"Passed batch {bid}; waits for the rest of change set {cs} to land.")
+                    s = sessions[it["id"]]
+                    if s["worktree"] and git_ops.is_lane(s["worktree"]):
+                        self._free_worktree(s, keep_branch=True)         # the lane serves the next item
             tail = ""
             if failing:
                 logf.flush()
@@ -8281,15 +8675,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 except Exception as e:                              # noqa: BLE001
                     self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
             self.store.update("batches", bid, status="done" if applied_ok else "held", merged=[i["id"] for i in good],
-                              failed=[i["id"] for i in conflicted + failing], ended=time.time(), test_runs=runs)
+                              failed=[i["id"] for i in conflicted + failing], ended=time.time(),
+                              test_runs=state["runs"])
             self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
-                              f"test failures {len(failing)}, {runs} test run(s)")
+                              f"test failures {len(failing)}, {state['runs']} test run(s)"
+                              + (f", {len(set_good)} held for a change set" if set_good else ""))
         except Exception as e:
             note(f"ERROR: {e}")
             for it in items:
                 if self.store.get("work_items", it["id"])["status"] == "merging":
                     self.store.update("work_items", it["id"], status="ready")
-            self.store.update("batches", bid, status="error", ended=time.time(), test_runs=runs)
+            self.store.update("batches", bid, status="error", ended=time.time(), test_runs=state["runs"])
             self.log("error", f"batch {bid}: {e}")
             # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
             # (A sync hold has its own Needs you card and waits for it instead.)
@@ -8300,6 +8696,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.batch_lock.release()
         if landed:
             self._after_landing()
+        if self.workspace_role():
+            setlanding.advance(self.workspace)
+
+    def _set_units(self, items, sessions):
+        """{change set id: its items already held here} for the sets this batch's items belong to. Adds those
+        items' sessions. Empty outside a workspace."""
+        if not self.workspace_role():
+            return {}
+        units = {}
+        for cs in dict.fromkeys(i["change_set"] for i in items if i["change_set"]):
+            units[cs] = setlanding.held_items(self, cs)
+            for h in units[cs]:
+                sessions[h["id"]] = self.store.get("sessions", h["session_id"])
+        return units
 
     def _fast_forward_base(self, base, new_head, note):
         """Move the base branch to new_head (a descendant of it): in the main checkout when it is on the base

@@ -16,7 +16,8 @@ import time
 
 from . import providers
 from .policy import cut_section
-from .records import RULES, Records, slug, today
+from .records import (LESSONS, RULES, WORKSPACE, WORKSPACE_SECTION, Records, slug, split_by_member, today,
+                      workspace_records)
 
 MODES = ("epics", "goals", "auto")
 
@@ -169,12 +170,17 @@ class ChapterMixin:
         root = os.path.join(self.cfg.dir, "records")
         if not self.records_on() or not os.path.isdir(root):
             return ""
+        across = ""
+        if self.workspace_role():
+            shared = os.path.join(self.workspace.folder, "records", LESSONS)
+            if os.path.isfile(shared):
+                across = f" Lessons about how the workspace's repositories fit together are in {shared}."
         rows = self.store.query("SELECT title FROM chapters WHERE ended IS NULL ORDER BY id DESC LIMIT 1")
         know = os.path.join(root, "knowledge", slug(rows[0]["title"]) + ".md") if rows else ""
         return ("\n\nThe project's curated records are in " + root + " (read them; never change them: AOS keeps them). "
                 + (f"{know} holds what earlier work established and what was tried and dropped. " if know and
                    os.path.isfile(know) else "")
-                + "Read the parts that bear on your item before you start.")
+                + "Read the parts that bear on your item before you start." + across)
 
     def records_on(self):
         return (self.cfg.data.get("records") or {}).get("enabled", True)
@@ -217,10 +223,14 @@ class ChapterMixin:
         self.records.write_state(text)
         return text
 
-    def records_section(self, resumed, kind):
-        """The records part of an orchestrator request (empty with records off)."""
-        if not self.records_on() or kind in ("readback",):
+    def records_section(self, resumed, kind, about=None):
+        """The records part of an orchestrator request (empty with records off). about: the workspace member
+        the request concerns, when this engine holds the workspace's conversation."""
+        about = about or self
+        if not about.records_on() or kind in ("readback",):
             return ""
+        if self.workspace_role() and about.workspace_role():
+            return self._workspace_records_section(resumed, kind, about)
         r = self.records
         self.write_state_view()
         know = r.path(self.knowledge_file())
@@ -234,6 +244,26 @@ class ChapterMixin:
         fold = self._fold_list()
         if fold and kind != "curate" and kind != "close":
             text += FOLD_BRIEF.format(knowledge=know, over=self._over_text(), items=self._fold_lines(fold))
+        return text
+
+    def _workspace_records_section(self, resumed, kind, about):
+        ws = self.workspace
+        about.write_state_view()
+        role = about.workspace_role()
+        know = about.records.path(about.knowledge_file())
+        members = "\n".join(f"- {r}: {e.records.root}" for r, e in self.workspace_members() if e.records_on())
+        r = about.records
+        if resumed:
+            text = RECORDS_AGAIN.format(root=r.root)
+        else:           # the reply format, over the records of the member the request concerns
+            index = cut_section(r.readback_index(about.knowledge_file()), READBACK_RECORDS_CAP, r.root)
+            text = RECORDS_BRIEF.format(root=r.root, index=index, state=r.path("STATE.md"), knowledge=know,
+                                        rules=r.path(RULES))
+        text += WORKSPACE_SECTION.format(members=members, root=workspace_records(ws.folder, self.log).root,
+                                         about=role, knowledge=know)
+        fold = about._fold_list()
+        if fold and kind not in ("curate", "close"):
+            text += FOLD_BRIEF.format(knowledge=know, over=about._over_text(), items=about._fold_lines(fold))
         return text
 
     # ------------------------------------------------------------------ folding accepted work in
@@ -272,9 +302,33 @@ class ChapterMixin:
         self.store.kv_set("records_fold", json.dumps(fold[-200:]))
         self.store.kv_set("records_fold_since", str(max(r["ended"] for r in rows)))
 
-    def _take_records(self, data, kind, offered_fold):
-        """Apply the records edits and proposals in an orchestrator reply."""
-        if not isinstance(data, dict) or not self.records_on():
+    def _take_records(self, data, kind, offered_fold, about=None):
+        """Apply the records edits and proposals in an orchestrator reply. In a workspace each goes to the
+        member it names, or to the workspace's records."""
+        about = about or self
+        if not isinstance(data, dict):
+            return None
+        if not (self.workspace_role() and about.workspace_role()):
+            return about._take_own_records(data, kind, offered_fold)
+        engines = dict(self.workspace_members())
+        default = about.workspace_role()
+        parts = split_by_member(data, list(engines), default)
+        if "records" in data:           # the fold is done even when every edit went elsewhere
+            parts.setdefault(default, {}).setdefault("records", [])
+        shared = parts.pop(WORKSPACE, {})
+        if shared.get("proposals"):     # workspace rules have no approval screen yet: the host's rules take them
+            parts.setdefault(self.workspace_role(), {}).setdefault("proposals", []).extend(shared["proposals"])
+        if shared.get("records"):
+            res = workspace_records(self.workspace.folder, self.log).apply(shared["records"],
+                                                                           who=f"orchestrator ({kind})")
+            self.log("records", f"workspace records: {len(res['applied'])} change(s) applied"
+                     + (f", {len(res['refused'])} refused" if res["refused"] else ""))
+        for role, part in parts.items():
+            eng = engines.get(role) or about
+            eng._take_own_records(part, kind, offered_fold if eng is about else [])
+
+    def _take_own_records(self, data, kind, offered_fold):
+        if not self.records_on():
             return None
         res = None
         if "records" in data:
@@ -398,7 +452,11 @@ class ChapterMixin:
 
     def _chapter_tick(self):
         self.fold_scan()
-        if getattr(self, "_closing", False) or self.orch_lock.locked():
+        home = self.orch_home()
+        if getattr(self, "_closing", False) or home.orch_lock.locked():
+            return
+        if home is not self:            # its conversation is the host's: only the records work is its own
+            self._curate_when_due(home)
             return
         rb = self.readback_pending()
         if rb and rb.get("retry"):                 # the read-back could not reach the model: try again when due
@@ -415,13 +473,16 @@ class ChapterMixin:
             self._closing = True
             threading.Thread(target=self.close_chapter, args=(due,), daemon=True).start()
             return
+        self._curate_when_due(self)
+
+    def _curate_when_due(self, home):
         rc = self.cfg.data.get("records") or {}
-        last = self.store.query("SELECT MAX(started) t FROM sessions WHERE role='orchestrator'")[0]["t"] or 0
+        last = home.store.query("SELECT MAX(started) t FROM sessions WHERE role='orchestrator'")[0]["t"] or 0
         idle = float(rc.get("idle_curate_hours", 6)) * 3600
         why = self.store.kv_get("records_curate") or ""
         if self._fold_list() and time.time() - last > idle:
             why = why or f"accepted work has waited over {rc.get('idle_curate_hours', 6)} hours to be folded in"
-        if why and self.quiet() and self.records_on() and self.chapter_info() and \
+        if why and self.quiet() and home.quiet() and self.records_on() and home.chapter_info() and \
                 time.time() - float(self.store.kv_get("records_curated_at") or 0) > 3600:
             self.store.kv_set("records_curated_at", str(time.time()))
             self._closing = True
@@ -440,8 +501,8 @@ class ChapterMixin:
         """One curation call in the chapter's conversation."""
         try:
             fold = self._fold_list()
-            with self.orch_lock:
-                self.orch_busy = "the records"
+            with self.orch_session() as home:
+                home.orch_busy = "the records"
                 try:
                     def make_text(resumed, seen):
                         text = CURATE_BRIEF.format(why=why, rules=self.records.path(RULES),
@@ -450,12 +511,13 @@ class ChapterMixin:
                             text += FOLD_BRIEF.format(knowledge=self.records.path(self.knowledge_file()),
                                                       over=self._over_text(), items=self._fold_lines(fold))
                         return text, None
-                    r = self._orch_call("curate", make_text, "records: " + why[:180], log_name="curate",
-                                        max_turns=self.cfg["orchestrator"].get("max_turns", 15))
+                    member = f"{self.workspace_role()}: " if home is not self else ""
+                    r = home._orch_call("curate", make_text, f"records: {member}{why[:180]}", log_name="curate",
+                                        max_turns=home.cfg["orchestrator"].get("max_turns", 15), about=self)
                 finally:
-                    self.orch_busy = ""
+                    home.orch_busy = ""
             if not r["killed"]:
-                self.store.update("sessions", r["sid"], status="done" if r["code"] == 0 else "failed",
+                home.store.update("sessions", r["sid"], status="done" if r["code"] == 0 else "failed",
                                   ended=time.time(), exit_code=r["code"])
                 self.store.kv_set("records_curate", "")
         except Exception as e:

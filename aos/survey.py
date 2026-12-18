@@ -18,6 +18,9 @@ STALE_DAYS = 30
 REQUIRED = ("Layout", "Build, run and test", "Conventions", "Guidance files", "Suggested settings",
             "Candidate contracts")
 
+MAP_REQUIRED = ("Members", "How they connect", "Candidate contracts")
+
+_MAP_TITLE_RE = re.compile(r"^# Workspace map[ \t]*$", re.M)
 _TITLE_RE = re.compile(r"^# Project survey[ \t]*$", re.M)
 _HEAD_RE = re.compile(r"^Surveyed:[ \t]*(\d{4}-\d{2}-\d{2}) at commit ([0-9a-fA-F]{4,40})[ \t]*$", re.M)
 _SECTION_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
@@ -62,6 +65,62 @@ def brief(repo_name, overview, previous=None, report=False):
             "</previous_survey>",
         ]
     return "\n".join(lines) + "\n"
+
+
+def map_brief(name, members, previous=None):
+    """The task text for a workspace map. members: [{"path", "role", "reference", "about"}]."""
+    lines = [
+        f"Map the workspace {name}: how its member repositories talk to each other.",
+        "",
+        "Follow the Workspace map part of the project-survey skill. Read the members by their absolute paths,",
+        "change nothing in any of them, and write no file. Your final report is the full text of MAP.md: the",
+        "'# Workspace map' title first, then '## Members', '## How they connect' and '## Candidate contracts'.",
+        "Put nothing before the title and nothing after the last section.",
+        "",
+        "Members:",
+    ]
+    for m in members:
+        kind = "reference, context only" if m.get("reference") else "working"
+        about = f"; {m['about']}" if m.get("about") else ""
+        lines.append(f"- role {m['role']}: {m['path']} ({kind}{about})")
+    if previous:
+        lines += ["", "The previous MAP.md is below. Keep the facts that still hold and correct the others.",
+                  "<previous_map>", str(previous), "</previous_map>"]
+    return "\n".join(lines) + "\n"
+
+
+def _sections(text, warnings):
+    """{heading: body} for each '## ' section; a repeated one is noted and the first kept."""
+    matches = list(_SECTION_RE.finditer(text))
+    sections = {}
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        name = match.group(1)
+        if name in sections:
+            warnings.append(f"section {name!r} appears twice; first kept")
+            continue
+        sections[name] = text[match.end():end].strip()
+    return sections
+
+
+def parse_map(text):
+    """Parse MAP.md text. Never raises. result["errors"] is non-empty when it is not a usable map;
+    "warnings" also lists the contract entries that were dropped or adjusted."""
+    result = {"sections": {}, "contracts": [], "warnings": [], "errors": []}
+    warnings, errors = result["warnings"], result["errors"]
+    try:
+        text = text if isinstance(text, str) else ""
+        if not _MAP_TITLE_RE.search(text):
+            errors.append("missing the '# Workspace map' title")
+        sections = result["sections"] = _sections(text, warnings)
+        errors += [f"missing section: {n}" for n in MAP_REQUIRED if n not in sections]
+        if "Candidate contracts" in sections:
+            before = len(warnings)
+            result["contracts"] = _contracts(sections["Candidate contracts"], warnings)
+            errors += [w for w in warnings[before:] if w.startswith("Candidate contracts")]
+    except Exception as exc:  # never raise, as parse()
+        errors.append(f"the map could not be read: {exc}")
+    return result
 
 
 def _default_settings():
@@ -197,16 +256,7 @@ def _fill(text, result):
     else:
         warnings.append("missing the 'Surveyed: <date> at commit <sha>' line")
 
-    matches = list(_SECTION_RE.finditer(text))
-    sections = {}
-    for i, match in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        name = match.group(1)
-        if name in sections:
-            warnings.append(f"section {name!r} appears twice; first kept")
-            continue
-        sections[name] = text[match.end():end].strip()
-    result["sections"] = sections
+    sections = result["sections"] = _sections(text, warnings)
     for name in REQUIRED:
         if name not in sections:
             warnings.append(f"missing section: {name}")

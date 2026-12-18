@@ -82,6 +82,23 @@ Three settings tune these measures. They are in `<repo>\.aos\config.json` only, 
 you do. The agent's provider, model, effort and how far back it reads are set in Settings, on the
 Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
 
+## Workspace totals
+
+With a workspace chosen, the Reports tab shows that workspace instead of one repository: each working
+member's own figures added up, with one row per member. A member that is not open is named and left out.
+
+- **Work, all time:** the same figures as "How work went, by task type", summed over task types.
+- **Spend in this range:** sessions, tokens, list price and running time for the range chosen at the top.
+  The workspace's planning and chat sessions run in one member (the host) and are counted there.
+- **Change sets:** how many landed (every part merged, or applied in Local Mode), how many are held, and
+  how many a failed check sent back at least once.
+- **Integration check:** runs, pass rate, failures and time spent. It uses no model, so time is its cost.
+- **Test failures:** items whose tests failed, counted apart from integration check failures, so a flaky
+  end-to-end run does not look like broken work. A member's tests failing while a set lands count here.
+
+Check runs and send-backs are recorded from this version on; before that, an integration send-back is
+counted as a test failure. A repository on its own shows Reports as before.
+
 ## Token use
 
 Every session records the tokens its CLI reports (read, from cache, cache write, written) and, where

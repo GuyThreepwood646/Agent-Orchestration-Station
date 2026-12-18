@@ -158,6 +158,8 @@ class GoalRunMixin:
         in a row queue nothing, stop asking and tell the user, until a plan queues work again."""
         g = self.goal_runs_cfg()
         mins = float(g.get("idle_plan_minutes") or 0)
+        if self.orch_home() is not self:
+            return                      # a workspace's next work is found by its host
         if not self.away or mins <= 0 or not g["enabled"] or not self.cfg.trusted:
             return
         st = self._idle()
@@ -165,8 +167,8 @@ class GoalRunMixin:
         busy = (self.paused or self._draining or self.planning or self.batch_lock.locked() or self.readback_pending()
                 or self.store.kv_get("plan_after_readback") or self.orchestrator_questions()
                 or (run and run.get("state") in ("running", "planning"))
-                or self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN {PROGRESSING}"
-                                 + self._not_stuck())[0]["n"])
+                or any(e.store.query(f"SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN "
+                                     f"{PROGRESSING}" + e._not_stuck())[0]["n"] for _, e in self.workspace_members()))
         if busy or st.get("stopped"):
             if busy and st.get("since"):
                 st["since"] = 0
@@ -207,7 +209,7 @@ class GoalRunMixin:
                         else ""))
 
     # ------------------------------------------------------------------ after each plan
-    def goal_run_after_plan(self, goal, data, made, floor, followup=None):
+    def goal_run_after_plan(self, goal, data, made, floor, followup=None, floors=None):
         """Called by _plan with the parsed reply, the items made and the newest item id before the plan.
         Starts a run when a plan says its goal is not done, moves a running one on, or ends it."""
         self._idle_after_plan(goal, made)
@@ -224,6 +226,7 @@ class GoalRunMixin:
             if run.get("state") == "planning":
                 run["wave"] = int(run.get("wave", 1)) + 1
                 run["floor"] = floor
+                run["floors"] = floors or {}
                 run["wave_goal"] = goal
             run["state"], run["pending"], run["failures"] = "running", "", 0
             if nxt is None:
@@ -242,6 +245,7 @@ class GoalRunMixin:
         if live:
             self.log("orchestrator", f"goal run for \"{run['goal'][:80]}\" replaced by a new goal planned in waves")
         run = {"goal": goal, "epic": str(nxt.get("epic") or "").strip()[:120], "wave": 1, "floor": floor,
+               "floors": floors or {},
                "state": "running", "pending": "", "started": time.time(), "stalls": 0, "failures": 0,
                "retry_at": 0, "why": "", "done": False, "goal_file": os.path.join(self.cfg.dir, GOAL_FILE)}
         self._take_next(run, nxt)
@@ -335,12 +339,47 @@ class GoalRunMixin:
                                      "a fresh orchestrator takes over for it")
             self.next_epic(epic)
 
+    # ------------------------------------------------------------------ the members a run covers
+    def _wave_members(self, run, held):
+        """[(role, engine, floor, low)]: each member's newest item id before the wave, and before the wave
+        still running beside it. This repository alone outside a workspace."""
+        out = []
+        for role, eng in self.workspace_members():
+            if eng is self:
+                floor = int(run.get("floor") or 0)
+                prev = run.get("prev_floor")
+            else:
+                floors = run.setdefault("floors", {})
+                if role not in floors:          # it joined after the wave was planned
+                    floors[role] = eng.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
+                floor = int(floors[role])
+                prev = (run.get("prev_floors") or {}).get(role)
+            out.append((role, eng, floor, min(int(prev or floor), floor)))
+        return out
+
+    def _hand_run_to_host(self, host):
+        """A run started before this repository joined a workspace moves to the host, which plans for it. It
+        waits while the host runs a goal of its own."""
+        run = self.goal_run()
+        if not run or run.get("state") != "running" or (host.goal_run() or {}).get("state") in ("running", "planning"):
+            return
+        floors = dict(run.get("floors") or {}, **{self.workspace_role(): int(run.get("floor") or 0)})
+        run["floor"] = floors.pop(host.workspace_role(), None)
+        if run["floor"] is None:
+            run["floor"] = host.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
+        run["floors"], run["prev_floor"], run["prev_floors"] = floors, None, {}
+        host._save_run(run)
+        self.store.kv_set(KV, "")
+        host.log("orchestrator", f"goal run taken over from the {self.workspace_role()} member")
+
     # ------------------------------------------------------------------ the scheduler's check
     def goal_run_tick(self):
         """From the scheduler loop: once the current wave has settled, plan the next one (or end the run)."""
         run = self.goal_run()
         if not run or run.get("state") not in ("running", "planning") or not self.cfg.trusted:
             return
+        if self.orch_home() is not self and run.get("state") == "running":
+            return self._hand_run_to_host(self.orch_home())
         if self.paused or self._draining or self.planning or self.readback_pending() \
                 or self.store.kv_get("plan_after_readback") or self.orchestrator_questions():
             return
@@ -364,24 +403,26 @@ class GoalRunMixin:
         # waits for you without holding up the rest of the goal.
         held = PROGRESSING if self.away else IN_FLIGHT
         # A wave planned early runs beside the one before it: both count until they are settled.
-        low = min(int(run.get("prev_floor") or floor), floor)
-        busy = self.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}"
-                          + self._not_stuck(), (low,))[0]["n"]
+        members = self._wave_members(run, held)
+        low = next((lo for _, e, _, lo in members if e is self), floor)
+        busy = sum(e.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}"
+                                 + e._not_stuck(), (lo,))[0]["n"] for _, e, _, lo in members)
         early = False
         if busy:
             # The wave is still going. If what is left of it cannot use the free session slots (it waits
             # on its own chain, a lane or held files), plan the next wave now instead of letting them idle.
-            if run.get("done") or not self._wave_starved(run, floor, held):
+            if run.get("done") or not self._wave_starved(run, members, held):
                 return
             early = True
         else:
             run.pop("starved_since", None)
-            got = self.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND status IN ('merged','reported')",
-                                   (floor,))[0]["n"]
+            got = sum(e.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND status IN "
+                                    "('merged','reported')", (f,))[0]["n"] for _, e, f, _ in members)
             if run.get("counted_wave") != run["wave"]:
                 run["counted_wave"] = run["wave"]
                 run["stalls"] = 0 if got else int(run.get("stalls", 0)) + 1
-        if not early and self._wave_gate(run, low):
+        game = next(((e, lo) for _, e, _, lo in members if "game-unity" in e.packs_active()), None)
+        if not early and game and self._wave_gate(run, game[1], game[0]):
             return
         if run.get("stopped_by_gate"):
             return self._end_run(run, "stopped", run.pop("stopped_by_gate"))
@@ -389,9 +430,10 @@ class GoalRunMixin:
             # The last wave is settled, but work of the run that can never start is not done: give the
             # deadlock watchdog its turn (it asks the orchestrator to retry or drop the dependency), and stop
             # the run, naming that work, if it is still stuck once the watchdog has had its say.
-            stuck = self._run_stuck(low)
-            if stuck is None:
+            found = [e._run_stuck(lo) for _, e, _, lo in members]
+            if None in found:
                 return
+            stuck = [line for lines in found for line in lines]
             if stuck:
                 return self._end_run(run, "stopped", "the orchestrator said the goal was done, but "
                                      + "; ".join(stuck[:3]) + ("; and more" if len(stuck) > 3 else ""))
@@ -412,6 +454,7 @@ class GoalRunMixin:
                                     remaining="\n".join(f"- {r}" for r in run.get("remaining") or []) or "(not listed)",
                                     next_goal=run.get("next_goal") or "(not given)")
         run["state"], run["pending"], run["prev_floor"] = "planning", text, floor
+        run["prev_floors"] = {r: f for r, e, f, _ in members if e is not self}
         run.pop("starved_since", None)
         if early:
             self.log("orchestrator", f"goal run: wave {run['wave']} cannot fill the free session slots; planning "
@@ -434,45 +477,46 @@ class GoalRunMixin:
                                  + f"; planning wave {run['wave'] + 1}: {(run.get('next_goal') or '')[:120]}")
 
     # ------------------------------------------------------------------ game wave gates
-    def _wave_gate(self, run, low):
+    def _wave_gate(self, run, low, at=None):
         """In a game project, a settled wave that merged work is not done until the game has been checked:
         AOS adds an integration-check, a playtest and a triage item (those the wave did not plan itself) and
         the wave waits for them. True when it added some. Once they have reported, their verdicts are kept
         on the run, and a core loop broken two waves running, or fun dropping by fun_drop_stop or more, stops
         the run for you (stopped_by_gate)."""
+        at = at or self
         g = self.goal_runs_cfg()
-        if not g.get("game_gates", True) or "game-unity" not in self.packs_active():
+        if not g.get("game_gates", True) or "game-unity" not in at.packs_active():
             return False
         if run.get("gated_wave") == run["wave"]:
-            pending = self.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND task_type IN "
+            pending = at.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND task_type IN "
                                        "('integration-check','playtest','triage') AND status NOT IN "
                                        "('reported','cancelled','failed')", (low,))[0]["n"]
             if not pending and run.get("judged_wave") != run["wave"]:
                 run["judged_wave"] = run["wave"]
-                self._judge_gate(run, low, g)
+                self._judge_gate(run, low, g, at)
                 self._save_run(run)
             return False
-        types = self.plan_types()
+        types = at.plan_types()
         if not all(types.get(t, {}).get("in") for t in GATE_TYPES):
             return False
-        reports = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
-        built = [r for r in self.store.query("SELECT id, title, task_type FROM work_items WHERE id > ? AND "
+        reports = {k for k, v in at.cfg["task_types"].items() if v.get("produces") == "report"}
+        built = [r for r in at.store.query("SELECT id, title, task_type FROM work_items WHERE id > ? AND "
                                              "status='merged' ORDER BY id", (low,)) if r["task_type"] not in reports]
         run["gated_wave"] = run["wave"]
         if not built:
             self._save_run(run)
             return False
-        have = {r["task_type"]: r["id"] for r in self.store.query(
+        have = {r["task_type"]: r["id"] for r in at.store.query(
             "SELECT id, task_type FROM work_items WHERE id > ? AND status NOT IN ('cancelled','failed') "
             "AND task_type IN ('integration-check','playtest','triage')", (low,))}
         listing = "\n".join(f"- #{r['id']} {r['title']} ({r['task_type']})" for r in built[:60])
-        status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
+        status = "queued" if at.cfg["auto_approve_plans"] else "proposed"
         made = []
         for t, title, desc, mark in GATE_ITEMS:
             if t in have:
                 continue
             deps = [have[x] for x in ("integration-check", "playtest") if x in have] if t == "triage" else []
-            iid = self.create_item(title.format(wave=run["wave"]), desc.format(listing=listing,
+            iid = at.create_item(title.format(wave=run["wave"]), desc.format(listing=listing,
                                    checks=", ".join(f"#{i}" for i in deps) or "(none)"),
                                    t, depends_on=deps, status=status, pass_mark=mark)
             have[t] = iid
@@ -483,8 +527,8 @@ class GoalRunMixin:
                                      f"before the next wave (" + ", ".join(f"#{i}" for i in made) + ")")
         return bool(made)
 
-    def _judge_gate(self, run, low, g):
-        rows = self.store.query("SELECT id, task_type, review FROM work_items WHERE id > ? AND status='reported' "
+    def _judge_gate(self, run, low, g, at=None):
+        rows = (at or self).store.query("SELECT id, task_type, review FROM work_items WHERE id > ? AND status='reported' "
                                 "AND task_type IN ('integration-check','playtest','triage') ORDER BY id", (low,))
         got = {"wave": run["wave"], "reports": [r["id"] for r in rows]}
         for r in rows:
@@ -519,27 +563,28 @@ class GoalRunMixin:
                 "list's must-fix items before new work" + (": the core loop is broken, so fix it first and plan "
                                                            "nothing else that needs it." if got.get("loop") == "broken" else "."))
 
-    def _wave_starved(self, run, floor, held):
+    def _wave_starved(self, run, members, held):
         """Whether the wave in flight leaves session slots idle that the next wave could use: fewer sessions run
         than AOS can run, every queued item waits on something more slots cannot fix, it has been so for
         STARVED_SECONDS, and no older wave is still in flight (at most two waves run side by side)."""
-        prev = int(run.get("prev_floor") or 0)
-        if prev < floor and self.store.query(
-                f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND id <= ? AND archived=0 AND status IN {held}"
-                + self._not_stuck(), (prev, floor))[0]["n"]:
-            return False
-        running = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
+        for _, e, floor, prev in members:
+            if prev < floor and e.store.query(
+                    f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND id <= ? AND archived=0 AND status IN {held}"
+                    + e._not_stuck(), (prev, floor))[0]["n"]:
+                return False
+        running = sum(1 for _, e, _, _ in members for s in e.live_sessions() if s["role"] == "implementer")
         # Proposed items are about to queue; an item in review or merging is about to free its dependents.
-        soon = self.store.query("SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN "
-                                "('proposed','review','ready','merging')")[0]["n"]
+        soon = sum(e.store.query("SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN "
+                                 "('proposed','review','ready','merging')")[0]["n"] for _, e, _, _ in members)
         starved = running < self.session_capacity() and not soon
         if starved:
-            queued = self.store.query("SELECT * FROM work_items WHERE status='queued'")
-            merged = {r["id"] for r in self.store.query(f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
-            per = self._per_provider()
-            stuck = self.stuck_items()
-            starved = all(it["id"] in stuck or _stuck_wait(self._why_waiting(it, merged, per) or "")
-                          for it in queued)
+            for _, e, _, _ in members:
+                queued = e.store.query("SELECT * FROM work_items WHERE status='queued'")
+                merged = {r["id"] for r in e.store.query(f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
+                per = e._per_provider()
+                stuck = e.stuck_items()
+                starved = starved and all(it["id"] in stuck or _stuck_wait(e._why_waiting(it, merged, per) or "")
+                                          for it in queued)
         if not starved:
             if run.pop("starved_since", None) is not None:
                 self._save_run(run)
@@ -551,9 +596,9 @@ class GoalRunMixin:
         return time.time() - run["starved_since"] >= STARVED_SECONDS
 
     def goal_run_spend(self, run):
-        r = self.store.query("SELECT COALESCE(SUM(cost_usd), 0) s FROM sessions WHERE started >= ?",
-                             (float(run.get("started") or 0),))
-        return float(r[0]["s"] or 0)
+        return sum(float(e.store.query("SELECT COALESCE(SUM(cost_usd), 0) s FROM sessions WHERE started >= ?",
+                                       (float(run.get("started") or 0),))[0]["s"] or 0)
+                   for _, e in self.workspace_members())
 
     def _run_stuck(self, low):
         """The run's queued items (ids above low) that can never start, as "#id title can never start: why";
@@ -572,9 +617,11 @@ class GoalRunMixin:
             r = roots[i]
             if r is None:
                 continue
-            if r in self.consulting:
+            owner, dead = self._dead_owner(r)
+            if owner and dead in owner.consulting:
                 return None
-            if mins > 0 and r not in st["asked"] and now - float(st["seen"].get(str(i), now)) < mins * 60 + STUCK_GRACE:
+            asked = (st if owner is self or not owner else owner._deadlock_state())["asked"]
+            if mins > 0 and dead not in asked and now - float(st["seen"].get(str(i), now)) < mins * 60 + STUCK_GRACE:
                 return None
         out = []
         for i in mine:

@@ -11,6 +11,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import wsreports
 from .app import browse_file, browse_folder
 try:
     from .app import CONTROL_DIR
@@ -106,18 +107,43 @@ def jira_test(app, eng=None):
     return JiraTracker(app.settings, None).check()
 
 
+JIRA_PROJECT_FIELDS = ("source", "mcp_server", "mcp_model", "mcp_timeout_s")
+
+
+def _save_jira_project(eng, fields, base_rev):
+    """Write the connection fields of the repo config's jira section (JIRA_PROJECT_FIELDS); the rest of the
+    config is kept. base_rev works as for /api/config: a page loaded before another save is refused.
+    Returns the new config revision."""
+    import copy
+    cfg = getattr(eng, "cfg", None)
+    if cfg is None:
+        raise ValueError("open a repository to save its Jira source")
+    if not isinstance(fields, dict):
+        raise ValueError("project must be an object")
+    data = copy.deepcopy(cfg.data)
+    data["jira"] = dict(data.get("jira") or {}, **{k: fields[k] for k in JIRA_PROJECT_FIELDS if k in fields})
+    cfg.update(data, base_rev=base_rev)
+    return cfg.rev
+
+
 def save_jira(app, b, eng=None):
     """Save the Use Jira switch, and the site, email and token (an empty token keeps the saved one;
     clear_token removes it). Choice: the https check applies only to a site that is given, and a token cannot
-    be saved without one; so the switch, Remove token and a body of just {use} never need a site."""
+    be saved without one; so the switch, Remove token and a body of just {use} never need a site.
+    With "project", the repo's Jira source, server name, model and timeout are saved too, before the app
+    settings, so a stale page (_base_rev) changes nothing."""
     from urllib.parse import urlsplit
     from .trackers.jira import normalize_app
     cur = normalize_app(app.settings.get("jira"))
     use = b["use"] if isinstance(b.get("use"), bool) else cur["use"]
     if "base_url" not in b and "email" not in b and not b.get("clear_token") and not b.get("token"):
+        rev = _save_jira_project(eng, b["project"], b.get("_base_rev")) if "project" in b else None
         app.settings["jira"] = {"base_url": cur["base_url"], "email": cur["email"], "token": cur["token"], "use": use}
         app._save()
-        return jira_status(app, eng)
+        st = jira_status(app, eng)
+        if rev:
+            st["config_rev"] = rev
+        return st
     new = normalize_app({"base_url": b.get("base_url"), "email": b.get("email")})
     u = urlsplit(new["base_url"])
     given = isinstance(b.get("token"), str) and b["token"].strip()
@@ -133,11 +159,14 @@ def save_jira(app, b, eng=None):
         # The saved token goes only to the site it was made for: a changed host (a typo, say) gets none.
         token = ""
         note = "Token removed because the site changed; paste it again."
+    rev = _save_jira_project(eng, b["project"], b.get("_base_rev")) if "project" in b else None
     app.settings["jira"] = {"base_url": new["base_url"], "email": new["email"], "token": token, "use": use}
     app._save()
     st = jira_status(app, eng)
     if note:
         st["note"] = note
+    if rev:
+        st["config_rev"] = rev
     return st
 
 
@@ -263,6 +292,12 @@ def make_handler(app, port):
                     return self._send(200, app.models.get(provs or DEFAULTS["providers"], q.get("refresh") == "1"))
                 if path == "/api/workspace":
                     return self._send(200, app.workspace(q.get("folder", "")).state(app))
+                if path == "/api/workspace/reports":
+                    try:
+                        hours = int(q.get("hours") or 24)
+                    except ValueError:
+                        hours = 24
+                    return self._send(200, wsreports.totals(app.workspace(q.get("folder", "")), hours))
                 if path == "/api/state":
                     st = app.get(q.get("repo")).state(show_cleared=q.get("cleared") == "1")
                     st["boot_id"] = BOOT_ID
@@ -354,6 +389,27 @@ def make_handler(app, port):
                     folder = ws.folder
                     app.close_workspace(folder)
                     return self._send(200, {"folder": app.open_workspace(folder).folder})
+                if p == "/api/workspaces/landing":
+                    # A held change set's card: retry, hold, or revert_all (Local Mode).
+                    from . import setlanding
+                    return self._send(200, setlanding.act(app.workspace(b["folder"]), str(b.get("set", "")),
+                                                          str(b.get("act", ""))))
+                if p == "/api/workspaces/map":
+                    return self._send(200, app.workspace(b["folder"]).map_run(app))
+                if p == "/api/workspaces/map_dismiss":
+                    return self._send(200, app.workspace(b["folder"]).map_dismiss())
+                if p.startswith("/api/workspaces/contracts/"):
+                    ws = app.workspace(b["folder"])
+                    what = p[len("/api/workspaces/contracts/"):]
+                    if what == "accept":
+                        return self._send(200, ws.contracts_accept(b.get("names")))
+                    if what == "drop":
+                        return self._send(200, ws.contracts_drop(b.get("names")))
+                    if what == "save":
+                        return self._send(200, ws.contract_set(b.get("contract") or {}, b.get("old") or None))
+                    if what == "remove":
+                        return self._send(200, ws.contract_remove(str(b.get("name", ""))))
+                    return self._send(404, {"error": "not found"})
                 if p == "/api/workspaces/local_mode":
                     app.workspace(b["folder"]).set_local_mode(bool(b.get("on")), app)
                     return self._send(200, {"ok": True})

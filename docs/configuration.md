@@ -478,10 +478,12 @@ Save below):
 1. Add Atlassian's MCP server in Claude Code: `claude mcp add --transport http atlassian <url from
    Atlassian's docs>`.
 2. Run `claude`, then `/mcp`, choose the server and sign in in the browser.
-3. In Settings, tick **Use Jira**, choose **Atlassian MCP server**, press Save in the project settings,
-   then press **Test**. The status line says "Server 'atlassian' found in Claude Code" when the name is
-   defined, or "Not found: add it in Claude Code, then sign in with /mcp". Test uses the source saved for
-   the repository.
+3. In Settings, tick **Use Jira**, choose **Atlassian MCP server**, press **Save** in the Jira section
+   (it saves the source, server name, model and timeout for the open repository, as the project settings
+   Save does), then press **Test**. The status line says "Server 'atlassian' found in Claude Code" when the name is
+   defined, or "Not found: add it in Claude Code, then sign in with /mcp". Until the source and name are
+   saved, it says "Press Save to check this name." Test uses the
+   source saved for the repository.
 
 MCP settings (the repository's `.aos\config.json`, under `jira`, shown in Settings):
 

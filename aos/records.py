@@ -313,6 +313,48 @@ class Records:
         return {"applied": applied, "refused": refused, "over": over}
 
 
+# A workspace keeps its own records (how its members fit together) in <workspace folder>/records.
+WORKSPACE = "workspace"
+_shared = {}
+_shared_lock = threading.Lock()
+
+WORKSPACE_SECTION = """
+## Records of the workspace
+This repository set is one workspace. Each member keeps its own records; the workspace keeps those about how
+the members fit together. Read them with your file tools when they bear on the request.
+{members}
+- workspace: {root}
+This request concerns the member "{about}". Its knowledge file: {knowledge}
+In this workspace each entry of "records" and "proposals" also takes "member":
+a member's role (a lesson about that repository alone) or "workspace" (a lesson about how members fit
+together: an interface between them, an order of work, a shared convention). Without "member" it goes to
+"{about}". Proposals change the rules of one member.
+"""
+
+
+def workspace_records(folder, log=None):
+    """The one Records of a workspace folder in this process, so every writer shares its lock."""
+    key = os.path.normcase(os.path.abspath(folder))
+    with _shared_lock:
+        r = _shared.get(key)
+        if r is None:
+            r = _shared[key] = Records(folder, log=log)
+    return r.ensure()
+
+
+def split_by_member(data, roles, default):
+    """An orchestrator reply's "records" and "proposals", grouped by the role each names (or "workspace").
+    A missing or unknown "member" goes to default."""
+    known = {r.lower(): r for r in roles}
+    known[WORKSPACE] = WORKSPACE
+    out = {}
+    for field in ("records", "proposals"):
+        for e in data.get(field) or []:
+            who = known.get(str(e.get("member") or "").strip().lower(), default) if isinstance(e, dict) else default
+            out.setdefault(who, {}).setdefault(field, []).append(e)
+    return out
+
+
 def today():
     return datetime.date.today().isoformat()
 

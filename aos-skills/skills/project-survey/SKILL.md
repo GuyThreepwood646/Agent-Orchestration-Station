@@ -80,6 +80,27 @@ Candidate contracts, one API used by the UI and one design token file:
 ]
 ```
 
+## Workspace map
+
+When the brief asks you to map a workspace, the members are separate repositories listed with their role and absolute path. Read each (read-only, in the order above, only as far as the connections need) and report `MAP.md`: your final report, starting at the title, under about 200 lines. Write no file. Headings, in this order:
+
+```
+# Workspace map
+## Members
+## How they connect
+## Candidate contracts
+```
+
+- **Members.** One bullet per member: role, what it is, its main language or framework with a file reference.
+- **How they connect.** One bullet per connection: HTTP routes and their callers, shared packages, environment variables one member reads from another, queues or webhooks, generated clients. Give file references as `member:path:line`, where `member` is the role. Say "none found" and the searches made when there are none.
+- **Candidate contracts.** One fenced `json` block, a list with the same keys as PROJECT.md's. `owner` is the role of the member that defines it, `used_by` a list of member roles, `files` a list of `role:path` or `role:path:line`.
+
+```json
+[{"name": "save-api", "kind": "api", "owner": "backend", "used_by": ["ui"],
+  "files": ["backend:src/routes/saves.ts:12"], "evidence": "ui:src/saves.js:30 calls POST /api/saves",
+  "change": "with-users"}]
+```
+
 ## When you are done
 
 Check the file against the format: the heading names and order, the Surveyed line, the table columns, both json blocks parse, every fact has a file reference, and the file is under about 250 lines. Then report in one short message: the path written, the commit surveyed, and anything you could not find.
