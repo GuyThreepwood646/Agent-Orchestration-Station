@@ -1,13 +1,13 @@
 # Plan: workspaces across several repositories, contracts, pushing, and Local Mode
 
-Date: 2026-12-17. Status: Phases 1 to 3 built and merged; Phases 4 to 7 not done. Revised twice the same day after the owner's answers
+Date: 2026-12-17. Status: Phases 1 to 5 built and merged; Phases 6 and 7 not done. Revised twice the same day after the owner's answers
 (see Decisions).
 
 ## Status
 
-Phase 1 (Local Mode for a single repository), Phase 2 (pushing and syncing, for a single repository) and
-Phase 3 (the project survey and contracts, for a single repository) were built and merged on 2026-12-17.
-Phases 4 to 7 are not done.
+Phases 1 to 5 were built and merged on 2026-12-17. Phases 1 to 3 (Local Mode, pushing and syncing, the
+project survey and contracts) cover a single repository. Phases 4 and 5 add workspaces, the combined view,
+and one orchestrator with cross-repository links. Phases 6 and 7 are not done.
 
 Where the built code differs from this plan:
 
@@ -45,11 +45,23 @@ Where the built code differs from this plan:
   Settings, not on the card.
 - A stale survey is not re-run by Work without me, and the re-survey does not flag a contract doc that no
   longer matches the code. Only the first-open survey runs unasked.
+- A workspace's orchestrator lives in a host member: the first open working member. A workspace plan needs
+  every working member open, each with its own role.
+- A dependent waits until its dependency's latest attempt is ready, merging, held or done. A cancelled
+  dependency stops it with a message that names it.
+- Change set ids are stored on each member's work items (`change_set`). `depends_on_external` holds
+  `{member, item}` pairs.
+- Workspace-wide rule proposals go to the host member's rules, since workspace rules have no approval
+  screen yet.
+- A `## Contract <name>` section for a workspace contract goes to the member's records when its doc is
+  `role:records/...`, else to the workspace's records. It is written to a member's records only while that
+  member's engine is open.
+- Goal runs and the deadlock consult cover every member's items.
 
-Not done: Phases 4 to 7. That is the workspace (`aos/workspace.py`, `workspace.json`, members, the combined
-view), `MAP.md` and contracts between members, the workspace orchestrator and cross-repository links,
-change sets (including landing and pushing a set together, and its Local Mode version), and workspace
-reports, Telegram support and `docs/workspaces.md`.
+Not done: Phases 6 and 7. Phase 6 is landing change sets together (the integration check, the partial-landing
+hold, pushing a set together, and the Local Mode version: apply per member, revert all). Phase 7 is
+workspace totals in Reports, Telegram support, `docs/workspaces.md`, the README highlight, and the
+two-member fake orchestrator plan.
 
 The docs for the built phases were written from the code: the Local Mode section of
 `docs/how-it-works.md`, the sections on pushing and syncing, the project survey and contracts there, their
