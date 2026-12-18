@@ -5,12 +5,17 @@ Code and signed in to with /mcp. Read-only. Not part of any test run.
     set AOS_LIVE_JIRA_KEY=PROJ-123          (optional: AOS_LIVE_JIRA_SERVER, default atlassian)
     python tests/live_jira_mcp.py"""
 import os
+import shutil
 import sys
 import tempfile
 
 key = os.environ.get("AOS_LIVE_JIRA_KEY", "").strip()
 if not key:
     print("skipped: set AOS_LIVE_JIRA_KEY to a ticket key (such as PROJ-123) to run this against a real site")
+    sys.exit(0)
+from tool_skip import have  # noqa: E402
+
+if not have("claude", shutil.which("claude")):
     sys.exit(0)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

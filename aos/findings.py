@@ -64,8 +64,11 @@ class FindingsMixin:
         """The findings no later item names and no plan dismissed, newest first:
         [{"id": "742" or "742.2", "kind": "REPORT"|"FINDING"|"IDEA", "item": 742, "text": ...}]."""
         reports = {k for k, v in self.cfg["task_types"].items() if v.get("produces") == "report"}
-        rows = self.store.query("SELECT id, title, task_type, status, review FROM work_items "
-                                "WHERE status IN ('reported','merged') ORDER BY id DESC LIMIT 400")
+        cols = "SELECT id, title, task_type, status, review FROM work_items "
+        rows = list(self.store.query(cols + "WHERE status IN ('reported','merged') ORDER BY id DESC LIMIT 400"))
+        # A window of their own: many items that changed nothing never crowd out the reports and merged items.
+        rows += self.store.query(cols + "WHERE status = 'no_changes' ORDER BY id DESC LIMIT 100")
+        rows.sort(key=lambda r: r["id"], reverse=True)
         if not rows:
             return []
         later = self.store.query("SELECT id, title, description FROM work_items WHERE id > ? AND status <> 'cancelled'",
@@ -85,7 +88,7 @@ class FindingsMixin:
         out = []
         for r in rows:
             text = r["review"] or ""
-            if r["status"] == "merged":
+            if r["status"] in ("merged", "no_changes"):
                 s = self.store.query("SELECT summary FROM sessions WHERE work_item_id=? AND role='implementer' "
                                      "ORDER BY id DESC LIMIT 1", (r["id"],))
                 text = (s[0]["summary"] if s else "") or ""

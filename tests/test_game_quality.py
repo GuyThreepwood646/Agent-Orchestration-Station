@@ -20,6 +20,7 @@ from aos import packs, unity_orphans  # noqa: E402
 from aos.config import DEFAULTS, Config  # noqa: E402
 from aos.engine import Engine  # noqa: E402
 from aos.goalrun import GoalRunMixin, _verdicts  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 UNITY = {"ProjectSettings/ProjectVersion.txt": "m_EditorVersion: 6000.0.1f1\n", "Assets/A.cs": "class A {}\n"}
 PLAY = ("integration-check", "playtest", "scene-check")
@@ -408,8 +409,7 @@ def test_unity_compile_check_is_offered_once_and_added():
 
 def test_lfs_pointer_files_are_filled():
     from aos import git_ops
-    if subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0:
-        print("SKIP test_lfs_pointer_files_are_filled: git-lfs is not installed")
+    if not have("git-lfs", subprocess.run(["git", "lfs", "version"], capture_output=True).returncode == 0):
         return
     repo = make_repo("lfs", {".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n"})
     git = lambda *a, cwd=repo, env=None: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True,

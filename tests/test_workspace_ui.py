@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from tool_skip import have
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
@@ -146,15 +148,13 @@ try:
                    "/api/workspaces/local_mode", "/api/workspaces/trust", "/api/workspaces/create"]:
         assert needle in html, needle
     node = shutil.which("node")
-    if node:
+    if have("node", node):
         for i, src in enumerate(scripts):
             f = os.path.join(WORK, f"page-{i}.js")
             open(f, "w", encoding="utf-8").write(src)
             res = subprocess.run([node, "--check", f], capture_output=True, text=True)
             assert res.returncode == 0, (i, res.stderr)
         print(f"node --check: {len(scripts)} inline script(s) parse")
-    else:
-        print("node not found: script syntax not checked")
     print("test_workspace_ui: ok")
 finally:
     httpd.shutdown()

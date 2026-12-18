@@ -13,6 +13,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from tool_skip import have
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
@@ -178,8 +180,8 @@ try:
                    'wsOn || p.dataset.pane !== curTab', '!wsOn || curTab !== "reports"'):
         assert needle in page, needle
     node = shutil.which("node")
-    if not node:
-        print("node not found: rendering not checked")
+    if not have("node", node):
+        pass                                                 # the SKIP line above says the rendering is not checked
     else:
         line = lambda start: next(l for l in page.splitlines() if l.startswith(start))
         block = page[page.index("const runTime = "):page.index("async function loadWsReports()")]

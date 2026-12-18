@@ -8,9 +8,12 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos.engine import Engine  # noqa: E402
+from tool_skip import have  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "live-ollama")
 MODELS = sys.argv[1:] or ["gemma3:latest", "qwen2.5-coder:14b"]
+if not have("ollama", shutil.which("ollama")):
+    sys.exit(0)
 
 
 def force(fn, path, _):
