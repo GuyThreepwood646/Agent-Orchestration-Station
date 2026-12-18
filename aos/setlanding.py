@@ -22,6 +22,7 @@ from .deadlock import DEP_DONE
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 KEY = "landings"                  # workspace kv: {change set id: record}
 SNOOZE = 24 * 3600                # how long Hold hides the card
+CHECKS = "set_checks"             # workspace kv: the history of set checks, for Reports
 
 
 class Failed(Exception):
@@ -40,6 +41,18 @@ def _record(ws, cs, rec):
         else:
             data[cs] = rec
         ws._kv(KEY, data)
+
+
+def checks(ws):
+    """[{"set", "at", "result": "passed"|"integration_failed"|"tests_failed", "seconds", "items": {role: [ids]}}].
+    "items" are the ones a failure sent back."""
+    return ws._kv(CHECKS) or []
+
+
+def _log_check(ws, cs, result, seconds=0.0, items=None):
+    with ws.__dict__.setdefault("kv_lock", threading.Lock()):
+        ws._kv(CHECKS, (checks(ws) + [{"set": cs, "at": time.time(), "result": result, "seconds": seconds,
+                                       "items": items or {}}])[-2000:])
 
 
 def held_items(eng, cs):
@@ -282,6 +295,7 @@ def _land(ws, cs, members):
         start = logf.tell()
         note(f"\n===== change set {cs}, {time.strftime('%Y-%m-%d %H:%M:%S')} =====")
         built = {}
+        checking = None                  # when the integration check started
         try:
             for role, eng in members.items():
                 if role in parts or check:
@@ -290,7 +304,9 @@ def _land(ws, cs, members):
                         return                      # a conflict: those items were sent back
             trees = {role: built[role]["base_tree"] for role in parts}
             if check and not (rec.get("passed") and all(rec["passed"].get(r) == t for r, t in trees.items())):
+                checking = time.time()
                 _integration(ws, integ, members, built, note, log_path)
+                _log_check(ws, cs, "passed", time.time() - checking)
             rec["passed"] = dict(rec.get("passed") or {}, **trees) if check else {}
         except Failed as e:
             note(f"FAIL: {e}")
@@ -298,6 +314,9 @@ def _land(ws, cs, members):
                 f.seek(start)
                 tail = f.read()[-4000:]
             _send_back(cs, members, parts, str(e), tail)
+            _log_check(ws, cs, "integration_failed" if checking else "tests_failed",
+                       time.time() - checking if checking else 0.0,
+                       {role: [i["id"] for i in items] for role, items in parts.items()})
             rec.pop("passed", None)
             _record(ws, cs, rec if rec.get("moved") else None)   # an earlier partial move still holds pushes
             return
