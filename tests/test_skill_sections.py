@@ -37,21 +37,55 @@ def test_unity_engineer_inline_is_small_and_keeps_needed_sections():
     block = skill_block(out, "unity-engineer")
     assert len(block) <= SIZE_CAP, f"inline unity-engineer is {len(block)} characters, cap {SIZE_CAP}"
     secs = sections(SKILL_TEXT)
-    kept = [h for h in secs if any(k in h.lower() for k in skills.KEEP_HEADINGS)]
-    assert "The job and its definition of done" in kept and "Not your job" in kept
-    for h in kept:
-        assert first_line(secs[h]) in block, f"kept section lost its text: {h}"
-    assert "Workflow" in kept and "References" in kept
-    assert first_line(secs["Workflow"]) in block and "### Verify" in block, "Workflow lost its steps"
-    assert first_line(secs["How to think"]) not in block, "an unkept section's body was pasted"
-    assert "## How to think" not in block
-    assert first_line(secs["How to think"]) not in block, "an unkept section's body was pasted"
+    for h in ("The job and its definition of done", "How to think", "Not your job"):
+        assert secs[h] in block, f"craft section not whole: {h}"
+    assert block.index("## How to think") < block.index("## Not your job")
     other = [line for line in block.splitlines() if line.startswith("Other sections of this skill")]
     assert len(other) == 1, "missing the other-sections line"
     assert f"(read {SKILL_DIR}/SKILL.md when the task needs them): " in other[0]
-    assert "How to think" in other[0] and "Who you are" in other[0]
-    assert "Workflow" not in other[0], "a kept section is named as other"
+    assert "Who you are" in other[0] and "Workflow" in other[0]
+    assert "How to think" not in other[0], "a kept section is named as other"
     assert f"Its folder is {SKILL_DIR}:" in block, "the existing folder line is gone"
+
+
+def test_every_bundled_skill_keeps_its_craft_under_the_cap():
+    for name in sorted(os.listdir(skills.BUNDLED)):
+        text = open(os.path.join(skills.BUNDLED, name, "SKILL.md"), encoding="utf-8").read()
+        text = re.sub(r"^---.*?---\s*", "", text, flags=re.S)
+        out = skills.inline_text(text, "F")
+        assert len(out) <= SIZE_CAP, f"{name}: {len(out)}"
+        for h in sections(text):
+            if h.lower().startswith(("how to think", "quality bar", "not your job")):
+                assert f"## {h}\n" in out, f"{name} lost {h}"
+
+
+def test_a_long_workflow_does_not_push_out_the_craft_and_cuts_fall_between_parts():
+    steps = "".join(f"{i}. step {i} " + "w" * 200 + "\n" for i in range(1, 60))
+    think = "".join(f"- idea {i} " + "t" * 200 + "\n" for i in range(1, 60))
+    text = ("# Fake\n\n## Workflow\n" + steps + "\n## How to think\n" + think +
+            "\n## Quality bar\nBar body.\n\n## Not your job\nNot body.\n")
+    out = skills.inline_text(text, "F")
+    assert len(out) <= SIZE_CAP
+    assert "Bar body." in out and "Not body." in out and "- idea 1 " in out
+    assert out.index("## How to think") < out.index("## Quality bar")
+    for line in out.splitlines():
+        if line.startswith("- idea "):
+            assert line.endswith("t" * 200), "cut inside a list item"
+    assert "Cut short above (the rest is in F/SKILL.md): How to think" in out
+    assert "Other sections of this skill (read F/SKILL.md when the task needs them): Workflow" in out
+
+
+def test_the_nearly_empty_skills_now_carry_their_method():
+    repo = os.path.join(WORK, "repo-empty")
+    wanted = {"product-reviewer": ["## Method"],
+              "project-survey": ["## What you do", "## Output: the exact format", "## Candidate contracts",
+                                 "- **Candidate contracts.**", "## Read in this order"],
+              "vgac-unity-assets": ["`vgac.py health`", "## Quality bar"]}
+    for name, parts in wanted.items():
+        block = skill_block(inline_brief(repo, name=name), name)
+        assert len(block) <= SIZE_CAP, f"{name}: {len(block)}"
+        for part in parts:
+            assert part in block, f"{name} lost {part}"
 
 
 def test_skill_without_headings_is_cut_with_its_path():

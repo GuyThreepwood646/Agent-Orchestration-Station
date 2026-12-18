@@ -348,7 +348,9 @@ approve or correct it in Needs you.
 
 What a plan prompt sends. A plan does not repeat the whole project history. It sends only the reports
 the records have not taken in yet, the open findings, the tried and dropped rows and the goal for this
-wave. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
+wave. Tried and dropped lists only the chains of attempts that were given up: each once, by its last
+attempt, with a short reason. A chain is left out when any attempt in it merged, applied or reported or
+is still going, or when a plan replaced it. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
 beyond the first few are in `.aos/findings.md`, and the starting request of a goal run is in
 `.aos/goal-run.md`. Each section has a character budget (`plan_budgets` in [Configuration](configuration.md)),
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its

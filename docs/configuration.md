@@ -329,9 +329,12 @@ These also ship, for other uses:
 | product-reviewer, qa-engineer | Hand-offs the skills above point to |
 
 Each session gets only what its task type uses. A lean Claude Code session gets each skill's text above
-its first heading, plus the sections on when it applies, the job and the definition of done, workflow,
-not your job, rules, references, quality bar and report, up to 6,000 characters. The other headings are
-named with the path of the SKILL.md file to read on demand. A text-mode session still gets up to 6,000
+its first heading, then sections in the order of their value to the worker: the job and its definition of
+done, how to think, rules, quality bar, not your job, report, workflow or method, and when it applies and
+references, up to 6,000 characters. The job goes in whole, the next four share what is left, so a long one
+is cut between paragraphs or list items rather than pushing the others out, and the rest take what remains.
+The headings cut short or left out are named with the path of the SKILL.md file to read on demand.
+A text-mode session still gets up to 6,000
 characters. Standalone workflow (the full gate, records, commits, report formats, audits) sits in the
 skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes whole only to task types that shape what a player
 meets (design, feature, ui, unity-scene, balance, writing, art and the play checks; a task type's own
