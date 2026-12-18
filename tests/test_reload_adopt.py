@@ -74,7 +74,9 @@ def main():
     wait(lambda: running_session(a, iid), "session running")
     s = running_session(a, iid)
     pid = s["pid"]
-    assert a.drained(), "a merely running session must not block drained()"
+    # Its prompt is delivered first (see _spawn); from then on it does not block.
+    wait(a.drained, "a merely running session must not block drained()", 30)
+    assert s["id"] in a.procs and a.procs[s["id"]].poll() is None
     a.stop(kill_sessions=False)
     assert psutil.pid_exists(pid), "stop(kill_sessions=False) killed the session"
     assert a.store.get("sessions", s["id"])["status"] == "running"

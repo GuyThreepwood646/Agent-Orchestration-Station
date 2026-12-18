@@ -450,8 +450,14 @@ the claim is accepted as before and the activity log says why. Your own **Accept
 AOS tries to settle problems before they reach you (settings in `autonomy`):
 
 - A hiccup that is not the agent's fault (the app restarted, a git lock, a session that could not
-  start) is retried on the same tier, up to `infra_retries` (3) times. Finishing a session is itself
-  retried 3 times over about 30 seconds first, so a passing git lock does not lose the work.
+  start, a CLI that never got its prompt) is retried on the same tier, up to `infra_retries` (3) times.
+  Finishing a session is itself retried 3 times over about 30 seconds first, so a passing git lock does
+  not lose the work. A start that fails gives back what it held at once: its slot, process, dev server,
+  and the worktree and branch it made. A retry that was to resume a conversation (an answered question)
+  keeps its worktree and resumes it.
+- Before AOS restarts or stops, it waits (up to 2 minutes) for starts in progress and for each prompt to
+  reach its CLI. A session that ended while AOS was not running is judged from its log: for a CLI that
+  reports in JSON, a log with no result is a failure.
 - A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
   saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
   `review.max_rounds_per_tier` tries, then the next tier up.

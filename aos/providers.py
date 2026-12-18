@@ -1008,6 +1008,29 @@ def parse_output(text):
     return result, conv
 
 
+def reports_json(provider):
+    """True when the CLI reports its run as JSON (Claude Code and Antigravity: --output-format json or
+    stream-json; Codex: --json), so a log with no result means the run did not finish."""
+    cmd = [str(a) for a in (provider.get("cmd") or [])]
+    if "--json" in cmd:
+        return True
+    return any(a == "--output-format" and i + 1 < len(cmd) and cmd[i + 1] in ("json", "stream-json")
+               for i, a in enumerate(cmd))
+
+
+# What Claude Code prints, and nothing else, when it was started with no prompt (the process that was
+# meant to write it on stdin went away first).
+NO_PROMPT = re.compile(r"^Error: Input must be provided either through stdin or as a prompt argument", re.M)
+
+
+def prompt_never_arrived(out):
+    """True when a session's log shows its prompt never reached the CLI: that error line and no session
+    output (no JSON event). An infrastructure fault, not a finished attempt."""
+    body = out.split("\n\n", 1)[1] if (out or "").startswith("$ ") and "\n\n" in out else (out or "")
+    body = strip_terminal_codes(body)
+    return bool(NO_PROMPT.search(body)) and not any(l.strip().startswith("{") for l in body.splitlines())
+
+
 def hit_turn_cap(text):
     """True when the CLI stopped because it reached its turn cap (Claude Code: a result with subtype
     error_max_turns), rather than finishing or failing."""

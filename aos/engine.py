@@ -233,6 +233,7 @@ def _refused_commands(out):
 # AOS waits on VGAC for a vgac session (it ends its turn with "VGAC_WAIT: <asset id> ..."), then resumes the
 # same conversation with the builds' state: no model turns are spent waiting and no session slot is held.
 VGAC_POLL_SECONDS = 60
+STOP_WAIT = 120      # seconds stop() waits for in-flight work, a prompt still being delivered included
 VGAC_WAIT_HOURS = 6              # past this, the session is resumed with whatever state the builds are in
 VGAC_FINISHED = ("done", "paused", "error", "idle", "missing")
 VGAC_PROBLEM = ("paused", "error", "missing")
@@ -865,6 +866,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self._handover = False
         self._crit_n = 0
         self._crit_lock = threading.Lock()
+        self._closed = False       # stop() ended a run with work live or in flight: no new process may start
+        self._feeds = {}           # prompts still being written to a CLI: token -> when to stop waiting for it
         self._finishing = set()    # session ids whose finish is running now (see unattended.orphan_tick)
         self._load_state()
         if moved:
@@ -935,7 +938,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     def drained(self):
         """True when nothing is in flight that a new process could not take over."""
         with self._crit_lock:
-            if self._crit_n:
+            if self._crit_n or self._feeding():
                 return False
         if self.batch_lock.locked() or self.planning or self.talking or self.optimizing or self.reviewing:
             return False
@@ -943,6 +946,11 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             return False
         # A session whose process ended but whose finish has not begun is still in procs.
         return not any(p.poll() is not None for p in list(self.procs.values()))
+
+    def _feeding(self):
+        """True while a prompt is being written to a CLI that may still read it. Call with _crit_lock held."""
+        now = time.time()
+        return any(now < t for t in self._feeds.values())
 
     @contextlib.contextmanager
     def _critical(self):
@@ -1010,9 +1018,11 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         return True
 
     @staticmethod
-    def _judge_exit(out):
+    def _judge_exit(out, json_cli=False):
         """An exit code from a log, for a process whose code nobody saw: 0 when the CLI got as far as a
-        result (or, for a plain-text CLI, printed anything), else 1."""
+        result (or, for a plain-text CLI, printed anything), else 1. json_cli: the CLI reports in JSON, so
+        a log with no result (a process cut off before it did anything, or one that never got its prompt)
+        is not a success, whatever else it printed."""
         body = out.split("\n\n", 1)[1] if out.startswith("$ ") and "\n\n" in out else out
         if not body.strip():
             return 1
@@ -1020,6 +1030,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         for line in lines:
             if line.startswith("{") and any(k in line for k in ('"result"', '"agent_message"', '"response"')):
                 return 1 if re.search(r'"is_error"\s*:\s*true', line) else 0
+        if json_cli:
+            return 1
         return 0 if not any(l.startswith("{") for l in lines) else 1
 
     def log(self, kind, msg):
@@ -1129,22 +1141,29 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.stopped = True
         self._stop_dev_servers()               # AOS's own children: they never outlive it
         if kill_sessions:
+            self._closed = True
             for sid, proc in list(self.procs.items()):
                 self.killed.add(sid)
                 Hardware.kill_tree(proc.pid)
-        elif self.procs:
+        elif self.procs or self._crit_n or self._feeds:
             # Live sessions stay as they are (process and 'running' row): the next process adopts them, so
             # the wait threads here must not finish them if they end before this process exits. A finish
             # that began before the flag was set (a session that ended after drained() said yes) is left
             # to complete, since the process exiting would cut a merge short.
             with self._crit_lock:
                 self._handover = True
-            deadline = time.time() + 120
+            deadline = time.time() + STOP_WAIT
             while time.time() < deadline:
                 with self._crit_lock:
-                    if not self._crit_n:
+                    if not self._crit_n and not self._feeding():
                         break
                 time.sleep(0.2)
+            self._stop_dev_servers()           # one that a start still running has brought up since
+            # Waiting is over: a start still running must not spawn a CLI that this process would leave
+            # without its prompt.
+            self._closed = True
+        if self._draining:                     # a restart with nothing to wait for: the same, from now on
+            self._closed = True
         self._save_state()
         try:
             self._lockf.close()        # closing the file releases the lock
@@ -2878,7 +2897,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def start_session(self, item, route, need, gpu):
         self._need_trust()
         provider_name, model, tier = route
-        prov = self.cfg["providers"][provider_name]
         local = self.local_mode
         # Local Mode: the worktree starts from a snapshot of the checkout (its uncommitted changes included),
         # so earlier applied work is there; the base branch is not what the user is working on.
@@ -2899,6 +2917,51 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 model=model, status="starting", res_cpu=need["cpu"], res_ram=need["ram"],
                                 res_vram=need["vram"], gpu_index=gpu, base_commit=base_commit, started=time.time(),
                                 tier=tier, reason=reason)
+        made = {}                                    # what this start made, for _abort_start
+        try:
+            return self._start_session_run(item, route, need, gpu, sid, base_commit, res, held, reason, made)
+        except BaseException as e:
+            try:
+                self._abort_start(item, sid, res, made, e)
+            except Exception:
+                pass                                 # the start's own error is the one to report
+            raise
+
+    def _abort_start(self, item, sid, res, made, err):
+        """A start failed after its session row was inserted: give back what it held (the row's slot and
+        reserved CPU, RAM and GPU; its process and dev server; the worktree and branch it made), so
+        nothing waits for a restart to free it. The caller re-raises err, and schedule() makes the
+        infrastructure retry. Each step is guarded so that one failing does not skip the rest."""
+        def kill():
+            proc = self.procs.pop(sid, None)
+            if proc:
+                Hardware.kill_tree(proc.pid)
+        def drop():
+            wt, branch = made.get("wt"), made.get("branch")
+            if wt:
+                git_ops.remove_worktree(self.repo, wt, branch, branch)
+                self.wt_registry.forget(wt)
+            elif branch:
+                git_ops.git(self.repo, "branch", "-D", branch, check=False)
+        steps = [kill, lambda: self._stop_dev_server(sid),
+                 lambda: self.store.update("sessions", sid, status="failed", ended=time.time(), worktree=None),
+                 lambda: self.store.update("work_items", item["id"], session_id=sid),
+                 drop]                                # made is empty for a resumed worktree: it stays
+        if res:
+            # An answered question (or a resumed retry): the item keeps its pointer to the worktree and
+            # conversation, so the infrastructure retry carries on there.
+            steps.append(lambda: self.store.update("work_items", item["id"], resume=item["resume"]))
+        for step in steps:
+            try:
+                step()
+            except Exception as e2:
+                self.log("error", f"s{sid} cleaning up a failed start: {e2}")
+        self.log("session", f"s{sid} failed to start: {err}")
+
+    def _start_session_run(self, item, route, need, gpu, sid, base_commit, res, held, reason, made):
+        provider_name, model, tier = route
+        prov = self.cfg["providers"][provider_name]
+        local = self.local_mode
         if res:                                      # an answered question: carry on where it stopped
             branch, wt = res["branch"], res["worktree"]
             self.store.update("work_items", item["id"], resume=None)
@@ -2906,6 +2969,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             branch = f"agent/{item['id']}-s{sid}-{slug(item['title'])}"
             lane = self.lane_name(item["task_type"])
             wt = os.path.join(self.cfg.worktree_root, f"_lane-{lane}" if lane else f"s{sid}-item{item['id']}")
+            # Only what was not there before is this start's to remove. A lane is shared and only reset
+            # while it is on this session's branch (see remove_worktree).
+            if lane or not os.path.exists(wt):
+                made["wt"] = wt
+            if not local and git_ops.git(self.repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}",
+                                         check=False).returncode:
+                made["branch"] = branch
             if local:
                 branch = None                               # no branch: a detached worktree
                 git_ops.add_detached_worktree(self.repo, wt, base_commit)
@@ -2935,27 +3005,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             try:
                 prep = self._prepare_worktree(wt, str(item["id"]), os.path.join(self.logs, f"prep-s{sid}.log"))
             except wtsetup.SetupError as e:
-                # Not the agent's fault: the session never starts, the worktree goes, and the item is retried
-                # as an infrastructure failure (the caller does that from this error).
-                self.store.update("sessions", sid, status="failed", ended=time.time(),
-                                  prep=json.dumps(dict(e.info, ok=False, error=str(e))))
-                self.store.update("work_items", item["id"], session_id=sid)
-                if not res:
-                    git_ops.remove_worktree(self.repo, wt, branch, branch)
-                    self.wt_registry.forget(wt)
+                # Not the agent's fault: the session never starts, the worktree goes (_abort_start), and the
+                # item is retried as an infrastructure failure (the caller does that from this error).
+                self.store.update("sessions", sid, prep=json.dumps(dict(e.info, ok=False, error=str(e))))
                 raise RuntimeError(str(e)) from e
             prep_env, prep_line = prep["env"], prep["line"]
             if self._dev_wanted(item["task_type"]):
                 try:
                     dev_line = self._start_dev_server(sid, wt, prep, os.path.join(self.logs, f"dev-s{sid}.log"))
                 except wtsetup.SetupError as e:
-                    self.store.update("sessions", sid, status="failed", ended=time.time(),
+                    self.store.update("sessions", sid,
                                       prep=json.dumps(dict(prep["info"], ok=False, error=str(e),
                                                          dev={"url": self._dev_url(prep["info"]["ports"]), "log": True})))
-                    self.store.update("work_items", item["id"], session_id=sid)
-                    if not res:
-                        git_ops.remove_worktree(self.repo, wt, branch, branch)
-                        self.wt_registry.forget(wt)
                     raise RuntimeError(str(e)) from e
                 prep_line += ("\n" if prep_line else "") + dev_line
                 prep["info"]["dev"] = {"url": self._dev_url(prep["info"]["ports"]), "log": True}
@@ -3073,12 +3134,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
             extra_env.update(self._vgac_env(pinned))
-        try:
-            proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
-                               extra_env, prompt=text)
-        except BaseException:
-            self._stop_dev_server(sid)
-            raise
+        proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
+                           extra_env, prompt=text)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
                             f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
         threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
@@ -3803,6 +3860,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None, prompt=None):
         self._need_trust()
+        if self._closed:
+            raise RuntimeError("AOS is shutting down; a new session would not get its prompt")
         self._save_prompt(log_path, prompt if prompt is not None else stdin_text)
         cmd = self._guard_hooks(sid, cmd, cwd, prov)
         env = dict(os.environ)
@@ -3817,13 +3876,28 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 stdout=logf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW | NEW_GROUP)
         logf.close()
         if stdin_text is not None:
+            # Delivering the prompt is work in flight: a restart that let this process go before the CLI
+            # had read it would leave a session with nothing to do (see drained and stop). A CLI that dies
+            # breaks the pipe; one that lives and never reads is waited for only so long.
+            token = object()
+            with self._crit_lock:
+                self._feeds[token] = time.time() + STOP_WAIT
             def feed():
                 try:
                     proc.stdin.write(stdin_text.encode("utf-8"))
                     proc.stdin.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
-            threading.Thread(target=feed, daemon=True).start()
+                finally:
+                    with self._crit_lock:
+                        self._feeds.pop(token, None)
+            try:
+                threading.Thread(target=feed, daemon=True).start()
+            except BaseException:
+                with self._crit_lock:
+                    self._feeds.pop(token, None)
+                proc.kill()
+                raise
         self.procs[sid] = proc
         self.store.update("sessions", sid, pid=proc.pid, status="running")
         if providers.auth_spec(prov).get("signed_out"):
@@ -3836,8 +3910,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._stop_dev_server(sid)             # whatever ended the session: the dev server goes with it
         if code is None:                       # an adopted process whose code nobody saw
             try:
-                with open(self.store.get("sessions", sid)["log_path"], encoding="utf-8", errors="replace") as f:
-                    code = self._judge_exit(f.read())
+                row = self.store.get("sessions", sid)
+                with open(row["log_path"], encoding="utf-8", errors="replace") as f:
+                    code = self._judge_exit(f.read(), providers.reports_json(
+                        self.cfg["providers"].get(row["provider"]) or {}))
             except OSError:
                 code = 1
         # The handover check and entering the critical section happen under one lock, so stop() either
@@ -3928,6 +4004,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             out = f.read()
         if self._auth_after(sid, s["provider"], out):
             self._requeue_signed_out(item, s)
+            return
+        if (item and s["role"] in ("implementer", "report") and code != 0 and sid not in self.killed
+                and sid not in self.timed_out and providers.prompt_never_arrived(out)):
+            # The CLI never got its prompt (a restart cut in between): not the agent's work, no round used.
+            self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
+                              summary="The prompt never reached the CLI.")
+            self.log("session", f"s{sid} failed: its prompt never reached the CLI; retrying")
+            if s["conversation_id"] and s["worktree"]:
+                # It was resuming a conversation (an answered question, a resumed retry): the retry does.
+                self.store.update("work_items", item["id"], resume=json.dumps(
+                    {"provider": s["provider"], "model": s["model"], "conv": s["conversation_id"],
+                     "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"]}))
+                self.store.update("sessions", sid, worktree=None)
+            else:
+                self._free_worktree(s, keep_branch=True)
+            self._failed(item, "the prompt never reached the CLI (AOS restarted while it started)", "infra",
+                         start_from=item["start_from"])
             return
         result, conv = providers.parse_output(out)
         wt = s["worktree"]
@@ -4987,6 +5080,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         same_line = (new_tier == tier and not infra and tier_override not in TIERS
                      and not why.startswith("redo after conflict"))
         resume, fresh_why = self._resume_retry(item, session) if same_line else (None, "")
+        # An attempt that never ran (its start failed, or its prompt never arrived) still points at the
+        # worktree and conversation it was to resume: the infrastructure retry carries them on.
+        carry = json.loads(item["resume"] or "null") if infra and not session else None
+        if carry:
+            carry = json.dumps(dict({"item": item["id"]}, **carry))
         if resume:
             # The branch moves on as the resumed session works, so the next attempt records where it
             # started as a commit: _unchanged_attempt then still sees a round that changed nothing.
@@ -5006,6 +5104,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # and answers given on a later attempt would be lost.
         description = (_strip_answers(description or root["description"] or "") + _answers_block(self._answered(item))
                        + f"\n\n## Previous attempt (#{item['id']}, {why})\n{extra}")
+        if carry:
+            # The conversation has not seen the text it was about to be sent (the answer, the findings),
+            # and a resumed session is sent the last section: the description stays as it was.
+            description = item["description"]
         status = "queued" if self.cfg.data.get("auto_queue_follow_ups", True) else "proposed"
         cur = self.store.get("work_items", item["id"])
         if cur and cur["status"] in ("failed", "no_changes", "conflict", "test_failed", "needs_input", "review"):
@@ -5018,7 +5120,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    f" ({moved})" if moved else ""))[:300],
                                tier=new_tier,
                                tier_reason=reason, round_=new_round, pass_mark=item["pass_mark"],
-                               tests=item["tests"], start_from=start_from, resume=resume)
+                               tests=item["tests"], start_from=start_from, resume=resume or carry)
         if resume:
             self.log("item", f"#{new} resumes the conversation of s{session['id']} (#{item['id']})")
         if TIERS.index(new_tier) > TIERS.index(tier):

@@ -38,6 +38,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_goal_runs.py` checks goal runs: the next wave planned by itself inside the goal, the epic following the run, the stop rules, stop, carry on and dismiss, a done that still lists what is left, planning the next work when the queue sits empty, and planning the next wave beside one that leaves slots idle.
 `tests\test_chapters.py` checks records, the knowledge fold-in, rule proposals, close-out and read-back, and the chapter triggers.
 `tests\test_prompt_tokens.py` checks brief sizes: the repo overview, the review diff cap, the turn cap, shared brief prefixes, lean sessions, the chapter conversation and the chat reply shown as it is written.
+`tests\test_start_hardening.py` checks that a restart waits for each prompt, a lost prompt is retried without a round, and a failed start cleans up after itself.
 `tests\test_resume_retry.py` and `tests\test_resumed_cost.py` check same-tier retries resuming the conversation, and the cost of resumed runs.
 `tests\test_unattended.py` checks finishing an item a restart left running, chat suggestions carried out without a click, merges that free files, and the plan contract warning.
 `tests\test_away.py` checks Work without me; `tests\test_repeat_questions.py` that answered questions do not come back.
