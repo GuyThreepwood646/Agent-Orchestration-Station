@@ -199,7 +199,7 @@ class Telegram:
                     out.append((eng, n))
             except Exception:
                 pass
-        for ws in list(self.app.workspaces.values()):
+        for ws in list(getattr(self.app, "workspaces", {}).values()):
             try:
                 if ws.trusted:
                     out += [(ws, n) for n in setlanding.cards(ws)]
