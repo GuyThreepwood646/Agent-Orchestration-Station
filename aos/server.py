@@ -382,6 +382,11 @@ def make_handler(app, port):
                     folder = ws.folder
                     app.close_workspace(folder)
                     return self._send(200, {"folder": app.open_workspace(folder).folder})
+                if p == "/api/workspaces/landing":
+                    # A held change set's card: retry, hold, or revert_all (Local Mode).
+                    from . import setlanding
+                    return self._send(200, setlanding.act(app.workspace(b["folder"]), str(b.get("set", "")),
+                                                          str(b.get("act", ""))))
                 if p == "/api/workspaces/map":
                     return self._send(200, app.workspace(b["folder"]).map_run(app))
                 if p == "/api/workspaces/map_dismiss":

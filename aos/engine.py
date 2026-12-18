@@ -28,7 +28,7 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .findings import FindingsMixin
@@ -1517,9 +1517,19 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
         """Report task types read and report; they hold no files and never merge."""
         return self.cfg["task_types"].get(item["task_type"], {}).get("produces") == "report"
 
+    def _held_mates(self, item):
+        """This repository's held items of item's change set. The set lands only once item is done too, so
+        item must not wait for them: it starts from their changes, and their file claims do not stop it."""
+        if not (item["change_set"] and self.workspace_role()):
+            return []
+        return [h for h in setlanding.held_items(self, item["change_set"]) if h["id"] != item["id"]]
+
     def lock_conflicts(self, item):
         hits = []
+        mates = {h["id"] for h in self._held_mates(item)}
         for other_id, claims in self.active_claims(item["id"]).items():
+            if other_id in mates:
+                continue
             for f in item["files"]:
                 if file_claimed(f, claims):
                     hits.append((f, other_id))
@@ -1929,7 +1939,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, FindingsMixin, RemoteMix
                     "or move this item to a tier that uses another provider")
         # A dependency counts as merged when it, or a later attempt at it, has merged (or found its work
         # already done: see DEP_DONE).
-        pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)]
+        mates = {h["id"] for h in self._held_mates(item)}
+        pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)
+                   and (self._latest_attempt(d) or {}).get("id") not in mates]
         if pending:
             return self._dep_wait(item, pending)
         for d in item["depends_on"]:
@@ -2820,6 +2832,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         res = json.loads(item["resume"] or "null")
         if res and not os.path.isdir(res["worktree"]):
             res = None
+        held = self._held_mates(item)
         if res:
             base_commit = res["base_commit"]
         elif item["start_from"] and not local:
@@ -2842,9 +2855,26 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if local:
                 branch = None                               # no branch: a detached worktree
                 git_ops.add_detached_worktree(self.repo, wt, base_commit)
+                if held:
+                    for h in held:
+                        patch = self._read_patch(h["id"])
+                        if git_ops.check_patch(wt, patch)[0]:
+                            git_ops.apply_patch(wt, patch)
+                    git_ops.git(wt, "add", "-A", "--", ".", ":(exclude).aos-task.md")
+                    base_commit = git_ops.git(wt, "stash", "create", ident=True) or base_commit
+                    self.store.update("sessions", sid, base_commit=base_commit)
                 self._carry_attempt(item, wt)
             else:
                 git_ops.add_worktree(self.repo, wt, branch, base_commit)
+                if held:
+                    for h in held:
+                        br = self.store.get("sessions", h["session_id"])["branch"]
+                        if git_ops.git(wt, "merge", "--no-edit", br, check=False,
+                                       ident=not git_ops.has_identity(wt)).returncode:
+                            git_ops.git(wt, "merge", "--abort", check=False)      # the batch reports the conflict
+                    if not item["start_from"]:
+                        base_commit = git_ops.rev(wt, "HEAD")
+                        self.store.update("sessions", sid, base_commit=base_commit)
         scratch = self._open_scratch(wt, fresh=not res)
         prep_env, prep_line = {}, self._fill_lfs(wt, f"#{item['id']}")
         if self._ws_active(self._wt_kind(wt)):
@@ -7832,6 +7862,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     # ------------------------------------------------------------------ batch merge and test
     def maybe_auto_batch(self):
+        if self.workspace_role() and not (self.paused or self._draining):
+            setlanding.kick(self.workspace)      # a set that waited for a busy member, or across a restart
         b = self.cfg["batch"]
         if not (b["auto"] or self.away) or self.batch_lock.locked() or self.paused or self._draining \
                 or not self.cfg.trusted:
@@ -8348,6 +8380,138 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except Exception as e:                                  # noqa: BLE001
             self.log("batch", f"#{it['id']}: change size not recorded: {e}"[:300])
 
+    def _integration_wt(self, base_head):
+        """The integration worktree, made at base_head when it is missing."""
+        wt = os.path.join(self.cfg.worktree_root, "_integration")
+        if not os.path.isdir(wt):
+            git_ops.git(self.repo, "worktree", "prune", check=False)
+            if self.local_mode:
+                git_ops.add_detached_worktree(self.repo, wt, base_head)
+            else:
+                git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
+        return wt
+
+    def _integration_ops(self, wt, base_head, sessions, note, bid=None):
+        """(build, test, state) on the integration worktree. build(items) resets it to base_head and merges
+        them, returning those that conflict; test(items) builds and runs the checks. state counts the runs."""
+        local = self.local_mode
+        state = {"runs": 0, "probing": False}
+        lfs_checked = []
+
+        def build(subset):
+            if local:
+                git_ops.git(wt, "checkout", "-q", "-f", "--detach", base_head)
+            else:
+                git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
+            git_ops.git(wt, "clean", "-q", "-fd")
+            conflicts = []
+            for it in subset:
+                if local:
+                    patch = self._read_patch(it["id"])
+                    ok, msg = git_ops.check_patch(wt, patch)
+                    if ok:
+                        git_ops.apply_patch(wt, patch)
+                    else:
+                        conflicts.append(it)
+                        note(f"conflict applying #{it['id']}'s patch: {msg[:300]}")
+                    continue
+                br = sessions[it["id"]]["branch"]
+                r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge #{it['id']} {it['title']}",
+                                br, check=False, ident=not git_ops.has_identity(wt))
+                if r.returncode != 0:
+                    git_ops.git(wt, "merge", "--abort", check=False)
+                    conflicts.append(it)
+                    note(f"conflict merging #{it['id']} ({br})")
+            if not lfs_checked:                  # once a batch: the checks must see real assets
+                lfs_checked.append(True)
+                line = self._fill_lfs(wt, "the integration worktree")
+                if line:
+                    note(line)
+            return conflicts
+
+        def test(subset):
+            try:
+                return test_run(subset)
+            finally:
+                self._stop_dev_server(0)       # the batch's dev server (for_batch) never outlives the checks
+
+        def test_run(subset):
+            if build(subset):
+                return False
+            checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
+            if not checks:
+                return True
+            if bid and not state['probing']:
+                state['runs'] += 1
+                self.store.update("batches", bid, test_runs=state['runs'])
+            ids = ", ".join(f"#{i['id']}" for i in subset)
+            note(f"\n=== {'probe run (not counted)' if state['probing'] else 'test run ' + str(state['runs'])}: "
+                 f"base + {ids or 'nothing'} ===")
+            timeout = self.cfg["test_timeout_minutes"] * 60
+            cmd, legacy = self._ws_install()
+            run_env = None
+            if self._ws_active("integration"):
+                # The install rule: once per new integration worktree, and again when a lockfile changed.
+                try:
+                    prep = self._prepare_worktree(wt, "integration", os.path.join(self.logs, "prep-integration.log"),
+                                                  "integration")
+                except wtsetup.SetupError as e:
+                    note(f"preparing the integration worktree failed: {e}")
+                    raise RuntimeError(f"preparing the integration worktree failed: {e}") from e
+                if prep["info"]["ran"]:
+                    note(f"installed in {prep['info']['secs']} s ({cmd})")
+                run_env = {**os.environ, **prep["env"]}
+                dv = self.cfg["dev_server"]
+                if dv["for_batch"] and (dv["command"] or "").strip():
+                    try:
+                        self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
+                    except wtsetup.SetupError as e:
+                        note(f"the dev server did not start: {e}")
+                        raise RuntimeError(f"the dev server did not start: {e}") from e
+            for c in [cmd if legacy else "", *checks]:
+                if not c:
+                    continue
+                note(f"$ {c}")
+                tool = self.tools.tool_of(split_command(c))
+                if tool:
+                    t = self.tools.spec(tool)
+                    argv = split_command(c)
+                    if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
+                            and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
+                        code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
+                    else:
+                        code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
+                    note(out[-20000:])
+                    if tool == "unity":
+                        st = git_ops.git(wt, "status", "--porcelain", "--untracked-files=all", check=False).stdout
+                        metas = [l[3:] for l in st.splitlines() if l.startswith("??") and l.endswith(".meta")]
+                        if metas:
+                            note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
+                                 "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
+                elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
+                    code, out = res
+                    note(out[-20000:])
+                    if code == "timeout":
+                        note("timed out")
+                        return False
+                else:
+                    try:
+                        p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
+                                           encoding="utf-8", errors="replace", timeout=timeout,
+                                           creationflags=NO_WINDOW, env=run_env)
+                    except subprocess.TimeoutExpired:
+                        note("timed out")
+                        return False
+                    note((p.stdout + p.stderr)[-20000:])
+                    code = p.returncode
+                if code != 0:
+                    note(f"exit {code}: FAIL")
+                    return False
+            note("PASS")
+            return True
+
+        return build, test, state
+
     def _batch(self, bid, items):
         log_path = os.path.join(self.logs, f"batch-{bid}.log")
         self.store.update("batches", bid, log_path=log_path)
@@ -8359,136 +8523,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
         sessions = {i["id"]: self.store.get("sessions", i["session_id"]) for i in items}
         base = self.cfg["base_branch"]
-        wt = os.path.join(self.cfg.worktree_root, "_integration")
         local = self.local_mode
-        runs = 0
-        probing = False                     # a diagnostic run for the failure record: not a bisect run
+        state = {"runs": 0, "probing": False}
         landed = False                     # the base branch moved: push it (remote.push) once the lock is free
         try:
             if not local:
                 self._sync_before_batch(note)       # remote.sync: fast-forward to the remote, or hold if diverged
             # Local Mode: the integration worktree is detached at a snapshot of the checkout as it is now.
             base_head = git_ops.snapshot(self.repo) if local else git_ops.rev(self.repo, base)
-            if not os.path.isdir(wt):
-                git_ops.git(self.repo, "worktree", "prune", check=False)
-                if local:
-                    git_ops.add_detached_worktree(self.repo, wt, base_head)
-                else:
-                    git_ops.git(self.repo, "worktree", "add", "-f", "-B", INTEGRATION_BRANCH, wt, base_head)
-            lfs_checked = []
+            wt = self._integration_wt(base_head)
 
-            def build(subset):
-                if local:
-                    git_ops.git(wt, "checkout", "-q", "-f", "--detach", base_head)
-                else:
-                    git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, base_head)
-                git_ops.git(wt, "clean", "-q", "-fd")
-                conflicts = []
-                for it in subset:
-                    if local:
-                        patch = self._read_patch(it["id"])
-                        ok, msg = git_ops.check_patch(wt, patch)
-                        if ok:
-                            git_ops.apply_patch(wt, patch)
-                        else:
-                            conflicts.append(it)
-                            note(f"conflict applying #{it['id']}'s patch: {msg[:300]}")
-                        continue
-                    br = sessions[it["id"]]["branch"]
-                    r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge #{it['id']} {it['title']}",
-                                    br, check=False, ident=not git_ops.has_identity(wt))
-                    if r.returncode != 0:
-                        git_ops.git(wt, "merge", "--abort", check=False)
-                        conflicts.append(it)
-                        note(f"conflict merging #{it['id']} ({br})")
-                if not lfs_checked:                  # once a batch: the checks must see real assets
-                    lfs_checked.append(True)
-                    line = self._fill_lfs(wt, "the integration worktree")
-                    if line:
-                        note(line)
-                return conflicts
-
-            def test(subset):
-                try:
-                    return test_run(subset)
-                finally:
-                    self._stop_dev_server(0)       # the batch's dev server (for_batch) never outlives the checks
-
-            def test_run(subset):
-                nonlocal runs
-                if build(subset):
-                    return False
-                checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
-                if not checks:
-                    return True
-                if not probing:
-                    runs += 1
-                    self.store.update("batches", bid, test_runs=runs)
-                ids = ", ".join(f"#{i['id']}" for i in subset)
-                note(f"\n=== {'probe run (not counted)' if probing else f'test run {runs}'}: "
-                     f"base + {ids or 'nothing'} ===")
-                timeout = self.cfg["test_timeout_minutes"] * 60
-                cmd, legacy = self._ws_install()
-                run_env = None
-                if self._ws_active("integration"):
-                    # The install rule: once per new integration worktree, and again when a lockfile changed.
-                    try:
-                        prep = self._prepare_worktree(wt, "integration", os.path.join(self.logs, "prep-integration.log"),
-                                                      "integration")
-                    except wtsetup.SetupError as e:
-                        note(f"preparing the integration worktree failed: {e}")
-                        raise RuntimeError(f"preparing the integration worktree failed: {e}") from e
-                    if prep["info"]["ran"]:
-                        note(f"installed in {prep['info']['secs']} s ({cmd})")
-                    run_env = {**os.environ, **prep["env"]}
-                    dv = self.cfg["dev_server"]
-                    if dv["for_batch"] and (dv["command"] or "").strip():
-                        try:
-                            self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
-                        except wtsetup.SetupError as e:
-                            note(f"the dev server did not start: {e}")
-                            raise RuntimeError(f"the dev server did not start: {e}") from e
-                for c in [cmd if legacy else "", *checks]:
-                    if not c:
-                        continue
-                    note(f"$ {c}")
-                    tool = self.tools.tool_of(split_command(c))
-                    if tool:
-                        t = self.tools.spec(tool)
-                        argv = split_command(c)
-                        if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
-                                and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
-                            code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
-                        else:
-                            code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
-                        note(out[-20000:])
-                        if tool == "unity":
-                            st = git_ops.git(wt, "status", "--porcelain", "--untracked-files=all", check=False).stdout
-                            metas = [l[3:] for l in st.splitlines() if l.startswith("??") and l.endswith(".meta")]
-                            if metas:
-                                note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
-                                     "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
-                    elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
-                        code, out = res
-                        note(out[-20000:])
-                        if code == "timeout":
-                            note("timed out")
-                            return False
-                    else:
-                        try:
-                            p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
-                                               encoding="utf-8", errors="replace", timeout=timeout,
-                                               creationflags=NO_WINDOW, env=run_env)
-                        except subprocess.TimeoutExpired:
-                            note("timed out")
-                            return False
-                        note((p.stdout + p.stderr)[-20000:])
-                        code = p.returncode
-                    if code != 0:
-                        note(f"exit {code}: FAIL")
-                        return False
-                note("PASS")
-                return True
+            # A workspace's change-set items are tested here but land with the rest of their set.
+            units = self._set_units(items, sessions)
+            build, test, state = self._integration_ops(wt, base_head, sessions, note, bid)
 
             # 1. Merge everything once; anything that conflicts drops out of the batch.
             conflicted = build(items)
@@ -8501,27 +8548,38 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             def resolve(good, cand):
                 if not cand:
                     return good, []
-                ok = test(good + cand)
+                flat = [i for unit in cand for i in unit]
+                ok = test(good + flat)
                 if seen["whole"] is None:
                     seen["whole"] = ok
                 if ok:
-                    return good + cand, []
-                if len(cand) == 1:
-                    context[cand[0]["id"]] = [g["id"] for g in good]
-                    return good, cand
+                    return good + flat, []
+                if len(cand) == 1:                  # one item, or one change set's part: it stays together
+                    for i in flat:
+                        context[i["id"]] = [g["id"] for g in good]
+                    return good, flat
                 mid = len(cand) // 2
                 good, fa = resolve(good, cand[:mid])
                 good, fb = resolve(good, cand[mid:])
                 return good, fa + fb
 
-            good, failing = resolve([], candidates)
+            alive = [i for i in candidates if not i["change_set"] or i["change_set"] not in units]
+            good, failing = resolve([], [[i] for i in alive])
+            # Then each change set's part (what is already held included), on top of what lands.
+            parts = []
+            for cs, held in units.items():
+                new = [i for i in candidates if i["change_set"] == cs]
+                if new:
+                    parts.append(held + new)
+            with_sets, set_failing = resolve(good, parts)
+            set_good = with_sets[len(good):]
+            failing += set_failing
             def probe(subset):
-                nonlocal probing
-                probing = True
+                state["probing"] = True
                 try:
                     return test(subset)
                 finally:
-                    probing = False
+                    state["probing"] = False
 
             try:                            # a record only: nothing below depends on it
                 failure = self._classify_failure(candidates, conflicted, good, failing, seen["whole"], context,
@@ -8581,6 +8639,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)
+            if set_good:
+                # The base as it is once the other items have landed: what the landing compares against.
+                now = (git_ops.snapshot(self.repo) if local else base) if good and applied_ok else base_head
+                tree = git_ops.rev(self.repo, f"{now}^{{tree}}")
+                for it in set_good:
+                    cs = it["change_set"]
+                    self.store.kv_set(f"set_base:{cs}", tree)
+                    self.store.update("work_items", it["id"], status="held",
+                                      notes=f"Passed batch {bid}; waits for the rest of change set {cs} to land.")
+                    s = sessions[it["id"]]
+                    if s["worktree"] and git_ops.is_lane(s["worktree"]):
+                        self._free_worktree(s, keep_branch=True)         # the lane serves the next item
             tail = ""
             if failing:
                 logf.flush()
@@ -8605,15 +8675,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 except Exception as e:                              # noqa: BLE001
                     self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
             self.store.update("batches", bid, status="done" if applied_ok else "held", merged=[i["id"] for i in good],
-                              failed=[i["id"] for i in conflicted + failing], ended=time.time(), test_runs=runs)
+                              failed=[i["id"] for i in conflicted + failing], ended=time.time(),
+                              test_runs=state["runs"])
             self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
-                              f"test failures {len(failing)}, {runs} test run(s)")
+                              f"test failures {len(failing)}, {state['runs']} test run(s)"
+                              + (f", {len(set_good)} held for a change set" if set_good else ""))
         except Exception as e:
             note(f"ERROR: {e}")
             for it in items:
                 if self.store.get("work_items", it["id"])["status"] == "merging":
                     self.store.update("work_items", it["id"], status="ready")
-            self.store.update("batches", bid, status="error", ended=time.time(), test_runs=runs)
+            self.store.update("batches", bid, status="error", ended=time.time(), test_runs=state["runs"])
             self.log("error", f"batch {bid}: {e}")
             # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
             # (A sync hold has its own Needs you card and waits for it instead.)
@@ -8624,6 +8696,228 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.batch_lock.release()
         if landed:
             self._after_landing()
+        if self.workspace_role():
+            setlanding.advance(self.workspace)
+
+    def _set_units(self, items, sessions):
+        """{change set id: its items already held here} for the sets this batch's items belong to. Adds those
+        items' sessions. Empty outside a workspace."""
+        if not self.workspace_role():
+            return {}
+        units = {}
+        for cs in dict.fromkeys(i["change_set"] for i in items if i["change_set"]):
+            units[cs] = setlanding.held_items(self, cs)
+            for h in units[cs]:
+                sessions[h["id"]] = self.store.get("sessions", h["session_id"])
+        return units
+
+    def _batch(self, bid, items):
+        log_path = os.path.join(self.logs, f"batch-{bid}.log")
+        self.store.update("batches", bid, log_path=log_path)
+        logf = open(log_path, "a", encoding="utf-8")
+
+        def note(msg):
+            logf.write(msg + "\n")
+            logf.flush()
+
+        sessions = {i["id"]: self.store.get("sessions", i["session_id"]) for i in items}
+        base = self.cfg["base_branch"]
+        local = self.local_mode
+        state = {"runs": 0, "probing": False}
+        landed = False                     # the base branch moved: push it (remote.push) once the lock is free
+        try:
+            if not local:
+                self._sync_before_batch(note)       # remote.sync: fast-forward to the remote, or hold if diverged
+            # Local Mode: the integration worktree is detached at a snapshot of the checkout as it is now.
+            base_head = git_ops.snapshot(self.repo) if local else git_ops.rev(self.repo, base)
+            wt = self._integration_wt(base_head)
+
+            # A workspace's change-set items are tested here but land with the rest of their set.
+            units = self._set_units(items, sessions)
+            build, test, state = self._integration_ops(wt, base_head, sessions, note, bid)
+
+            # 1. Merge everything once; anything that conflicts drops out of the batch.
+            conflicted = build(items)
+            candidates = [i for i in items if i not in conflicted]
+
+            # 2. Test the whole batch once. Only if it fails, split it to find the culprits.
+            seen = {"whole": None}          # for the failure record only: how the first test of everything went
+            context = {}                    # failing item id -> ids merged with it when it failed
+
+            def resolve(good, cand):
+                if not cand:
+                    return good, []
+                flat = [i for unit in cand for i in unit]
+                ok = test(good + flat)
+                if seen["whole"] is None:
+                    seen["whole"] = ok
+                if ok:
+                    return good + flat, []
+                if len(cand) == 1:                  # one item, or one change set's part: it stays together
+                    for i in flat:
+                        context[i["id"]] = [g["id"] for g in good]
+                    return good, flat
+                mid = len(cand) // 2
+                good, fa = resolve(good, cand[:mid])
+                good, fb = resolve(good, cand[mid:])
+                return good, fa + fb
+
+            alive = [i for i in candidates if not i["change_set"] or i["change_set"] not in units]
+            good, failing = resolve([], [[i] for i in alive])
+            # Then each change set's part (what is already held included), on top of what lands.
+            parts = []
+            for cs, held in units.items():
+                new = [i for i in candidates if i["change_set"] == cs]
+                if new:
+                    parts.append(held + new)
+            with_sets, set_failing = resolve(good, parts)
+            set_good = with_sets[len(good):]
+            failing += set_failing
+            def probe(subset):
+                state["probing"] = True
+                try:
+                    return test(subset)
+                finally:
+                    state["probing"] = False
+
+            try:                            # a record only: nothing below depends on it
+                failure = self._classify_failure(candidates, conflicted, good, failing, seen["whole"], context,
+                                                 probe)
+            except Exception as e:                                  # noqa: BLE001
+                failure = None
+                note(f"batch failure not classified: {e}")
+
+            # 3. Fast-forward the base branch to the tested combination. (Local Mode: apply it to the checkout.)
+            held_files, applied_ok = [], True
+            if good and local:
+                build(good)
+                combined = git_ops.diff_patch(wt, base_head)
+                bpatch = self._batch_patch_path(bid)
+                self._write_patch_file(bpatch, combined)
+                ok, msg = git_ops.check_patch(self.repo, combined)
+                if ok:
+                    git_ops.apply_patch(self.repo, combined)
+                    note("\napplied to your checkout (unstaged, nothing committed)")
+                else:
+                    applied_ok = False
+                    held_files = self._files_in_the_way(msg, combined)
+                    note(f"\nHELD: the tested patch does not apply over your changes to: {', '.join(held_files)}\n{msg}")
+                rows = self._local_batches()
+                rows.append({"batch": bid, "at": time.time(), "status": "applied" if applied_ok else "held",
+                             "items": [{"id": g["id"], "files": self._patch_files(g["id"])} for g in good],
+                             "held_files": held_files, "patch": bpatch})
+                self._save_local_batches(rows)
+                new_head = None
+            elif good:
+                build(good)
+                new_head = git_ops.rev(wt, "HEAD")
+                if git_ops.rev(self.repo, base) != base_head:
+                    raise RuntimeError(f"{base} moved while the batch ran; items go back to ready")
+                self._fast_forward_base(base, new_head, note)
+                landed = True
+                note(f"\n{base} advanced to {new_head[:10]}")
+            for it in good:
+                if local:
+                    self.store.update("work_items", it["id"], status="applied" if applied_ok else "held",
+                                      notes=(f"Applied to your checkout in batch {bid} (not committed)." if applied_ok
+                                             else f"Batch {bid} is held: your changes are in the way of "
+                                                  f"{', '.join(held_files[:5])}."))
+                    s = sessions[it["id"]]
+                    self._record_applied(it, self._read_patch(it["id"]))
+                    if applied_ok:
+                        self.contracts_after_merge(it, s)
+                        self._workspace_contract_docs(it, s)
+                    git_ops.remove_worktree(self.repo, s["worktree"], None)
+                    self.store.update("sessions", s["id"], worktree=None)
+                    continue
+                self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
+                s = sessions[it["id"]]
+                self._record_merge(it, s, new_head, base_head)
+                self.contracts_after_merge(it, s)
+                self._workspace_contract_docs(it, s)
+                git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
+                self.store.update("sessions", s["id"], worktree=None)
+                self._drop_ancestor_branches(it)
+            if set_good:
+                # The base as it is once the other items have landed: what the landing compares against.
+                now = (git_ops.snapshot(self.repo) if local else base) if good and applied_ok else base_head
+                tree = git_ops.rev(self.repo, f"{now}^{{tree}}")
+                for it in set_good:
+                    cs = it["change_set"]
+                    self.store.kv_set(f"set_base:{cs}", tree)
+                    self.store.update("work_items", it["id"], status="held",
+                                      notes=f"Passed batch {bid}; waits for the rest of change set {cs} to land.")
+                    s = sessions[it["id"]]
+                    if s["worktree"] and git_ops.is_lane(s["worktree"]):
+                        self._free_worktree(s, keep_branch=True)         # the lane serves the next item
+            tail = ""
+            if failing:
+                logf.flush()
+                tail = open(log_path, encoding="utf-8", errors="replace").read()[-4000:]
+            for it in conflicted:
+                self.store.update("work_items", it["id"], status="conflict", notes=f"Batch {bid}: conflict.")
+                self._free_worktree(sessions[it["id"]], keep_branch=False)
+                self._next_attempt(it, "redo after conflict",
+                                   f"The previous attempt (#{it['id']}) conflicted with work merged meanwhile. "
+                                   "Re-implement it on top of the current code.", None)
+            for it in failing:
+                self.store.update("work_items", it["id"], status="test_failed", notes=f"Batch {bid}: tests failed.",
+                                  review="The full test suite failed with this item merged.")
+                self._next_attempt(it, "tests failed in batch",
+                                   "A previous attempt is already in your worktree. With it merged, the test suite "
+                                   "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
+                                   self._carry(sessions[it["id"]]), session=sessions[it["id"]])
+            self.contracts_drift(items, sessions, note)
+            if failure:
+                try:
+                    self.store.insert("batch_failures", batch_id=bid, ts=time.time(), **failure)
+                except Exception as e:                              # noqa: BLE001
+                    self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
+            self.store.update("batches", bid, status="done" if applied_ok else "held", merged=[i["id"] for i in good],
+                              failed=[i["id"] for i in conflicted + failing], ended=time.time(),
+                              test_runs=state["runs"])
+            self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
+                              f"test failures {len(failing)}, {state['runs']} test run(s)"
+                              + (f", {len(set_good)} held for a change set" if set_good else ""))
+        except Exception as e:
+            note(f"ERROR: {e}")
+            for it in items:
+                if self.store.get("work_items", it["id"])["status"] == "merging":
+                    self.store.update("work_items", it["id"], status="ready")
+            self.store.update("batches", bid, status="error", ended=time.time(), test_runs=state["runs"])
+            self.log("error", f"batch {bid}: {e}")
+            # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
+            # (A sync hold has its own Needs you card and waits for it instead.)
+            if not isinstance(e, RemoteHold):
+                self.batch_hold = (time.time() + 600, str(e))
+        finally:
+            logf.close()
+            self.batch_lock.release()
+        if landed:
+            self._after_landing()
+        if self.workspace_role():
+            setlanding.advance(self.workspace)
+
+    def _set_units(self, items, sessions):
+        """{change set id: its items already held here} for the sets this batch's items belong to. Adds those
+        items' sessions. Empty outside a workspace."""
+        if not self.workspace_role():
+            return {}
+        units = {}
+        for cs in dict.fromkeys(i["change_set"] for i in items if i["change_set"]):
+            units[cs] = setlanding.held_items(self, cs)
+            for h in units[cs]:
+                sessions[h["id"]] = self.store.get("sessions", h["session_id"])
+        return units
+
+    def _held_with(self, item, dep):
+        """The dependency's latest attempt when it waits, held, in the same change set as item: the set can
+        only land once item is done too, so item starts from the held change instead of waiting for a merge."""
+        last = self._latest_attempt(dep)
+        if last and item["change_set"] and last["status"] == "held" and last["change_set"] == item["change_set"] \
+                and self.workspace_role():
+            return last
+        return None
 
     def _fast_forward_base(self, base, new_head, note):
         """Move the base branch to new_head (a descendant of it): in the main checkout when it is on the base

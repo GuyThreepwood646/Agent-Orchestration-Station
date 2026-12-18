@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 
-from . import changesets, survey, trust
+from . import changesets, setlanding, survey, trust
 from . import contracts as C
 from .contracting import sections_of, stub_text
 from .deadlock import DEP_DONE
@@ -380,7 +380,7 @@ class Workspace:
                             acts=[{"id": "accept", "label": "Accept all"}, {"id": "dismiss", "label": "Dismiss"}],
                             text=f"{len(names)} candidate contracts between members: " + ", ".join(names)
                                  + ". Accepted ones are kept in the workspace's contracts.json."))
-        return out
+        return out + setlanding.cards(self)
 
     # ---- the engines of the open working members (the engine sets and clears its own entry)
     def attach(self, engine):
