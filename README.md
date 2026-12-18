@@ -90,6 +90,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **Contracts.** Name what other work relies on, such as an API, shared types or a locked spec. Plans must
   cover the users of a `with-users` contract they change, and briefs and review carry the contract.
   [Contracts](docs/how-it-works.md#contracts)
+- **Workspaces across repositories.** Group an API, a web client and the repositories they use into one
+  workspace. One orchestrator plans across them, linked changes land together after one integration check,
+  and a set is pushed together. [Workspaces](docs/workspaces.md)
 - **Jira tickets (optional, off by default).** Turn on Use Jira in Settings, then name a Jira Cloud ticket in
   a goal, by link or key, and AOS fetches it and gives the planner its text. The planner never gets Jira
   access. [Jira tickets](docs/configuration.md#jira-tickets)
@@ -290,6 +293,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Web apps and software projects](docs/web-and-software.md) | Packs and detection, requirements and install prompts, preparing worktrees, the dev server, screenshots of the running app with browse.py, the web task types |
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
+| [Workspaces](docs/workspaces.md) | Several repositories as one product: members and roles, MAP.md, cross-member dependencies and contracts, change sets, landing, pushing a set together and Local Mode |
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
 | [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |

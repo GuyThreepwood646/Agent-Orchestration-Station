@@ -1,13 +1,14 @@
 # Plan: workspaces across several repositories, contracts, pushing, and Local Mode
 
-Date: 2026-12-17. Status: Phases 1 to 5 built and merged; Phases 6 and 7 not done. Revised twice the same day after the owner's answers
+Date: 2026-12-17. Status: Phases 1 to 7 built and merged. Revised twice the same day after the owner's answers
 (see Decisions).
 
 ## Status
 
-Phases 1 to 5 were built and merged on 2026-12-17. Phases 1 to 3 (Local Mode, pushing and syncing, the
+Phases 1 to 7 were built and merged on 2026-12-17. Phases 1 to 3 (Local Mode, pushing and syncing, the
 project survey and contracts) cover a single repository. Phases 4 and 5 add workspaces, the combined view,
-and one orchestrator with cross-repository links. Phases 6 and 7 are not done.
+and one orchestrator with cross-repository links. Phase 6 adds landing change sets together. Phase 7 adds
+the workspace totals, Telegram support, these docs and the two-member end-to-end test.
 
 Where the built code differs from this plan:
 
@@ -58,10 +59,31 @@ Where the built code differs from this plan:
   member's engine is open.
 - Goal runs and the deadlock consult cover every member's items.
 
-Not done: Phases 6 and 7. Phase 6 is landing change sets together (the integration check, the partial-landing
-hold, pushing a set together, and the Local Mode version: apply per member, revert all). Phase 7 is
-workspace totals in Reports, Telegram support, `docs/workspaces.md`, the README highlight, and the
-two-member fake orchestrator plan.
+Phase 6 is built and merged: landing change sets together (the integration check, the partial-landing
+hold, pushing a set together, and the Local Mode version: apply per member, revert all).
+
+Phase 7 is built and merged: workspace totals in Reports (`aos/wsreports.py`, `GET /api/workspace/reports`),
+Telegram workspace support (`aos/telegram.py`), these docs (`docs/workspaces.md`, the README highlight), and
+the two-member end-to-end test (`tests/test_workspace_e2e.py`, with `AOS_TEST_PLAN=two-member` in
+`tests/fake_orchestrator.py`).
+
+Known gaps, recorded for later:
+
+- Closing the host while the workspace stays open is untested.
+- Workspace rule proposals go to the host's rules.
+- A non-host member's epic and new-chapter settings are ignored while it is a member.
+- `plan_warn` has no test.
+- Member contract docs are written only while that member's engine is open.
+- Reading another member's worktree is untested with a real agent.
+- A held change-set mate starting is untested in Local Mode.
+- Hold hides the landing card for 24 hours.
+- A closed working member blocks all set landing.
+- The one integration-check retry before a set is sent back (Risks item 3) is not implemented: a failed
+  check sends the set back at once (`aos/setlanding.py`, `_land` and `_send_back`).
+- In workspace Reports, sets sent back before set checks were recorded count as test failures.
+- On Telegram, Retry on a workspace card runs in the poll loop and can block it while a set lands.
+- Older member cards on Telegram, such as review_stuck, have no decline button.
+- The workspace map and candidate cards are on the dashboard only.
 
 The docs for the built phases were written from the code: the Local Mode section of
 `docs/how-it-works.md`, the sections on pushing and syncing, the project survey and contracts there, their
@@ -428,13 +450,13 @@ The workspace plan prompt; items created in members with `member`; `depends_on_e
 chat routed to the workspace; workspace records; contracts between members, with the `with-users` plan
 check across members forming change sets.
 
-### Phase 6: landing change sets
+### Phase 6: landing change sets (built and merged)
 
 Held batches for change-set items, the integration start and test run, bisecting a set together, the
 Needs you card for a partial landing, pushing a set together when `remote.push` is on, and the Local
 Mode version (apply per member, revert all).
 
-### Phase 7: reports, phone and documentation
+### Phase 7: reports, phone and documentation (built and merged)
 
 Workspace totals in Reports, Telegram support, `docs/workspaces.md` and a Local Mode section in
 `docs/how-it-works.md`, a README highlight, and tests (`tests/fake_orchestrator.py` gains a two-member
