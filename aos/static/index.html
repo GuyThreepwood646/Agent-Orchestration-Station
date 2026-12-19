@@ -960,6 +960,7 @@
         </div>
         <div class="row">
           <label class="shrink lblw" title="A plan that says its goal is bigger than one wave (an epic, a list of stories) becomes a goal run: once a wave is merged, AOS plans the next by itself, until the orchestrator says nothing is left or a limit is reached"><input type="checkbox" id="grOn" style="width:auto"> Plan the next wave by itself</label>
+          <label class="shrink lblw" title="Before a goal run, or a plan of 3 or more items, counts as done, one read-only review compares your goal with what was merged. Not met: up to two more waves, then a card for you"><input type="checkbox" id="grCheck" style="width:auto"> Check the goal is met</label>
           <label class="shrink muted" title="The most waves one goal run plans">up to</label>
           <input id="grWaves" class="shrink" type="number" min="1" max="1000" style="width:60px">
           <span class="shrink muted">waves; stop after</span>
@@ -1232,6 +1233,9 @@ function needCard(e) {
     if (e.kind === "goal_run") {
       btns = (e.state === "stopped" ? `<button class="b primary" onclick="post('/api/goal_run', {action: 'resume'})">Carry on</button> ` : "")
         + `<button class="b" onclick="openChat('orch')">Talk to the orchestrator</button> <button class="b" onclick="post('/api/goal_run', {action: 'dismiss'})">Dismiss</button>`;
+    }
+    if (e.kind === "goal_unmet") {
+      btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'another', check: '${esc(e.check)}'})">Plan another wave</button> <button class="b" onclick="post('/api/goal_run', {action: 'accept', check: '${esc(e.check)}'})">Accept as it is</button>`;
     }
     if (e.kind === "idle_stopped") {
       btns = `<button class="b primary" onclick="post('/api/idle/reset').then(() => toast('Asking for the next work again.'))">Look for work again</button> <button class="b" onclick="openChat('orch')">Talk to the orchestrator</button>`;
@@ -3156,7 +3160,7 @@ function loadCfgForms() {
   $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
   $("#chHeavy").value = (ch.heavy_types || []).join(", ");
   const gr = c.goal_runs || {};
-  $("#grOn").checked = gr.enabled !== false; $("#grWaves").value = gr.max_waves ?? 30;
+  $("#grOn").checked = gr.enabled !== false; $("#grCheck").checked = gr.goal_check !== false; $("#grWaves").value = gr.max_waves ?? 30;
   $("#grStalls").value = gr.max_stalled_waves ?? 2; $("#grSpend").value = gr.max_spend_usd ?? 0;
   $("#grIdle").value = gr.idle_plan_minutes ?? 5; $("#grIdleLimit").value = gr.idle_plan_limit ?? 2;
   $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
@@ -3978,7 +3982,7 @@ $("#saveSimple").onclick = async () => {
                 trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),
                 heavy_types: $("#chHeavy").value.split(",").map(x => x.trim()).filter(Boolean)};
-  c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
+  c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, goal_check: $("#grCheck").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
                  max_stalled_waves: Math.max(1, Math.round(+$("#grStalls").value || 2)), max_spend_usd: Math.max(0, +$("#grSpend").value || 0),
                  idle_plan_minutes: Math.max(0, +$("#grIdle").value || 0), idle_plan_limit: Math.max(1, Math.round(+$("#grIdleLimit").value || 2))};
   jiraProjectSave(c);

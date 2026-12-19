@@ -175,6 +175,7 @@ class Telegram:
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
         return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
+                "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
                 "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
                 "usage_limit": [("Resume now", "resume"), ("Keep waiting", "keep waiting")],
                 "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
@@ -215,7 +216,8 @@ class Telegram:
         """What a sent card's message stands for, so a reply to it can be acted on."""
         if _is_ws(owner):
             return {"ws": owner.folder, "kind": n["kind"], "set": n["set"]}
-        return {"repo": owner.repo, "kind": n["kind"], "item": n.get("item"), "provider": n.get("provider")}
+        meta = {"repo": owner.repo, "kind": n["kind"], "item": n.get("item"), "provider": n.get("provider")}
+        return dict(meta, check=n["check"]) if n.get("check") else meta
 
     def _format_ws(self, ws, n):
         words = [reply for _, reply in self._buttons(n)]
@@ -235,6 +237,8 @@ class Telegram:
         if k == "orchestrator_questions":
             qs = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(n["questions"]))
             return f"{tag}The orchestrator asks, before planning the rest of: {n['goal'][:300]}\n\n{qs}\n\nReply to this message with your answers."
+        if k == "goal_unmet":
+            return f"{tag}{n['text']}\nReply another wave or accept."
         if k == "proposed":
             return f"{tag}{n['text']}.\nReply yes to approve them all, or look at them in the dashboard first."
         if k == "item_failed":
@@ -612,6 +616,14 @@ class Telegram:
             if k == "orchestrator_questions":
                 eng.answer_orchestrator(text)
                 return "Sent. The orchestrator is planning the rest."
+            if k == "goal_unmet":
+                if low in ("another wave", "plan another wave"):
+                    eng.goal_run_action("another", t.get("check"))
+                    return "Planning another wave for it."
+                if low in ("accept", "accept as it is"):
+                    eng.goal_run_action("accept", t.get("check"))
+                    return "Accepted as it is."
+                return "Reply another wave or accept."
             if k == "proposed":
                 if low in YES:
                     return f"Approved {len(eng.approve_all())} proposed item(s)."

@@ -4,10 +4,18 @@ goal as a run and, once the wave's work has settled (merged, reported or cancell
 waiting on you), asks the orchestrator for the next wave by itself. The run ends when a plan says nothing is
 left (and none of its work is stuck behind a dependency that can never finish; that stops it), or stops at a
 limit (waves, spend, waves that merged nothing, plans that kept failing) or when you stop
-it; each end is a Needs you entry (and so a Telegram message). Its state is one kv row, "goal_run"."""
+it; each end is a Needs you entry (and so a Telegram message). Its state is one kv row, "goal_run".
+
+The goal check (goal_runs.goal_check): before a run ends as done, and once a single plan of CHECK_ITEMS or
+more has settled, one read-only feature-review item compares the user's goal with what was merged. Not met:
+one more wave of a goal run, at most CHECK_WAVES per goal, then a Needs you card. Its state is the kv row
+"goal_checks": {the goal's first plan id: record}. A record's state: "wait" (a single plan settling), "check"
+(its item is out), "wave" (a single plan's extra wave waits for the run slot), "run" (a run is working on it)
+or "card" (waits for you)."""
 import json
 import os
 import re
+import threading
 import time
 
 from .deadlock import DEP_DONE
@@ -128,11 +136,42 @@ def _verdicts(report):
     return out
 
 
+CHECKS_KV = "goal_checks"
+CHECK_TYPE = "feature-review"
+CHECK_ITEMS = 3            # a single plan with fewer planned items is not checked
+CHECK_WAVES = 2            # extra waves the check plans for one goal by itself
+FUN_BAR = 7                # when the design brief names no number
+NO_ANSWER = "the goal check gave no answer"
+CHECK_TEXT = """Check what was built against the goal the user asked for. Read only.
+
+The goal:
+{goal}
+
+The items made for it:
+{items}
+
+For each part of the goal say: delivered, at file:line, or missing and what. Judge the repository as it is now,
+not the items' reports. Add nothing the goal does not ask for.
+
+End with exactly one line: GOAL: met | not met"""
+NEXT_FROM_CHECK = ("Close what the goal check found missing, nothing else. Its report ({path}) says:\n{missing}")
+_GOAL_LINE = re.compile(r"^\W*GOAL\s*:\s*\**\s*(not met|met)\W*$", re.M | re.I)
+_FUN_BAR = re.compile(r"\bfun[ -]?bar\b[^\d\n]{0,30}(\d+(?:\.\d+)?)(?![\d.]|\s*(?:min|sec|s\b|h))", re.I)
+
+
+def fun_bar(brief):
+    """The FUN a playtest must reach, as the design brief states it ("fun bar: 8/10"), else FUN_BAR."""
+    m = _FUN_BAR.search(brief or "")
+    return float(m.group(1)) if m and float(m.group(1)) <= 10 else float(FUN_BAR)
+
+
 # Said wherever a wave's verdicts are, when its playtest ran nothing.
 CODE_ONLY = "the playtest only read code, so its LOOP and FUN do not count"
 
 
 class GoalRunMixin:
+    _check_lock = threading.RLock()     # the records are written by the scheduler, a plan and your answer
+
     def goal_run(self):
         return json.loads(self.store.kv_get(KV) or "null")
 
@@ -150,6 +189,7 @@ class GoalRunMixin:
         g.setdefault("idle_plan_limit", 2)       # idle plans in a row that queue nothing before AOS stops asking
         g.setdefault("game_gates", True)         # game projects: check the game after each wave (_wave_gate)
         g.setdefault("fun_drop_stop", 2)         # stop the run when the playtest's fun score falls this much; 0: never
+        g.setdefault("goal_check", True)         # compare the goal with what was merged before it counts as done
         return g
 
     # ------------------------------------------------------------------ nothing to do
@@ -220,7 +260,7 @@ class GoalRunMixin:
                         else ""))
 
     # ------------------------------------------------------------------ after each plan
-    def goal_run_after_plan(self, goal, data, made, floor, followup=None, floors=None):
+    def goal_run_after_plan(self, goal, data, made, floor, followup=None, floors=None, plan_id=""):
         """Called by _plan with the parsed reply, the items made and the newest item id before the plan.
         Starts a run when a plan says its goal is not done, moves a running one on, or ends it."""
         self._idle_after_plan(goal, made)
@@ -234,6 +274,8 @@ class GoalRunMixin:
         if followup and live and not cont and (followup.get("goal") or goal) in (run.get("goal"), run.get("wave_goal")):
             cont = True             # the answers to a wave's questions: the same wave, planned in two goes
         if cont:
+            if plan_id and plan_id not in run.setdefault("plans", []):
+                run["plans"].append(plan_id)
             if run.get("state") == "planning":
                 run["wave"] = int(run.get("wave", 1)) + 1
                 run["floor"] = floor
@@ -252,13 +294,15 @@ class GoalRunMixin:
             self._save_run(run)
             return
         if not nxt or nxt.get("done") is not False or not str(nxt.get("next_goal") or "").strip():
+            self._watch_plan(goal, followup, plan_id, made)
             return                  # the goal fits in this plan; a run in progress (if any) goes on after it
         if live:
             self.log("orchestrator", f"goal run for \"{run['goal'][:80]}\" replaced by a new goal planned in waves")
         run = {"goal": goal, "epic": str(nxt.get("epic") or "").strip()[:120], "wave": 1, "floor": floor,
                "floors": floors or {},
                "state": "running", "pending": "", "started": time.time(), "stalls": 0, "failures": 0,
-               "retry_at": 0, "why": "", "done": False, "goal_file": os.path.join(self.cfg.dir, GOAL_FILE)}
+               "retry_at": 0, "why": "", "done": False, "goal_file": os.path.join(self.cfg.dir, GOAL_FILE),
+               "plans": [plan_id] if plan_id else []}
         self._take_next(run, nxt)
         named = self._plan_jira or {}
         if named.get("tickets"):              # a goal that named tickets: later waves fetch them again
@@ -332,7 +376,7 @@ class GoalRunMixin:
         if not run["done"] and not run["next_goal"]:
             run["done"] = True
             run["why"] = "the plan said the goal is not done but gave no next step"
-        if nxt.get("epic") and not run.get("epic"):
+        if nxt.get("epic") and not run.get("epic") and not run.get("single"):
             run["epic"] = str(nxt["epic"]).strip()[:120]
 
     @staticmethod
@@ -448,9 +492,11 @@ class GoalRunMixin:
             if stuck:
                 return self._end_run(run, "stopped", "the orchestrator said the goal was done, but "
                                      + "; ".join(stuck[:3]) + ("; and more" if len(stuck) > 3 else ""))
+            if self._hold_for_check(run):
+                return
             return self._end_run(run, "done", run.get("why") or "")
         g = self.goal_runs_cfg()
-        if not g["enabled"]:
+        if not g["enabled"] and not run.pop("manual", None):      # manual: you asked for this wave
             return
         if run["stalls"] >= int(g["max_stalled_waves"]):
             return self._end_run(run, "stopped", f"{run['stalls']} wave(s) in a row merged nothing")
@@ -653,10 +699,259 @@ class GoalRunMixin:
         else:
             self.log("orchestrator", f"goal run stopped: {name}, after {run['wave']} wave(s): {why}")
 
+    # ------------------------------------------------------------------ the goal check
+    def _checks(self):
+        return json.loads(self.store.kv_get(CHECKS_KV) or "{}")
+
+    def _save_checks(self, recs):
+        self.store.kv_set(CHECKS_KV, json.dumps(recs))
+
+    def _watch_plan(self, goal, followup, plan_id, made):
+        """Remember a single plan and your whole goal, to check once it has settled."""
+        text = (followup or {}).get("goal") or goal
+        if not plan_id or text == IDLE_GOAL or not self.goal_runs_cfg()["goal_check"]:
+            return
+        with self._check_lock:
+            recs = self._checks()
+            if made and plan_id not in recs:
+                recs[plan_id] = {"goal": text, "plans": [plan_id], "state": "wait", "waves": 0}
+                self._save_checks(recs)
+
+    def _plan_items(self, plans):
+        """[(role, engine, row)] of every item of these plans, in every workspace member."""
+        marks = ",".join("?" * len(plans))
+        return [(role, eng, dict(r)) for role, eng in self.workspace_members()
+                for r in eng.store.query(f"SELECT * FROM work_items WHERE plan_id IN ({marks}) ORDER BY id",
+                                         tuple(plans))]
+
+    def _start_check(self, key, rec):
+        """Make the check's one item. False when it cannot be made."""
+        lines = []
+        for role, eng, it in self._plan_items(rec["plans"]):
+            if it["status"] in ("retried", "cancelled"):
+                continue
+            s = eng.store.get("sessions", it["session_id"]) if it["session_id"] else None
+            files = (s or {}).get("touched") or []
+            where = f"{role} ({eng.repo}) " if eng is not self else ""
+            lines.append(f"- {where}#{it['id']} {it['title'][:100]} ({it['task_type']}, {it['status']})"
+                         + (": " + ", ".join(files[:8]) if files else ""))
+        text = CHECK_TEXT.format(goal=rec["goal"][:12000], items="\n".join(lines[:80]) or "- (none)")
+        try:
+            iid = self.create_item("Check the goal: " + " ".join(rec["goal"].split())[:80], text, CHECK_TYPE,
+                                   status="queued", notes="Added by the goal check.",
+                                   pass_mark="Every part of the goal has a verdict, and the last line is GOAL:.")
+        except ValueError as e:
+            self.log("orchestrator", f"{NO_ANSWER}: its item could not be made ({e})")
+            return False
+        self.store.kv_set(f"goal_check:{iid}", "1")     # a failed attempt at it is not retried (_failed)
+        rec["state"], rec["item"] = "check", iid
+        self.log("orchestrator", f"checking the goal against what was built (#{iid})")
+        return True
+
+    def is_goal_check(self, item):
+        return bool(self.store.kv_get(f"goal_check:{self._root(item)['id']}"))
+
+    def _hold_for_check(self, run):
+        """True while a run whose last wave has settled waits for its goal check."""
+        if (not self.goal_runs_cfg()["goal_check"] or run.get("checked") or not run.get("plans")
+                or run["goal"] == IDLE_GOAL):
+            return False
+        with self._check_lock:
+            recs = self._checks()
+            key = run["plans"][0]
+            rec = recs.get(key) or {"waves": run.get("check_waves", 0)}
+            if rec.get("state") == "check" and rec.get("run") == run["started"]:
+                return True
+            goal = run["goal"]
+            if run.get("epic"):
+                goal = f"All of {run['epic']}. The request that started it:\n{goal}"
+            rec.setdefault("goal", goal)    # an extra wave does not change what you asked for
+            rec.update(plans=run["plans"], run=run["started"])
+            if not self._start_check(key, rec):
+                run["checked"], run["why"] = True, NO_ANSWER
+                self._save_run(run)
+                return False
+            recs[key] = rec
+            self._save_checks(recs)
+        return True
+
+    def goal_check_tick(self):
+        """From the scheduler loop: move each goal check on by one step."""
+        if not self.goal_runs_cfg()["goal_check"] or not self.cfg.trusted or self.orch_home() is not self:
+            return
+        if self.paused or self._draining or self.planning or self.readback_pending() \
+                or self.store.kv_get("plan_after_readback") or self._waiting_plan() or self.orchestrator_questions():
+            return
+        with self._check_lock:
+            before = self._checks()
+            if not before:
+                return
+            recs = json.loads(json.dumps(before))
+            for key in list(recs):
+                if not self._check_step(key, recs[key]):
+                    del recs[key]
+            if recs != before:
+                self._save_checks(recs)
+
+    def _check_step(self, key, rec):
+        """One record's next step. False once it is finished with."""
+        run = self.goal_run()
+        mine = bool(run and rec.get("run") and run.get("started") == rec["run"])
+        if rec.get("run") and rec["state"] != "card" and not (mine and run["state"] in ("running", "planning")):
+            if rec.get("item"):
+                self._drop_check_item(rec["item"])
+            return False                    # the run was stopped, replaced or dismissed: not checked
+        if rec["state"] == "wait":
+            items = self._plan_items(rec["plans"])
+            held = PROGRESSING if self.away else None
+            from .engine import IN_FLIGHT
+            marks = ",".join("?" * len(rec["plans"]))
+            for _, eng in self.workspace_members():
+                if eng.store.query(f"SELECT COUNT(*) n FROM work_items WHERE plan_id IN ({marks}) AND archived=0 "
+                                   f"AND status IN {held or IN_FLIGHT}" + eng._not_stuck(), tuple(rec["plans"]))[0]["n"]:
+                    return True
+                low = min((it["id"] for _, e, it in items if e is eng), default=None)
+                if low is not None and eng._run_stuck(low - 1) is None:
+                    return True             # the deadlock watchdog has not had its say
+            planned = sum(1 for _, _, it in items if not it["parent_id"])
+            if planned < CHECK_ITEMS or all(it["status"] in ("cancelled", "retried") for _, _, it in items):
+                return False
+            return self._start_check(key, rec)
+        if rec["state"] == "check":
+            item = self._latest_attempt(rec["item"])
+            if item and item["status"] in PROGRESSING:
+                return True
+            if not item or item["status"] != "reported":
+                self._drop_check_item(rec["item"])
+                return self._check_result(rec, run if mine else None, None, "", item)
+            report = item["review"] or ""
+            said = _GOAL_LINE.findall(report)
+            if not said:
+                return self._check_result(rec, run if mine else None, None, "", item)
+            met = said[-1].lower() == "met"
+            short, note = self._game_short(rec, run if mine else None)
+            missing = "" if met else _GOAL_LINE.sub("", report).strip()[-2500:]
+            if short:
+                missing = (missing + "\n\n" if missing else "") + short
+            return self._check_result(rec, run if mine else None, met and not short, missing, item, note)
+        if rec["state"] == "wave" and (not run or run.get("state") in ("done", "unmet")):   # unmet: has its card
+            self._run_for_check(rec)
+        elif rec["state"] == "wave" and run["state"] == "stopped" and not rec.get("told"):
+            rec["told"] = True
+            self.log("orchestrator", "the goal check's extra wave waits for the stopped goal run: carry it on or "
+                                     "dismiss it")
+        return True
+
+    def _drop_check_item(self, iid):
+        item = self._latest_attempt(iid)
+        if item and item["status"] not in ("reported", "cancelled"):
+            try:
+                self.item_action(item["id"], "cancel")
+            except ValueError as e:
+                self.log("orchestrator", f"goal check: #{item['id']} could not be cancelled ({e})")
+
+    def _game_short(self, rec, run):
+        """(what the playtest says is short, a note for the result), in a game project: the loop must work and
+        FUN reach the design brief's bar. No score is no failure."""
+        game = next((e for _, e in self.workspace_members() if "game-unity" in e.packs_active()), None)
+        if not game:
+            return "", ""
+        gates = (run or {}).get("gates") or []
+        got = gates[-1] if gates else {}
+        if not gates:
+            for _, _, it in self._plan_items(rec["plans"]):
+                if it["task_type"] == "playtest" and it["status"] == "reported":
+                    got = _verdicts(it["review"] or "")
+        bar, short = fun_bar(game.design_brief_text()), []
+        if got.get("loop") == "broken":
+            short.append("The playtest says LOOP: broken; the core loop must work.")
+        if isinstance(got.get("fun"), float) and got["fun"] < bar:
+            short.append(f"The playtest says FUN {got['fun']:g}; the design brief's bar is {bar:g}.")
+        note = ""
+        if got.get("basis") == "code only":
+            note = CODE_ONLY
+        elif not isinstance(got.get("fun"), float):
+            note = "no playtest score to judge the game by"
+        return " ".join(short), note
+
+    def _check_result(self, rec, run, met, missing, item, note=""):
+        """Act on the check's answer: met True, False, or None for no answer. False once the record is done
+        with."""
+        if met is None or met:
+            said = (NO_ANSWER if met is None else "the goal check says the goal is met") + (f"; {note}" if note else "")
+            self.log("orchestrator", said)
+            if run:
+                run["checked"], run["why"] = True, "; ".join(x for x in (run.get("why"), said) if x)
+                self._save_run(run)
+            return False
+        iid = item["id"]
+        rec.update(item=None, report=iid, missing=missing)
+        if rec["waves"] < CHECK_WAVES and self.goal_runs_cfg()["enabled"]:
+            rec["waves"] += 1
+            self.log("orchestrator", f"the goal check says not met (#{iid}); one more wave "
+                                     f"({rec['waves']} of {CHECK_WAVES})")
+            if run:
+                self._check_wave(run, rec)
+                self._save_run(run)
+                rec["state"] = "run"
+            else:
+                rec["state"] = "wave"
+            return True
+        self.log("orchestrator", f"the goal is not met (#{iid}); it waits for you in Needs you")
+        rec.update(state="card", ts=time.time(), was=(run or {}).get("started"), run=None)
+        if run:
+            self._end_run(run, "unmet", note or f"the goal check found parts missing (#{iid})")
+        return True
+
+    def _check_wave(self, run, rec):
+        """Set a run up to plan one wave from the check's findings."""
+        path = self._report_path(self.store.get("work_items", rec["report"]))
+        run.update(done=False, why="", stalls=0, check_waves=rec["waves"],
+                   remaining=[f"what the goal check found missing (report #{rec['report']})"],
+                   next_goal=NEXT_FROM_CHECK.format(path=path, missing=rec["missing"]))
+        if rec.get("manual"):
+            run["manual"] = True
+
+    def _run_for_check(self, rec):
+        """A single plan's extra wave, as a goal run: its planning, limits and game checks apply."""
+        floors = {role: eng.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
+                  for role, eng in self.workspace_members()}
+        run = {"goal": rec["goal"], "epic": "", "wave": 1, "floor": floors.pop(self.workspace_role() or "", 0),
+               "floors": floors, "state": "running", "pending": "", "started": time.time(), "failures": 0,
+               "retry_at": 0, "goal_file": os.path.join(self.cfg.dir, GOAL_FILE), "plans": rec["plans"],
+               "single": True,                                      # never widened to an epic
+               "counted_wave": 1, "gated_wave": 1, "judged_wave": 1}     # its first wave is long settled
+        self._check_wave(run, rec)
+        self._save_run(run)
+        self._write_goal_file(run)
+        rec.update(state="run", run=run["started"])
+
+    def _check_answer(self, action, key):
+        """Your answer to the card: another wave, or accept the goal as it is."""
+        with self._check_lock:
+            recs = self._checks()
+            rec = recs.get(key or "")
+            if not rec or rec["state"] != "card":
+                raise ValueError("that goal no longer waits for you")
+            if action == "accept":
+                del recs[key]
+                run = self.goal_run()
+                if run and run.get("state") == "unmet" and run.get("started") == rec.get("was"):
+                    self.store.kv_set(KV, "")
+                self.log("orchestrator", "you accepted the goal as it is")
+            else:
+                rec.update(state="wave", manual=True)
+                self.log("orchestrator", "you asked for another wave; it is planned once no other goal run waits")
+            self._save_checks(recs)
+
     # ------------------------------------------------------------------ you
-    def goal_run_action(self, action):
+    def goal_run_action(self, action, check=None):
         """stop: end the run where it is. resume: carry a stopped run on (limits count again from now).
-        dismiss: clear a finished or stopped run's Needs you entry."""
+        dismiss: clear a finished or stopped run's Needs you entry. another and accept answer the goal check's
+        card (check: its key)."""
+        if action in ("another", "accept"):
+            self._check_answer(action, check)
+            return self.goal_run_view()
         run = self.goal_run()
         if not run:
             raise ValueError("no goal run")
@@ -687,6 +982,13 @@ class GoalRunMixin:
             out.append({"who": "orchestrator: next work", "key": f"idle{int(st['stopped'])}", "kind": "idle_stopped",
                         "ts": st["stopped"], "text": f"Nothing is left to do: the queue is empty and {st['tries']} plan(s) "
                         "in a row for the project's next work queued nothing. Plan a goal to carry on."})
+        for key, rec in self._checks().items():
+            if rec["state"] != "card":
+                continue
+            goal = " ".join(rec["goal"].split())[:120]
+            out.append({"who": "orchestrator: goal check", "key": f"gc{key}:{int(rec['ts'])}", "kind": "goal_unmet",
+                        "check": key, "ts": rec["ts"], "text": f"Not all of this goal is delivered: {goal}. Extra "
+                        f"waves planned for it: {rec['waves']}. Report #{rec['report']}:\n{rec['missing'][-600:]}"})
         run = self.goal_run()
         if not run or run.get("state") not in ("done", "stopped"):
             return out

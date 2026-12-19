@@ -85,7 +85,8 @@ REASON_CAP = 80
 # One line never takes more than this, so one long review cannot fill the cap.
 LINE_CAP = 300
 # "Did not pass first time": how far back it looks, its most lines and the longest one.
-FIRST_PASS_DAYS, FIRST_PASS_LINES, FIRST_PASS_LINE = 30, 6, 160
+FIRST_PASS_DAYS, FIRST_PASS_LINES, FIRST_PASS_LINE = 30, 4, 150
+RULES_PER_PLAN = 2
 FIRST_PASS_HEAD = f"Did not pass first time, last {FIRST_PASS_DAYS} days (plan so these do not recur):"
 # A group of RULE_AT items or more asks the orchestrator, which reads the code, for a specific rule.
 RULE_AT, RULE_MARK = 3, ", propose a rule"
@@ -247,7 +248,7 @@ class Policy:
         lines, asked = [], []
         for g in self.not_first_pass(store)[:FIRST_PASS_LINES]:
             line = f"- {g['type']}, {g['kind']}: {g['count']} (e.g. {g['example']})"[:FIRST_PASS_LINE]
-            if records and g["count"] >= RULE_AT:
+            if records and g["count"] >= RULE_AT and len(asked) < RULES_PER_PLAN:
                 key = f"rule_proposed:{g['type']}:{g['kind']}"
                 if g["count"] >= 2 * int(store.kv_get(key) or 0):
                     line += RULE_MARK

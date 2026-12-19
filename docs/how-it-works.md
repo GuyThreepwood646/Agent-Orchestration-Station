@@ -358,6 +358,22 @@ The run ends when a plan says nothing is left. It stops early when:
 Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
 on from there. STATE.md shows the run on its Orchestrator line.
 
+### The goal check
+
+A goal is done when it is met, not when the planner says so. Before a run would end as done, and once a
+single plan of 3 or more items has settled, AOS makes one read-only `feature-review` item on that type's
+tier. It gets your goal, the items and the files each changed, says for each part of the goal where it is
+delivered or what is missing, and ends with `GOAL: met` or `GOAL: not met`. In a game project the playtest
+counts too: the core loop must work and FUN must reach the design brief's bar ("fun bar: 8" in the brief;
+7 when it names no number). A playtest that only read code, or gave no score, does not fail the goal.
+
+Not met: AOS plans one more wave from the findings, as a goal run, at most twice per goal. After that (or at
+once when `goal_runs.enabled` is off) Needs you, and Telegram, show what is missing with **Plan another wave**
+and **Accept as it is**; nothing is accepted for you while you are away. A check that fails or gives no
+`GOAL:` line is not repeated: the run ends as it would have and says the check gave no answer. A stopped run,
+a plan of fewer than 3 items and a plan whose items were all cancelled are not checked. A workspace goal is
+checked once, by its host. `goal_runs.goal_check` (Settings) turns it off.
+
 With "Work without me" on and no run going, an empty queue does not stay empty: once nothing has been
 queued, running or waiting to merge for `goal_runs.idle_plan_minutes` (5) minutes, AOS asks the orchestrator
 for the project's next work, from its own plan (sprint or story status, epics, roadmap) and the records.
@@ -402,7 +418,7 @@ What a plan prompt sends. A plan does not repeat the whole project history. It s
 the records have not taken in yet, the open findings, the tried and dropped rows and the goal for this
 wave. Tried and dropped lists only the chains of attempts that were given up: each once, by its last
 attempt, with a short reason. A chain is left out when any attempt in it merged, applied or reported or
-is still going, or when a plan replaced it. Above them, under the same cap, up to six lines say what did
+is still going, or when a plan replaced it. Above them, under the same cap, up to four lines say what did
 not pass first time in the last 30 days (task type, send-back kind, count, one example). A line for three items
 or more asks the orchestrator for a specific rule for `RULES.md`, at most two per plan and again only when
 the count has doubled; a proposal waits in Needs you like any other. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings

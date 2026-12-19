@@ -574,9 +574,10 @@ DEFAULTS = {
     # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit).
     # idle_plan_minutes: with Work without me on and no run going, how long the queue may sit empty before
     # AOS asks the orchestrator for the project's next work (0: never). idle_plan_limit: such plans in a
-    # row that queue nothing before AOS stops asking and tells you.
+    # row that queue nothing before AOS stops asking and tells you. goal_check: one read-only review compares
+    # the goal with what was merged before it counts as done.
     "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
-                  "idle_plan_minutes": 5, "idle_plan_limit": 2},
+                  "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True},
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
@@ -1164,6 +1165,7 @@ def tidy(data):
     if isinstance(gr, dict):
         base = DEFAULTS["goal_runs"]
         gr["enabled"] = bool(gr.get("enabled", base["enabled"]))
+        gr["goal_check"] = bool(gr.get("goal_check", base["goal_check"]))
         gr["max_waves"] = _number(gr.get("max_waves"), base["max_waves"], 1, 1000, int)
         gr["max_stalled_waves"] = _number(gr.get("max_stalled_waves"), base["max_stalled_waves"], 1, 100, int)
         gr["max_spend_usd"] = _number(gr.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)

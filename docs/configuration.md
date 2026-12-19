@@ -216,6 +216,7 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | Setting | Default | What it does |
 |---|---|---|
 | `goal_runs.enabled` | `true` | Plan the next wave by itself once a wave is merged. Off: a run stops after its current wave |
+| `goal_runs.goal_check` | `true` | Compare the goal with what was merged before it counts as done ([The goal check](how-it-works.md#the-goal-check)) |
 | `goal_runs.max_waves` | `30` | The most waves one run plans |
 | `goal_runs.max_stalled_waves` | `2` | Waves in a row that merged nothing before the run stops |
 | `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |

@@ -1317,6 +1317,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     self._last_chapter_tick = time.time()
                     self.chapter_tick()
                     self.goal_run_tick()
+                    self.goal_check_tick()
                     self.idle_tick()
                     self.deadlock_tick()
                     self.orphan_tick()
@@ -5530,7 +5531,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.update("work_items", item["id"], status="failed", notes=why[:500])
         item = self.store.get("work_items", item["id"])
         auto = self.cfg["autonomy"]
-        if not auto.get("retry_failures", True):
+        if not auto.get("retry_failures", True) or (kind != "infra" and self.is_goal_check(item)):
             return None
         if kind == "infra":
             n, p = 0, item
@@ -7551,6 +7552,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not item:
             return ""
         if k == "item_failed":
+            if self.is_goal_check(item):
+                return ""                                  # the goal check is never repeated
             root = self._root(item)
             if self.store.kv_get(f"away_retry:{root['id']}"):
                 return ""                                  # one retry per item while you are away
@@ -8876,7 +8879,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                      f"{'queued' if self.cfg['auto_approve_plans'] else 'proposed'}")
             self.contracts_plan_done(theirs.get(self, {"work_items": []}) if ws else data, mine, sid)
             self.goal_run_after_plan(goal, data, [i for _, _, i in made], int(snap.get("max_id") or 0), followup,
-                                     floors)
+                                     floors, plan_id=plan_id)
             self.chapter_after_plan(mine)
         except Exception as e:
             self.log("error", f"orchestrator: {e}")
