@@ -56,7 +56,7 @@ Back to the [README](../README.md).
    wait for other items, or pass the question to you. `partial` is not reviewed: after the targeted
    check it goes straight back with its own list (send-back kind `incomplete`), at most twice per item
    and its follow-ups, then it is reviewed. In a Unity project, a type that may not run Unity is told to list
-   what it could not run as `NOT RUN HERE: <what> - <why>`, then `OTHER GAPS: none` or what it could still
+   what it could not run as `NOT RUN HERE: <what> - <why>; settled by <file or log>: <value or sight>`, then `OTHER GAPS: none` or what it could still
    have done. A `partial` with that line and `OTHER GAPS: none` is not sent back: it is checked and reviewed
    (never skipping review), the item's note says what was not run, and the reviewer is told that it is
    unverified and alone no reason to send the work back. AOS does not start a Unity run for it; items that
@@ -79,6 +79,12 @@ Back to the [README](../README.md).
    and the reviewer does not send back for work a listed one covers. Later attempts and split parts keep
    it; an item you made by hand has none. A brief of an item with dependencies also says what each merged
    or reported one built: changed files and the start of its report, 2,500 characters in all.
+   Once such an item has landed, what it could not run is an open point. Sessions of a type that runs Unity
+   get the open ones in their brief (the 10 newest, with how many were left out) and answer each with
+   `CHECK #<id>: confirmed | not confirmed | not looked at - <value read>`. `confirmed` closes it. `not
+   confirmed` closes it and lists it in the plan request as finding `#<id>.0`, as does a point that two
+   runs did not look at. A reverted item, or one a later landed item corrects, is dropped. No Unity run is
+   started for this.
 7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
    attempt's branch, with the findings in its brief. On the same tier it carries on in the previous
    session's own conversation and worktree, and is sent only the findings, so it keeps what it

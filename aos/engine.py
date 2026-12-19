@@ -36,6 +36,7 @@ from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
 from .findings import FindingsMixin
+from .openchecks import OpenChecksMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
@@ -866,7 +867,7 @@ def _hiccup_link(item):
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin):
+             ContractMixin, OpenChecksMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -3472,6 +3473,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 about = (about + "\n\n" if about else "") + external
         text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n"
                 + (about + "\n\n" if about else "") + item_text)
+        # A resumed conversation already has the list it was given.
+        checks = "" if conv and not report else self.checks_brief(item)
+        if checks:
+            text += "\n\n" + checks
         if tail:
             text += "\n\n" + tail
         with open(brief, "w", encoding="utf-8") as f:
@@ -4158,7 +4163,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not self._unity_barred(item):
             return ""
         found = re.findall(NOT_RUN_RE, providers.FILE_BLOCK.sub("", report or ""))
-        return "; ".join(x for x in found if not re.match(NOT_RUN_EMPTY_RE, x))[:300]
+        return "; ".join(x for x in found if not re.match(NOT_RUN_EMPTY_RE, x))[:400]
 
     def _images_likely(self, name, tt):
         """Whether sessions of this task type make or judge pictures, so they get the look instructions whole.
@@ -4764,6 +4769,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("item", f"#{item['id']} is blocked: {what[:200]}")
             self._consult(self.store.get("work_items", item["id"]), "question", ask)
             return
+        could_not = self._not_run(item, result)
+        if could_not:
+            self.checks_note(item, could_not)
+        if code == 0:
+            self.checks_take(item, result)
         if not changed:
             if code:
                 self._failed(item, f"the CLI exited with code {code} and changed nothing", "attempt",
@@ -5028,6 +5038,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except OSError as e:
             self.log("error", f"s{s['id']} scratch folder: {e}")
         ok = code == 0 and bool(report)
+        if ok:
+            self.checks_take(item, result)
         if item["task_type"] == VGAC_TYPE:
             self._vgac_take_marks(item, report)
         waits = _vgac_wait_ids(report) if ok and item["task_type"] == VGAC_TYPE else []
@@ -6018,6 +6030,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                tier=new_tier,
                                tier_reason=reason, round_=new_round, pass_mark=item["pass_mark"],
                                tests=item["tests"], start_from=start_from, resume=resume or carry)
+        if cur and cur["open_point"]:
+            # What the last attempt could not run stays owed, whether or not this one names it again.
+            self.store.update("work_items", new, open_point=cur["open_point"])
         if resume:
             self.log("item", f"#{new} resumes the conversation of s{session['id']} (#{item['id']})")
         if TIERS.index(new_tier) > TIERS.index(tier):

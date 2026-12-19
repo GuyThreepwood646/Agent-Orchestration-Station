@@ -121,7 +121,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_request_changes_root ON request_changes(root_id)",
 ]
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects", "open_point"}
 
 
 class Store:
@@ -166,7 +166,9 @@ class Store:
                        ("plan_id", "TEXT NOT NULL DEFAULT ''"), ("plan_goal", "TEXT NOT NULL DEFAULT ''"),
                        # On the first attempt: the request as first made, JSON {title, description, pass_mark,
                        # files, task_type}. And the earlier items whose own request this one makes true.
-                       ("asked", "TEXT NOT NULL DEFAULT ''"), ("corrects", "TEXT NOT NULL DEFAULT '[]'")],
+                       ("asked", "TEXT NOT NULL DEFAULT ''"), ("corrects", "TEXT NOT NULL DEFAULT '[]'"),
+                       # What the attempt could not run, and how a later run settled it (aos/openchecks.py).
+                       ("open_point", "TEXT NOT NULL DEFAULT '{}'")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),

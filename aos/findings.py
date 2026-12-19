@@ -6,6 +6,8 @@ visual-check or code-review) or one line an implementer or reporter ends its rep
     FINDING: <a defect it saw outside its own item, and where>
     IDEA: <a change that would make the product better to use or play, and where>
 
+An open point that a run did not confirm (aos/openchecks.py) is listed with them as #742.0.
+
 A finding is open until a later work item names its id in its title or description (#742 for a report,
 #742.2 for the second tagged line of item 742's report), or the orchestrator dismisses it with a reason.
 Every plan request lists the open ones, so a finding no plan has acted on keeps coming back instead of
@@ -69,10 +71,12 @@ class FindingsMixin:
         # A window of their own: many items that changed nothing never crowd out the reports and merged items.
         rows += self.store.query(cols + "WHERE status = 'no_changes' ORDER BY id DESC LIMIT 100")
         rows.sort(key=lambda r: r["id"], reverse=True)
-        if not rows:
+        points = self.store.query("SELECT MIN(id) AS n FROM work_items WHERE open_point != '{}'")[0]["n"]
+        if not rows and points is None:
             return []
-        later = self.store.query("SELECT id, title, description FROM work_items WHERE id > ? AND status <> 'cancelled'",
-                                 (min(r["id"] for r in rows),))
+        later = self.store.query("SELECT id, title, description, corrects FROM work_items WHERE id > ? "
+                                 "AND status <> 'cancelled'",
+                                 (min([r["id"] for r in rows] + ([points] if points else [])),))
         dismissed = self.findings_dismissed()
         named = {}
         for w in later:
@@ -85,7 +89,8 @@ class FindingsMixin:
                     return True
             return False
 
-        out = []
+        # First: a check a run saw fail is surer than a line a session noted.
+        out = self.check_findings(later, dismissed)
         for r in rows:
             text = r["review"] or ""
             if r["status"] in ("merged", "no_changes"):

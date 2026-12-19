@@ -133,7 +133,8 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 
 # Added to rule 2 only for a session that is barred from Unity in a Unity project.
 NOT_RUN_RULE = ("A check you cannot run for that reason goes under your report's first line as `NOT RUN HERE: "
-                "<what> - <why>`, then `OTHER GAPS: none` or what you could still have done.")
+                "<what> - <why>; settled by <file or log>: <value or sight>`, then `OTHER GAPS: none` or what you "
+                "could still have done.")
 # Put before the report a reviewer reads, when it names such a check.
 NOT_RUN_NOTE = ("(Not verified: {what}. The session is barred from running it, so that alone is no reason to send "
                 "the work back. Work it could have done and did not still is.)\n")
