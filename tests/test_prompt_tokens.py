@@ -241,7 +241,8 @@ follow = new_calls(start, "## Your questions are answered")
 assert len(follow) == 1 and resumed(follow[0]) == f"p{n_next}", follow
 fb = follow[0]["brief"]
 assert "B, please." in fb and "A or B?" in fb and "ask first: split the work" in fb and "unrelated goal" not in fb, fb
-assert "## Routing rules" not in fb and "## Your role" not in fb and len(fb) < 1500 and not PLACEHOLDER.search(fb)
+# Item brief paths in "what changed" depend on where the checkout lives: they are not counted.
+assert "## Routing rules" not in fb and "## Your role" not in fb and len(fb.replace(e.briefs_dir, "")) < 1500 and not PLACEHOLDER.search(fb)
 plan_sessions = e.store.query("SELECT DISTINCT chapter_id FROM sessions WHERE reason LIKE 'plan:%'")
 assert [r["chapter_id"] for r in plan_sessions] == [ch1["id"]], plan_sessions
 

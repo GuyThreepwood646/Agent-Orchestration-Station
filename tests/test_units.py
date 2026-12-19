@@ -581,6 +581,9 @@ assert "unity-editor" in _e.cfg["task_types"]["unity-scene"]["plan_notes"] and _
 print("OK unity-editor lane")
 
 # Clearing finished work removes the item worktrees nothing shown needs, leaked ones included.
+# The scheduler thread starts sessions for queued items every 2 s: under load it would start one in the middle of
+# this setup and add a worktree or change a status the count below depends on.
+_e.paused = True
 _root = _e.cfg.worktree_root
 _kept = _e.create_item("still shown")
 _gone = _e.create_item("cleared")
