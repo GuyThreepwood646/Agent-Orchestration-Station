@@ -28,6 +28,9 @@ LINK_WINDOW = 7 * DAY                            # a likely link's later item co
 NAMED = re.compile(r"(?<![\w#])#(\d+)(?![\w]|\.\d)")   # a bare #id: not #id.2 (a retry) or a longer word
 TOP_REPEATS = 5
 TOP_CHANGES = 5
+# For the optimizer: a type with fewer judged items shows no rate, so it cannot be acted on.
+MIN_JUDGED = 20
+TOP_REQUESTS = 10
 HIT_RATE = "estimated; about 2 in 3 of these links were right in a hand check"
 
 
@@ -114,23 +117,95 @@ def _scan(db, now):
     return its, chain, final, links, has_corrects
 
 
+def _judged(its, final, now):
+    """Only landed items old enough to judge are counted: JUDGE_AFTER after the landing."""
+    return {r: f for r, f in final.items() if now - (its[f]["ended"] or its[f]["updated"]) >= JUDGE_AFTER}
+
+
+def _by_type(its, roots):
+    out = defaultdict(list)
+    for r in roots:
+        out[its[r]["task_type"]].append(r)
+    return sorted(out.items())
+
+
+def _count(roots, links):
+    """A chain counts once: named if any link is, else likely. The two are never added together."""
+    out = {"landed": len(roots), "named": 0, "likely": 0}
+    for r in roots:
+        kinds = set(links.get(r, {}).values())
+        if kinds:
+            out["named" if "named" in kinds else "likely"] += 1
+    return out
+
+
+def _changes(db, its):
+    """The latest pass marks the orchestrator rewrote."""
+    if not list(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='request_changes'")):
+        return []
+    out = []
+    for c in db.execute("SELECT root_id, field, before, after, who, why FROM request_changes "
+                        "WHERE who='orchestrator' AND field='pass_mark' ORDER BY id DESC LIMIT ?", (TOP_CHANGES,)):
+        it = its.get(c["root_id"]) or {}
+        out.append({"root_id": c["root_id"], "title": it.get("title", "")[:90], "task_type": it.get("task_type", ""),
+                    "before": (c["before"] or "")[:200], "after": (c["after"] or "")[:200],
+                    "why": (c["why"] or "")[:200]})
+    return out
+
+
+def _request(it):
+    """The first request in one line: the frozen copy where there is one, else the row."""
+    try:
+        asked = json.loads(it.get("asked") or "{}")
+    except (TypeError, ValueError):
+        asked = {}
+    text = f"{asked.get('title') or it['title']}: {_strip(asked.get('description') or it['description'])}"
+    return " ".join(text.split())[:200]
+
+
+def optimizer_block(db, cfg, now=None):
+    """The came-back figures the model optimizer reads, per task type and starting tier. A type with fewer than
+    MIN_JUDGED judged items says "too few" and carries no figure that could be read as a rate."""
+    now = time.time() if now is None else now
+    its, chain, final, links, _ = _scan(db, now)
+    judged = _judged(its, final, now)
+    by_item = _rework_costs(db, cfg)
+    cost = {r: sum(by_item.get(i, 0.0) for i in chain[r]) for r in judged}
+    types, enough = [], set()
+    for name, roots in _by_type(its, judged):
+        if len(roots) < MIN_JUDGED:
+            types.append({"task_type": name, "landed": len(roots), "evidence": "too few"})
+            continue
+        enough.update(roots)
+        row = {"task_type": name, **_count(roots, links)}
+        row["named_rate"] = round(row["named"] / row["landed"], 2)
+        row["likely_rate"] = round(row["likely"] / row["landed"], 2)
+        row["corrections_cost"] = round(sum(cost[r] for r in roots), 2)
+        tiers = defaultdict(list)
+        for r in roots:                             # the tier the chain started on
+            tiers[its[r].get("tier") or ""].append(r)
+        row["by_starting_tier"] = [{"tier": t, **_count(rs, links), "corrections_cost": round(sum(cost[r] for r in rs), 2)}
+                                   for t, rs in sorted(tiers.items())]
+        types.append(row)
+    worst = sorted((r for r in enough if links.get(r)), key=lambda r: (-len(links[r]), r))[:TOP_REQUESTS]
+    return {
+        "meaning": "Landed first items that a later item had to redo. named: the planner said so. likely: "
+                   + HIT_RATE + ". Never add the two. corrections_cost comes from the rework rule, not from these links.",
+        "types": types,
+        "most_corrected": [{"item": r, "task_type": its[r]["task_type"], "request": _request(its[r]),
+                            "named": sorted(w for w, k in links[r].items() if k == "named"),
+                            "likely": sorted(w for w, k in links[r].items() if k == "likely")} for r in worst],
+        "pass_marks_changed": _changes(db, its),
+    }
+
+
 def analyse(db, now=None):
     """The figures for one database connection (rows as sqlite3.Row). Returns a dict for the Reports page."""
     now = time.time() if now is None else now
     its, chain, final, links, has_corrects = _scan(db, now)
-    # Only landed items old enough to judge are counted: JUDGE_AFTER after the landing.
-    judged = {r: f for r, f in final.items() if now - (its[f]["ended"] or its[f]["updated"]) >= JUDGE_AFTER}
-    types = defaultdict(lambda: {"landed": 0, "named": 0, "likely": 0})
-    for r in judged:
-        t = types[its[r]["task_type"]]
-        t["landed"] += 1
-        kinds = set(links.get(r, {}).values())
-        if "named" in kinds:
-            t["named"] += 1
-        elif "likely" in kinds:
-            t["likely"] += 1
+    judged = _judged(its, final, now)
     pending = sum(1 for r, f in final.items() if r not in judged)   # landed in the last day, not counted yet
-    rows = [{"task_type": name, **types[name]} for name in sorted(types)]
+    rows = [{"task_type": name, **_count(roots, links)} for name, roots in _by_type(its, judged)]
     total = {k: sum(r[k] for r in rows) for k in ("landed", "named", "likely")}
 
     # Corrected more than once: judged chains with two or more links.
@@ -141,15 +216,7 @@ def analyse(db, now=None):
                             "later": sorted(ls)})
     repeats.sort(key=lambda x: (-len(x["later"]), x["item"]))
 
-    changes = []
-    if "request_changes" in {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
-        for c in db.execute("SELECT root_id, field, before, after, who, why FROM request_changes "
-                            "WHERE who='orchestrator' AND field='pass_mark' ORDER BY id DESC LIMIT ?", (TOP_CHANGES,)):
-            changes.append({"root_id": c["root_id"], "title": (its.get(c["root_id"]) or {}).get("title", "")[:90],
-                            "before": (c["before"] or "")[:200], "after": (c["after"] or "")[:200],
-                            "why": (c["why"] or "")[:200]})
-
-    return {"total": total, "pending": pending, "by_type": rows, "repeats": repeats[:TOP_REPEATS], "changed": changes,
+    return {"total": total, "pending": pending, "by_type": rows, "repeats": repeats[:TOP_REPEATS], "changed": _changes(db, its),
             "field": has_corrects, "hit_rate": HIT_RATE,
             "meaning": ("Landed work that a later item had to redo to make the first request true. A project "
                         "that checks more finds more.")}
@@ -170,18 +237,23 @@ def report(db_path, cfg, now=None):
 
 
 def _corrections_cost(db, cfg):
-    """Cost of the later items that reworked each type's landed work, from optdata.enrich (its rework rule)."""
+    """Cost of the later items that reworked each type's landed work."""
+    task = {r["id"]: r["task_type"] for r in db.execute("SELECT id, task_type FROM work_items")}
+    out = defaultdict(float)
+    for i, cost in _rework_costs(db, cfg).items():
+        if i in task:
+            out[task[i]] += cost
+    return out
+
+
+def _rework_costs(db, cfg):
+    """Cost of the later items that reworked each merged item, from optdata.enrich (its rework rule)."""
     class _Q:
         def query(self, sql, args=()):
             return [dict(r) for r in db.execute(sql, args)]
     spent = {r["work_item_id"]: r["c"] for r in db.execute(
         "SELECT work_item_id, SUM(cost_usd) c FROM sessions WHERE work_item_id IS NOT NULL GROUP BY work_item_id")}
-    rows = [{"id": i, "all_in_cost": spent.get(i) or 0.0}
-            for (i,) in db.execute("SELECT id FROM work_items")]
-    data = optdata.enrich(_Q(), cfg, {"item_attempts": rows})
-    task = {r["id"]: r["task_type"] for r in db.execute("SELECT id, task_type FROM work_items")}
-    out = defaultdict(float)
-    for row in data.get("item_attempts") or []:
-        if row["id"] in task:
-            out[task[row["id"]]] += row.get("rework_cost") or 0.0
-    return out
+    rows = [{"id": i["id"], "all_in_cost": spent.get(i["id"]) or 0.0}
+            for i in db.execute("SELECT id FROM work_items")]
+    data = optdata.enrich(_Q(), cfg, {"item_attempts": rows}, came_back=False)
+    return {row["id"]: row.get("rework_cost") or 0.0 for row in data.get("item_attempts") or []}

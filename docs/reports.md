@@ -76,6 +76,10 @@ on a higher tier is charged to the cheap start. On top of that the data carries:
 - time each item spent queued, in review and waiting on you, from a history of its status changes;
 - rework: later bugfix or debugging items (or any naming the item as `#id`) that touched the same
   files within 7 days of a merge, their cost split across the merges they fixed;
+- work that came back, per task type and starting tier (named and likely links apart), the 10 most redone
+  requests and the pass marks changed on the way. A type with fewer than 20 landed items old enough to judge
+  shows "too few" and no rate. From this the optimizer may also suggest up to 2 lines of planner wording for a
+  task type; these show as advice only, so nothing changes;
 - for each pair of starting tiers, the difference in cost per merge with a 90% bootstrap range, so a
   gap that is only noise is called that;
 - an estimate for sessions whose CLI reports no price, from `optimizer.reference_prices`.
