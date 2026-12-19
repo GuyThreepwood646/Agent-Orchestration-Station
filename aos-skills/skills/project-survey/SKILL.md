@@ -54,7 +54,7 @@ Surveyed: <YYYY-MM-DD> at commit <sha>
 - **Build, run and test.** One bullet per command: the exact command in backticks, what it does, and where it is defined as `path:line`.
 - **Conventions.** One bullet per convention: naming, structure, error handling, test style, formatting and lint tools. Each bullet has one example as `path:line`.
 - **Guidance files.** A markdown table with exactly these columns: `| Path | Summary | Read by |`. Path is in backticks. Summary is one line of what the file says. Read by is a comma list of AOS task types: `feature`, `bugfix`, `ui`, `tests`, `docs`, `code-review`; or `all` when every task should read it. Cover README, CLAUDE.md, AGENTS.md, CONTRIBUTING, .cursorrules, docs/, decision records, .editorconfig and lint configs, whichever exist. Leave out a row for a file that does not exist.
-- **Suggested settings.** One fenced `json` block, an object with exactly these keys: `"test_command"` (a string, or `null` when no test command is found), `"packs"` (a list of strings, empty when none), `"copy_files"` (a list of paths the worktree needs and that are not tracked, such as `.env.example`; empty when none).
+- **Suggested settings.** One fenced `json` block, an object with exactly these keys: `"test_command"` (a string, or `null` when no test command is found), `"packs"` (a list of strings, empty when none), `"copy_files"` (a list of paths the worktree needs and that are not tracked, such as `.env.example`; empty when none), `"pre_review_checks"` (a list of commands the repository defines for a build, typecheck or lint, such as `npm run build`; empty when none).
 - **Candidate contracts.** One fenced `json` block: a list. Each item is an object with exactly these keys: `"name"`, `"kind"`, `"owner"`, `"used_by"` (a list), `"files"` (a list of `path` or `path:line`), `"evidence"` (one string, with the file that shows the use), and `"change"`. `kind` is one of `api`, `types`, `schema`, `spec`, `tokens`, `golden`, `env`. `change` is one of `with-users`, `approve`, `free`. Use the default for the kind unless the project clearly says otherwise: `with-users` for api, types, schema and env; `approve` for spec, tokens and golden.
 
 Facts only. No recommendations, no "should", no "consider". If a fact is uncertain, say so in the fact and name what you looked at.
@@ -64,7 +64,7 @@ Facts only. No recommendations, no "should", no "consider". If a fact is uncerta
 Suggested settings:
 
 ```json
-{"test_command": "python -m pytest tests", "packs": [], "copy_files": [".env.example"]}
+{"test_command": "python -m pytest tests", "packs": [], "copy_files": [".env.example"], "pre_review_checks": []}
 ```
 
 Candidate contracts, one API used by the UI and one design token file:

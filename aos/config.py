@@ -773,6 +773,11 @@ DEFAULTS = {
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
+    # Checks run in an item's worktree after its session ends and before its targeted test, for example a build,
+    # a typecheck or a lint: the same rules as the targeted test (allowed programs, no shell, the same timeout).
+    # A real failure goes back to the same conversation with its output; a check that could not run is noted
+    # for the reviewer. Empty: nothing runs. Proposed by the survey, applied when you approve it (GATED).
+    "pre_review_checks": [],
     # Housekeeping, checked hourly. Finished work older than clear_after_days is cleared (hidden).
     # Cleared work older than delete_files_after_days loses its files (logs, prompts, evidence, any
     # worktree or branch left behind); older than delete_after_days its database rows go too, with
@@ -946,7 +951,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")

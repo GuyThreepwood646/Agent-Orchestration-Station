@@ -142,6 +142,29 @@ wait(e, lambda: e.store.get("work_items", other)["status"] in ("ready", "review"
 s = e.store.get("sessions", e.store.get("work_items", other)["session_id"])
 assert "not run" in s["tests_output"] and os.path.exists(os.path.join(s["worktree"], "a.py")), s["tests_output"]
 
+# 4b. A failing pre_review_checks command sends the item back through the engine: its findings name the command and
+# no reviewer session is started for it. A check that cannot run (a missing program) is a note, never a send-back.
+c["pre_review_checks"] = [f'"{PY}" -c "raise SystemExit(3)"']
+e.cfg.update(c)
+pre_bad = e.create_item("add fp", task_type="t", files=["p.py"])
+wait(e, lambda: e.store.get("work_items", pre_bad)["status"] == "sent_back")
+c["pre_review_checks"] = []                  # the next attempt runs clean, so the chain stops here
+e.cfg.update(c)
+assert "raise SystemExit(3)" in e.store.get("work_items", pre_bad)["review"], e.store.get("work_items", pre_bad)["review"]
+assert not e.store.query("SELECT id FROM sessions WHERE role='reviewer' AND work_item_id=?", (pre_bad,))
+pre_child = e.store.query("SELECT id FROM work_items WHERE parent_id=?", (pre_bad,))[0]["id"]
+wait(e, lambda: e.store.get("work_items", pre_child)["status"] == "ready")
+e.item_action(pre_child, "cancel")
+c["allowed_test_prefixes"] = ["python", "no-such-check-aos"]
+c["pre_review_checks"] = ["no-such-check-aos --x"]
+e.cfg.update(c)
+ps = e.store.get("sessions", e.store.get("work_items", evil)["session_id"])
+st, note = e._run_pre_review_checks(e.store.get("work_items", evil), ps)
+assert st == "pass" and "could not run" in note, (st, note)
+c["pre_review_checks"] = []
+c["allowed_test_prefixes"] = ["python"]
+e.cfg.update(c)
+
 # 5. Briefs carry the skill-standard fields and the training background; the routing log has rows.
 brief = e._implementer_brief(e.store.get("work_items", good), "agent/x", "m-cheap", "cheap", "default",
                              None, {}, c["providers"]["fake-cheap"])

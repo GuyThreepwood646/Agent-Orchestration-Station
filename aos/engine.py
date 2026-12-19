@@ -4301,23 +4301,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    "Keep the right text in each place and delete the marker lines."],
                             "conflict markers in the change", kind="bug")
             return
-        # Targeted tests first: a failure goes straight back, with no need to spend a review on it.
-        ok, test_note = self._run_targeted_tests(item, s)
-        if ok is False:
+        # The checks before review (pre_review_checks) and the targeted test: a real failure goes straight back,
+        # with no need to spend a review on it. A check that could not run is noted for the reviewer instead.
+        pre, pre_note = self._run_pre_review_checks(item, s)
+        if pre == "fail":
+            self._send_back(item, [f"1. {pre_note}"], "checks before review failed")
+            return
+        status, test_note = self._run_targeted_tests(item, s)
+        if status == "fail":
             self._send_back(item, [f"1. The targeted check `{item['tests']}` failed. Make it pass. "
                                    f"End of its output:\n{test_note}"], "targeted tests failed")
             return
         if self._send_partial(item, result):
             return                                   # no review: the session itself says it is not done
-        skip = self._review_skip(item, wt, s, ok, violations)
+        check_ok = {"pass": True, "fail": False}.get(status)
+        # A check that could not run is for the reviewer to look at, so the item may not skip review.
+        skip = "" if pre_note else self._review_skip(item, wt, s, check_ok, violations)
+        shown = " ".join(x for x in (pre_note, test_note if status in ("pass", "env") else "") if x)
         if self.cfg["review"]["enabled"] and not skip:
             self.store.update("work_items", item["id"], status="review", review="",
-                              notes=note + " Waiting for review." + (f" {test_note}" if ok else ""))
+                              notes=note + " Waiting for review." + (f" {shown}" if shown else ""))
         elif skip:
             self.store.update("work_items", item["id"], status="ready", ready_at=time.time(),
                               review=f"Review skipped: {skip}.", notes=note + f" Review skipped: {skip}.")
         else:
-            self.store.update("work_items", item["id"], status="ready", ready_at=time.time(), notes=note)
+            self.store.update("work_items", item["id"], status="ready", ready_at=time.time(),
+                              notes=note + (f" {shown}" if shown else ""))
 
     def _send_partial(self, item, report):
         """A "STATUS: partial" report goes straight back with its own list, on the same tier and
@@ -4777,16 +4786,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return (f"small {item['task_type']} change ({lines} lines)"
                 + (", targeted check passed" if check_ok else ""))
 
-    def _run_targeted_tests(self, item, session):
-        """Returns (True, note) on pass, (False, output tail) on fail, (None, note) when not run."""
-        cmd = (item["tests"] or "").strip()
-        if not cmd or not self.cfg.trusted:
-            return None, ""
+    def _run_check(self, item, session, cmd):
+        """Run one check command in the item's worktree. Returns (exit code, output tail), or (None, why) when the
+        command may not run here. -1 is an environment fault: a timeout, a busy tool, a program that is not there."""
         allowed, why = self._test_allowed(cmd)
         if not allowed:
-            note = f"Targeted check not run: {why}."
-            self.store.update("sessions", session["id"], tests_output=note)
-            return None, note
+            return None, why
         try:
             # No shell: ; & | > inside the command are plain text for the program, so a planned check
             # cannot chain a second command.
@@ -4796,22 +4801,66 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 t = self.tools.spec(tool)
                 code, out = self.tools.run(tool, argv, session["worktree"], t.get("timeout_minutes", 15) * 60,
                                            self._fits_tool)
-                out = out[-3000:]
-            else:
-                exe = shutil.which(argv[0]) if argv else None
-                if not exe:
-                    raise FileNotFoundError(f"'{argv[0] if argv else cmd}' was not found")
-                p = subprocess.run([exe, *argv[1:]], cwd=session["worktree"], capture_output=True, text=True,
-                                   encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
-                                   timeout=self.cfg["targeted_test_timeout_minutes"] * 60)
-                out, code = (p.stdout + p.stderr)[-3000:], p.returncode
+                return code, out[-3000:]
+            exe = shutil.which(argv[0]) if argv else None
+            if not exe:
+                raise FileNotFoundError(f"'{argv[0] if argv else cmd}' was not found")
+            p = subprocess.run([exe, *argv[1:]], cwd=session["worktree"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                               timeout=self.cfg["targeted_test_timeout_minutes"] * 60)
+            return p.returncode, (p.stdout + p.stderr)[-3000:]
         except subprocess.TimeoutExpired:
-            out, code = "timed out", -1
+            return -1, "timed out"
         except (OSError, ValueError) as e:
-            out, code = f"could not run: {e}", -1
-        self.store.update("sessions", session["id"], tests_output=f"$ {cmd}\nexit {code}\n{out}")
+            return -1, f"could not run: {e}"
+
+    def _add_check_output(self, session, text):
+        """Append a check's output to the session's tests_output, which the reviewer reads."""
+        prior = self.store.get("sessions", session["id"])["tests_output"] or ""
+        self.store.update("sessions", session["id"], tests_output=(prior + "\n\n" if prior else "") + text)
+
+    def _run_pre_review_checks(self, item, session):
+        """The pre_review_checks, in order, before the targeted test. Returns (status, text): "fail" with the
+        text the item goes back with (the first real failure stops the rest), or "pass" with the notes for the
+        reviewer (checks that were refused or could not run; "" when there are none)."""
+        checks = [c.strip() for c in (self.cfg["pre_review_checks"] or []) if (c or "").strip()]
+        if not checks or not self.cfg.trusted:
+            return "pass", ""
+        notes = []
+        for cmd in checks:
+            code, out = self._run_check(item, session, cmd)
+            if code is None:
+                notes.append(f"Check not run: {out}.")
+                self._add_check_output(session, f"$ {cmd}\nnot run: {out}")
+            elif code == -1:
+                notes.append(f"Check `{cmd}` could not run ({out}); check it by hand.")
+                self._add_check_output(session, f"$ {cmd}\nexit {code}\n{out}")
+            elif code != 0:
+                self._add_check_output(session, f"$ {cmd}\nexit {code}\n{out}")
+                self.log("tests", f"#{item['id']} check before review failed: {cmd}")
+                return "fail", f"The check `{cmd}` failed. Make it pass. End of its output:\n{out[-1500:]}"
+            else:
+                self._add_check_output(session, f"$ {cmd}\nexit 0")
+        return "pass", " ".join(notes)
+
+    def _run_targeted_tests(self, item, session):
+        """(status, note): "pass" with a note; "fail" with the output tail; "env" when the check could not run
+        (timeout, busy tool, missing program) and the reviewer is told; "skip" when it is not run here."""
+        cmd = (item["tests"] or "").strip()
+        if not cmd or not self.cfg.trusted:
+            return "skip", ""
+        code, out = self._run_check(item, session, cmd)
+        if code is None:
+            note = f"Targeted check not run: {out}."
+            self._add_check_output(session, note)
+            return "skip", note
+        self._add_check_output(session, f"$ {cmd}\nexit {code}\n{out}")
         self.log("tests", f"#{item['id']} targeted check {'passed' if code == 0 else 'failed'}: {cmd}")
-        return (True, "Targeted check passed.") if code == 0 else (False, out[-1500:])
+        if code == 0:
+            return "pass", "Targeted check passed."
+        if code == -1:
+            return "env", f"Targeted check could not run ({out}); check it by hand."
+        return "fail", out[-1500:]
 
     # ------------------------------------------------------------------ review
     def schedule_reviews(self):

@@ -124,7 +124,7 @@ def parse_map(text):
 
 
 def _default_settings():
-    return {"test_command": None, "packs": [], "copy_files": []}
+    return {"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": []}
 
 
 def _str_list(value, label, warnings):
@@ -191,6 +191,9 @@ def _settings(body, warnings):
         settings["packs"] = _str_list(data["packs"], "packs", warnings)
     if "copy_files" in data:
         settings["copy_files"] = _str_list(data["copy_files"], "copy_files", warnings)
+    # Optional: older surveys have no such key, and that is not a warning.
+    if "pre_review_checks" in data:
+        settings["pre_review_checks"] = _str_list(data["pre_review_checks"], "pre_review_checks", warnings)
     return settings
 
 

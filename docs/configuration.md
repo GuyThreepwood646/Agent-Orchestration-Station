@@ -100,6 +100,7 @@ environment. It is all off until you fill it in. Settings, **Preparing worktrees
 | Config key | Default |
 |---|---|
 | `worktree_setup.copy_files` | `[]` |
+| `pre_review_checks` | `[]` |
 | `worktree_setup.install_command` | `""` |
 | `worktree_setup.install_in` | `["work", "lane", "integration"]` |
 | `worktree_setup.install_when_changed` | `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `requirements*.txt`, `poetry.lock`, `uv.lock` |

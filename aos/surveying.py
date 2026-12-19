@@ -230,7 +230,7 @@ class SurveyMixin:
     # ---------------------------------------------------------------- the settings the survey suggests
     def survey_settings_diff(self):
         """[{"key", "label", "now", "suggested", "set"}]: what the survey suggests that the config lacks. test_command
-        replaces; packs and copy_files only add. Nothing for a value the survey left empty."""
+        replaces; packs and copy_files only add; pre_review_checks replaces. Nothing for a value the survey left empty."""
         sug = self._survey_json("survey:settings", None)
         if not isinstance(sug, dict):
             return []
@@ -252,6 +252,11 @@ class SurveyMixin:
         if add:
             out.append({"key": "copy_files", "label": "Worktree setup: files to copy", "now": ", ".join(have) or "(none)",
                         "suggested": "add " + ", ".join(add), "set": have + add})
+        checks = [c.strip() for c in sug.get("pre_review_checks") or [] if isinstance(c, str) and c.strip()]
+        now_checks = [c.strip() for c in self.cfg["pre_review_checks"] or [] if (c or "").strip()]
+        if checks and checks != now_checks:
+            out.append({"key": "pre_review_checks", "label": "Checks before review", "now": ", ".join(now_checks) or "(none)",
+                        "suggested": ", ".join(checks), "set": checks})
         return out
 
     def _settings_digest(self, diff):
@@ -272,6 +277,8 @@ class SurveyMixin:
             elif d["key"] == "copy_files":
                 ws = data.get("worktree_setup")
                 data["worktree_setup"] = dict(ws if isinstance(ws, dict) else {}, copy_files=d["set"])
+            elif d["key"] == "pre_review_checks":
+                data["pre_review_checks"] = d["set"]
         self.cfg.update(data)
         self.log("survey", "applied the survey's suggested settings: " + ", ".join(d["key"] for d in diff))
         return {"applied": [d["key"] for d in diff]}

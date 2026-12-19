@@ -832,6 +832,10 @@
           <textarea id="batchChecks" rows="2" class="mono" placeholder="Extra checks run once per batch after the test command, one per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea>
         </div>
         <div class="row">
+          <label class="shrink muted lblw">Checks before review</label>
+          <textarea id="preReviewChecks" rows="2" class="mono" placeholder="Checks run in each item's worktree before its targeted test, one per line, e.g.&#10;npm run build"></textarea>
+        </div>
+        <div class="row">
           <label class="shrink muted lblw">Test command</label>
           <input id="testCmd" placeholder="e.g. python -m pytest -q   (empty = merge without testing)">
         </div>
@@ -3104,6 +3108,7 @@ function loadCfgForms() {
   $("#pwPath").value = (tl.playwright || {}).browsers_path || "";
   $("#vgacUrl").value = vc.url || "http://127.0.0.1:8765"; $("#vgacExe").value = vc.exe || "";
   $("#batchChecks").value = (c.batch_checks || []).join("\n");
+  $("#preReviewChecks").value = (c.pre_review_checks || []).join("\n");
   $("#toolsNote").textContent = Object.entries(ts).map(([n, t]) => `${n}: ${t.exe ? t.exe : "not found"}`
     + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
     + ". Checks starting with 'unity' or 'blender' run headless; Unity runs one at a time.";
@@ -3942,6 +3947,7 @@ $("#saveSimple").onclick = async () => {
   c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
   c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_files_after_days: Math.max(0, +$("#hkDeleteFiles").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
   c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
+  c.pre_review_checks = $("#preReviewChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
   c.worktree_setup = {...(c.worktree_setup || {}),
     copy_files: $("#wsCopy").value.split("\n").map(x => x.trim()).filter(Boolean),
     install_command: $("#wsInstall").value.trim(),

@@ -49,8 +49,10 @@ Back to the [README](../README.md).
    wait for other items, or pass the question to you. `partial` is not reviewed: after the targeted
    check it goes straight back with its own list (send-back kind `incomplete`), at most twice per item
    and its follow-ups, then it is reviewed. A missing or unreadable line changes nothing. It runs the item's
-   targeted check (without a shell, and only if it starts with an allowed program). A failing check
-   sends the item back at once. Conflict markers (`<<<<<<<` and `>>>>>>>` added by the change, in a file
+   targeted check (without a shell, and only if it starts with an allowed program). Before it, the
+   `pre_review_checks` setting (build, typecheck, lint; empty by default) runs in the same way. A failing
+   check sends the item back at once. A check that times out, finds its tool busy or cannot find its
+   program is not a failure: nothing is sent back, and the reviewer is told to check it by hand. Conflict markers (`<<<<<<<` and `>>>>>>>` added by the change, in a file
    whose name does not say "conflict") send it back at once as kind `bug`, before any check or review.
    Otherwise a reviewer model (Sonnet by default) reads the diff against
    the pass mark, with AOS's review rules, and accepts it or sends it back with numbered
