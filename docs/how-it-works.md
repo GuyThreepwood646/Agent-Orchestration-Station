@@ -73,6 +73,11 @@ Back to the [README](../README.md).
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
    A small change of the types in `review.skip_small` skips review only when the item claims files,
    stayed in them, changed no binary or test file and passed its targeted check (or names none).
+   **Quality trial.** The reviewer of a `ui`, `bugfix` or `debugging` item also answers a short list of yes-or-no
+   questions in a `quality` field of its JSON (`aos/quality_trial.py`). AOS stores the answers on the item and does
+   nothing else with them: a "no" never sends work back or changes a verdict, and a broken field is ignored.
+   Implementers never see the list. It stops by itself after 50 reviewed items a type; `quality_trial.enabled`
+   turns it off. The answers are in the item's `quality` column, with the list's version.
    **The whole goal.** An item a plan made carries that plan and its goal (600 characters; in a goal run,
    your goal, not the wave's text). Its brief and its review show the goal and up to 12 other items of
    the same plan, those it depends on or that depend on it first: the implementer fits its work to them,

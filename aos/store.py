@@ -168,7 +168,9 @@ class Store:
                        # files, task_type}. And the earlier items whose own request this one makes true.
                        ("asked", "TEXT NOT NULL DEFAULT ''"), ("corrects", "TEXT NOT NULL DEFAULT '[]'"),
                        # What the attempt could not run, and how a later run settled it (aos/openchecks.py).
-                       ("open_point", "TEXT NOT NULL DEFAULT '{}'")],
+                       ("open_point", "TEXT NOT NULL DEFAULT '{}'"),
+                       # The reviewer's quality answers on the trial (aos/quality_trial.py): {"v", "answers"} JSON.
+                       ("quality", "TEXT NOT NULL DEFAULT ''")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
