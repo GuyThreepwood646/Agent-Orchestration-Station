@@ -175,7 +175,8 @@ class Telegram:
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
         return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
-                "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
+                "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
+                "usage_limit": [("Resume now", "resume"), ("Keep waiting", "keep waiting")],
                 "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
                 "vgac_commit": [("Commit them", "commit")],
                 "signed_out": [("I've signed in", "check")],
@@ -237,7 +238,7 @@ class Telegram:
         if k == "proposed":
             return f"{tag}{n['text']}.\nReply yes to approve them all, or look at them in the dashboard first."
         if k == "item_failed":
-            return f"{tag}{n['text']}\nReply retry or cancel."
+            return f"{tag}{n['text']}\nReply retry (carries on from the earlier work), start clean or cancel."
         if k == "review_stuck":
             return f"{tag}{n['text']}\nReply accept, review again, or send back followed by what to fix."
         if k == "requirement":
@@ -251,6 +252,8 @@ class Telegram:
             how = f" (it runs {n['login']})" if n.get("login") else ""
             return (f"{tag}{n['text']}\nIt said: {n.get('said', '')}\n\nSigning in needs the computer: press Sign in "
                     f"under Needs you in the dashboard{how}. AOS notices by itself; reply check to look now.")
+        if k == "usage_limit":
+            return f"{tag}{n['text']}\nIt said: {n.get('said', '')}\nReply resume or keep waiting."
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
@@ -617,10 +620,13 @@ class Telegram:
                 if low in ("retry", "try again", "again"):
                     new = eng.item_action(iid, "requeue")
                     return f"Retrying #{iid}" + (f" as #{new}." if new else ".")
+                if low == "start clean":
+                    new = eng.item_action(iid, "start_clean")
+                    return f"Starting #{iid} clean" + (f" as #{new}." if new else ".")
                 if low == "cancel":
                     eng.item_action(iid, "cancel")
                     return f"Cancelled #{iid}."
-                return "Reply retry or cancel."
+                return "Reply retry, start clean or cancel."
             if k == "review_stuck":
                 if low in ("accept", "accepted") or low in YES:
                     eng.item_action(iid, "accept")
@@ -659,6 +665,15 @@ class Telegram:
                 if low in ("commit", "commit them") or low in YES:
                     return f"Done: {eng.item_action(iid, 'commit_vgac')}. The items waiting for them can start."
                 return "Reply commit to commit the files, or commit them yourself."
+            if k == "usage_limit":
+                p = t.get("provider")
+                if low in ("resume", "resume now"):
+                    eng.resume_provider(p)
+                    return f"{p} is tried again now."
+                if low == "keep waiting":
+                    eng.keep_waiting(p)
+                    return f"Waiting for {p}. It carries on by itself."
+                return "Reply resume or keep waiting."
             if k == "signed_out":
                 if low in ("check", "done", "signed in", "i've signed in", "ive signed in") or low in YES:
                     p = t.get("provider")

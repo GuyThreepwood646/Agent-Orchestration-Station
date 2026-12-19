@@ -523,7 +523,7 @@ def make_handler(app, port):
                                           tier_reason="user override" if b.get("tier") else "",
                                           pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""))
                     return self._send(200, {"id": iid})
-                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
+                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|start_clean|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
                 if m:
                     r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"))
                     return self._send(200, {"result": r} if m.group(2) == "commit_vgac" else {"id": r})
@@ -539,6 +539,9 @@ def make_handler(app, port):
                     return self._send(200, {"result": eng.open_signin(b.get("provider", ""))})
                 if p == "/api/providers/signin_check":
                     return self._send(200, {"signed_in": eng.check_signin(b.get("provider", ""), force=True)})
+                if p == "/api/providers/resume":
+                    (eng.keep_waiting if b.get("keep") else eng.resume_provider)(b.get("provider", ""))
+                    return self._send(200, {"ok": True})
                 if p == "/api/checkout/clear_untracked":
                     return self._send(200, {"result": eng.set_clear_untracked(b.get("on"))})
                 if p == "/api/checkout/settle":

@@ -85,5 +85,13 @@ assert want["gpu_gb"] > have["gpu_gb"], "control: the plain type still lacks it"
 have = e._grants(e.store.get("work_items", e.create_item("more icons", "", "art", ["m.py"])))
 assert want["gpu_gb"] <= have["gpu_gb"] and all(u in have["services"] for u in want["services"]), (want, have)
 
+# 6. A grant the orchestrator gives with a retry applies to the next attempt.
+x = e.create_item("needs the gpu", "", "t", ["g.py"])
+e.store.update("work_items", x, status="failed")
+e._apply_consult(e.store.get("work_items", x), "exhausted", "", "retry", "it has no GPU",
+                 {"description": "use ComfyUI", "gpu_gb": 8, "services": ["http://127.0.0.1:8188"]})
+kid = e.store.query("SELECT * FROM work_items WHERE parent_id=?", (x,))[0]
+assert e._grants(kid) == {"gpu_gb": 8.0, "services": ["http://127.0.0.1:8188"]}, e._grants(kid)
+
 e.shutdown() if hasattr(e, "shutdown") else None
 print("standing grants: ok")

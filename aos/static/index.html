@@ -1148,7 +1148,7 @@ function needCard(e) {
     } else if (e.kind === "vgac_held") {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
-      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
+      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="act(${e.item},'start_clean')">Start clean</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
     }
     if (e.kind === "local_held") {
       body = `<div class="muted" style="margin-top:4px">Batch ${e.batch} is held. Its changes are not applied to your checkout yet.</div>`
@@ -1274,6 +1274,12 @@ function needCard(e) {
       const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
+    }
+    if (e.kind === "usage_limit") {
+      body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`;
+      const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
+      btns = `<button class="b primary" onclick="post('/api/providers/resume', {provider: ${p}})">Resume now</button> `
+        + `<button class="b" onclick="post('/api/providers/resume', {provider: ${p}, keep: true})">Keep waiting</button>`;
     }
     if (e.kind === "ws_landing") return wsLandingCard(e);
     if (e.kind === "ws_push") return wsPushCard(e);

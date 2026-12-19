@@ -173,6 +173,19 @@ e.goal_run_action("stop")
 assert e.goal_run()["why"] == "you stopped it"
 e.goal_run_action("dismiss")
 
+# 7b. A wave's plan put off for a held provider is not a failed plan and is not planned again; stopping drops it.
+plan("Work through Epic 9")
+merge(wave_items(e.goal_run()))
+e.store.kv_set("holds", json.dumps({"rec": {"kind": "limit", "until": time.time() + 3600, "what": "x"}}))
+tick()
+tick()
+r = e.goal_run()
+assert r["state"] == "planning" and not r.get("failures") and e._waiting_plan(), r
+e.goal_run_action("stop")
+assert e._waiting_plan() is None
+e.store.kv_set("holds", "")
+e.goal_run_action("dismiss")
+
 # 8. The wave limit, and the switch: off, a run stops planning after its wave.
 c = e.cfg.data
 c["goal_runs"] = {"enabled": True, "max_waves": 1, "max_stalled_waves": 2, "max_spend_usd": 0}

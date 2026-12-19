@@ -146,5 +146,22 @@ wait(e, lambda: e.store.get("work_items", nid)["status"] not in ("queued", "runn
 nxt = e.store.get("work_items", nid)
 assert "--resume" not in session_call(e, nxt)["argv"]
 
+# 5. Your Retry carries on from the failed attempt's branch and findings; Start clean does not.
+e.set_paused(True)
+run("git", "branch", "agent/earlier")
+
+
+def retried(action):
+    i = e.create_item(f"by you {action}", task_type="t", files=["a.py"])
+    s = e.store.insert("sessions", role="implementer", work_item_id=i, provider="fake-cheap", model="m",
+                       status="failed", branch="agent/earlier", started=time.time())
+    e.store.update("work_items", i, status="failed", session_id=s, notes="the parser still fails")
+    return e.store.get("work_items", e.item_action(i, action))
+
+
+kept, clean = retried("requeue"), retried("start_clean")
+assert kept["start_from"] == "agent/earlier" and "the parser still fails" in kept["description"], kept
+assert not clean["start_from"] and "the parser still fails" not in clean["description"], clean
+
 e.stop() if hasattr(e, "stop") else None
 print("test_resume_retry: all passed")

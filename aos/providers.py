@@ -667,12 +667,16 @@ CONSULT_OPTIONS = {
   each after the previous, unless you add "parallel": true (only when no part needs another). Items
   that waited for this one wait for the last part (all parts if parallel). This item is closed.
 - drop: the item is not worth doing or is already done; say why in "reason".
-- ask_user: only the user can unblock it; put the question in "question".""",
+- ask_user: only the user can unblock it; put the question in "question".
+With "retry" you may also give "gpu_gb" and "services" (as above) when the attempts failed for want of a GPU
+or a service running on this PC: they are granted to every later attempt.""",
     "stuck_review": """- restore: the only objection is files that must go back to how they are on the base branch; list
   them in "files". The coordinator restores and commits them, and the item is reviewed again.
 - accept: the reviewer's objection does not hold (for example it only says something is unproven, and
   the batch's test run will prove it). The change goes on to be merged and tested.
-- retry: the objection holds; give a complete new description in "description" that settles it.
+- retry: the objection holds; give a complete new description in "description" that settles it. If the work
+  needs a GPU or a service on this PC (ComfyUI, a local model server), also give "gpu_gb" (VRAM in GB) and
+  "services" (base addresses on 127.0.0.1 or localhost only): they are granted to every later attempt.
 - ask_user: only the user can settle it; put the question in "question".""",
     "review_failed": """- rereview: run the review once more, when the failure looks passing (a network or service error,
   a crash). You cannot accept the work: nobody has judged it.
@@ -793,6 +797,55 @@ def signed_out(provider, text):
             line = text[m.start():text.find("\n", m.start()) if "\n" in text[m.start():] else len(text)]
             return strip_terminal_codes(line).strip()[:300]
     return ""
+
+
+# A provider fault is not the agent's doing: its usage limit, or a connection that dropped. Only the lines the
+# CLI itself prints for how a run ended count, and only for a CLI that reports in JSON, where an agent's words
+# are inside a string and cannot start such a line.
+AGY_RESETS = re.compile(r"Resets in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?")
+
+
+def fault(provider, text):
+    """How a run ended on a fault of its provider: {"kind": "limit" or "connection", "until": the time a limit
+    resets or None, "line": what the CLI said}, else None."""
+    if not reports_json(provider):
+        return None
+    end, resets, agy = {}, None, None
+    for line in strip_terminal_codes(text or "").splitlines():
+        if line.startswith("AGY_ERROR: "):
+            agy = line[len("AGY_ERROR: "):]
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        info = obj.get("rate_limit_info")
+        if obj.get("type") == "rate_limit_event" and isinstance(info, dict) and info.get("status") == "rejected":
+            resets = info.get("resetsAt")
+        elif obj.get("type") == "result" or obj.get("event") == "result":
+            end = obj
+    if end.get("type") == "result" and end.get("is_error") and end.get("terminal_reason") == "api_error":
+        said = str(end.get("result") or end.get("api_error") or "")[:300]
+        if end.get("api_error_status") == 429 or end.get("api_error") == "usage_limit_reached":
+            return {"kind": "limit", "until": resets if isinstance(resets, (int, float)) else None, "line": said}
+        if end.get("api_error_status") is None and any(
+                w in f"{end.get('api_error')} {said}"
+                for w in ("Unable to connect", "Can't reach", "connection_failed", "Request timed out")):
+            return {"kind": "connection", "until": None, "line": said}
+        return None
+    res = end.get("result")
+    if agy and isinstance(res, dict) and res.get("status") == "ERROR":
+        try:
+            err = json.loads(agy)
+        except ValueError:
+            return None
+        if err.get("status") == "RESOURCE_EXHAUSTED" and err.get("error_code") == 429:
+            said = str(err.get("short_error") or "")[:300]
+            m = AGY_RESETS.search(said)
+            secs = sum(float(v) * k for v, k in zip(m.groups(), (3600, 60, 1)) if v) if m else 0
+            return {"kind": "limit", "until": time.time() + secs if secs else None, "line": said}
+    return None
 
 
 def effort_args(provider):

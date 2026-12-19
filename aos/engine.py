@@ -815,6 +815,15 @@ class _Adopted:
             return None
 
 
+def _consult_grant(data):
+    """The GPU and local services an orchestrator's reply asks to grant."""
+    try:
+        gpu = float(data.get("gpu_gb") or 0)
+    except (TypeError, ValueError):
+        gpu = 0.0
+    return {"gpu_gb": gpu, "services": [s for s in data.get("services") or [] if _loopback(str(s))]}
+
+
 INFRA_REASON = "infra retry"     # tier_reason of an attempt made after an infrastructure failure (see _failed)
 
 
@@ -1596,7 +1605,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         elif action == "send_back" and item["status"] == "review":
             findings = [l.strip() for l in (text or "").splitlines() if l.strip()] or ["1. Sent back by you."]
             return self._send_back(item, findings, "sent back by you")
-        elif action == "requeue":
+        elif action in ("requeue", "start_clean"):
             # Retrying is new work, so it is a new item and will get a new session.
             # A report can be retried too: one that reported it could not do the work (a vgac item that built
             # nothing) is done but not met.
@@ -1610,7 +1619,22 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             extra = "You asked for a retry."
             if item["status"] == "reported" and item["review"]:
                 extra += " What the last attempt reported:\n" + item["review"][:3000]
-            return self._next_attempt(item, "user retry", extra, None, force=True)
+            start_from, s = None, None
+            if action == "requeue" and item["status"] in ("failed", "no_changes", "cancelled", "test_failed",
+                                                          "sent_back"):
+                # Carry on from the last attempt's work and findings, unless there is none left to carry.
+                s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+                start_from = self._carry(s) or item["start_from"]
+                if start_from and not str(start_from).startswith("patch:") and git_ops.git(
+                        self.repo, "rev-parse", "-q", "--verify", start_from, check=False).returncode:
+                    start_from, s = None, None
+                    if not self.is_report(item):            # a report leaves no work to carry
+                        extra += " The earlier attempt's work is gone, so this one starts clean."
+                    self.log("item", f"#{iid}: the earlier attempt's work is gone; the retry starts clean")
+                if start_from:
+                    extra += (" The earlier attempt's work is in your worktree. Keep what is right and finish it."
+                              f" What was found: {(item['review'] or item['notes'] or '')[:3000]}")
+            return self._next_attempt(item, "user retry", extra, start_from, force=True, session=s)
         elif action == "cleanup":
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             if s and s["status"] not in ("running", "starting"):
@@ -2199,12 +2223,101 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self.store.kv_set("signed_out", json.dumps(held))
         self.log("auth", f"{pname} is signed out ({what[:160]}). Its sessions wait until you sign in: see Needs you.")
 
+    # -------------------------------------------------- usage limits and lost connections (held providers)
+    LIMIT_WAIT = 1800          # a usage limit with no readable reset time: 30 minutes, then one try
+    NET_WAITS = (30, 120)      # a lost connection: the waits before the third try, which fails as usual
+
+    def holds(self):
+        """provider -> {"kind", "until", "what", "kept"} for every provider waiting out a fault."""
+        return json.loads(self.store.kv_get("holds") or "{}")
+
+    def _held_text(self, pname, h):
+        at = time.strftime("%H:%M" if h["until"] - time.time() < 72000 else "%a %H:%M", time.localtime(h["until"]))
+        if h["kind"] == "limit":
+            return f"{pname} hit its usage limit: it is tried again at {at}, or press Resume now in Needs you"
+        return f"{pname} could not be reached: it is tried again at {at}"
+
+    def _fault_after(self, sid, pname, out, key):
+        """After a run: True if a fault of its provider ended it. The provider is held and the session failed;
+        the caller puts its work back to wait, with no round used. key: whose work this was, to count lost
+        connections; the third one in a row is left to fail as usual."""
+        f = providers.fault(self.cfg["providers"].get(pname) or {}, out)
+        tries_key = f"net_tries:{key}"
+        tries = int(self.store.kv_get(tries_key) or 0)
+        if not f or f["kind"] != "connection":
+            if tries:
+                self.store.kv_set(tries_key, "")
+            if not f:
+                return False
+        elif tries >= len(self.NET_WAITS):
+            self.store.kv_set(tries_key, "")
+            return False
+        else:
+            self.store.kv_set(tries_key, str(tries + 1))
+        now = time.time()
+        with self._auth_lock:
+            held = self.holds()
+            old = held.get(pname) or {}
+            if old.get("until", 0) <= now:
+                old = {}
+            if f["kind"] == "limit":
+                until = max(f["until"] or old.get("until") or now + self.LIMIT_WAIT, now + 60)
+                if old and abs(until - old["until"]) < 120:
+                    until = old["until"]                      # the same reset, read again
+            else:
+                until = now + self.NET_WAITS[tries]
+            if f["kind"] == "limit" or old.get("kind") != "limit":
+                held[pname] = {"kind": f["kind"], "until": until, "what": f["line"], "kept": old.get("kept")}
+                self.store.kv_set("holds", json.dumps(held))
+        self._record_usage(sid, out)
+        text = self._held_text(pname, held[pname])
+        self.store.update("sessions", sid, status="failed", ended=time.time(),
+                          summary=f"Stopped: {text}. It said: {f['line']}"[:3000])
+        self.log("auth", f"{text} ({f['line'][:160]})")
+        return True
+
+    def resume_provider(self, pname):
+        """Lift a hold: its reset time has passed, or you pressed Resume now."""
+        with self._auth_lock:
+            held = self.holds()
+            if not held.pop(pname, None):
+                return
+            self.store.kv_set("holds", json.dumps(held))
+        self.log("auth", f"{pname} is tried again; its work carries on")
+        for it in self.store.query("SELECT id FROM work_items WHERE status='queued' AND (notes LIKE ? OR notes LIKE ?)",
+                                   (f"Waiting: {pname} hit its usage limit%", f"Waiting: {pname} could not be%")):
+            self.store.update("work_items", it["id"], notes="")
+        self._run_deferred()
+
+    def keep_waiting(self, pname):
+        """Hide the usage-limit card until the reset time changes."""
+        with self._auth_lock:
+            held = self.holds()
+            if pname in held:
+                held[pname]["kept"] = held[pname]["until"]
+                self.store.kv_set("holds", json.dumps(held))
+
+    def poll_holds(self):
+        for pname, h in self.holds().items():
+            if h["until"] <= time.time():
+                self.resume_provider(pname)
+        waiting = self._waiting_plan()
+        if waiting and not self.planning and not self.auth_blocked(self.cfg["orchestrator"]["provider"]):
+            self.store.kv_set("plan_after_hold", "")
+            try:
+                self.plan(waiting["goal"], waiting["followup"])
+            except ValueError as e:
+                self.log("error", f"the plan that waited could not start: {e}")
+
     def auth_blocked(self, pname):
-        """Why pname cannot start a session because it is signed out, else "". Asks the CLI's status
+        """Why pname cannot start a session (signed out, or held after a fault), else "". Asks the CLI's status
         command at most every AUTH_RECHECK seconds, so a signed-out CLI is caught before a session
         starts, opens a browser or spends its retries."""
         if pname in self.signed_out_providers():
             return self._signed_out_text(pname)
+        h = self.holds().get(pname)
+        if h and h["until"] > time.time():
+            return self._held_text(pname, h)
         if time.time() - self._auth_ok.get(pname, 0) < self.AUTH_RECHECK:
             return ""
         ok = self._auth_status(pname)
@@ -2253,17 +2366,17 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 Hardware.kill_tree(proc.pid)
                 return
 
-    def _requeue_signed_out(self, item, s):
-        """Put an item whose session found its provider signed out back in the queue, as if it had not
-        run: no attempt is counted, and the next session carries on in the same worktree."""
+    def _requeue_waiting(self, item, s, why):
+        """Put an item whose session found its provider signed out or unable to serve it back in the queue,
+        as if it had not run: no attempt is counted, and the next session carries on in the same worktree."""
         resume = None
         if s["worktree"] and os.path.isdir(s["worktree"]):
             resume = json.dumps({"provider": s["provider"], "model": s["model"], "conv": s["conversation_id"],
                                  "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"]})
             self.store.update("sessions", s["id"], worktree=None)            # handed on to the next session
         self.store.update("work_items", item["id"], status="queued", resume=resume,
-                          notes="Waiting: " + self._signed_out_text(s["provider"]))
-        self.log("item", f"#{item['id']} waits: {s['provider']} is signed out")
+                          notes="Waiting: " + why)
+        self.log("item", f"#{item['id']} waits: {why}")
 
     def check_signin(self, pname, force=False):
         """Ask the CLI whether it is signed in again; lift the hold if so. force (the user says they
@@ -2288,6 +2401,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     def poll_signins(self):
         if not self.cfg.trusted:
             return
+        self.poll_holds()
         for pname in list(self.signed_out_providers()):
             if pname not in self.cfg["providers"]:
                 self.check_signin(pname, force=True)          # provider removed: nothing to wait for
@@ -4114,7 +4228,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         with open(s["log_path"], encoding="utf-8", errors="replace") as f:
             out = f.read()
         if self._auth_after(sid, s["provider"], out):
-            self._requeue_signed_out(item, s)
+            self._requeue_waiting(item, s, self._signed_out_text(s["provider"]))
+            return
+        if (item and s["role"] in ("implementer", "report") and sid not in self.killed and sid not in self.timed_out
+                and self._fault_after(sid, s["provider"], out, item["id"])):
+            self._requeue_waiting(item, s, self.auth_blocked(s["provider"]))
             return
         if (item and s["role"] in ("implementer", "report") and code != 0 and sid not in self.killed
                 and sid not in self.timed_out and providers.prompt_never_arrived(out)):
@@ -4545,6 +4663,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))
         self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
+        if not ok and item["task_type"] != VGAC_TYPE:          # a VGAC item may have spent money: yours to retry
+            self._failed(item, f"it ended with no report (exit {code})", "attempt")
+            return
         if item["task_type"] == VGAC_TYPE:
             if int(self.store.kv_get("vgac:setup_item") or 0) == item["id"] and not self.vgac_project():
                 self.store.kv_set("vgac:setup_item", "")     # it did not set one up: the next vgac item tries
@@ -4994,6 +5115,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if self._auth_after(sid, pname, out):
                 # review stays "" so the review runs again once the reviewer is signed in
                 self.store.update("work_items", item["id"], notes="Waiting for review: " + self._signed_out_text(pname))
+                return
+            if sid not in self.killed and self._fault_after(sid, pname, out, f"review:{item['id']}"):
+                # The same for a fault: the review runs again later, and its one extra try is not used up.
+                self.store.update("work_items", item["id"], notes="Waiting for review: " + self.auth_blocked(pname))
                 return
             self._record_usage(sid, out)
             result, _ = providers.parse_output(out)
@@ -5704,7 +5829,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 # once it is signed in. Needs you asks for the sign-in meanwhile.
                 self._deferred_consults.append((iid, situation, detail, root))
                 self._save_state()
-                self.log("orchestrator", f"consult on #{iid} waits: {e.args[0]} is signed out")
+                self.log("orchestrator", f"consult on #{iid} waits: {home.auth_blocked(e.args[0])}")
                 return
             except Exception as e:
                 self.log("error", f"consult on #{iid}: {e}")
@@ -5733,11 +5858,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._apply_rescope(item, action, reason, data)
             return
         if situation == "question" and action == "grant" and item["status"] == "needs_input":
-            want = {"gpu_gb": data.get("gpu_gb") or 0, "services": [s for s in data.get("services") or [] if _loopback(str(s))]}
-            try:
-                want["gpu_gb"] = float(want["gpu_gb"])
-            except (TypeError, ValueError):
-                want["gpu_gb"] = 0.0
+            want = _consult_grant(data)
             if want["gpu_gb"] or want["services"]:
                 g = self.grant(item, want, "the orchestrator")
                 self.store.update("work_items", iid, wants="{}")
@@ -5796,6 +5917,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                description=str(data.get("description", "")).strip() or None)
             return
         if action == "retry" and situation in ("exhausted", "stuck_review"):
+            want = _consult_grant(data)
+            if (want["gpu_gb"] or want["services"]) and str(data.get("description", "")).strip():
+                self.grant(item, want, "the orchestrator")
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             desc = str(data.get("description", "")).strip()
             if desc:
@@ -6040,6 +6164,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if self._auth_after(sid, pname, out):
                 self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code)
                 raise _SignedOut(pname)
+            if self._fault_after(sid, pname, out, f"orch:{reason[:80]}"):
+                self.store.update("sessions", sid, exit_code=code)
+                raise _SignedOut(pname)
             self._record_usage(sid, out)
             result, new_conv = providers.parse_output(out)
             if conv and code != 0 and not providers.hit_turn_cap(out) and providers.conversation_lost(out):
@@ -6143,8 +6270,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if miss:
             raise ValueError(f"the optimizer is set to {o['provider']}, which is not installed ('{miss}' is not on "
                              "PATH). Install it, or pick another in Settings")
-        if self.auth_blocked(o["provider"]):
-            raise ValueError(f"the optimizer ({o['provider']}) is signed out. Sign in from Needs you, then try again")
+        why = self.auth_blocked(o["provider"])
+        if why:
+            raise ValueError(f"the optimizer cannot run now: {why}")
         try:
             hours = int(hours or (self.cfg.data.get("optimizer") or {}).get("hours") or 720)
         except (TypeError, ValueError):
@@ -7017,9 +7145,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if miss:
                 raise ValueError(f"the orchestrator runs on {o['provider']}, which is not installed ('{miss}' is "
                                  "not on PATH). Install it, or pick another orchestrator in Settings")
-            if home.auth_blocked(o["provider"]):
-                raise ValueError(f"the orchestrator's provider ({o['provider']}) is signed out. Sign in from "
-                                 "Needs you, then send your message again")
+            why = home.auth_blocked(o["provider"])
+            if why:
+                raise ValueError(f"{why}. Send your message again after that")
             self._need_open()
             self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
             with self._critical():
@@ -7164,8 +7292,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     msg["actions_more"] = more
         except _SignedOut as e:
             msg = {"who": "orchestrator", "ts": time.time(), "sid": sid,
-                   "text": f"(I could not answer: {e.args[0]} is signed out. Sign in from Needs you, then send "
-                           "your message again.)"}
+                   "text": f"(I could not answer: {home.auth_blocked(e.args[0])}. Send your message again after that.)"}
         except Exception as e:
             self.log("error", f"orchestrator chat: {e}")
             if sid:
@@ -7455,6 +7582,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "provider": pname, "login": login, "said": h["what"],
                         "text": f"{pname} is signed out, so {waits} wait. Sign in, and the work carries on by "
                                 "itself: nothing is lost or counted as failed."})
+        for pname, h in self.holds().items():
+            if h["kind"] != "limit" or h["until"] <= time.time() or h.get("kept") == h["until"]:
+                continue                                  # a lost connection waits by itself
+            waits = ", ".join(uses.get(pname, [])) or "its sessions"
+            out.append({"who": f"provider: {pname}", "key": f"u{pname}-{int(h['until'])}", "kind": "usage_limit",
+                        "ts": h["until"] - self.LIMIT_WAIT, "provider": pname, "said": h["what"],
+                        "text": f"{self._held_text(pname, h)}. Meanwhile {waits} wait, with nothing counted as "
+                                "failed. Other providers go on working."})
         loose = self.vgac_unclaimed()
         if loose:
             folders = sorted({_vgac_asset_dir(p)[0] or p for p in loose})
@@ -8010,11 +8145,36 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if miss:
             raise ValueError(f"the orchestrator is set to {o['provider']}, which is not installed ('{miss}' is not on "
                              "PATH). Install it, or pick another orchestrator in Settings")
-        if self.auth_blocked(o["provider"]):
+        why = self.auth_blocked(o["provider"])
+        if why and o["provider"] in self.signed_out_providers():
             raise ValueError(f"the orchestrator ({o['provider']}) is signed out. Sign in from Needs you, then plan again")
+        if why:
+            self._plan_later(goal, followup, why)
+            self.planning = False
+            return
         with self._critical():
             self._need_open()
             threading.Thread(target=self._plan, args=(goal, followup), daemon=True).start()
+
+    def _plan_later(self, goal, followup, why):
+        """A plan its provider cannot run now waits, and poll_holds starts it. One at a time: a second is
+        refused, so that neither is lost."""
+        waiting = self._waiting_plan()
+        if waiting and waiting["goal"] != goal:
+            raise ValueError(f"{why}. Another plan already waits for it ({waiting['goal'][:80]}): send this one "
+                             "again once that one has started")
+        self.store.kv_set("plan_after_hold", json.dumps(
+            {"goal": goal, "followup": followup, "run": self.goal_run_continues(goal)}))
+        self.log("orchestrator", f"the plan waits: {why}")
+
+    def _waiting_plan(self):
+        """The plan put off for a held provider, or None. A goal run's own plan is dropped once the run no
+        longer waits for it (you stopped it, or it ended), so it does not start later."""
+        waiting = json.loads(self.store.kv_get("plan_after_hold") or "null")
+        if waiting and waiting.get("run") and not self.goal_run_continues(waiting["goal"]):
+            self.store.kv_set("plan_after_hold", "")
+            return None
+        return waiting
 
     def _plan_snapshot(self):
         """What a plan saw, so a follow-up can say what changed: the items in flight with their status,
@@ -8444,6 +8604,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                         check=ws.plan_check if ws else self.plan_check_all,
                                         resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS)
                 except _SignedOut:
+                    if pname not in self.signed_out_providers():
+                        self._plan_later(goal, followup, self.auth_blocked(pname))
+                        return
                     raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
                 finally:
                     self.orch_busy = ""

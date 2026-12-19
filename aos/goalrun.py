@@ -381,8 +381,8 @@ class GoalRunMixin:
         if self.orch_home() is not self and run.get("state") == "running":
             return self._hand_run_to_host(self.orch_home())
         if self.paused or self._draining or self.planning or self.readback_pending() \
-                or self.store.kv_get("plan_after_readback") or self.orchestrator_questions():
-            return
+                or self.store.kv_get("plan_after_readback") or self._waiting_plan() or self.orchestrator_questions():
+            return                                  # a plan put off for a held provider has not failed
         if run["state"] == "planning":
             # The continuation plan ended without reaching goal_run_after_plan: it failed or was stopped.
             run["failures"] = int(run.get("failures", 0)) + 1

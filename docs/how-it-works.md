@@ -522,6 +522,14 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   not lose the work. A start that fails gives back what it held at once: its slot, process, dev server,
   and the worktree and branch it made. A retry that was to resume a conversation (an answered question)
   keeps its worktree and resumes it.
+- A usage limit or a lost connection is not the agent's fault either. AOS reads it only from the lines the CLI
+  prints about how the run ended (Claude's `api_error` result, Antigravity's `RESOURCE_EXHAUSTED` 429), never
+  from an agent's words. The work goes back to wait, keeping its conversation and using no round, and reviews,
+  consults and plans wait the same way. A usage limit holds that provider until its reset time (30 minutes
+  when none can be read), across restarts; other providers go on. Needs you, and Telegram, offer **Resume
+  now** and **Keep waiting** (hides the card until the reset time changes). A lost connection waits 30
+  seconds, then 2 minutes; the third in a row for the same work fails as usual.
+- A report or check item that ends with no report is retried like other failed work (not a VGAC item).
 - Before AOS restarts or stops, it waits (up to 2 minutes) for starts in progress and for each prompt to
   reach its CLI. A session that ended while AOS was not running is judged from its log: for a CLI that
   reports in JSON, a log with no result is a failure.
@@ -548,11 +556,14 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
   sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
   to you, with its question. An item it leaves unsettled with no later attempt shows as `failed`, with
-  Retry and Cancel.
+  Retry, Start clean and Cancel. Where it retries an item that needs a GPU or a local service, it may grant
+  them with the retry.
 - An item still marked running after its session ended (AOS stopped in the middle of finishing it) is
   found at startup, or within about two minutes: AOS finishes it from the session's log, or tries it again.
 - Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
-  "Retry all failed" retries everything failed at once.
+  "Retry all failed" retries everything failed at once. Your Retry (and the one made while you are away)
+  carries on from the last attempt's branch and findings; **Start clean** starts over. When that branch is
+  gone, the retry starts clean and says so.
 
 **Work without me** (top bar) lets the orchestrator stand in for you in every open repo: plans are
 queued, batches merge, failed items get one more try, and questions and stuck reviews are settled by
