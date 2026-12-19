@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, git_ops, guard, hygiene, logview, optdata, packs, providers, remote, requirements, setlanding, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, hygiene, logview, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -5505,6 +5505,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
                     scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
             item_text += self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
+            trial = quality_trial.active(self.store, item["task_type"], self.cfg["quality_trial"]["enabled"])
+            if trial:
+                item_text += quality_trial.brief(item["task_type"])
             about = self.survey_brief_text(item["task_type"])
             contract_text = self.contracts_brief_text(item, "reviewer")
             if contract_text:
@@ -5542,6 +5545,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._record_usage(sid, out)
             result, _ = providers.parse_output(out)
             data = providers.extract_json(result or "") or providers.extract_json(out) or {}
+            if trial:
+                try:
+                    quality_trial.record(self.store, item["id"], item["task_type"], data)
+                except Exception as e:          # a quality answer never blocks the verdict
+                    self.log("review", f"#{item['id']}: quality answers not stored: {e}")
             verdict = data.get("verdict")
             summary = str(data.get("summary", "")).strip()
             findings = [str(f) for f in data.get("findings", []) if str(f).strip()]

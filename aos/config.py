@@ -620,6 +620,9 @@ DEFAULTS = {
                # change is at most max_changed_lines, stayed inside its files, and its targeted check
                # passed (or it named none). Empty list: review everything.
                "skip_small": {"task_types": ["trivial", "docs", "copy"], "max_changed_lines": 40}},
+    # Quality questions the reviewer of ui, bugfix and debugging items answers and AOS only records
+    # (aos/quality_trial.py). False turns them off; the trial also stops by itself after 50 items a type.
+    "quality_trial": {"enabled": True},
     # Each task type has a ladder of three tiers. Items start on the task type's default tier and
     # move up after repeated failures; the orchestrator must give a reason to start an item higher.
     # Resources are what one session of this type reserves; vram_gb 0 on ollama means "estimate".
