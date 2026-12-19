@@ -18,13 +18,13 @@ import time
 
 from . import git_ops, packs, survey
 from .policy import cut_section
+from .status import OPEN_STATUSES
 
 SURVEY_TYPE = "survey"
 PLAN_SECTIONS = ("Layout", "Build, run and test", "Conventions")
 CONVENTIONS_LIMIT = 1200
 GUIDANCE_LIMIT = 8
 MAX_MISSING = 2                  # a survey missing more sections than this is sent back
-OPEN_STATUSES = ("queued", "proposed", "running", "needs_input", "failed")
 STATUS_TTL = 60.0
 
 

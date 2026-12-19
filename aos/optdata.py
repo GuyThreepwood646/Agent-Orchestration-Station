@@ -8,8 +8,9 @@ import re
 import time
 from collections import defaultdict
 
+from .status import MERGED
+
 TIER_ORDER = {"cheap": 0, "mid": 1, "top": 2}
-MERGED = ("merged", "reported")
 BUILDER = ("implementer", "report")
 WAIT_FIELDS = {"queued": "queue_wait_s", "review": "review_wait_s", "needs_input": "user_wait_s"}
 TOKEN_PRICE = (("tok_in", "input"), ("tok_cache_read", "cache_read"), ("tok_cache_write", "cache_write"),

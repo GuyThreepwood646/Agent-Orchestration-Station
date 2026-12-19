@@ -685,6 +685,13 @@ marked in red. It works for Claude Code, Antigravity and Codex output,
 and splits plain-text logs (Ollama, batches) at each command. "Raw log" shows the file as it is; the
 choice is remembered. Both follow the log live while a session runs.
 
+## Item statuses
+
+The statuses an item can have, and the groups the code tests them by, are named in `aos/status.py`, which also
+holds the status changes AOS expects. A change it does not expect is still saved. The first time each pair of
+statuses (from, to) turns up, AOS adds one `status` line to the events, so a new path shows in the log without
+a line for every change.
+
 ## Dashboard tables
 
 Work items, Sessions, Batches and Activity fold away by clicking their heading (Work items starts

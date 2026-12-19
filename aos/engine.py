@@ -27,6 +27,7 @@ import uuid
 import traceback
 import urllib.error
 import urllib.request
+from typing import NamedTuple
 
 import psutil
 
@@ -43,6 +44,7 @@ from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, 
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
 from .policy import RULE_ASK, RULE_MARK, Policy, cut_section
+from .status import ACTIVE_ITEM, IN_FLIGHT, MERGED, REPLACE_KEEP, SETTLED_ITEM, WAITS_ON_YOU
 from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
@@ -60,10 +62,6 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
 SCHED_LOCK = threading.RLock()
-ACTIVE_ITEM = ("running", "review", "ready", "merging", "needs_input", "waiting_vgac", "held")     # these hold their files
-# What a plan must not duplicate: work waiting to start or going, and failed work still waiting on the
-# user (retry or drop). Reports, no_changes and settled items stay out of the plan brief.
-IN_FLIGHT = ("queued", "proposed") + ACTIVE_ITEM + ("failed", "conflict", "test_failed")
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 BROWSE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browse.py")
@@ -201,12 +199,19 @@ def hook_kind(prov):
     return {"claude": "claude", "agy": "agy"}.get(prog, "")
 
 
-# Statuses with nothing left to do. failed, conflict and test_failed are final but wait on you.
-SETTLED_ITEM = ("merged", "applied", "cancelled", "reported", "no_changes", "sent_back", "retried")
 # Orchestrator requests whose reply must be one JSON object: an unreadable one is asked for again once.
 # (The chat is not: a reply in plain text is still shown.)
 JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate")
-WAITS_ON_YOU = ("needs_input", "failed", "conflict", "test_failed")   # a consult about one stays in view
+
+
+class AttemptChoice(NamedTuple):
+    """What _choose_attempt decided: the next attempt's tier and round, why it runs, and the note on a move up
+    or a hold on the tier ("" for none). exhausted: no tier has rounds left, and the orchestrator is asked."""
+    tier: str
+    round: int
+    reason: str
+    moved: str
+    exhausted: bool = False
 
 
 def _allow_shell(cmd, kind, shell=True, allow=()):
@@ -2067,9 +2072,6 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self.log("item", f"#{it['id']} now waits for {', '.join('#' + str(n) for n in new_ids)} "
                              f"in place of #{old}")
 
-    # Statuses of an item whose work is done or being merged: a plan cannot replace it.
-    REPLACE_KEEP = ("merged", "applied", "reported", "merging", "held")
-
     def _chain_down(self, iid):
         """iid and every later attempt at it, in id order (an empty list when iid does not exist)."""
         out, seen, todo = [], set(), [iid]
@@ -2096,7 +2098,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             if not chain:
                 self.log("orchestrator", f"#{old} not replaced by {names}: no such item")
                 continue
-            kept = next((c for c in chain if c["status"] in self.REPLACE_KEEP), None)
+            kept = next((c for c in chain if c["status"] in REPLACE_KEEP), None)
             if kept:
                 self.log("orchestrator", f"#{old} not replaced by {names}: #{kept['id']} is {kept['status']}")
                 continue
@@ -5874,27 +5876,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         hard = max_r * 2                  # no item loops on one tier for more than this many rounds
         if plain and total < hard and counted < max_r and self._consult_first(item, kind, why, findings, session):
             return None
-        if tier_override in TIERS:
-            new_tier, new_round, reason = tier_override, 1, f"orchestrator: {why}"
-        elif infra:
-            new_tier, new_round, reason = tier, rnd, why
-        elif why.startswith("redo after conflict"):
-            new_tier, new_round, reason = tier, rnd, item["tier_reason"]
-        elif total < hard and counted < max_r:
-            new_tier, new_round = tier, total + 1
-            if counted < total:
-                moved = (f"kept on tier: {kind or 'send-back'} does not need a bigger model, "
-                         f"{counted} of {max_r} counting rounds used")
-                reason = f"retry: {why}"
-            else:
-                reason = f"retry: {why}"
-        elif TIERS.index(tier) < len(TIERS) - 1:
-            new_tier, new_round = TIERS[TIERS.index(tier) + 1], 1
-            moved = self._moved_up_reason(kinds, counted, total, max_r, hard)
-            reason = f"escalate after {max_r} rounds" if counted >= max_r else f"escalate after the hard cap of {hard} rounds"
-        elif force:
-            new_tier, new_round, reason = tier, rnd + 1, "user retry on top tier"
-        else:
+        choice = self._choose_attempt(item, tier, rnd, tier_override, infra, why, kind, force, total, counted,
+                                      kinds, max_r, hard)
+        if choice.exhausted:
             self.log("review", f"#{item['id']} failed {total} rounds on the top tier")
             current = self.store.get("work_items", item["id"])["notes"] or ""
             self.store.update("work_items", item["id"], notes=current + f" Failed {total} rounds on the top tier.")
@@ -5902,6 +5886,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._consult(self.store.get("work_items", item["id"]), "exhausted",
                           f"Every tier used its {max_r} attempts. The last one: {why}. {extra[:1500]}")
             return None
+        new_tier, new_round, reason, moved = choice.tier, choice.round, choice.reason, choice.moved
         same_line = new_tier == tier and not infra and tier_override not in TIERS
         # After a merge conflict the branch is kept and the base merged into it when the attempt starts.
         merge = bool(not self.local_mode and start_from and not str(start_from).startswith("patch:") and (
@@ -5956,6 +5941,31 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if TIERS.index(new_tier) > TIERS.index(tier):
             self._record_escalation(item, root, tier, new_tier, f"{moved}: {why}" if moved else why, new)
         return new
+
+    def _choose_attempt(self, item, tier, rnd, tier_override, infra, why, kind, force, total, counted, kinds, max_r,
+                        hard):
+        """The tier, round and reason of the next attempt at item, from its escalation state. Only decides: it
+        writes nothing, logs nothing and consults nobody. exhausted: every tier has used its rounds, so the
+        caller takes it from there."""
+        if tier_override in TIERS:
+            return AttemptChoice(tier_override, 1, f"orchestrator: {why}", "")
+        if infra:
+            return AttemptChoice(tier, rnd, why, "")
+        if why.startswith("redo after conflict"):
+            return AttemptChoice(tier, rnd, item["tier_reason"], "")
+        if total < hard and counted < max_r:
+            moved = ""
+            if counted < total:
+                moved = (f"kept on tier: {kind or 'send-back'} does not need a bigger model, "
+                         f"{counted} of {max_r} counting rounds used")
+            return AttemptChoice(tier, total + 1, f"retry: {why}", moved)
+        if TIERS.index(tier) < len(TIERS) - 1:
+            reason = f"escalate after {max_r} rounds" if counted >= max_r else f"escalate after the hard cap of {hard} rounds"
+            return AttemptChoice(TIERS[TIERS.index(tier) + 1], 1, reason,
+                                 self._moved_up_reason(kinds, counted, total, max_r, hard))
+        if force:
+            return AttemptChoice(tier, rnd + 1, "user retry on top tier", "")
+        return AttemptChoice(tier, total, "", "", exhausted=True)
 
     def _moved_up_reason(self, kinds, counted, total, max_r, hard):
         """Why the next attempt moves up a tier, as it is logged in the item and the escalation record."""
@@ -6819,7 +6829,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 for mname, n in p["models"].items():
                     r["reviewer_models"][mname] = r["reviewer_models"].get(mname, 0) + n
             allin = tot["impl"] + tot["look"] + tot["review"] + tot["consult"]
-            ok = [i for i in ids if rows[i]["status"] in ("merged", "reported")]
+            ok = [i for i in ids if rows[i]["status"] in MERGED]
             newest = rows[ids[-1]]
             r["chains"] += 1
             r["roots"].append(rid)
@@ -7187,7 +7197,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             r["tokens"] += tok
             r["unpriced"] += unp
             st = it["status"]
-            if st in ("merged", "reported"):
+            if st in MERGED:
                 r["merged"] += 1
                 r["first_pass"] += clean(it)
             elif st in bad:
@@ -8579,7 +8589,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 lines.append(f"- new: #{it['id']} [{it['status']}] {it['title']} ({', '.join(it['files'][:6])})")
             elif was and not now_in:
                 more = self._retried_note(it)
-                if it["status"] not in ("merged", "reported"):
+                if it["status"] not in MERGED:
                     path = self.write_brief_file(it["id"])
                     more += f" (its brief: {path})" if path else ""
                 lines.append(f"- #{it['id']} {it['title']} is no longer in flight: {it['status']}{more}")

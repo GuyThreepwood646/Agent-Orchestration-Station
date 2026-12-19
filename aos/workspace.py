@@ -14,17 +14,14 @@ import uuid
 from . import changesets, setlanding, survey, trust
 from . import contracts as C
 from .contracting import sections_of, stub_text
-from .deadlock import DEP_DONE
 from .policy import cut_section
+from .status import ACCEPTED, UNMERGED
 
 FILE = "workspace.json"
 KIND = "workspace"
 CONTRACTS_FILE = "contracts.json"
 MAP_FILE = "MAP.md"
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
-# A dependency in another member lets its dependents start once it is accepted by review (not merged).
-ACCEPTED = ("ready", "merging", "held") + DEP_DONE
-UNMERGED = ("ready", "merging", "held")          # accepted, and its change may still be in its worktree
 PLAN_RULES = """This plan covers a workspace of several repositories that make one product. Every work item gets
 "member": the role (below) of the one repository it changes; its files are relative to that repository. A change that
 needs two repositories is two items. depends_on names items of the same member. An item that needs another member's

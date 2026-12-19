@@ -4,6 +4,8 @@ import sqlite3
 import threading
 import time
 
+from .status import EXPECTED_CHANGES, FINAL_ITEM
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS work_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,13 +117,10 @@ INDEXES = [
 JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external"}
 
 
-# Statuses an item does not leave by itself.
-FINAL_ITEM = ("merged", "applied", "cancelled", "reported", "failed", "no_changes", "conflict", "test_failed", "sent_back",
-              "retried")
-
 class Store:
     def __init__(self, path):
         self.lock = threading.RLock()
+        self._unexpected_seen = set()     # the (from, to) status pairs already logged as unexpected
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         # WAL lets dashboard reads run while a write commits. With WAL, NORMAL syncs only at checkpoints,
@@ -233,7 +232,22 @@ class Store:
                             [*fields.values(), id_])
             if status is not None and prev is not None and prev != status:
                 self._log_status(id_, status, prev)
+                if prev not in EXPECTED_CHANGES.get(status, ()):
+                    self._log_unexpected(prev, status)
             self.db.commit()
+
+    def _log_unexpected(self, prev, status):
+        # A status change the table does not expect is still saved. It is logged once for each pair, so a new
+        # path shows up in the events without flooding them. Logging must never fail or block the update.
+        if (prev, status) in self._unexpected_seen:
+            return
+        self._unexpected_seen.add((prev, status))
+        try:
+            self.db.execute("INSERT INTO events (ts, kind, message) VALUES (?,?,?)",
+                            (time.time(), "status", f"item status went from {prev} to {status}, which the status "
+                                                    "table does not expect"))
+        except Exception:
+            pass
 
     def _log_status(self, item_id, status, prev):
         # Called under the lock, inside the caller's transaction (committed by the caller).

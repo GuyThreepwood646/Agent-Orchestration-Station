@@ -18,9 +18,9 @@ import time
 
 from . import contracts as C
 from .policy import cut_section
+from .status import SETTLED
 
 CONTRACTS_FILE = "contracts.json"
-SETTLED = ("merged", "applied", "reported", "no_changes", "cancelled")
 STUB_HEAD = "# Contract: {name}\n"
 SECTION_RE = re.compile(r"^## Contract[ \t]+(.+?)[ \t]*$", re.M)
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")

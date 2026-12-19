@@ -19,6 +19,7 @@ import threading
 import time
 
 from .deadlock import DEP_DONE
+from .status import PROGRESSING
 
 KV = "goal_run"
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
@@ -71,9 +72,6 @@ by wave as rule 11 says: this plan is its first wave.
 Plan only work the project's documents or the user asked for; never invent features. Items that failed or
 wait on the user are listed in the work in flight: plan around them, or plan the fix the record shows is
 needed. If nothing is left to do, return no work items and done true, with remaining empty."""
-# Items that move on by themselves. Failed items and questions the orchestrator has left for the user do
-# not: while you are away they do not hold up the next wave or the next work.
-PROGRESSING = ("queued", "proposed", "running", "review", "ready", "merging", "waiting_vgac")
 
 
 # The next wave AOS writes itself when a plan lists what is left but gives no next step.
