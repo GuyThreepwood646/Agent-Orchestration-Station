@@ -179,7 +179,8 @@ class Telegram:
                 "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
                 "vgac_commit": [("Commit them", "commit")],
                 "signed_out": [("I've signed in", "check")],
-                "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
+                "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty")
+                else [("Run a batch now", "run"), ("Not now", "not now")],
                 "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
                 }.get(k, [])
 
@@ -256,6 +257,8 @@ class Telegram:
                     "themselves from now on.")
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
+        if k == "batch_held":
+            return f"{tag}{n['text']}\nReply run to run a batch now, or not now."
         return f"{tag}{n['text']}"
 
     def _format_reply(self, eng, m):
@@ -628,7 +631,13 @@ class Telegram:
             if k == "batch_held":
                 if low in ("commit", "stash"):
                     return f"Done: changes {eng.settle_checkout(low)}. Automatic batches carry on."
-                return "Reply commit or stash."
+                if low in ("run", "run a batch now", "retry"):
+                    eng.run_batch_now()
+                    return "Batch started."
+                if low == "not now":
+                    eng.dismiss_batch_hold()
+                    return "Left as it is: automatic batches try again by themselves."
+                return "Reply commit or stash (uncommitted changes), or run or not now."
             if k == "batch_untracked":
                 if low == "always":
                     return f"Done: {eng.set_clear_untracked(True) or 'nothing was in the way'}. From now on batches clear such files by themselves."

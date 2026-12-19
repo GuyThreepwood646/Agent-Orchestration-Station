@@ -1,0 +1,227 @@
+"""A batch blames an item only for what is the item's: each failing item gets its own run's output, a base that
+fails alone, a timeout or a busy tool is not blamed on anyone, a failure is run once more, and a moved base or
+files in the way set no timed hold. Real batch code on a throwaway repo, with a check script that counts runs.
+Run: python tests/test_batch_faults.py"""
+import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from aos import telegram  # noqa: E402
+from aos.engine import Engine, _excerpt  # noqa: E402
+
+WORK = os.path.join(os.path.dirname(HERE), ".tmp", "batch_faults")
+ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+       "GIT_COMMITTER_EMAIL": "t@t"}
+# The check names every file it runs with and counts its runs. Marker files in the tree say what it does:
+# red.txt (in the base or an item) fails; bad_X.txt fails, naming X; hang.txt sleeps past the time limit;
+# flaky.txt fails only the first time; move.txt commits to the main checkout while the batch runs.
+CHECK = r'''
+import glob, os, subprocess, sys, time
+top = os.environ["BF_DIR"]
+def times(name):
+    p = os.path.join(top, name)
+    n = int(open(p).read()) if os.path.exists(p) else 0
+    open(p, "w").write(str(n + 1))
+    return n
+times("runs")
+if os.path.exists("hang.txt"):
+    time.sleep(8)
+if os.path.exists("move.txt") and not times("moved"):
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "meanwhile"], cwd=os.path.join(top, "repo"), check=True)
+if os.path.exists("flaky.txt") and not times("flaked"):
+    sys.exit("flaky once")
+if os.path.exists("red.txt"):
+    sys.exit("the base is red")
+bad = glob.glob("bad_*.txt")
+if bad:
+    sys.exit("broken by " + " ".join(sorted(bad)))
+print("fine")
+'''
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=ENV).stdout
+
+
+def force(fn, path, _):
+    os.chmod(path, 0o700)
+    fn(path)
+
+
+if os.path.exists(WORK):
+    shutil.rmtree(WORK, onexc=force)
+
+
+def make(name, **base_files):
+    root = os.path.join(WORK, name)
+    repo = os.path.join(root, "repo")
+    os.makedirs(repo)
+    os.environ["BF_DIR"] = root
+    git(repo, "init", "-q", "-b", "main")
+    open(os.path.join(root, "check.py"), "w").write(CHECK)
+    open(os.path.join(repo, "a.py"), "w").write("# a\n")
+    for f, text in base_files.items():
+        open(os.path.join(repo, f + ".txt"), "w").write(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "init")
+    before = set(threading.enumerate())
+    e = Engine(repo)
+    e.stop()
+    for th in set(threading.enumerate()) - before:
+        if getattr(th, "_target", None) == e._loop:
+            th.join(60)
+    e.stopped = False
+    e.cfg.data["test_command"] = f'"{sys.executable}" "{os.path.join(root, "check.py")}"'
+    e.cfg.data["routing_log"] = ""
+    e._next = []
+    e._next_attempt = lambda item, why, extra, *a, **k: e._next.append((item["id"], extra))
+    return e, repo, root
+
+
+def item(e, repo, name, ready=True):
+    """An accepted item whose branch adds <name>.txt."""
+    git(repo, "checkout", "-q", "-b", name, "main")
+    open(os.path.join(repo, name + ".txt"), "w").write(name + "\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", name)
+    git(repo, "checkout", "-q", "main")
+    now = time.time()
+    sid = e.store.insert("sessions", role="implementer", provider="fake", model="m", status="done", branch=name,
+                         started=now)
+    return e.store.insert("work_items", title=name, task_type="feature", status="ready" if ready else "merging",
+                          files=[name + ".txt"], depends_on=[], created=now, updated=now, ready_at=now, session_id=sid)
+
+
+def batch(e, ids):
+    for i in ids:
+        e.store.update("work_items", i, status="merging")
+    items = [e.store.get("work_items", i) for i in ids]
+    bid = e.store.insert("batches", status="running", items=ids, started=time.time())
+    e.batch_lock.acquire()
+    e._batch(bid, items)
+    return e.store.get("batches", bid)
+
+
+def count(root):
+    p = os.path.join(root, "runs")
+    return int(open(p).read()) if os.path.exists(p) else 0
+
+
+def status(e, ids):
+    return [e.store.get("work_items", i)["status"] for i in ids]
+
+
+def test_a_each_failing_item_gets_its_own_output():
+    e, repo, root = make("own")
+    ids = [item(e, repo, "bad_one"), item(e, repo, "good"), item(e, repo, "bad_two")]
+    b = batch(e, ids)
+    assert b["status"] == "done" and b["merged"] == [ids[1]] and sorted(b["failed"]) == [ids[0], ids[2]], b
+    said = dict(e._next)
+    assert "broken by bad_one.txt" in said[ids[0]] and "bad_two" not in said[ids[0]], said[ids[0]]
+    assert "broken by bad_two.txt" in said[ids[2]] and "bad_one" not in said[ids[2]], said[ids[2]]
+    assert b["test_runs"] == 7 and count(root) == 8, (b["test_runs"], count(root))    # one uncounted probe
+    long = _excerpt("HEAD" + "x" * 9000 + "TAIL")
+    assert len(long) <= 4000 and long.startswith("HEAD") and long.endswith("TAIL")
+
+
+def test_b_a_red_base_blames_nobody():
+    e, repo, root = make("red", red="x\n")
+    ids = [item(e, repo, "one"), item(e, repo, "two")]
+    b = batch(e, ids)
+    assert b["status"] == "error" and status(e, ids) == ["ready", "ready"] and not e._next, (b, status(e, ids))
+    assert count(root) == 2, "the batch, then the base alone; no search"
+    card = next(n for n in e.needs_you() if n["kind"] == "batch_held")
+    assert "fails its own tests" in card["text"] and "the base is red" in card["text"] and not card["dirty"], card
+    # The retry runs the batch, not the base's tests again for the same commit; the card is the same one.
+    batch(e, ids)
+    assert count(root) == 3
+    assert next(n for n in e.needs_you() if n["kind"] == "batch_held")["key"] == card["key"]
+    # Put away, it stays away while the reason stays.
+    said = telegram.Telegram._act(None, e, {"kind": "batch_held"}, "not now", "not now")
+    assert not [n for n in e.needs_you() if n["kind"] == "batch_held"] and e.batch_hold, said
+    assert [b[1] for b in telegram.Telegram._buttons(card)] == ["run", "not now"]
+    # "Run a batch now" tests the base again.
+    bid = e.run_batch_now()
+    end = time.time() + 60
+    while e.batch_lock.locked() and time.time() < end:
+        time.sleep(0.2)
+    assert e.store.get("batches", bid)["status"] == "error" and count(root) == 5, count(root)
+    assert [n for n in e.needs_you() if n["kind"] == "batch_held"]
+
+
+def test_c_a_failure_is_run_once_more():
+    e, repo, root = make("flaky")
+    ids = [item(e, repo, "flaky")]
+    b = batch(e, ids)
+    assert b["status"] == "done" and b["merged"] == ids and not e._next, b
+    assert count(root) == 3 == b["test_runs"], "the batch, the base alone, the item again"
+    assert "not repeatable" in open(b["log_path"]).read()
+    # An item that fails twice is blamed, and nothing else runs a combination again.
+    e, repo, root = make("twice")
+    ids = [item(e, repo, "bad_x"), item(e, repo, "y")]
+    b = batch(e, ids)
+    assert b["failed"] == [ids[0]] and b["merged"] == [ids[1]], b
+    # both, base, bad_x, bad_x again, y
+    assert count(root) == 5, count(root)
+    # The last split is the whole batch again: known to fail, so only the second run is made.
+    e, repo, root = make("last")
+    ids = [item(e, repo, "y"), item(e, repo, "bad_x")]
+    b = batch(e, ids)
+    assert b["failed"] == [ids[1]] and b["merged"] == [ids[0]], b
+    assert count(root) == 5, count(root)          # both, base, y, both again, and the probe of bad_x
+
+
+def test_d_a_timeout_or_a_busy_tool_is_not_the_items_unless_it_keeps_on():
+    e, repo, root = make("hang")
+    e.cfg.data["test_timeout_minutes"] = 0.05
+    ids = [item(e, repo, "hang")]
+    b = batch(e, ids)
+    assert b["failed"] == ids and "timed out" in dict(e._next)[ids[0]], b
+    assert count(root) == 3
+    # The base itself times out: nobody's.
+    e, repo, root = make("slowbase", hang="x\n")
+    e.cfg.data["test_timeout_minutes"] = 0.05
+    ids = [item(e, repo, "one")]
+    b = batch(e, ids)
+    assert b["status"] == "error" and status(e, ids) == ["ready"] and not e._next, b
+    assert "could not run" in e.batch_hold[1] and not e._base_checks, e.batch_hold
+    # A tool that stays busy holds the batch without a search.
+    e, repo, root = make("busy")
+    calls = []
+    e.tools.tool_of = lambda argv: "unity"
+    e.tools.spec = lambda name: {}
+    e.tools.run = lambda *a: (calls.append(1) or (-1, "unity stayed busy with another check for 15 minutes"))
+    ids = [item(e, repo, "one"), item(e, repo, "two")]
+    b = batch(e, ids)
+    assert b["status"] == "error" and status(e, ids) == ["ready", "ready"] and len(calls) == 1, (b, calls)
+    b = batch(e, ids[:1])
+    assert b["status"] == "error" and status(e, ids[:1]) == ["ready"] and len(calls) == 3, (b, calls)
+    assert "stayed busy" in e.batch_hold[1]
+
+
+def test_e_a_moved_base_or_files_in_the_way_set_no_timed_hold():
+    e, repo, root = make("moved")
+    ids = [item(e, repo, "move")]
+    b = batch(e, ids)
+    assert b["status"] == "error" and status(e, ids) == ["ready"] and e.batch_hold is None, (b, e.batch_hold)
+    assert "move.txt" not in git(repo, "ls-files"), "never landed on an untested base"
+    assert batch(e, ids)["merged"] == ids and count(root) == 2, "tested again on the new base"
+    e, repo, root = make("untracked")
+    ids = [item(e, repo, "one")]
+    open(os.path.join(repo, "one.txt"), "w").write("mine\n")
+    b = batch(e, ids)
+    assert b["status"] == "error" and e.held_untracked and e.batch_hold is None, (b, e.batch_hold)
+
+
+if __name__ == "__main__":
+    for name, fn in [(n, f) for n, f in globals().items() if n.startswith("test_") and n.startswith(os.environ.get("BF_ONLY", ""))]:
+        fn()
+        print("OK", name)
+    sys.stdout.flush()
+    os._exit(0)

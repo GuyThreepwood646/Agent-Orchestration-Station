@@ -1212,7 +1212,7 @@ function needCard(e) {
       btns = (e.goal ? `<button class="b primary" onclick="replan(this)">Try the plan again</button> ` : "")
         + `<button class="b" onclick="needTell(this, 'About the plan that failed')">Tell the orchestrator</button>`;
     }
-    if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button>`;
+    if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button> <button class="b" onclick="post('/api/batch/dismiss')">Not now</button>`;
     if (e.kind === "packs") {
       body = `<div style="margin-top:6px">${e.packs.map(p => `<label style="display:block;margin:3px 0"><input type="checkbox" class="packCard" value="${esc(p.name)}" style="width:auto" ${p.on || p.always ? "checked" : ""} ${p.always ? "disabled" : ""}> <b>${esc(p.label)}</b> <span class="muted">${esc(p.about)}</span></label>`).join("")}</div>`;
       btns = `<button class="b primary" onclick="applyPackCard()">Apply</button>`;

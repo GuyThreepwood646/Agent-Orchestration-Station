@@ -163,6 +163,24 @@ def _db_id(path):
         return None
 
 
+class _BatchWaitsElsewhere(RuntimeError):
+    """A batch stopped for something that needs no timed hold: the base moved (the next one tests on the new
+    base), or files are in the way of the merge (held_untracked does the waiting)."""
+
+
+def _excerpt(text, cap=4000):
+    """text within cap characters, keeping its start and its end: what failed is often at either."""
+    if len(text) <= cap:
+        return text
+    head = cap // 3
+    return text[:head] + "\n[...]\n" + text[-(cap - head - 7):]
+
+
+def _first_lines(text):
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith(("$ ", "==="))]
+    return " | ".join(lines[:5])[:400] or "no output"
+
+
 class _SignedOut(Exception):
     """A provider's CLI is signed out (its name is the argument)."""
 
@@ -823,6 +841,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.orch_lock = threading.Lock()
         self.orch_busy = ""
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
+        self.batch_hold_dismissed = ""   # the reason of a hold whose card you dismissed
+        self._base_checks = {}     # (base tree, checks) -> "" when the base passes alone, else its first lines
         # {"target", "same", "differ"}: the last batch could not fast-forward the main checkout because
         # untracked files there are in the way. Batches wait until they are cleared (by you, or by
         # themselves with batch.clear_untracked on).
@@ -6889,7 +6909,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif t == "approve_all":
                 result = f"approved {len(self.approve_all())}"
             elif t == "merge":
-                bid = self._auto_merge() if auto else self.run_batch()
+                bid = self._auto_merge() if auto else self.run_batch_now()
                 result = f"batch {bid} started" if bid else "nothing ready to merge"
             elif t in ("pause", "resume"):
                 self.set_paused(t == "pause")
@@ -7158,9 +7178,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 f"the way of the merge. {len(h['same'])} are exactly what the merge brings"
                                 + (f"; {len(h['differ'])} differ and would be stashed" if h["differ"] else "")
                                 + ". Clear them and the next batch carries on."})
-        elif self.batch_hold and time.time() < self.batch_hold[0]:
-            out.append({"who": "batch: automatic merge and test", "key": f"b{int(self.batch_hold[0])}",
-                        "kind": "batch_held", "dirty": "uncommitted changes" in self.batch_hold[1], "ts": time.time(),
+        elif self.batch_hold and time.time() < self.batch_hold[0] and self.batch_hold[1] != self.batch_hold_dismissed:
+            # Keyed on the reason: the same hold set again by the next retry is not a new card.
+            out.append({"who": "batch: automatic merge and test",
+                        "key": "b" + hashlib.sha1(self.batch_hold[1].encode("utf-8", "replace")).hexdigest()[:12],
+                        "kind": "batch_held", "ts": time.time(),
+                        "dirty": self.batch_hold[1].startswith("the main checkout has uncommitted changes"),
                         "text": "Automatic batches are waiting: " + self.batch_hold[1]})
         for b in self.local_applied():
             if b["status"] != "held":
@@ -8434,6 +8457,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         for k, ((code, out), xml) in enumerate(results):
             tot, fl, dur = shards.read_results(xml)
             times.update(dur)
+            if worst == -1 and code > 0:
+                worst = code                               # a real failure outranks a timed-out shard
             if tot is None:
                 worst = worst or code or 1                 # no results file: the shard did not run tests
                 parts.append(f"--- shard {k + 1}: exit {code}, no results file\n{out[-4000:]}")
@@ -8758,6 +8783,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._need_open()
             return self._run_batch()
 
+    def run_batch_now(self):
+        """You asked for a batch: what is remembered about the base is checked again."""
+        self._base_checks.clear()
+        self.batch_hold_dismissed = ""
+        return self.run_batch()
+
+    def dismiss_batch_hold(self):
+        """Put the held-batch card away. The hold itself stays; a different reason brings a new card."""
+        if self.batch_hold:
+            self.batch_hold_dismissed = self.batch_hold[1]
+
     def _run_batch(self):
         self._need_trust()
         blocker = self._main_checkout_blocker()
@@ -8871,10 +8907,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _integration_ops(self, wt, base_head, sessions, note, bid=None):
         """(build, test, state) on the integration worktree. build(items) resets it to base_head and merges
-        them, returning those that conflict; test(items) builds and runs the checks. state counts the runs."""
+        them, returning those that conflict; test(items) builds and runs the checks. state counts the runs
+        and holds what the last one said: its "output", and its "fault" ("timeout" or "busy") when it was
+        the machine that failed rather than a check's exit code."""
         local = self.local_mode
-        state = {"runs": 0, "probing": False}
+        state = {"runs": 0, "probing": False, "output": "", "fault": ""}
         lfs_checked = []
+        said = []                                # the log of the run's latest command
+
+        def say(msg):
+            said.append(msg)
+            note(msg)
 
         def build(subset):
             if local:
@@ -8908,9 +8951,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return conflicts
 
         def test(subset):
+            said.clear()
+            state["fault"] = ""
             try:
                 return test_run(subset)
             finally:
+                state["output"] = "\n".join(said)
                 self._stop_dev_server(0)       # the batch's dev server (for_batch) never outlives the checks
 
         def test_run(subset):
@@ -8949,28 +8995,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for c in [cmd if legacy else "", *checks]:
                 if not c:
                     continue
-                note(f"$ {c}")
+                said.clear()
+                say(f"$ {c}")
                 tool = self.tools.tool_of(split_command(c))
                 if tool:
                     t = self.tools.spec(tool)
                     argv = split_command(c)
                     if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
                             and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
-                        code, out = self._unity_sharded(argv, wt, int(t["shards"]), note)
+                        code, out = self._unity_sharded(argv, wt, int(t["shards"]), say)
                     else:
                         code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
-                    note(out[-20000:])
+                    say(out[-20000:])
+                    if code == -1:                    # aos.tools: timed out, stayed busy, or had no room
+                        state["fault"] = "timeout" if "timed out" in out else "busy"
                     if tool == "unity":
                         st = git_ops.git(wt, "status", "--porcelain", "--untracked-files=all", check=False).stdout
                         metas = [l[3:] for l in st.splitlines() if l.startswith("??") and l.endswith(".meta")]
                         if metas:
                             note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
                                  "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
-                elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, note)):
+                elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, say)):
                     code, out = res
-                    note(out[-20000:])
+                    say(out[-20000:])
                     if code == "timeout":
-                        note("timed out")
+                        say(f"timed out after {timeout / 60:g} minutes")
+                        state["fault"] = "timeout"
                         return False
                 else:
                     try:
@@ -8978,12 +9028,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                            encoding="utf-8", errors="replace", timeout=timeout,
                                            creationflags=NO_WINDOW, env=run_env)
                     except subprocess.TimeoutExpired:
-                        note("timed out")
+                        say(f"timed out after {timeout / 60:g} minutes")
+                        state["fault"] = "timeout"
                         return False
-                    note((p.stdout + p.stderr)[-20000:])
+                    say((p.stdout + p.stderr)[-20000:])
                     code = p.returncode
                 if code != 0:
-                    note(f"exit {code}: FAIL")
+                    say(f"exit {code}: FAIL")
                     return False
             note("PASS")
             return True
@@ -9023,19 +9074,63 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             seen = {"whole": None}          # for the failure record only: how the first test of everything went
             context = {}                    # failing item id -> ids merged with it when it failed
 
+            results = {}                    # ids tested -> (ok, fault, output): no combination runs twice by chance
+            blamed = {}                     # failing item id -> the output of the run it is blamed for
+            base_ok = []                    # set once the base has passed by itself
+
+            def run(subset, again=False):
+                key = tuple(sorted(i["id"] for i in subset))
+                if again or key not in results:
+                    ok = test(subset)
+                    results[key] = (ok, state["fault"], state["output"])
+                return results[key]
+
+            def check_base():
+                """Before anything is blamed: does the base pass by itself? Raises when it does not."""
+                key = (git_ops.rev(self.repo, f"{base_head}^{{tree}}"), self.cfg["test_command"],
+                       tuple(self.cfg["batch_checks"]))
+                known = self._base_checks.get(key)
+                if known is None:
+                    ok, fault, out = run([])
+                    if fault:
+                        raise RuntimeError(f"the tests could not run on {base} alone: {_first_lines(out)}")
+                    known = self._base_checks[key] = "" if ok else _first_lines(out)
+                if known:
+                    where = "your checkout" if local else f"{base} {base_head[:8]}"
+                    raise RuntimeError(f"the base branch ({where}) fails its own tests: {known}")
+                base_ok.append(True)
+
             def resolve(good, cand):
                 if not cand:
                     return good, []
                 flat = [i for unit in cand for i in unit]
-                ok = test(good + flat)
+                ok, fault, out = run(good + flat)
                 if seen["whole"] is None:
                     seen["whole"] = ok
                 if ok:
                     return good + flat, []
+                # Something that passed already shows the base does; otherwise ask it, once.
+                if not good and not base_ok and fault != "busy":
+                    check_base()
                 if len(cand) == 1:                  # one item, or one change set's part: it stays together
+                    first = fault
+                    ok, fault, out = run(good + flat, again=True)
+                    names = ", ".join(f"#{i['id']}" for i in flat)
+                    if ok:
+                        note(f"{names} passed when run again: the first failure was not repeatable")
+                        return good + flat, []
+                    # Twice out of time on a base that passes is the item's doing; any other machine
+                    # fault says nothing about it.
+                    if fault and not (fault == first == "timeout"):
+                        raise RuntimeError(f"the tests could not run for {names}: {_first_lines(out)}")
+                    if not good and not base_ok:
+                        check_base()
                     for i in flat:
                         context[i["id"]] = [g["id"] for g in good]
+                        blamed[i["id"]] = out
                     return good, flat
+                if fault == "busy":                 # splitting would only wait for the same tool again
+                    raise RuntimeError(f"the tests could not run: {_first_lines(out)}")
                 mid = len(cand) // 2
                 good, fa = resolve(good, cand[:mid])
                 good, fb = resolve(good, cand[mid:])
@@ -9055,7 +9150,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             def probe(subset):
                 state["probing"] = True
                 try:
-                    return test(subset)
+                    ok, fault, _ = run(subset)
+                    if fault:
+                        raise RuntimeError("the probe could not run")
+                    return ok
                 finally:
                     state["probing"] = False
 
@@ -9091,7 +9189,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 build(good)
                 new_head = git_ops.rev(wt, "HEAD")
                 if git_ops.rev(self.repo, base) != base_head:
-                    raise RuntimeError(f"{base} moved while the batch ran; items go back to ready")
+                    raise _BatchWaitsElsewhere(f"{base} moved while the batch ran; items go back to ready")
                 self._fast_forward_base(base, new_head, note)
                 landed = True
                 note(f"\n{base} advanced to {new_head[:10]}")
@@ -9129,10 +9227,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     s = sessions[it["id"]]
                     if s["worktree"] and git_ops.is_lane(s["worktree"]):
                         self._free_worktree(s, keep_branch=True)         # the lane serves the next item
-            tail = ""
-            if failing:
-                logf.flush()
-                tail = open(log_path, encoding="utf-8", errors="replace").read()[-4000:]
             for it in conflicted:
                 self.store.update("work_items", it["id"], status="conflict", notes=f"Batch {bid}: conflict.")
                 self._free_worktree(sessions[it["id"]], keep_branch=False)
@@ -9144,7 +9238,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                   review="The full test suite failed with this item merged.")
                 self._next_attempt(it, "tests failed in batch",
                                    "A previous attempt is already in your worktree. With it merged, the test suite "
-                                   "failed. Fix it so the tests pass. End of the test log:\n\n```\n" + tail + "\n```",
+                                   "failed. Fix it so the tests pass. The failing run's output:\n\n```\n"
+                                   + _excerpt(blamed.get(it["id"], "")) + "\n```",
                                    self._carry(sessions[it["id"]]), session=sessions[it["id"]])
             self.contracts_drift(items, sessions, note)
             if failure:
@@ -9167,7 +9262,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("error", f"batch {bid}: {e}")
             # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
             # (A sync hold has its own Needs you card and waits for it instead.)
-            if not isinstance(e, RemoteHold):
+            if not isinstance(e, (RemoteHold, _BatchWaitsElsewhere)):
                 self.batch_hold = (time.time() + 600, str(e))
         finally:
             logf.close()
@@ -9199,9 +9294,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif same or differ:
                 self.held_untracked = {"target": new_head, "same": same, "differ": differ}
                 self._untracked_check = time.time()
-                raise RuntimeError(f"{len(same) + len(differ)} untracked file(s) in the main checkout "
-                                   f"are in the way of the merge ({len(same)} match what it brings, "
-                                   f"{len(differ)} differ); items go back to ready")
+                raise _BatchWaitsElsewhere(f"{len(same) + len(differ)} untracked file(s) in the main checkout "
+                    f"are in the way of the merge ({len(same)} match what it brings, "
+                    f"{len(differ)} differ); items go back to ready")
             git_ops.git(self.repo, "merge", "-q", "--ff-only", new_head)
         else:
             git_ops.git(self.repo, "branch", "-f", base, new_head)

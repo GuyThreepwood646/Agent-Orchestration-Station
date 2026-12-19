@@ -666,8 +666,11 @@ def make_handler(app, port):
                 if p == "/api/local/done":
                     eng.local_done()
                     return self._send(200, {"ok": True})
+                if p == "/api/batch/dismiss":
+                    eng.dismiss_batch_hold()
+                    return self._send(200, {})
                 if p == "/api/batch":
-                    return self._send(200, {"id": eng.run_batch()})
+                    return self._send(200, {"id": eng.run_batch_now()})
                 self._send(404, {"error": "not found"})
             except (ValueError, KeyError) as e:
                 self._send(400, {"error": str(e)})

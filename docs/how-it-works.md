@@ -73,6 +73,21 @@ Back to the [README](../README.md).
    alone, items failed only together (an interaction, tried once on its own unless
    `batch.probe_interactions` is off), only conflicts, or unknown. This changes nothing about what
    happens to the items; it is measured in the optimizer data ([Reports](reports.md)).
+
+   An item is blamed only for what is its own:
+   - When the first run of a batch fails, the base branch is tested by itself (once per base commit). If
+     it fails too, nobody is blamed: the items stay ready, and Needs you says the base fails its own tests,
+     with the first lines of the output, with **Run a batch now** (which tests the base again) and
+     **Not now**. Automatic batches try again after 10 minutes.
+   - An item is run a second time before it is blamed. If it passes, it merges with the rest and the batch
+     log says the first run was not repeatable.
+   - A timeout, a tool that stayed busy or had no room, and a test machine's timeout are the machine's
+     fault, not a failing test: if the second run ends that way too, the batch is held in the same way.
+     Only an item that times out twice on a base that passes is blamed for it.
+   - Each failing item is sent the output of its own failing run.
+
+   A batch whose base branch moved while it ran, or that finds untracked files in the way of its merge,
+   waits no 10 minutes: the next one tests on the new base, or starts once the files are gone.
 9. **The next wave.** A goal bigger than one plan, such as an epic, is planned in waves, and AOS plans
    each next wave by itself once the last one is merged
    ([Goals bigger than one plan](#goals-bigger-than-one-plan)).

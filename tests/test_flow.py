@@ -84,7 +84,7 @@ def main():
     print("batch", b["status"], "merged", b["merged"], "failed", b["failed"], "test runs", b["test_runs"])
     assert b["status"] == "done", open(b["log_path"]).read()
     assert sorted(b["merged"]) == sorted([i1, i4, i5]) and b["failed"] == [i3], b
-    assert b["test_runs"] <= 5
+    assert b["test_runs"] <= 6          # the base alone and one second run included
     log = subprocess.run(["git", "log", "--oneline", "main"], cwd=repo, capture_output=True, text=True).stdout
     assert "Merge #%d" % i1 in log and "Merge #%d" % i3 not in log
 
