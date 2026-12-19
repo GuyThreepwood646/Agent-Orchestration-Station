@@ -10,12 +10,13 @@ separate, one-off call, and only a few lines of text come back:
     python -X utf8 <AOS>/aos/look.py sheet a.png b.png ... [--frames] [--name phone] [--cols 4] [--width 360]
     python -X utf8 <AOS>/aos/look.py contrast shot.png 120,340 140,352 [TEXT BACKGROUND ...]
     python -X utf8 <AOS>/aos/look.py judge shot.png [--rubric art.txt] [--ref target.png ...]
+    python -X utf8 <AOS>/aos/look.py colors <files or folders> [--tokens tokens.json] [--max-rows 40]
 
 check: one PASS / FAIL / UNSURE line per check. Exit 0 when all pass, 1 when any fails or is unsure.
 ask:   a short answer to one question. Exit 0.
 diff:  compares two images pixel by pixel, with no model at all. Prints the share of changed pixels and the
        boxes around the changed areas, and writes a picture with the changes marked. Exit 0 when the share
-       is within the tolerance, 1 when it is not.
+       is within the tolerance, 1 when it is not. Under AOS, --out must be inside the folder sheet writes to.
 shrink: writes a smaller copy and prints its path, for the rare case the session must open the image.
 sheet: tiles pictures, numbered and named, into one image in the evidence folder (no model). --frames is
        for a burst: ordered by the number in each name, which the tile shows, and sampled evenly past the cap.
@@ -24,6 +25,9 @@ contrast: the WCAG contrast ratio of each TEXT BACKGROUND pair (no model). Each 
 judge: scores each row of a rubric 0-10 with the stronger vision model, and ends with a VERDICT line.
        Exit 0 on PASS, 1 on FAIL or UNSURE. A rubric file is lines "- name: what to look for", with
        optional "pass: 7" (average needed) and "floor: 5" (lowest any row may score).
+colors: every colour literal in some source files (hex, Color(...), Color32(...), Unity YAML), with the count
+       and where each is, as a table. No model, reads only. --tokens marks the colours of a token file and
+       names the nearest token for the rest. Capped at --max-rows (default 40) colours.
 Exit 2 on any error (missing file, no Pillow, the vision call failed).
 
 The coordinator sets the model, the size limit and the folders in the environment:
@@ -59,6 +63,10 @@ CALL_TIMEOUT = 300
 # Per-channel difference (0-255) below which a pixel counts as unchanged: absorbs compression noise.
 PIXEL_THRESHOLD = 24
 GRID = 16          # changed areas are found on a grid of GRID x GRID pixel cells
+COLOUR_ROWS = 40   # colours printed by look colors; the rest are counted, not listed
+# The colour script the art-director skill ships. look colors reuses its parser, so there is one copy of it.
+COLOUR_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aos-skills", "skills",
+                             "art-director", "scripts", "color_inventory.py")
 
 
 class LookError(Exception):
@@ -217,10 +225,26 @@ def _number(path):
     return int(found[-1]) if found else None
 
 
+def _sheet_folder():
+    """The only folder under AOS that sheet writes to: the evidence folder, else the scratch folder. None when
+    neither is set (look used by hand, outside AOS)."""
+    return os.environ.get("AOS_EVIDENCE") or os.environ.get("AOS_SCRATCH")
+
+
+def _inside(path, folder):
+    """True when path is a file inside folder, once .., links and letter case are resolved."""
+    base = os.path.normcase(os.path.realpath(folder))
+    target = os.path.normcase(os.path.realpath(path))
+    try:
+        return target != base and os.path.commonpath([base, target]) == base
+    except ValueError:                           # on another drive
+        return False
+
+
 def sheet(images, name="sheet", cols=None, width=360, frames=False):
     """Tile pictures into one PNG in the evidence folder. Returns (path, (w, h), tiles used, pictures given)."""
     Image, _, ImageDraw = _pil()
-    folder = os.environ.get("AOS_EVIDENCE") or os.environ.get("AOS_SCRATCH")
+    folder = _sheet_folder()
     if not folder:
         raise LookError("sheet writes only to AOS_EVIDENCE or AOS_SCRATCH, and neither is set.")
     stem = name[:-4] if name.lower().endswith(".png") else name
@@ -378,6 +402,9 @@ def judge(image, rubric=DEFAULT_RUBRIC, refs=()):
 def diff(image, baseline, tolerance=0.001, out=None):
     """(changed share, [(x0, y0, x1, y1)...], path of the marked picture or None, note)."""
     Image, ImageChops, ImageDraw = _pil()
+    folder = _sheet_folder()
+    if out and folder and not _inside(out, folder):
+        raise LookError(f"diff --out writes only inside {folder} (the evidence or scratch folder), not {out}.")
     a, b = _open(image).convert("RGB"), _open(baseline).convert("RGB")
     if a.size != b.size:
         return 1.0, [], None, f"sizes differ: {a.size[0]}x{a.size[1]} against baseline {b.size[0]}x{b.size[1]}"
@@ -417,6 +444,73 @@ def diff(image, baseline, tolerance=0.001, out=None):
     return share, boxes, out, ""
 
 
+def _colour_script():
+    """The colour parser from the art-director skill, loaded from its bundled folder."""
+    import importlib.util
+    if not os.path.isfile(COLOUR_SCRIPT):
+        raise LookError(f"The colour script is missing: {COLOUR_SCRIPT}")
+    spec = importlib.util.spec_from_file_location("color_inventory", COLOUR_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _shown(path):
+    """The path as the table prints it: relative when it can be, absolute when it is on another drive."""
+    try:
+        return os.path.relpath(path)
+    except ValueError:              # Windows: no relative path between two drives
+        return os.path.abspath(path)
+
+
+def colors(paths, tokens=(), max_rows=COLOUR_ROWS):
+    """Markdown lines for every colour literal under paths (files or folders). Reads only; calls no model.
+    Returns the lines, one table row per colour up to max_rows, then a total."""
+    ci = _colour_script()
+    if not paths:
+        raise LookError("Give at least one file or folder.")
+    for p in paths:
+        if not os.path.exists(p):
+            raise LookError(f"No file or folder at {p}")
+    token_set, token_paths = set(), set()
+    for t in tokens:
+        if not os.path.isfile(t):
+            raise LookError(f"No token file at {t}")
+        token_paths.add(os.path.abspath(t))
+        token_set.update(k for _, k, _ in ci.scan_text(ci.read(t) or "", True) if k.startswith("#"))
+    hits, scanned = {}, 0
+    for path in ci.walk(paths, set(ci.DEFAULT_EXT)):
+        if os.path.abspath(path) in token_paths:
+            continue
+        text = ci.read(path)
+        if text is None:
+            continue
+        scanned += 1
+        for ln, key, kind in ci.scan_text(text, True):
+            hits.setdefault(key, []).append((_shown(path), ln, kind))
+    rows = sorted(hits.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    solid = [t for t in token_set if len(t) in (7, 9)]
+    lines = [f"{len(rows)} distinct colours, {sum(len(v) for _, v in rows)} occurrences in {scanned} files."]
+    if rows:
+        lines += ["| colour | count | files | kinds | token | nearest token (dE) | locations |", "|---|---|---|---|---|---|---|"]
+    for key, locs in rows[:max_rows]:
+        token = ("yes" if key in token_set else "no") if token_set else ""
+        near = ""
+        if solid and key.startswith("#") and key not in token_set:
+            best = min(solid, key=lambda t: ci.dist(key[:7], t[:7]))
+            near = f"{best} ({ci.dist(key[:7], best[:7]):.1f})"
+        shown = ", ".join(f"{p}:{l}" for p, l, _ in locs[:3])
+        if len(locs) > 3:
+            shown += f", +{len(locs) - 3} more"
+        kinds = ",".join(sorted({k for _, _, k in locs}))
+        files = len({p for p, _, _ in locs})
+        lines.append(f"| {key} | {len(locs)} | {files} | {kinds} | {token} | {near} | {shown} |")
+    if len(rows) > max_rows:
+        left = sum(len(v) for _, v in rows[max_rows:])
+        lines.append(f"... {len(rows) - max_rows} more colours ({left} occurrences); raise --max-rows to list them.")
+    return lines
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="look", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -444,6 +538,10 @@ def main(argv=None):
     sh.add_argument("--frames", action="store_true", help="a burst: order and number by the number in each name")
     co = sub.add_parser("contrast", help="measured contrast ratio, no model")
     co.add_argument("items", nargs="+", metavar="image | x,y | x,y,w,h | #RRGGBB")
+    cl = sub.add_parser("colors", help="every colour literal in some files, with where: no model, reads only")
+    cl.add_argument("paths", nargs="+", metavar="file_or_folder")
+    cl.add_argument("--tokens", action="append", default=[], help="a token file: marks its colours (repeatable)")
+    cl.add_argument("--max-rows", type=int, default=COLOUR_ROWS, help="colours to list (default 40)")
     j = sub.add_parser("judge", help="score how an image looks against a rubric")
     j.add_argument("image")
     j.add_argument("--rubric", help="a text file of rows; without it a short general rubric")
@@ -499,6 +597,11 @@ def main(argv=None):
             print("\n".join(lines))
             print(f"VERDICT: {verdict} ({summary})")
             return 0 if verdict == "PASS" else 1
+        if a.cmd == "colors":
+            if a.max_rows < 1:
+                raise LookError("--max-rows is at least 1.")
+            print("\n".join(colors(a.paths, a.tokens, a.max_rows)))
+            return 0
         if a.cmd == "shrink":
             out = shrink(a.image, a.max_edge)
             Image, _, _ = _pil()

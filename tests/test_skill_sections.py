@@ -124,6 +124,15 @@ def test_game_skills_keep_their_unattended_rules_in_a_lean_brief():
     assert "AOS_EVIDENCE" in harness and "into `AOS_SCRATCH`" not in harness   # captures outlive the session
 
 
+def test_art_director_colour_table_is_look_colors_under_aos():
+    """Under AOS the colour inventory is `look colors`; the script stays for use outside AOS."""
+    text = open(os.path.join(skills.BUNDLED, "art-director", "SKILL.md"), encoding="utf-8").read()
+    rules = sections(text)["Rules under AOS"]
+    assert "`look colors <ui source roots>" in rules and "color_inventory.py" not in rules, rules
+    assert "under AOS, `look colors" in text and "under AOS use `look sheet`, `look contrast` and `look colors`" in text
+    assert "`look colors <ui source roots>" in skills.inline_text(text, "F"), "the AOS rule was cut from the brief"
+
+
 if __name__ == "__main__":
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK, exist_ok=True)

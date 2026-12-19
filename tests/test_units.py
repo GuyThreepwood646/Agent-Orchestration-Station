@@ -383,6 +383,11 @@ _r = _guard.check_command(_sess, "vgac.py health")
 assert "python -X utf8 <full path>/vgac.py" in _r, _r
 assert "You may still run" not in _guard.check_command(dict(_sess, allow_run=[]), "vgac.py health")
 assert _guard.helper_scripts([VGAC_HELPER, LOOK_HELPER, VGAC_HELPER]) == ["vgac.py", "look.py"]
+# look colors only reads, so a report session may run it; a redirect out of it is still refused.
+_LP = _guard.helper_paths("look.py")[0].replace("\\", "/")
+_lsess = {"role": "report", "worktree": _vr, "allow_run": [LOOK_HELPER]}
+assert _guard.check_command(_lsess, f"python -X utf8 {_LP} colors src --tokens t.json") == ""
+assert _guard.check_command(_lsess, f"python -X utf8 {_LP} colors src > out.txt") != ""
 # The forms sessions s207, s212 and s292 wrote and were refused: the path in a literal variable, or a cd first.
 _V = os.path.dirname(_VP)
 for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects 2>&1 | head -c 3000',

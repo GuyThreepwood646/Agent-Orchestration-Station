@@ -240,8 +240,108 @@ def scratch_folder():
     print("scratch folder OK")
 
 
+def look_diff_out():
+    """diff --out writes only where sheet writes: the evidence folder, else the scratch folder."""
+    root = os.path.join(WORK, "out")
+    shutil.rmtree(root, ignore_errors=True)
+    evidence, sibling, scratch = (os.path.join(root, n) for n in ("evidence", "evidence2", "scratch"))
+    for d in (os.path.join(evidence, "sub"), sibling, scratch):
+        os.makedirs(d)
+    a, b = os.path.join(root, "a.png"), os.path.join(root, "b.png")
+    Image.new("RGB", (64, 64), (0, 0, 0)).save(a)
+    Image.new("RGB", (64, 64), (255, 255, 255)).save(b)
+    saved = {k: os.environ.pop(k, None) for k in ("AOS_EVIDENCE", "AOS_SCRATCH")}
+    try:
+        os.environ["AOS_EVIDENCE"] = evidence
+        code, out = run("diff", a, b, "--out", os.path.join(evidence, "sub", "d.png"))
+        assert code == 1 and os.path.isfile(os.path.join(evidence, "sub", "d.png")) and "Marked picture" in out, out
+        for bad in (os.path.join(evidence, "..", "escape.png"), os.path.join(sibling, "d.png"),   # a prefix is not inside
+                    evidence, os.path.join(WORK, "outside.png")):
+            code, out = run("diff", a, b, "--out", bad)
+            assert code == 2 and "diff --out writes only inside" in out, (bad, out)
+        assert not os.path.exists(os.path.join(root, "escape.png")) and not os.path.exists(os.path.join(WORK, "outside.png"))
+        link = os.path.join(evidence, "link")
+        try:
+            os.symlink(sibling, link, target_is_directory=True)
+        except OSError:
+            print("  (no symlinks here: the link case was not run)")
+        else:
+            code, out = run("diff", a, b, "--out", os.path.join(link, "d.png"))
+            assert code == 2 and not os.path.exists(os.path.join(sibling, "d.png")), (code, out)
+        del os.environ["AOS_EVIDENCE"]
+        os.environ["AOS_SCRATCH"] = scratch              # no evidence folder: the scratch folder is the one
+        code, out = run("diff", a, b, "--out", os.path.join(scratch, "d.png"))
+        assert code == 1 and os.path.isfile(os.path.join(scratch, "d.png")), out
+        code, out = run("diff", a, b, "--out", os.path.join(evidence, "sub", "e.png"))
+        assert code == 2 and not os.path.exists(os.path.join(evidence, "sub", "e.png")), out
+        del os.environ["AOS_SCRATCH"]                    # neither set (look used by hand): any path, as before
+        code, out = run("diff", a, b, "--out", os.path.join(root, "free.png"))
+        assert code == 1 and os.path.isfile(os.path.join(root, "free.png")), out
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    print("look diff out OK")
+
+
+def look_colors():
+    """colors lists every colour literal with where it is, marks token colours, caps its rows, and reads only."""
+    root = os.path.join(WORK, "colors")
+    shutil.rmtree(root, ignore_errors=True)
+    src, tokens = os.path.join(root, "src"), os.path.join(root, "tokens.json")
+    os.makedirs(src)
+    with open(os.path.join(src, "ui.cs"), "w", encoding="utf-8") as f:
+        f.write('var a = "#FF8800";\nvar b = "#ff8800";\nvar c = new Color(1, 0.5, 0);\n')
+    with open(tokens, "w", encoding="utf-8") as f:
+        f.write('{"primary": "#FF8800"}\n')
+    with open(os.path.join(src, "many.cs"), "w", encoding="utf-8") as f:
+        f.write("\n".join(f"#{i:06X}" for i in range(1, 51)) + "\n")
+    before = sorted(os.path.join(d, n) for d, _, names in os.walk(root) for n in names)
+    env_before = {k: os.environ.get(k) for k in ("AOS_LOOK_CMD", "AOS_LOOK_LOG")}
+    os.environ["AOS_LOOK_CMD"] = json.dumps(["no-such-vision-cli-xyz"])   # no model may be reached
+    os.environ["AOS_LOOK_LOG"] = os.path.join(root, "look.log")
+    try:
+        code, out = run("colors", os.path.join(src, "ui.cs"), "--tokens", tokens)
+        assert code == 0 and "2 distinct colours, 3 occurrences in 1 files." in out, out
+        assert "| #FF8800 | 2 | 1 | hex | yes |  | " in out and "ui.cs:1, " in out, out
+        assert "| #FF8000 | 1 | 1 | Color | no | #FF8800 (" in out and "ui.cs:3" in out, out
+        assert "primary" not in out, "the token file is not counted as source"
+        code, out = run("colors", src, "--max-rows", "5")
+        rows = [l for l in out.splitlines() if l.startswith("| #")]
+        assert code == 0 and len(rows) == 5 and "... 47 more colours (" in out, out   # 50 + 2 colours, 5 listed
+        code, out = run("colors", src)
+        assert len([l for l in out.splitlines() if l.startswith("| #")]) == 40 and "12 more colours" in out, out
+        code, out = run("colors", os.path.join(root, "nope"))
+        assert code == 2 and "No file or folder" in out, out
+        code, out = run("colors", src, "--max-rows", "0")
+        assert code == 2 and "at least 1" in out, out
+        assert not os.path.exists(os.path.join(root, "look.log")), "colors calls no model"
+    finally:
+        for k, v in env_before.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    after = sorted(os.path.join(d, n) for d, _, names in os.walk(root) for n in names)
+    assert before == after, "colors writes nothing"
+    # A file on another drive has no relative path (Windows raises ValueError): its absolute path is shown.
+    real_relpath = os.path.relpath
+
+    def other_drive(*_a, **_k):
+        raise ValueError("path is on mount 'D:', start on mount 'F:'")
+    os.path.relpath = other_drive
+    try:
+        code, out = run("colors", os.path.join(src, "ui.cs"))
+    finally:
+        os.path.relpath = real_relpath
+    assert code == 0 and f"| {os.path.abspath(os.path.join(src, 'ui.cs'))}:1" in out, out
+    print("look colors OK")
+
+
 if __name__ == "__main__":
     look_command()
     look_art_tools()
     scratch_folder()
+    look_diff_out()
+    look_colors()
     print("OK")

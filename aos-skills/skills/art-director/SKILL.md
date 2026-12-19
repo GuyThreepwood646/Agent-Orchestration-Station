@@ -8,7 +8,8 @@ description: "Art direction and visual-system audit for any game, in any engine:
 ## Rules under AOS
 AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
 - Matrix for one item: the surfaces it names, at least 8 rows by 6 columns (or all there are). The 30 by 10 is for a full audit.
-- Sheets and contrast: AOS refuses the scripts here. Use `look sheet <shots...>` and `look contrast <shot> <text x,y> <background x,y>` (the path of look is in your brief). For colour literals, search the code.
+- Sheets and contrast: AOS refuses the scripts here. Use `look sheet <shots...>` and `look contrast <shot> <text x,y> <background x,y>` (the path of look is in your brief).
+- Colour literals: `look colors <ui source roots> <scene/level roots> --tokens <token file>` (a table of every colour with where it is, capped at 40 rows; read only, no model).
 - Beauty: `look judge <shot> [--rubric <file>] [--ref <image>...]`, once per visual item.
 
 ## When this applies and what to read first
@@ -66,7 +67,7 @@ Follow game-playtest-harness to find or build the profile, launch the build, set
 ### 2. Inventory (static, before you look)
 Build the facts you will judge against, because looking first biases you toward the ugliest screen:
 - The tokens: find the token source from the profile; list every role and value.
-- Colour literals: `python3 scripts/color_inventory.py <ui source roots> <scene/level roots> --tokens <token file>`; keep the table for the drift section.
+- Colour literals: under AOS, `look colors <ui source roots> <scene/level roots> --tokens <token file>`; outside AOS, `python3 scripts/color_inventory.py <ui source roots> <scene/level roots> --tokens <token file>`. Keep the table for the drift section.
 - Type sizes, radii, durations and easings: grep UI code, scenes/prefabs/levels, stylesheets and any editor-time layout builders (they often define the look more than runtime code does).
 - Assets: open every UI image, icon, portrait, card/piece/board art and store image you can reach, and note source (hand-made, imported, generated with its prompt, code-drawn).
 - The glyph set: player-facing characters beyond plain ASCII (symbols, arrows, currency, accents, emoji, CJK) that the font chain must cover.
@@ -156,7 +157,7 @@ When done, reply with the top 10 findings, the verdict counts on prior findings,
 - `references/sources.md`: open when citing a source or checking a number's evidence label; lists the known conflicts.
 
 ## Scripts
-All are Python 3, for use outside AOS (under AOS use `look sheet` and `look contrast`); the two image scripts need Pillow (`pip install pillow`) only for image input.
+All are Python 3, for use outside AOS (under AOS use `look sheet`, `look contrast` and `look colors`); the two image scripts need Pillow (`pip install pillow`) only for image input.
 - `scripts/color_inventory.py <root> [<root> ...] [--tokens FILE] [--ext .cs,.gd,...] [--format md|tsv] [--max-locs 8] [--min-count 1] [--no-yaml]`: frequency table of every hex, `Color(`, `Color32(`/`Color8(` and Unity YAML colour literal, normalised to hex, with file:line locations; with `--tokens`, marks token colours and names the nearest token (OKLab distance) for the rest. Build output folders are skipped.
 - `scripts/contact_sheet.py <out.png> <shot.png> [...] [--cols 4] [--width 360]`: tiles screenshots into one labelled sheet.
 - `scripts/contrast_sample.py '#FFFFFF' '#F2994A'` or `contrast_sample.py shot.png x,y x,y`: WCAG contrast ratio for two colours or two screenshot pixels, with an AA verdict. (Its docstring mentions the repo it was first written for; the formula is the standard WCAG relative-luminance one and applies anywhere.)

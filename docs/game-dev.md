@@ -55,7 +55,12 @@ visual pass full of screenshots is the most expensive kind of session. AOS keeps
     colours, with no model.
   - `look.py judge <image> [--rubric <file>] [--ref <image>...]` scores how a picture looks, row by row, on a
     stronger model (`AOS_LOOK_JUDGE_MODEL`, default Sonnet) and ends with a PASS, FAIL or UNSURE verdict.
+  - `look.py colors <files or folders> [--tokens <file>]` lists every colour literal with its count and where it is,
+    as a table capped at 40 colours, with no model and no writes; `--tokens` marks the colours of a token file and
+    names the nearest token for the rest.
   - `look.py shrink <image>` makes a small copy, for the rare case the session must open it itself.
+  - `look.py diff ... --out <file>` writes its marked picture only inside the evidence folder (or the scratch folder
+    when there is no evidence folder), the same place `sheet` writes; a path outside it is refused.
 
 The vision call is Claude Code started lean (only the Read tool, no MCP servers, skills or settings) on
 `vision.model` (default `claude-haiku-5-5`), with images shrunk to `vision.max_edge` pixels (default
