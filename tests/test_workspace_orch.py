@@ -194,7 +194,8 @@ try:
     done = back.store.get("work_items", save["id"])
     assert done["status"] == "ready", "accepted, not merged"
     wt = back.store.get("sessions", done["session_id"])["worktree"]
-    brief = [x for x in dumps("work") if ": add panel" in x][0]
+    # Match the panel item's own header: the backend's brief lists it as "ui: add panel" among its siblings.
+    brief = [x for x in dumps("work") if f"## Work item #{panel['id']}: add panel" in x][0]
     assert "Work in other members" in brief and wt in brief and "Files it changed: api.py" in brief, brief[-1500:]
     print("OK dependent starts on acceptance; its brief names the worktree and the changed file")
 

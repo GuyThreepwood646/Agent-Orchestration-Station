@@ -143,6 +143,8 @@ need = e.resource_need(e.cfg["task_types"]["t"], "claude", "m", kind="t")
 assert need["cpu"] == 0.45 and need["ram"] == 0.62, need
 assert e.resource_need(e.cfg["task_types"]["t"], "fake", "m", kind="t")["cpu"] == 0.5    # nothing measured
 e.cfg.data["limits"]["max_sessions"] = 1
+# A fixed, idle machine: fits() otherwise reads the real CPU load, and a busy PC says "CPU busy".
+e.hw.snapshot = lambda: {"cpu_pct": 0, "cpu_count": 64, "ram_total_gb": 64, "ram_avail_gb": 60, "gpus": []}
 fake_live = [{"role": "implementer", "provider": "fake", "res_cpu": 0, "res_ram": 0, "res_vram": 0, "gpu_index": None}]
 e.peers = lambda: fake_live
 assert not e.fits({"cpu": 0.1, "ram": 0.1, "vram": 0})[0]
