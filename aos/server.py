@@ -11,6 +11,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import drift
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -308,6 +309,9 @@ def make_handler(app, port):
                     return self._send(200, app.get(q.get("repo")).full_row(q.get("kind", ""), int(q.get("id") or 0)))
                 if path == "/api/reports":
                     return self._send(200, app.get(q.get("repo")).reports())
+                if path == "/api/asked":
+                    eng = app.get(q.get("repo"))
+                    return self._send(200, drift.report(os.path.join(eng.cfg.dir, "state.db"), eng.cfg))
                 if path == "/api/records":
                     return self._send(200, app.get(q.get("repo")).records_overview())
                 if path == "/api/records/file":
