@@ -35,6 +35,17 @@ list price per merged item; every escalation (from which provider and model to w
 the lower tier spent first); and every orchestrator consult with its decision and cost. Escalations
 and consults are kept in their own tables, so housekeeping does not erase them.
 
+**Asked and delivered** (under "First try by starting tier") counts, per task type and over all time, the
+landed first items that **came back**: a later item had to make their request true. Landed means merged,
+applied or reported; checks (tests, playtests, reviews, scene checks) are left out, and so are items that
+landed less than a day ago; the page says how many those are. A link is "likely" unless the planner's `corrects` field is present: a later
+item whose title or text names the earlier item by #id and touches one of its files. The number says what
+later work had to redo, not how good the work was. A project that checks more finds more, so compare a
+project with its own past, not with another project.
+The table also gives the cost of the later fixes (from the optimizer's rework rule), and lists up to 5
+items corrected more than once and up to 5 pass marks the orchestrator changed. The code is
+`aos/drift.py`; it reads a copy of the database and writes nothing to it.
+
 Every table sorts by a click on a column heading (again to reverse, a third time for the original
 order) and filters by the box under each heading: text, or a number with `>`, `<`, `>=`, `<=` or `=`
 (`>5`, `<1k`, `>=50%`). "Per 1M tokens" is list price divided by all tokens (input, cache and output),

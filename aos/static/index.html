@@ -565,6 +565,8 @@
       <div id="metTuning" class="tablewrap"></div></section>
     <section><h2>First try by starting tier <span class="info" tabindex="0" role="img" aria-label="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart." data-tip="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart."></span></h2>
       <div id="metFirstTry" class="tablewrap"></div></section>
+    <section><h2>Asked and delivered <span class="info" tabindex="0" role="img" aria-label="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more." data-tip="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more."></span></h2>
+      <div id="metAsked" class="tablewrap"></div></section>
     <section><h2>Reviewers <span class="info" tabindex="0" role="img" aria-label="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do." data-tip="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do."></span></h2>
       
       <div id="metReviewers" class="tablewrap"></div></section>
@@ -2458,6 +2460,23 @@ function stackChart(el, m, field, fmt) {
     r.onmouseleave = () => tip.style.display = "none";
   });
 }
+// Asked and delivered: landed work that came back (aos/drift.py). Below 10 landed items, "2 of 6" not a percentage.
+async function loadAsked() {
+  const a = await (await fetch(q("/api/asked"))).json();
+  const cell = (n, of) => of < 10 ? `${n} of ${of}` : `${n} (${Math.round(100 * n / of)}%)`;
+  const money = v => usd(v) || "$0.00";
+  const t = a.total;
+  let h = `<div class="muted" style="margin-bottom:6px">Of ${t.landed} landed items: named by the planner ${cell(t.named, t.landed)}; likely ${cell(t.likely, t.landed)} (${esc(a.hit_rate)}). ${esc(a.meaning)}${a.field ? "" : " No item has a corrects field yet, so every link is likely."} ${a.pending ? `${a.pending} landed in the last day ${a.pending === 1 ? "is" : "are"} not counted yet.` : ""}</div>`;
+  h += a.by_type.length ? `<table><thead><tr><th>Task type</th><th class="num">Landed</th><th class="num">Named by the planner</th><th class="num" title="${esc(a.hit_rate)}">Likely (estimated)</th><th class="num">Cost of corrections</th></tr></thead><tbody>` +
+    a.by_type.map(r => `<tr><td>${esc(r.task_type)}</td><td class="num">${r.landed}</td><td class="num">${cell(r.named, r.landed)}</td><td class="num">${cell(r.likely, r.landed)}</td><td class="num mono">${money(r.cost)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No landed items old enough to judge yet.</div>`;
+  if (a.repeats.length) h += `<div style="margin-top:8px"><b>Corrected more than once</b><ul>` +
+    a.repeats.map(r => `<li><button class="b" onclick="showItems(${r.item})">Details</button> #${r.item} ${esc(r.title)}: corrected by ${r.later.map(x => "#" + x).join(", ")}</li>`).join("") + `</ul></div>`;
+  if (a.changed.length) h += `<div style="margin-top:8px"><b>Changed on the way</b><ul>` +
+    a.changed.map(c => `<li>#${c.root_id} ${esc(c.title)}: pass mark "${esc(c.before)}" became "${esc(c.after)}"${c.why ? ` (${esc(c.why)})` : ""}</li>`).join("") + `</ul></div>`;
+  $("#metAsked").innerHTML = h;
+}
+
 async function loadMetrics() {
   if (!reportsReady()) return;
   const m = await (await fetch(q("/api/metrics") + "&hours=" + $("#metHours").value)).json();
@@ -2494,6 +2513,7 @@ async function loadMetrics() {
     m.first_try_by_tier.map(r => `<tr><td>${esc(r.task_type)}</td><td>${esc(r.start_tier)}</td><td class="num">${r.chains}</td><td class="num">${r.merged}</td><td class="num">${r.first_try}</td><td class="num"><b>${rate(r.first_try_rate)}</b></td><td class="num">${r.dropped}</td><td class="num">${r.infra_retries}</td><td class="num">${r.escalated}</td><td class="num mono">${r.cost_per_merge == null ? "" : money(r.cost_per_merge)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No items started in this time range.</div>`;
   rtable("#metFirstTry");
+  loadAsked();
   $("#metReviewers").innerHTML = m.reviewers.length ? `<table><thead><tr><th>Reviewer model</th><th class="num">Reviews</th><th class="num">Sent back</th><th class="num">Send-back rate</th><th class="num">Passed</th><th class="num">Missed</th><th class="num">Miss rate</th><th class="num">Tokens</th><th class="num">List price</th><th class="num">Per 1M tokens</th><th class="num">Per review</th></tr></thead><tbody>` +
     m.reviewers.map(r => `<tr><td class="mono">${esc(r.model)}</td><td class="num">${r.reviews}</td><td class="num">${r.sent_back}</td><td class="num">${rate(r.send_back_rate)}</td><td class="num">${r.passed}</td>
       <td class="num">${r.missed}</td><td class="num"><b>${rate(r.miss_rate)}</b></td><td class="num mono">${ktok(r.tokens)}</td><td class="num mono" data-v="${np(r) ? "" : r.cost}">${price(r)}</td>${p1mTd(r.cost, r.tokens, np(r))}<td class="num mono">${np(r) ? "" : money(r.cost / r.reviews)}</td></tr>`).join("") + `</tbody></table>`
