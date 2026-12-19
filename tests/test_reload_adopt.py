@@ -2,6 +2,7 @@
 Also: begin_drain/drained, and paused / deferred consults / killed surviving a restart."""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -123,6 +124,77 @@ def main():
     assert b.store.get("work_items", iid)["status"] != "running" and "restarted" in b.store.get("work_items", iid)["notes"], dict(b.store.get("work_items", iid))
     assert sid not in b.procs and psutil.pid_exists(os.getpid())
     b.stop(kill_sessions=True)
+
+    # 3b. A session whose start was slow (started is set before the worktree is prepared) is still adopted, by the
+    # process creation time recorded at spawn, and keeps its row values over two reloads in a row.
+    repo, a = make_repo("slow", 25)
+    try:
+        iid = a.create_item("add fa", task_type="t", files=["a.py"])
+        wait(lambda: running_session(a, iid), "session running")
+        s = running_session(a, iid)
+        assert s["proc_created"] and abs(s["proc_created"] - psutil.Process(s["pid"]).create_time()) < 2, dict(s)
+        a.store.update("sessions", s["id"], started=time.time() - 400)      # the prep took over six minutes
+        a.stop(kill_sessions=False)
+        b = Engine(repo)
+        assert s["id"] in b.procs and b.store.get("sessions", s["id"])["status"] == "running", "slow start was not adopted"
+        b.stop(kill_sessions=False)
+        c = Engine(repo)                                                    # adopted again
+        assert s["id"] in c.procs and psutil.pid_exists(s["pid"])
+        row = c.store.get("sessions", s["id"])
+        assert row["proc_created"] == s["proc_created"] and row["pid"] == s["pid"], dict(row)
+        wait(lambda: c.store.get("work_items", iid)["status"] == "ready", "twice-adopted item ready", 90)
+        c.stop(kill_sessions=True)
+    finally:                                      # a failed run must not leave its agent running
+        for r in psutil.Process().children(recursive=True):
+            if "fake_agent" in " ".join(r.cmdline()):
+                r.kill()
+
+    # 3c. Stand-in processes of our own: a reused pid is not adopted or killed; an old row without the column is
+    # adopted by its prep time and log; a lost row whose process is proven ours has that process stopped.
+    repo, a = make_repo("ident", 1)
+    a.set_paused(True)
+    a.stop()
+    stand = []
+
+    def standin():
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        stand.append(p)
+        return p
+
+    def row(role, pid, **kw):
+        iid = a.create_item("add fa", task_type="t", files=["a.py"], status="running")
+        log = os.path.join(a.logs, f"session-{len(stand)}-{iid}.log")
+        with open(log, "w") as f:
+            f.write("$ x\n\n")
+        sid = a.store.insert("sessions", role=role, work_item_id=iid, provider="fake", model="fake",
+                             status="running", pid=pid, log_path=log, **kw)
+        a.store.update("work_items", iid, session_id=sid)
+        return sid
+
+    try:
+        p1, p2, p3, p4 = standin(), standin(), standin(), standin()
+        ct = lambda p: psutil.Process(p.pid).create_time()
+        reused = row("implementer", p1.pid, started=time.time(), proc_created=ct(p1) - 500)
+        old = row("implementer", p2.pid, started=time.time() - 900,
+                  prep=json.dumps({"at": ct(p2) - 3, "ok": True}))
+        proven = row("reviewer", p3.pid, started=time.time() - 900, proc_created=ct(p3))
+        doubt = row("reviewer", p4.pid, started=time.time(), proc_created=ct(p4) - 500)
+        b = Engine(repo)
+        assert b.store.get("sessions", reused)["status"] == "lost" and reused not in b.procs
+        assert p1.poll() is None, "a reused pid was killed"
+        assert old in b.procs and b.store.get("sessions", old)["status"] == "running", "old row not adopted"
+        assert abs(b.store.get("sessions", old)["proc_created"] - ct(p2)) < 2, "adoption did not keep the create time"
+        assert b.store.get("sessions", proven)["status"] == "lost"
+        wait(lambda: p3.poll() is not None, "a proven-ours lost process stopped", 20)
+        assert b.store.get("sessions", doubt)["status"] == "lost" and p4.poll() is None, "unproven process was killed"
+        b.stop(kill_sessions=False)
+        c = Engine(repo)                                                # adopted again, from the kept value
+        assert old in c.procs and psutil.pid_exists(p2.pid)
+        c.stop(kill_sessions=True)
+    finally:
+        for p in stand:
+            if p.poll() is None:
+                p.kill()
 
     # 4. begin_drain: nothing new starts, paused is untouched, begin_drain is not persisted.
     repo, a = make_repo("drain", 1)

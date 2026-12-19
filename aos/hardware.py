@@ -114,13 +114,26 @@ class Hardware:
         return {"cpu_pct": round(cpu, 1), "ram_gb": round(ram / 2**30, 2), "procs": len(procs)}
 
     @staticmethod
-    def started_near(pid, started, slack=120):
-        """True if pid is a process that started within slack seconds of `started`. Windows reuses
-        process ids, so a pid saved before a restart may now belong to something else."""
+    def created(pid):
+        """When the process with this pid was created (psutil's create time), or None when there is none."""
         try:
-            return bool(started) and abs(psutil.Process(pid).create_time() - started) <= slack
+            return psutil.Process(pid).create_time()
         except psutil.Error:
+            return None
+
+    @staticmethod
+    def is_same_process(pid, created=None, windows=(), slack=2.0):
+        """True only when pid is the process we meant. Windows reuses process ids, so a pid saved before a
+        restart may now belong to something else. With `created` (the create time taken when we started it)
+        the process must have been created then, within slack seconds. Without it (a row from before the
+        column existed) the create time must fall in one of `windows`, [(earliest, latest)] built from times
+        the row itself holds. Any doubt is False: the caller leaves the process alone."""
+        ct = Hardware.created(pid)
+        if ct is None:
             return False
+        if created:
+            return abs(ct - created) <= slack
+        return any(lo <= ct <= hi for lo, hi in windows if lo and hi)
 
     @staticmethod
     def kill_tree(pid):

@@ -169,7 +169,10 @@ class Store:
                      ("prep", "TEXT NOT NULL DEFAULT ''"),
                      # Metrics for the model optimizer: the model turns a run took (Claude), and the rate-limit
                      # events it hit that were not "allowed".
-                     ("turns", "INTEGER"), ("rate_limits", "INTEGER")],
+                     ("turns", "INTEGER"), ("rate_limits", "INTEGER"),
+                     # When the process (pid) was really created, from the OS: a reload recognises its own
+                     # process by it. `started` is when the row was made, before the worktree was prepared.
+                     ("proc_created", "REAL")],
     }
 
     def _migrate(self):

@@ -493,6 +493,13 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
 - Before AOS restarts or stops, it waits (up to 2 minutes) for starts in progress and for each prompt to
   reach its CLI. A session that ended while AOS was not running is judged from its log: for a CLI that
   reports in JSON, a log with no result is a failure.
+- After a restart, an implementer or report session is taken over only when its process is proven to be its
+  own: AOS records the process's creation time when it starts it (`sessions.proc_created`) and compares that,
+  so a slow worktree preparation does not make a live session look foreign, and a reused process id never
+  matches. A session saved before that column existed is judged by its start, the end of preparing and its
+  log's creation, and gets the value written when it is taken over, so the next restart works the same way.
+  A session that cannot be taken over (a reviewer or orchestrator session, or no log) is marked lost, and its
+  process is stopped only if proven its own; with any doubt the process is left running and the event log says so.
 - A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
   saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
   `review.max_rounds_per_tier` tries, then the next tier up.

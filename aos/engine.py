@@ -1028,8 +1028,11 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             if self._adopt(s):
                 continue
             self.store.update("sessions", s["id"], status="lost", ended=time.time())
-            if s["pid"] and Hardware.started_near(s["pid"], s["started"]):
-                Hardware.kill_tree(s["pid"])
+            if s["pid"] and self._is_ours(s):
+                Hardware.kill_tree(s["pid"])       # proven ours: it must not keep editing beside the retry
+            elif s["pid"] and psutil.pid_exists(s["pid"]):
+                self.log("session", f"s{s['id']} marked lost; pid {s['pid']} still exists but could not be proven "
+                                    f"to be its process, so it was left running")
             if s["work_item_id"] and s["role"] == "implementer":
                 self._close_scratch(s["id"])
                 it = self.store.get("work_items", s["work_item_id"])
@@ -1046,6 +1049,30 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         # A finish the old process began but did not complete: its session is over, its item still "running".
         self.orphan_tick(after=0)
 
+    def _is_ours(self, s):
+        """Whether s's pid is still the process this session started (see Hardware.is_same_process). A row
+        with proc_created is judged by it alone. An older row has only what it recorded around the start:
+        `started` (set before the worktree was prepared, so a slow prep puts the process well after it), the
+        end of preparing, and the log file's creation, so each gives a window the process must fall in."""
+        if s["proc_created"]:
+            return Hardware.is_same_process(s["pid"], s["proc_created"])
+        wins = []
+        if s["started"]:
+            wins.append((s["started"] - 120, s["started"] + 120))
+        try:
+            at = float(json.loads(s["prep"] or "{}").get("at") or 0)
+        except (ValueError, TypeError, AttributeError):
+            at = 0
+        if at:
+            wins.append((at - 5, at + 120))
+        try:
+            born = os.path.getctime(s["log_path"]) if s["log_path"] else 0
+        except OSError:
+            born = 0
+        if born:
+            wins.append((born - 2, born + 30))
+        return Hardware.is_same_process(s["pid"], None, wins)
+
     def _adopt(self, s):
         """Take over a live implementer/report session row. False when it cannot be (pid reused, no pid,
         no log, no item): the caller then treats it as lost."""
@@ -1053,8 +1080,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 or not s["log_path"] or not os.path.isfile(s["log_path"])
                 or not self.store.get("work_items", s["work_item_id"])):
             return False
-        if Hardware.started_near(s["pid"], s["started"]):
+        if self._is_ours(s):
             alive = True
+            if not s["proc_created"]:      # a row from before the column: keep the proven value for the next reload
+                self.store.update("sessions", s["id"], proc_created=Hardware.created(s["pid"]))
         elif not psutil.pid_exists(s["pid"]):
             alive = False                  # ended while no AOS ran: finished from its log
         else:
@@ -3975,7 +4004,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 proc.kill()
                 raise
         self.procs[sid] = proc
-        self.store.update("sessions", sid, pid=proc.pid, status="running")
+        self.store.update("sessions", sid, pid=proc.pid, status="running", proc_created=Hardware.created(proc.pid))
         if providers.auth_spec(prov).get("signed_out"):
             threading.Thread(target=self._watch_signin, args=(sid, proc, log_path, prov), daemon=True).start()
         return proc
