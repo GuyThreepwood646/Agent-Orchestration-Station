@@ -255,6 +255,9 @@ def _refused_commands(out):
 # AOS waits on VGAC for a vgac session (it ends its turn with "VGAC_WAIT: <asset id> ..."), then resumes the
 # same conversation with the builds' state: no model turns are spent waiting and no session slot is held.
 VGAC_POLL_SECONDS = 60
+# Pictures kept from the top of a session's scratch folder (see Engine._close_scratch).
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+KEEP_IMAGES, KEEP_IMAGE_BYTES = 40, 10_000_000
 STOP_WAIT = 120      # seconds stop() waits for in-flight work, a prompt still being delivered included
 VGAC_WAIT_HOURS = 6              # past this, the session is resumed with whatever state the builds are in
 VGAC_FINISHED = ("done", "paused", "error", "idle", "missing")
@@ -1634,11 +1637,11 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if running and res_cpu + need["cpu"] > snap["cpu_count"]:
             return False, None, "CPU cores fully reserved"
         if running and snap["cpu_pct"] > 100 - lim["cpu_headroom_pct"]:
-            return False, None, f"CPU busy ({snap['cpu_pct']:.0f}%)"
+            return False, None, "CPU busy"
         if res_ram + need["ram"] > snap["ram_total_gb"] - lim["ram_headroom_gb"]:
             return False, None, "RAM fully reserved"
         if need["ram"] > snap["ram_avail_gb"] - lim["ram_headroom_gb"]:
-            return False, None, f"RAM low ({snap['ram_avail_gb']:.1f} GB free)"
+            return False, None, "RAM low"
         if need["vram"] <= 0:
             return True, None, ""
         if not snap["gpus"]:
@@ -1668,6 +1671,12 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         return True, best, ""
 
     # ------------------------------------------------------------------ scheduling
+    def _note_waiting(self, item, why):
+        """Say why a queued item waits. Written only when the reason changes: every write moves the item's
+        "updated" time."""
+        if item["notes"] != "Waiting: " + why:
+            self.store.update("work_items", item["id"], notes="Waiting: " + why)
+
     def schedule(self):
         if self.paused or self._draining or not self.cfg.trusted:
             return
@@ -1681,8 +1690,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             for item in queued:
                 wait = self._why_waiting(item, merged, per_provider)
                 if wait:
-                    if item["notes"] != "Waiting: " + wait:
-                        self.store.update("work_items", item["id"], notes="Waiting: " + wait)
+                    self._note_waiting(item, wait)
                     if wait.startswith("max sessions"):
                         break
                     continue
@@ -1696,7 +1704,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     need["vram"] = granted
                 ok, gpu, reason = self.fits(need, offload=not granted, granted=bool(granted))
                 if not ok:
-                    self.store.update("work_items", item["id"], notes="Waiting: " + reason)
+                    self._note_waiting(item, reason)
                     if reason.startswith("max sessions"):
                         break
                     continue
@@ -3644,8 +3652,27 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return text
         src = os.path.join(scratch, "evidence")
         kept = []
-        if item and os.path.isdir(src):
+        if item:
             dest = os.path.join(self.evidence_dir, f"item{item['id']}")
+            # Captures left at the top of the scratch folder (a game's capture kit built before briefs
+            # named the evidence folder) are kept too: the newest first, within limits. Never tmp.
+            loose = [e for e in os.scandir(scratch) if e.is_file() and e.name.lower().endswith(IMAGE_EXT)]
+            loose.sort(key=lambda e: e.stat().st_mtime, reverse=True)
+            fits = [e for e in loose if e.stat().st_size <= KEEP_IMAGE_BYTES][:KEEP_IMAGES]
+            if len(fits) < len(loose):
+                self.log("session", f"s{sid}: {len(loose) - len(fits)} capture(s) in the scratch folder were not "
+                                    f"kept (at most {KEEP_IMAGES}, {KEEP_IMAGE_BYTES // 1_000_000} MB each)")
+            for e in fits:
+                os.makedirs(dest, exist_ok=True)
+                name = e.name
+                if os.path.exists(os.path.join(src, name)):
+                    name = "scratch-" + name                # the evidence folder's file keeps its name
+                shutil.move(e.path, os.path.join(dest, name))
+                kept.append(name)
+                for old in {e.path, e.path.replace("\\", "/"), f"{git_ops.SCRATCH_DIR}/{e.name}",
+                            f"{git_ops.SCRATCH_DIR}\\{e.name}"}:
+                    text = text.replace(old, os.path.join(dest, name)) if text else text
+        if item and os.path.isdir(src):
             for name in os.listdir(src):
                 if os.path.isfile(os.path.join(src, name)):
                     os.makedirs(dest, exist_ok=True)
@@ -4272,12 +4299,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
         return mb or (s["base_commit"] if s else "") or "HEAD"
 
+    def _generated_globs(self):
+        """guard.revert_generated, plus what the packs in use add. "!<glob>" in the setting turns that
+        pack's glob off."""
+        gen = list(self.cfg["guard"].get("revert_generated") or [])
+        return gen + [g for g in packs.generated(self.cfg.packs_active()) if g not in gen and "!" + g not in gen]
+
     def _restore_for(self, item, wt, s, report):
         """Git work the session may not do itself, done by the coordinator before it commits: put back
         the files tools regenerate (guard.revert_generated, unless the item claims them) and the files
         the agent listed on RESTORE: lines (ones it could not edit back itself)."""
         ref = self._restore_ref(wt, s)
-        gen = self.cfg["guard"].get("revert_generated") or []
+        gen = self._generated_globs()
         want = [f for f in git_ops.dirty_since(wt, ref)
                 if any(glob_match(f, g) for g in gen) and not (item["files"] and owns(f, item["files"]))]
         want += [p for p in _restore_requests(report) if p not in want]
@@ -4570,10 +4603,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return ""
         if (item["tests"] or "").strip() and check_ok is not True:
             return ""
-        base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
-        stat = git_ops.git(wt, "diff", "--numstat", f"{base}..HEAD", check=False).stdout if base else ""
-        lines = sum(int(a) + int(b) for a, b, *_ in (l.split("\t") for l in stat.splitlines())
-                    if a.isdigit() and b.isdigit())
+        if not item["files"]:                      # no claim: nothing says the change stayed where it should
+            return ""
+        if self.local_mode:                        # nothing is committed: compare the files with the snapshot
+            span = s["base_commit"]
+        else:
+            base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
+            span = f"{base}..HEAD" if base else ""
+        if not span:
+            return ""
+        p = git_ops.git(wt, "diff", "--numstat", "--no-renames", "-z", span, check=False)
+        rows = [r.split("\t", 2) for r in p.stdout.split("\0") if r.count("\t") >= 2]
+        paths = [r[2] for r in rows]
+        # A line count says nothing about a binary file (LFS ones look like three lines of text), and a
+        # changed test is what a reviewer is for.
+        if (p.returncode or not rows or any(r[0] == "-" for r in rows) or any(map(testing.is_test_file, paths))
+                or ": filter: lfs" in git_ops.git(wt, "check-attr", "filter", "--", *paths, check=False).stdout):
+            return ""
+        lines = sum(int(r[0]) + int(r[1]) for r in rows)
         limit = int(rule.get("max_changed_lines", 40))
         if lines > limit:
             return ""
@@ -7604,13 +7651,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def scan_touches(self):
         """Watch what running agents are actually editing and flag edits to files another item holds."""
+        gen = self._generated_globs()
         for s in self.store.query("SELECT * FROM sessions WHERE status='running' AND role='implementer'"):
             if not s["worktree"] or not os.path.isdir(s["worktree"]):
                 continue
             touched = git_ops.status_files(s["worktree"])
             item = self.store.get("work_items", s["work_item_id"])
             others = self.active_claims(item["id"])
-            gen = self.cfg["guard"].get("revert_generated") or []
             viol = sorted({f for f in touched
                            if not any(glob_match(f, g) for g in gen)       # put back when the session ends
                            and ((item["files"] and not owns(f, item["files"]))

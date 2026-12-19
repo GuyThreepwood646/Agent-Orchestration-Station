@@ -157,8 +157,9 @@ repository or run work you would not trust on your own machine.
 
 Git work a session may not do, the coordinator does for it. Before it commits a session's work it puts
 back, as they are on the base branch, the files tools rewrite on their own (`guard.revert_generated`,
-by default `.vscode/settings.json`, which Unity points at the lane's solution) unless the item claims
-them, and any file the agent names on a `RESTORE: <path>` line of its report. When a session stops to
+by default `.vscode/settings.json`, which Unity points at the lane's solution; while the Unity pack is
+on also `**/*.slnx`, the solution file Unity names after its folder, which `"!**/*.slnx"` in that
+setting turns off) unless the item claims them, and any file the agent names on a `RESTORE: <path>` line of its report. When a session stops to
 ask for a restore anyway, the orchestrator's consult can answer `restore` with the files: AOS restores
 and commits them in the item's worktree and sends the item on to review, without asking you.
 

@@ -42,6 +42,8 @@ visual pass full of screenshots is the most expensive kind of session. AOS keeps
   waits on your answer keeps it for the resumed session.
 - **Evidence is kept.** Images a session puts in `.aos-scratch\evidence\` move to
   `.aos\evidence\item<id>\` when it ends, and report text pointing at them is rewritten to the new path.
+  Pictures left at the top of `.aos-scratch` (an older capture kit) are kept too: the newest 40, up to
+  10 MB each.
   They are deleted with the item (housekeeping).
 - **The look command**, `aos\look.py`, which every brief explains. The session never opens the image:
   - `look.py check <image> --check "..." [--check "..."]` sends a shrunk copy to a cheap vision model in a

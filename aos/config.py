@@ -269,6 +269,9 @@ PLAY_PITFALLS = """- When a run looks wrong (missing models or ground, a half-lo
   {aos_skills}/game-playtest-harness/references/engines.md section 11 before you call it a game bug.
 """
 PLAY_BRIEF = PLAY_BRIEF.replace("- Judge every picture with AOS's look command", PLAY_PITFALLS + "- Judge every picture with AOS's look command")
+# Before task_types_version 22, when captures went to the scratch folder, which goes with the session.
+PLAY_BRIEF_V21 = PLAY_BRIEF
+PLAY_BRIEF = PLAY_BRIEF.replace("the environment variable AOS_SCRATCH", "the environment variable AOS_EVIDENCE")
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -330,7 +333,7 @@ how a player reaches it in PlayMode: from which scene, with which input, and wha
 alone do not pass it: a service that nothing in the game calls is not done.
 The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
 that start from the boot scene and drive the loop with simulated input (Input System test fixtures), and
-an Editor method that renders the player camera at named points into the AOS_SCRATCH folder; a
+an Editor method that renders the player camera at named points into the AOS_EVIDENCE folder; a
 unity-editor item then runs them once. Extend the kit whenever a new step joins the loop.
 Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
 it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
@@ -721,7 +724,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 21,         # 21: the survey type
+    "task_types_version": 22,         # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -1307,6 +1310,12 @@ class Config:
                 bud = (self.data.get("records") or {}).get("budgets")
                 if isinstance(bud, dict) and bud.get("rules") == 12000:
                     bud["rules"] = DEFAULTS["records"]["budgets"]["rules"]
+            if loaded_version < 22:         # captures go where they are kept
+                for name, rest in (("integration-check", INTEGRATION_CHECK_BRIEF), ("playtest", PLAYTEST_BRIEF),
+                                   ("scene-check", SCENE_CHECK_BRIEF)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("brief") == PLAY_BRIEF_V21 + rest:
+                        tt["brief"] = PLAY_BRIEF + rest
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

@@ -48,6 +48,8 @@ Back to the [README](../README.md).
    the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
    findings. You can also accept or send back by hand. The reviewer gets the diff stat and the claimed
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
+   A small change of the types in `review.skip_small` skips review only when the item claims files,
+   stayed in them, changed no binary or test file and passed its targeted check (or names none).
 7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
    attempt's branch, with the findings in its brief. On the same tier it carries on in the previous
    session's own conversation and worktree, and is sent only the findings, so it keeps what it

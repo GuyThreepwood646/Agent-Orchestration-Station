@@ -138,6 +138,9 @@ PACKS = {
                    "pillar-review": ["game-mechanics-designer"]},
         # Added to the orchestrator's brief while this pack is on (Engine._plan_body).
         "plan_notes": GAME_PLAN_NOTES,
+        # Files its tools write by themselves, put back like guard.revert_generated while the pack is on
+        # (Engine._generated_globs). Unity names a solution file after the folder it is opened in.
+        "generated": ["**/*.slnx"],
         "sections": ["unity"],
         "requirements": [
             _req("unity-editor", "Unity Editor",
@@ -296,6 +299,11 @@ def suggested(task_type, active):
                 if s not in out:
                     out.append(s)
     return out
+
+
+def generated(active):
+    """Globs of the files the tools of the packs in use rewrite by themselves."""
+    return [g for p in ORDER if p in active for g in PACKS[p].get("generated", [])]
 
 
 def sections_hidden(active):

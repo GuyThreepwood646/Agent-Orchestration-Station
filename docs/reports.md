@@ -110,5 +110,5 @@ measure of relative cost, not a charge: usage counts toward your plan.
 To save tokens the orchestrator plans one coherent change per item, folds trivial changes into the
 item that touches the same files, and writes complete descriptions so implementers do not explore.
 `review.skip_small` skips review for small changes (default 40 lines) of the listed task types
-(default trivial, docs, copy) that stayed in their files and passed their targeted check (or named
-none).
+(default trivial, docs, copy) that claim files, stayed in them, changed no binary or test file and
+passed their targeted check (or named none).
