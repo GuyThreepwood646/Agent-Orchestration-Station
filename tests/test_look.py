@@ -82,6 +82,97 @@ def look_command():
     print("look command OK")
 
 
+def look_art_tools():
+    """sheet and contrast call no model and write only to the evidence folder; judge scores a rubric."""
+    root = os.path.join(WORK, "art")
+    shutil.rmtree(root, ignore_errors=True)
+    shots, evidence, scratch = (os.path.join(root, n) for n in ("shots", "evidence", "scratch"))
+    os.makedirs(shots)
+    env = {"AOS_SCRATCH": scratch, "AOS_LOOK_LOG": os.path.join(root, "look.log"),
+           "AOS_LOOK_CMD": json.dumps([sys.executable, os.path.join(HERE, "fake_vision.py")])}
+    saved = {k: os.environ.pop(k, None) for k in [*env, "AOS_EVIDENCE", "AOS_LOOK_JUDGE_MODEL", "AOS_LOOK_MODEL"]}
+    os.environ.update(env)
+    try:
+        frames = []
+        for i in (10, 2, 1):                             # given out of order, numbered in the name
+            p = os.path.join(shots, f"f{i}.png")
+            Image.new("RGB", (400, 800), (i * 20, 0, 0)).save(p)
+            frames.append(p)
+        os.environ["AOS_EVIDENCE"] = evidence
+        code, out = run("sheet", *frames, "--frames", "--name", "burst", "--width", "100")
+        made = os.path.join(evidence, "burst.png")
+        assert code == 0 and made in out and "3 tiles" in out, out
+        img = Image.open(made).convert("RGB")
+        assert [img.getpixel((12 + i * 112 + 50, 130))[0] for i in range(3)] == [20, 40, 200], "frame order"
+        assert [look._number(p) for p in frames] == [10, 2, 1]
+        many = [frames[0]] * (look.MAX_TILES + 5)
+        code, out = run("sheet", *many, "--frames", "--width", "4000", "--cols", "1")
+        assert code == 0 and f"{look.MAX_TILES} of {len(many)} frames sampled" in out, out
+        assert max(Image.open(os.path.join(evidence, "sheet.png")).size) <= look.MAX_SHEET_EDGE, out
+        code, out = run("sheet", *many)
+        assert code == 2 and "at most" in out, out       # screens are never dropped in silence
+        for bad in ("../out", os.path.join(root, "out"), ".."):
+            code, out = run("sheet", frames[0], "--name", bad)
+            assert code == 2 and "no folders" in out, (bad, out)
+        assert not os.path.exists(os.path.join(root, "out.png"))
+        del os.environ["AOS_EVIDENCE"]
+        code, out = run("sheet", frames[0])
+        assert code == 0 and os.path.isfile(os.path.join(scratch, "sheet.png")), out
+        del os.environ["AOS_SCRATCH"]
+        code, out = run("sheet", frames[0])
+        assert code == 2 and "neither is set" in out, out
+        os.environ["AOS_SCRATCH"] = scratch
+
+        shot = os.path.join(shots, "ui.png")
+        img = Image.new("RGB", (100, 40), (255, 255, 255))
+        img.paste((119, 119, 119), (0, 0, 20, 10))
+        img.save(shot)
+        code, out = run("contrast", shot, "5,5", "50,20", "0,0,20,10", "40,0,30,30")
+        assert code == 0 and out.count("4.47:1") == 2 and "body text (4.5) FAIL" in out, out
+        assert "large text and UI (3) PASS" in out, out
+        code, out = run("contrast", "#000000", "#FFFFFF")
+        assert code == 0 and "21.00:1" in out, out
+        code, out = run("contrast", shot, "99,39,5,5", "1,1")
+        assert code == 2 and "outside" in out, out
+        code, out = run("contrast", shot, "5,5")
+        assert code == 2 and "pairs" in out, out
+        assert not os.path.exists(env["AOS_LOOK_LOG"]), "sheet and contrast call no model"
+
+        def judged(text, *more):
+            path = os.path.join(root, "rubric.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return run("judge", shot, "--rubric", path, *more)
+
+        other = os.path.join(root, "ui.png")             # a reference with the same name as the shot
+        img.save(other)
+        code, out = judged("pass: 7\nfloor: 5\n- palette: warm\n- focal point\n", "--ref", other, other)
+        assert code == 0 and "palette: 8/10 - seen with 2 refs" in out and "VERDICT: PASS (average 8.0" in out, out
+        code, out = judged("pass: 5\n- palette\n- weak silhouette\n")
+        assert code == 1 and "VERDICT: FAIL" in out, out       # average 5.5, but a row is under the floor
+        code, out = judged("pass: 9\n- palette\n")
+        assert code == 1 and "VERDICT: FAIL" in out, out
+        for row in ("mute row", "huge row"):
+            code, out = judged(f"- palette\n- {row}\n")
+            assert code == 1 and "VERDICT: UNSURE" in out and f"{row}: UNSURE" in out, out
+        code, out = judged("just words\n")
+        assert code == 2 and "rows" in out, out
+        code, out = run("judge", shot)
+        assert code == 0 and "readability: 8/10" in out, out  # the built-in rubric
+        os.environ["AOS_LOOK_JUDGE_MODEL"] = "my-judge"
+        run("judge", shot)
+        run("ask", shot, "What is it?")
+        log = [json.loads(l) for l in open(env["AOS_LOOK_LOG"], encoding="utf-8")]
+        assert log[0]["kind"] == "judge" and log[0]["model"] == "claude-sonnet-5-5" and log[0]["cost_usd"], log[0]
+        assert [r["model"] for r in log[-2:]] == ["my-judge", look.DEFAULT_MODEL], log[-2:]
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    print("look art tools OK")
+
+
 def scratch_folder():
     root = os.path.join(WORK, "e2e")
     if os.path.exists(root):
@@ -151,5 +242,6 @@ def scratch_folder():
 
 if __name__ == "__main__":
     look_command()
+    look_art_tools()
     scratch_folder()
     print("OK")

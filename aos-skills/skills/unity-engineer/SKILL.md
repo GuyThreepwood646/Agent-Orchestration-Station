@@ -5,6 +5,10 @@ description: "Unity 6 engineering facts and practice, mobile first: which Editor
 
 # Unity engineer (Unity 6, mobile first)
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- Licence, store, key or dependency swaps: report options only.
+
 ## When this applies and what to read first
 
 Use this skill for any question or change where the answer depends on how Unity works: versions and upgrades, packages, headless tests and builds, CI, mobile performance and store requirements, repository hygiene, Editor tooling, and AI or MCP integration with the Editor. It is a facts-and-practice skill: it tells you what is true about Unity as of a dated research pass and how an experienced Unity engineer applies it.

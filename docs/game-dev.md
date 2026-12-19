@@ -49,6 +49,12 @@ visual pass full of screenshots is the most expensive kind of session. AOS keeps
   - `look.py ask <image> "<question>"` gives a short answer.
   - `look.py diff <image> <baseline>` compares pixels with no model: the share of changed pixels, the
     changed areas and a marked copy (default tolerance 0.1%; raise `--tolerance` for animated scenes).
+  - `look.py sheet <images...>` tiles pictures, numbered and named, into one in the evidence folder, with no
+    model; `--frames` orders a burst by the number in each name and samples it past 48 tiles.
+  - `look.py contrast [image] <text> <background>` gives the measured contrast ratio of points, regions or
+    colours, with no model.
+  - `look.py judge <image> [--rubric <file>] [--ref <image>...]` scores how a picture looks, row by row, on a
+    stronger model (`AOS_LOOK_JUDGE_MODEL`, default Sonnet) and ends with a PASS, FAIL or UNSURE verdict.
   - `look.py shrink <image>` makes a small copy, for the rare case the session must open it itself.
 
 The vision call is Claude Code started lean (only the Read tool, no MCP servers, skills or settings) on

@@ -111,6 +111,19 @@ def test_non_inline_briefs_are_unchanged():
     assert "...(shortened)" in text and len(text) > 6000, "text mode should still paste the body up to 6000"
 
 
+def test_game_skills_keep_their_unattended_rules_in_a_lean_brief():
+    """A session cannot ask anyone, so each game skill says what to do instead, and the cut keeps all of it."""
+    for name in ("art-director", "game-mechanics-designer", "game-playtester", "game-playtest-harness",
+                 "narrative-designer", "qa-engineer", "release-triage", "systems-balance-analyst",
+                 "unity-engineer", "vgac-unity-assets"):
+        text = open(os.path.join(skills.BUNDLED, name, "SKILL.md"), encoding="utf-8").read()
+        rules = sections(text)["Rules under AOS"]
+        assert "cannot ask" in rules and "assumption" in rules and "finding" in rules, name
+        assert f"## Rules under AOS\n{rules}" in skills.inline_text(text, "F"), f"{name} lost its AOS rules"
+    harness = open(os.path.join(skills.BUNDLED, "game-playtest-harness", "SKILL.md"), encoding="utf-8").read()
+    assert "AOS_EVIDENCE" in harness and "into `AOS_SCRATCH`" not in harness   # captures outlive the session
+
+
 if __name__ == "__main__":
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK, exist_ok=True)

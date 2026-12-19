@@ -5,6 +5,12 @@ description: "Art direction and visual-system audit for any game, in any engine:
 
 # Art director
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- Matrix for one item: the surfaces it names, at least 8 rows by 6 columns (or all there are). The 30 by 10 is for a full audit.
+- Sheets and contrast: AOS refuses the scripts here. Use `look sheet <shots...>` and `look contrast <shot> <text x,y> <background x,y>` (the path of look is in your brief). For colour literals, search the code.
+- Beauty: `look judge <shot> [--rubric <file>] [--ref <image>...]`, once per visual item.
+
 ## When this applies and what to read first
 Use this skill for any judgement about how a game looks: a full visual audit, a single screen, a style guide, an icon or store-listing check, or a "why does it look wrong on device" question.
 
@@ -86,10 +92,10 @@ A skeleton (fill every cell with a measurement, a verdict, or "Could not test: r
 Then read the prior audits named in the profile and add a row or column for anything they flagged that your matrix misses.
 
 ### 4. Contact sheets
-Capture every matrix row at every size, then tile them: `python3 scripts/contact_sheet.py art/sheets/<size>.png art/shots/<size>/*.png --cols 4 --width 360`. Judge coherence from the sheets side by side, not screen by screen, because inconsistency is only visible in comparison. Put the store icon, feature graphic and store screenshots on one sheet with the first three in-game screens.
+Capture every matrix row at every size, then tile them: Under AOS `look sheet --name <size> <shots...>` (into the evidence folder); outside it `python3 scripts/contact_sheet.py art/sheets/<size>.png art/shots/<size>/*.png --cols 4 --width 360`. Judge coherence from the sheets side by side, not screen by screen, because inconsistency is only visible in comparison. Put the store icon, feature graphic and store screenshots on one sheet with the first three in-game screens.
 
 ### 5. Measure
-- Contrast: `python3 scripts/contrast_sample.py '#RRGGBB' '#RRGGBB'` for token pairs, and `contrast_sample.py shot.png x,y x,y` for rendered pixels (sample the stroke centre, not an anti-aliased edge). Measure every text-on-fill pair in the matrix and every piece/icon against its background.
+- Contrast: under AOS `look contrast [shot.png] A B` (points, regions or `'#RRGGBB'`); outside it `python3 scripts/contrast_sample.py '#RRGGBB' '#RRGGBB'` for token pairs, and `contrast_sample.py shot.png x,y x,y` for rendered pixels (sample the stroke centre, not an anti-aliased edge). Measure every text-on-fill pair in the matrix and every piece/icon against its background.
 - Sizes: rendered text height and target size in pixels, converted to pt/dp with the device scale factor (`references/standards.md` section 10). Read the final auto-sized value from the running build where the harness allows it, because auto-shrink can take text under the floor silently.
 - Motion: capture a burst of frames or a short recording of each moment family; note durations, easing, flash rate, whether it can be skipped, and what Reduce Motion (system or in-game) changes.
 - Colour-only information: view shots in greyscale and colour-blind simulation.
@@ -150,7 +156,7 @@ When done, reply with the top 10 findings, the verdict counts on prior findings,
 - `references/sources.md`: open when citing a source or checking a number's evidence label; lists the known conflicts.
 
 ## Scripts
-All are Python 3; the two image scripts need Pillow (`pip install pillow`) only for image input.
+All are Python 3, for use outside AOS (under AOS use `look sheet` and `look contrast`); the two image scripts need Pillow (`pip install pillow`) only for image input.
 - `scripts/color_inventory.py <root> [<root> ...] [--tokens FILE] [--ext .cs,.gd,...] [--format md|tsv] [--max-locs 8] [--min-count 1] [--no-yaml]`: frequency table of every hex, `Color(`, `Color32(`/`Color8(` and Unity YAML colour literal, normalised to hex, with file:line locations; with `--tokens`, marks token colours and names the nearest token (OKLab distance) for the rest. Build output folders are skipped.
 - `scripts/contact_sheet.py <out.png> <shot.png> [...] [--cols 4] [--width 360]`: tiles screenshots into one labelled sheet.
 - `scripts/contrast_sample.py '#FFFFFF' '#F2994A'` or `contrast_sample.py shot.png x,y x,y`: WCAG contrast ratio for two colours or two screenshot pixels, with an AA verdict. (Its docstring mentions the repo it was first written for; the formula is the standard WCAG relative-luminance one and applies anywhere.)
