@@ -190,9 +190,9 @@ def test_e_play_briefs_point_at_the_evidence_folder():
            "scene-check": dict(config.DEFAULTS["task_types"]["scene-check"], brief=mine)}
     e, repo = make("migrate", {"task_types_version": 21, "skills_seeded": True, "task_types": tts})
     got = e.cfg["task_types"]
-    assert got["playtest"]["brief"] == config.PLAY_BRIEF + config.PLAYTEST_BRIEF
+    assert got["playtest"]["brief"] == config.PLAY_BRIEF + config.PLAYTEST_BRIEF_KIT
     assert got["scene-check"]["brief"] == mine, "an edited brief is left alone"
-    assert e.cfg.data["task_types_version"] == 22
+    assert e.cfg.data["task_types_version"] == config.DEFAULTS["task_types_version"]
 
 
 if __name__ == "__main__":

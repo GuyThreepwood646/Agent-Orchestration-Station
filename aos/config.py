@@ -291,6 +291,17 @@ End the report with exactly these two lines:
 LOOP: works | broken  (works: a player can go round the core loop from the boot scene unaided)
 FUN: <0 to 10>  (against the design brief's fun bar; give the reason in the report)
 """
+# Put before the report's last lines (task_types_version 23): the kit's telemetry and burst sheets are evidence.
+PLAYTEST_KIT_BRIEF = """Before you end the report, read the kit's telemetry file and its burst sheets in the evidence
+folder, and report what they show (time to first input, deaths, idle seconds, frames from input to response).
+If the kit lacks the telemetry file, the burst captures or the input script, report that as a finding and do
+not guess the numbers.
+"""
+PLAYTEST_END_LINES = "End the report with exactly these two lines:"
+assert PLAYTEST_BRIEF.count(PLAYTEST_END_LINES) == 1
+# The playtest brief from task_types_version 23 on: the kit text sits before the two lines the report ends with.
+# Stored briefs from before (PLAYTEST_BRIEF) move to it only when they were not edited.
+PLAYTEST_BRIEF_KIT = PLAYTEST_BRIEF.replace(PLAYTEST_END_LINES, PLAYTEST_KIT_BRIEF + PLAYTEST_END_LINES)
 SCENE_CHECK_BRIEF = """## What this check proves
 Does the game look right where the player sees it? Capture the scenes the item lists from the player
 camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
@@ -324,23 +335,33 @@ TRIAGE_BRIEF_V18 = TRIAGE_BRIEF.replace(
     "If you need a ranking method or a fix-list layout, read {aos_skills}/release-triage/references/triage-models.md\n"
     "or fix-plan-template.md; its store go/no-go gates are for a release check, not this list.\n", "")
 
+# Notes for the planner on audio items (the audio task type).
+AUDIO_PLAN_NOTES = """Music and sound effects, saved into the project and wired to the event that plays them. The
+pass_mark names each event, its file, loudness and loop points. One item per set of related sounds.
+"""
 # Notes for the planner on game projects (the game-unity pack's plan_notes).
 GAME_PLAN_NOTES = """Build the core loop first. Until the playtest reports LOOP: works, plan only what makes the
 loop playable end to end from the boot scene (the design brief names the loop), in the real scenes, with
-placeholder art where art is not ready. Breadth (more systems, content, polish) comes after.
+placeholder art where art is not ready. Before breadth, one item each sets up what parallel items must share,
+where the project lacks it: the UI tokens asset, the single Input Actions asset, and a one-page conventions
+file (names, folders). Later items name and use them. Breadth (more systems, content, polish) comes after.
 Every feature, unity-scene and unity-editor item that adds something a player uses says in its pass_mark
 how a player reaches it in PlayMode: from which scene, with which input, and what they see. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
 The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
-that start from the boot scene and drive the loop with simulated input (Input System test fixtures), and
-an Editor method that renders the player camera at named points into the AOS_EVIDENCE folder; a
-unity-editor item then runs them once. Extend the kit whenever a new step joins the loop.
+that start from the boot scene and drive the loop with simulated input (Input System test fixtures), one of
+which reads its input script from a file, and the journeys write a telemetry file (time to first input, deaths,
+idle seconds, frames from input to response); and an Editor method that renders the player camera at named
+points, as single pictures and as burst captures of moving moments (numbered frames, so `look sheet --frames`
+can tile them). The pictures, bursts and telemetry go into the AOS_EVIDENCE folder. A unity-editor item then
+runs them once. Extend the kit whenever a new step joins the loop.
 Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
 it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
 small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
 render at the target resolution, wait for the game's own ready signals and then a settled picture (about
 3 minutes at most, the time logged), and skip the remaining points after the first timeout.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
+Every item that adds a player action or screen says which sounds it needs; an audio item makes them.
 Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
 single assets). Any change to numbers (prices, yields, damage, timers, costs) gets a balance item.
 AOS adds an integration-check, a playtest and a triage item when a wave's work has settled, if the wave
@@ -632,6 +653,11 @@ DEFAULTS = {
                                 about="Story, dialogue, lore and other prose, in the project's voice"),
         "storyboard":       _tt("cheap", "claude-sonnet-5-5", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-5",
                                 about="Shot lists and boards; the mid tier can generate frame images"),
+        # Music and sound effects. No GPU or service is granted by default: a session asks for one.
+        "audio":            _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", max_running=1,
+                                about="Music and sound effects, saved into the project and wired to the event "
+                                      "that plays them",
+                                plan_notes=AUDIO_PLAN_NOTES),
         "asset-3d":         _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=2, ram=4,
                                 about="Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, "
                                       "collision meshes, mesh fixes, renders), checked by a headless Blender render",
@@ -702,7 +728,7 @@ DEFAULTS = {
                                       "feedback against the design brief",
                                 lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
                                 report_commands=[UNITY_HELPER, LOOK_HELPER], timeout_minutes=180,
-                                brief=PLAY_BRIEF + PLAYTEST_BRIEF, plan_needs=["unity_project"],
+                                brief=PLAY_BRIEF + PLAYTEST_BRIEF_KIT, plan_needs=["unity_project"],
                                 plan_notes="after gameplay work: depends on the items it plays. Say which loop steps "
                                            "and journeys to play."),
         "scene-check":      _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
@@ -724,7 +750,8 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 22,         # 22: play checks capture into the evidence folder
+    "task_types_version": 23,         # 23: the playtest brief reads the kit's telemetry and burst sheets
+                                      # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
@@ -1316,6 +1343,10 @@ class Config:
                     tt = self.data["task_types"].get(name)
                     if tt is not None and tt.get("brief") == PLAY_BRIEF_V21 + rest:
                         tt["brief"] = PLAY_BRIEF + rest
+            if loaded_version < 23:         # the playtest brief reads the kit's telemetry and burst sheets
+                tt = self.data["task_types"].get("playtest")
+                if tt is not None and tt.get("brief") == PLAY_BRIEF + PLAYTEST_BRIEF:
+                    tt["brief"] = PLAY_BRIEF + PLAYTEST_BRIEF_KIT
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

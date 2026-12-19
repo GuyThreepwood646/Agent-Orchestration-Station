@@ -204,10 +204,20 @@ itself.
 - **Planning rules for games.** The core loop is made playable from the boot scene before breadth; every
   item that adds something a player uses says in its pass mark how a player reaches it in PlayMode; numbers
   get `balance` items; art in a scene gets a `scene-check`.
+- **Audio.** The `audio` type (game-unity pack) makes music and sound effects saved into the project and wired
+  to the event that plays them. It starts on Sonnet, the `comfyui-game-music` skill is suggested where it is
+  installed, and no GPU or service is granted by default: a session asks for one. Its pass mark names each
+  event, file, loudness and loop points. Foundations (UI tokens, the Input Actions asset, a conventions file)
+  are planned as one item each before breadth, and every item that adds a player action or screen says which
+  sounds it needs.
 - **The playtest kit.** The checks drive the game through the project's own kit, built by ordinary items
   and kept in the repository: PlayMode journey tests that start from the boot scene and play the loop with
-  simulated input, and an Editor method that renders the player camera at named points into the session's
-  scratch folder. Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
+  simulated input, one of which reads its input script from a file; the journeys also write a telemetry file
+  (time to first input, deaths, idle seconds, frames from input to response). An Editor method renders the
+  player camera at named points, as single pictures and as burst captures of moving moments (numbered frames,
+  for `look sheet --frames`). Pictures, bursts and telemetry go into the evidence folder. The playtest reads the
+  telemetry and the sheets; a kit without them is a finding, not a guess.
+  Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
   batch that breaks the loop fails.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project
   never sees Unity's own assemblies, Unity-only types or `internal` members across asmdefs, so code that
@@ -243,7 +253,7 @@ itself.
 | Type | What it does | Ends with |
 |---|---|---|
 | `integration-check` | Walks each feature's route from the boot scene in PlayMode, and runs the orphan scan (`aos/unity_orphans.py`): components on no scene or prefab, classes only tests use | `ROUTES: a/b`, `ORPHANS: n` |
-| `playtest` | Plays timed journeys as two or three personas and judges fun against the design brief | `LOOP: works` or `broken`, `FUN: 0-10` |
+| `playtest` | Plays timed journeys as two or three personas, reads the kit's telemetry and burst sheets, and judges fun against the design brief | `LOOP: works` or `broken`, `FUN: 0-10` |
 | `scene-check` | Judges scenes from the player camera with the player in frame: scale, composition, readability, mood | `SCENE: n` |
 | `pillar-review` | Reads the play reports and changes against the pillars and tone; text only | `DRIFT: n` |
 | `triage` | Merges the check reports into one ranked fix list for the next wave | |

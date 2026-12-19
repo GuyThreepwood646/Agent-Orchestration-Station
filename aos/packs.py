@@ -124,9 +124,10 @@ PACKS = {
     "game-unity": {
         "label": "Game (Unity)",
         "about": "A Unity game: scene and editor work, balance, and playtest-style checks. Adds the Unity settings.",
-        "types": ["unity-scene", "unity-editor", "balance", "integration-check", "playtest", "scene-check",
+        "types": ["unity-scene", "unity-editor", "balance", "audio", "integration-check", "playtest", "scene-check",
                   "pillar-review", "triage"],
         "skills": {"unity-scene": ["unity-engineer"], "unity-editor": ["unity-engineer"],
+                   "audio": ["comfyui-game-music"],
                    "build-config": ["unity-engineer"],
                    "balance": ["systems-balance-analyst"], "design": ["game-mechanics-designer"],
                    "ui": ["senior-ux-engineer"], "visual-check": ["art-director"],
