@@ -29,7 +29,7 @@ import urllib.request
 
 import psutil
 
-from . import devserver, git_ops, guard, logview, optdata, packs, providers, remote, requirements, setlanding, shards, skills, testing, wtsetup
+from . import devserver, git_ops, guard, hygiene, logview, optdata, packs, providers, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -357,16 +357,20 @@ def _status(report):
 
 
 def _cut_report(report, cap=3000):
-    """The end of a report in cap characters, keeping its STATUS and ALREADY DONE lines, which open it."""
+    """A long report in cap characters: its start (a third of the room), its end, and the STATUS and
+    ALREADY DONE lines that sit in the cut part, kept whole. A report that fits is returned as it is."""
     if len(report) <= cap:
         return report
+    top = cap // 3                                       # the start: what the report set out to do
     head = ""
     for rx in (STATUS_RE, ALREADY_DONE_RE):
         m = re.search(rx, report)
-        if m and m.start() < len(report) - cap + 700:      # 700: what the kept lines may push out
+        # Lines already in the start are not repeated; 700: what the kept lines may push out.
+        if m and top <= m.start() < len(report) - cap + 700:
             start = report.rfind("\n", 0, report.index(":", m.start())) + 1
             head += report[start:].split("\n", 1)[0][:300] + "\n"
-    return (head + "...\n" + report[-(cap - len(head) - 4):]) if head else report[-cap:]
+    mark = "\n...\n"
+    return head + report[:top] + mark + report[-(cap - len(head) - top - len(mark)):]
 
 
 def _question(report):
@@ -4286,6 +4290,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # take effect once merged, so only the user can let this through.
             self._block_protected(item, prot, note)
             return
+        # Conflict markers left in the change go straight back: no test or review is spent on them.
+        # The whole change, inherited work included: a follow-up that changes nothing still carries the markers.
+        mb = "" if local else git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
+        conflicts = hygiene.conflict_files(hygiene.parse(git_ops.diff_patch(wt, mb or s["base_commit"] or "HEAD")))
+        if conflicts:
+            where = ", ".join(f"{p}:{n}" for p, n in conflicts[:5])
+            self.store.update("work_items", item["id"], review_kind="bug")
+            self._send_back(item, [f"1. Conflict markers (<<<<<<<, =======, >>>>>>>) are left in the change: {where}. "
+                                   "Keep the right text in each place and delete the marker lines."],
+                            "conflict markers in the change", kind="bug")
+            return
         # Targeted tests first: a failure goes straight back, with no need to spend a review on it.
         ok, test_note = self._run_targeted_tests(item, s)
         if ok is False:
@@ -4874,14 +4889,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     stat = git_ops.git(wt, "diff", "--stat", f"{base}..HEAD")
                     full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
                 diff = review_diff(full_diff, item["files"], base=base.strip() or "<base>")
+                # Facts from the diff for the reviewer to judge; a clean change adds no text.
+                found = hygiene.review_notes(hygiene.parse(full_diff), impl["violations"] or [])
+                hygiene_text = ("## Mechanical findings\nChecked from the diff. Each is a fact for you to judge, not a "
+                                "verdict; say in your report if one is wrong.\n" + "\n".join(found) + "\n\n") if found else ""
                 item_text = providers.REVIEW_ITEM.format(
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
+                    tickets=self.ticket_note(item["id"]),
                     tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
                     report=_cut_report(impl["summary"] or "(no report)"), stat=stat or "(empty)", diff=diff or "(empty)",
-                    evidence=self._evidence_list(item))
+                    evidence=self._evidence_list(item), hygiene=hygiene_text)
             about = self.survey_brief_text(item["task_type"])
             contract_text = self.contracts_brief_text(item, "reviewer")
             if contract_text:

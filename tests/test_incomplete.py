@@ -33,6 +33,8 @@ if kind == "claim":
     print(head + "Nothing to change.")
 elif kind == "blocked":
     print(head + "I could not start.")
+elif kind == "conflict":
+    print("=== FILE: %s.py ===\n<<<<<<< HEAD\nv = 1\n=======\nv = 2\n>>>>>>> other\n=== END FILE ===\nDone." % name)
 else:
     print("=== FILE: %s.py ===\n# STATUS: blocked - file text\nv = %d\n=== END FILE ===\n%sDone."
           % (name, time.time_ns(), head))
@@ -123,7 +125,7 @@ for bad in ("", "partial, the docs are left undone", "STATUS: partially", "STATU
 long = "STATUS: partial - docs\nALREADY DONE: a.py:1\n" + "y" * 5000 + "\nFINDING: z"
 cut = engine._cut_report(long)
 assert len(cut) <= 3000 and cut.startswith("STATUS: partial - docs\nALREADY DONE: a.py:1\n") and cut.endswith("FINDING: z")
-assert engine._cut_report("z" * 4000) == "z" * 3000            # no such lines: as before
+assert engine._cut_report("z" * 4000) == "z" * 1000 + "\n...\n" + "z" * 1995     # no such lines: a start and an end
 assert "First line, exactly one of: `STATUS: complete`" in providers.IMPLEMENTER_RULES and "STATUS:" in providers.RESUME_ITEM
 assert '"incomplete"' in providers.REVIEW_BRIEF
 
@@ -167,6 +169,13 @@ s = item("blocked c")
 wait(lambda: get(s)["status"] == "needs_input", "blocked asks again")
 e._apply_consult(get(s), "question", "", "split", "r", {"items": [{"title": "part", "files": ["part.py"]}]})
 assert get(s)["status"] == "cancelled" and "Split by the orchestrator" in get(s)["notes"]
+
+# 6. Conflict markers left in the change: sent back as a bug, and no review is paid for.
+k = item("conflict k")
+wait(lambda: len(chain(k)) >= 2 and chain(k)[1]["status"] == "sent_back", "conflict is sent back twice")
+assert [(i["status"], i["review_kind"]) for i in chain(k)[:2]] == [("sent_back", "bug")] * 2, [(i["status"], i["review_kind"]) for i in chain(k)]
+assert reviews(k) == 0 and "k.py:1" in chain(k)[0]["review"], chain(k)[0]["review"]
+e.item_action(chain(k)[-1]["id"], "cancel")
 
 e.stop()
 print("test_incomplete: all passed")

@@ -390,6 +390,7 @@ Type: {task_type}. Attempt {round} on this tier.
 
 ## Files the item was cleared to change
 {files}
+{tickets}
 
 ## Targeted tests the coordinator ran after the session
 {tests}
@@ -404,7 +405,7 @@ Renders, screenshots and logs the sessions saved as evidence. They are kept outs
 they are never in the diff: open them at these paths (you can view images). A path in the report
 under .aos-scratch/evidence means the same file here.
 
-## Changed files (stat)
+{hygiene}## Changed files (stat)
 {stat}
 
 ## Diff

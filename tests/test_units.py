@@ -656,3 +656,20 @@ _steps = "\n".join(json.dumps({"event": "step_update", "step_update": {"step_typ
 _steps += "\n" + json.dumps({"event": "result", "result": {"usage": {"input_tokens": 70000, "cache_read_tokens": 200000}}})
 assert providers.last_context(_steps) == 65000, providers.last_context(_steps)
 print("OK inline prompt and per-call size")
+# Mechanical findings: one diff with the important findings (a skip marker, a secret shown by file and line
+# only, a conflict marker) and one clean diff that gives nothing.
+from aos import hygiene  # noqa: E402
+
+
+def _diff(path, body):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@\n" + body
+
+
+_bad = (_diff("tests/test_app.py", " def t():\n+@pytest.mark.skip(reason='later')\n")
+        + _diff("src/cfg.py", "+KEY = 'AKIA" + "ABCDEFGHIJKLMNOP'\n")
+        + _diff("src/merge.py", "+<<<<<<< HEAD\n+a\n+=======\n+b\n+>>>>>>> branch\n"))
+_notes = "\n".join(hygiene.review_notes(hygiene.parse(_bad), []))
+assert "tests/test_app.py:2" in _notes and "src/cfg.py:1" in _notes and "AKIA" not in _notes, _notes
+assert hygiene.conflict_files(hygiene.parse(_bad)) == [("src/merge.py", 1)]
+assert hygiene.review_notes(hygiene.parse(_diff("src/app.py", " x = 1\n+y = 2\n-z = 3\n+z = 4\n")), []) == []
+print("OK mechanical findings")

@@ -50,7 +50,9 @@ Back to the [README](../README.md).
    check it goes straight back with its own list (send-back kind `incomplete`), at most twice per item
    and its follow-ups, then it is reviewed. A missing or unreadable line changes nothing. It runs the item's
    targeted check (without a shell, and only if it starts with an allowed program). A failing check
-   sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
+   sends the item back at once. Conflict markers (`<<<<<<<` and `>>>>>>>` added by the change, in a file
+   whose name does not say "conflict") send it back at once as kind `bug`, before any check or review.
+   Otherwise a reviewer model (Sonnet by default) reads the diff against
    the pass mark, with AOS's review rules, and accepts it or sends it back with numbered
    findings. You can also accept or send back by hand. The reviewer gets the diff stat and the claimed
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
@@ -460,7 +462,17 @@ report says was left undone. A bug fix, or a change to behaviour someone relies 
 stated reason in the report. The rules are AOS's own, not the model-router skill's. Proof that needs
 running (compiling, tests, timing) is the batch's job, so a reviewer that finds no defect accepts and says what
 the batch's test run should confirm. Apart from a missing test, it never sends back only because something is
-unproven. If a review sends back an attempt that changed nothing
+unproven.
+
+Before the verdict, the reviewer also gets a "Mechanical findings" list, read from the diff alone and only when
+there is something to say: changed files outside the item's claim, skip or only markers added to tests,
+assertions removed from tests, CI files, test configuration and lockfiles changed, stray logs, large or binary
+files nobody claimed, and text that looks like a key (file and line only, never the value). These are facts to
+judge, not verdicts. The item's ticket note, when it names one, is given to the normal review too.
+A long report reaches the reviewer as its start (a third of the room) and its end, with its STATUS and
+ALREADY DONE lines kept.
+
+If a review sends back an attempt that changed nothing
 since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
 settle waits for you to accept or send back.
 
