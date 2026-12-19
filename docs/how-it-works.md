@@ -55,7 +55,13 @@ Back to the [README](../README.md).
    `blocked` stops the item and asks the orchestrator, which can answer, grant, split the item, make it
    wait for other items, or pass the question to you. `partial` is not reviewed: after the targeted
    check it goes straight back with its own list (send-back kind `incomplete`), at most twice per item
-   and its follow-ups, then it is reviewed. A missing or unreadable line changes nothing. It runs the item's
+   and its follow-ups, then it is reviewed. In a Unity project, a type that may not run Unity is told to list
+   what it could not run as `NOT RUN HERE: <what> - <why>`, then `OTHER GAPS: none` or what it could still
+   have done. A `partial` with that line and `OTHER GAPS: none` is not sent back: it is checked and reviewed
+   (never skipping review), the item's note says what was not run, and the reviewer is told that it is
+   unverified and alone no reason to send the work back. AOS does not start a Unity run for it; items that
+   depend on this one see the line in their briefs. The planner is told to put Unity runs only in
+   `unity-editor` and play-check items. A missing or unreadable line changes nothing. It runs the item's
    targeted check (without a shell, and only if it starts with an allowed program). Before it, the
    `pre_review_checks` setting (build, typecheck, lint; empty by default) runs in the same way. A failing
    check sends the item back at once. A check that times out, finds its tool busy or cannot find its

@@ -29,6 +29,9 @@ head = {"partial": "STATUS: partial - the docs\n- docs: not met, not written\n",
         "blocked": "STATUS: blocked - the parser item\n",
         "garbled": "STATUS: mostly there\nLeft undone: the docs.\n",
         "claim": "STATUS: complete\nALREADY DONE: a.py:1\n" + "x" * 4000 + "\n"}.get(kind, "")
+if kind in ("barred", "mixed"):
+    head = ("STATUS: partial - the Unity run\n\nNOT RUN HERE: the Unity run - rule 2\nOTHER GAPS: %s\n"
+            % ("none" if kind == "barred" else "the docs"))
 if kind == "claim":
     print(head + "Nothing to change.")
 elif kind == "blocked":
@@ -136,6 +139,23 @@ ch = chain(p)
 assert [(i["tier"], i["status"], i["review_kind"]) for i in ch[:2]] == [("cheap", "sent_back", "incomplete")] * 2, ch
 assert ch[2]["tier"] == "cheap" and [reviews(i["id"]) for i in ch] == [0, 0, 1]
 assert "the docs" in ch[1]["description"] and "not written" in ch[1]["description"], ch[1]["description"]
+
+# 1b. A barred Unity run as the only gap: reviewed at once. A doable gap too, or a type that runs Unity: back.
+unity, e.tools.unity_project = e.tools.unity_project, lambda: "6000.4"
+c["task_types"]["ue"] = dict(c["task_types"]["t"], brief='run "{unity_cmd}"')
+e.cfg.update(c)
+only = item("barred u")
+wait(lambda: get(only)["status"] == "ready", "a barred run alone goes to review")
+assert len(chain(only)) == 1 and reviews(only) == 1 and "Not run here: the Unity run" in get(only)["notes"]
+for title, kind in (("mixed v", "t"), ("barred w", "ue")):
+    i = e.create_item(title, task_type=kind, files=[title.split()[-1] + ".py"], pass_mark="done, with docs")
+    wait(lambda: len(chain(i)) >= 2, title + " goes back")
+    assert chain(i)[0]["review_kind"] == "incomplete" and reviews(i) == 0, chain(i)[0]
+    e.item_action(chain(i)[-1]["id"], "cancel")
+for empty in ("none", "Nothing - all ran", "n/a (no Unity needed)", "-"):
+    assert not e._not_run({"task_type": "t"}, "STATUS: complete\nNOT RUN HERE: " + empty), empty
+assert e._not_run({"task_type": "t"}, "NOT RUN HERE: none of the Unity checks")
+e.tools.unity_project = unity
 
 # 2. No STATUS line, or one that cannot be read: reviewed as before.
 for title in ("plain q", "garbled r"):

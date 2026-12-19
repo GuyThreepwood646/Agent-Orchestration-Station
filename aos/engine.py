@@ -101,6 +101,12 @@ ALREADY_DONE_RE = r"(?im)^\W*ALREADY DONE:"
 # line, and "partial" is never guessed from the rest of the report.
 STATUS_RE = (r"(?im)^\W*STATUS:[ \t*_`]*(complete|partial|blocked)(?!\w)[ \t*_`]*"
              r"(?:[-:;,.(\u2013\u2014]+[ \t]*(.*?))?[ \t*_`\r]*$")
+# What a session barred from Unity writes under its STATUS line: what it could not run, and "OTHER GAPS: none"
+# when that run is all that is missing. Anything else after OTHER GAPS is work it could have done.
+NOT_RUN_RE = r"(?im)^\W*NOT RUN HERE:[ \t*_`]*(.+?)[ \t*_`\r]*$"
+ONLY_GAP_RE = r"(?im)^\W*OTHER GAPS:[ \t*_`]*none[ \t*_`.\r]*$"
+# A NOT RUN HERE that says there is nothing: the same as no line.
+NOT_RUN_EMPTY_RE = r"(?i)(?:(?:none|nothing|n/?a)(?=\s*(?:$|[.,;:(\u2013\u2014]|-\s))|-(?=\s|$))"
 INCOMPLETE_SEND_BACKS = 2        # "STATUS: partial" goes straight back this often per chain, then to review
 # How the review text of an item starts when its review gave no judgement (the last two: written before
 # the review was run again by itself). Such work is unseen, so only you may accept it.
@@ -373,10 +379,10 @@ def _cut_report(report, cap=3000):
         return report
     top = cap // 3                                       # the start: what the report set out to do
     head = ""
-    for rx in (STATUS_RE, ALREADY_DONE_RE):
+    for rx in (STATUS_RE, NOT_RUN_RE, ONLY_GAP_RE, ALREADY_DONE_RE):
         m = re.search(rx, report)
-        # Lines already in the start are not repeated; 700: what the kept lines may push out.
-        if m and top <= m.start() < len(report) - cap + 700:
+        # Lines already in the start are not repeated; 1300: what the kept lines may push out.
+        if m and top <= m.start() < len(report) - cap + 1300:
             start = report.rfind("\n", 0, report.index(":", m.start())) + 1
             head += report[start:].split("\n", 1)[0][:300] + "\n"
     mark = "\n...\n"
@@ -4109,13 +4115,30 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Rule 2's limit, for this task type: Unity is named only in a Unity project, and a type whose brief
         runs Unity through AOS's wrapper is told to run it only that way."""
         base = "Never run the full test suite: the coordinator merges finished items in batches and tests each batch once."
-        cmds = list(tt.get("allow_commands") or []) + list(tt.get("report_commands") or [])
-        if "{unity_cmd}" in (tt.get("brief") or "") or UNITY_HELPER in cmds:
+        if self._runs_unity(tt):
             return base + " Run Unity only the way your brief below says."
         if self.tools.unity_project() is not None:
             return ("Never run the full test suite or Unity: the coordinator merges finished items in batches, "
-                    "tests each batch once, and runs Unity.")
+                    "tests each batch once, and runs Unity. " + providers.NOT_RUN_RULE)
         return base
+
+    @staticmethod
+    def _runs_unity(tt):
+        cmds = list(tt.get("allow_commands") or []) + list(tt.get("report_commands") or [])
+        return "{unity_cmd}" in (tt.get("brief") or "") or UNITY_HELPER in cmds
+
+    def _unity_barred(self, item):
+        """Whether the item's session is barred from running Unity: a Unity project, and a type that does not."""
+        return (self.tools.unity_project() is not None
+                and not self._runs_unity(self.cfg["task_types"].get(item["task_type"]) or {}))
+
+    def _not_run(self, item, report):
+        """What the report says it was barred from running. "" for a session that may run it: there, a run
+        not made is a gap like any other."""
+        if not self._unity_barred(item):
+            return ""
+        found = re.findall(NOT_RUN_RE, providers.FILE_BLOCK.sub("", report or ""))
+        return "; ".join(x for x in found if not re.match(NOT_RUN_EMPTY_RE, x))[:300]
 
     def _images_likely(self, name, tt):
         """Whether sessions of this task type make or judge pictures, so they get the look instructions whole.
@@ -4782,8 +4805,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if self._send_partial(item, result):
             return                                   # no review: the session itself says it is not done
         check_ok = {"pass": True, "fail": False}.get(status)
+        not_run = self._not_run(item, result)
+        if not_run:
+            note += f" Not run here: {not_run}."
         # A check that could not run is for the reviewer to look at, so the item may not skip review.
-        skip = "" if pre_note else self._review_skip(item, wt, s, check_ok, violations)
+        skip = "" if pre_note or not_run else self._review_skip(item, wt, s, check_ok, violations)
         shown = " ".join(x for x in (pre_note, test_note if status in ("pass", "env") else "") if x)
         if self.cfg["review"]["enabled"] and not skip:
             self.store.update("work_items", item["id"], status="review", review="",
@@ -4797,9 +4823,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _send_partial(self, item, report):
         """A "STATUS: partial" report goes straight back with its own list, on the same tier and
-        conversation, at most INCOMPLETE_SEND_BACKS times per chain. True when it was sent back."""
+        conversation, at most INCOMPLETE_SEND_BACKS times per chain. True when it was sent back. Not when
+        all that is missing is a run the session is barred from: a retry cannot add it."""
         state, what = _status(report)
         if state != "partial":
+            return False
+        if self._not_run(item, report) and re.search(ONLY_GAP_RE, providers.FILE_BLOCK.sub("", report)):
             return False
         key = f"auto_incomplete:{self._root(item)['id']}"
         sent = int(self.store.kv_get(key) or 0)
@@ -4809,8 +4838,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.update("work_items", item["id"], review_kind="incomplete")
         # Headings are lowered a level: a resumed session is sent the description's last "## " section.
         own = re.sub(r"(?m)^## ", "### ", _cut_report(providers.FILE_BLOCK.sub("", report).strip(), 2000))
+        barred = f" Do not try to run Unity. {providers.NOT_RUN_RULE}" if self._unity_barred(item) else ""
         self._send_back(item, [f"1. Your report said the work is partial: {what or 'see your list'}. Finish what "
-                               f"is missing. Your report:\n{own}"],
+                               f"is missing.{barred} Your report:\n{own}"],
                         f"the session reported partial: {what}".rstrip(": "), kind="incomplete")
         return True
 
@@ -5374,7 +5404,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _review(self, item, sid):
         rv = self.cfg["review"]
         pname, model = rv["provider"], rv["model"]
-        impl, claim, brief_in_repo, reviewed_head = None, False, "", None
+        impl, claim, brief_in_repo, reviewed_head, not_run = None, False, "", None, ""
         try:
             prov = self.cfg["providers"][pname]
             impl = self.store.get("sessions", item["session_id"])
@@ -5394,6 +5424,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             rules = providers.REVIEW_BRIEF.format(
                 rules=self.policy.review_rules() + "\n\n## Tests\n" + testing.REVIEW_RULES.format(
                     budget=self.cfg["testing"]["max_new_tests_per_item"]))
+            report = _cut_report(impl["summary"] or "(no report)")
+            not_run = self._not_run(item, impl["summary"])
+            if not_run:
+                report = providers.NOT_RUN_NOTE.format(what=not_run) + report
             if claim:
                 item_text = providers.REVIEW_ITEM_DONE.format(
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
@@ -5401,7 +5435,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     context=self._goal_section(item, providers.SIBLINGS_REVIEWER),
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
-                    tickets=self.ticket_note(item["id"]), report=_cut_report(impl["summary"] or "(no report)"),
+                    tickets=self.ticket_note(item["id"]), report=report,
                     evidence=self._evidence_list(item))
             else:
                 if self.local_mode:
@@ -5435,7 +5469,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     tickets=self.ticket_note(item["id"]),
                     tests=(NO_TESTS_NOTE if self.no_tests_configured() else "") + (impl["tests_output"] or "(none named)"),
                     counts=self._test_counts(full_diff),
-                    report=_cut_report(impl["summary"] or "(no report)"), stat=stat or "(empty)", diff=diff or "(empty)",
+                    report=report, stat=stat or "(empty)", diff=diff or "(empty)",
                     evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
                     scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
             item_text += self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
@@ -5491,7 +5525,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self._settle_already_done(item, impl["summary"] or "", f"claim accepted by {model}")
             elif verdict == "accept":
                 self.store.update("work_items", item["id"], status="ready", ready_at=time.time(),
-                                  review=f"Accepted: {summary}", notes=f"Review accepted it. {summary}"[:500])
+                                  review=f"Accepted: {summary}",
+                                  notes=((f"Not run here: {not_run}. " if not_run else "")
+                                         + f"Review accepted it. {summary}")[:500])
                 self.log("review", f"#{item['id']} accepted by {model}")
             elif verdict == "send_back" and self._unchanged_attempt(item):
                 # The attempt changed nothing since the last send-back, so another round would repeat

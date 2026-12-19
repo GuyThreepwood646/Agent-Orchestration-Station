@@ -366,6 +366,7 @@ how a player reaches it in PlayMode: from which scene, with which input, and wha
 a player action also says what the player sees, hears and feels at once (within about 100 ms): a visible
 reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
+Only unity-editor and play-check items can run Unity: never put a run in another item's pass_mark, give it to one of those.
 The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
 that start from the boot scene and drive the loop with simulated input (Input System test fixtures), one of
 which reads its input script from a file, and the journeys write a telemetry file (time to first input, deaths,

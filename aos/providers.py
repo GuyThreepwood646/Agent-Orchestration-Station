@@ -131,6 +131,13 @@ item, its pass mark, the files you are cleared to change and its checks are at t
   `IDEA: <improvement, and where>`. Do not act on them yourself. None: leave this out.
 {writing_tests}{background}"""
 
+# Added to rule 2 only for a session that is barred from Unity in a Unity project.
+NOT_RUN_RULE = ("A check you cannot run for that reason goes under your report's first line as `NOT RUN HERE: "
+                "<what> - <why>`, then `OTHER GAPS: none` or what you could still have done.")
+# Put before the report a reviewer reads, when it names such a check.
+NOT_RUN_NOTE = ("(Not verified: {what}. The session is barred from running it, so that alone is no reason to send "
+                "the work back. Work it could have done and did not still is.)\n")
+
 # What a session that resumes its own conversation is sent instead of the whole brief again: the
 # conversation already holds the rules and the item, so only what happened since goes.
 RESUME_ITEM = """## Work item #{id}: {title} goes on
