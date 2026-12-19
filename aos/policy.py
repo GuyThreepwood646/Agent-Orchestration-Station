@@ -5,6 +5,7 @@ edits to the skill or the training document take effect on the next plan, brief 
 """
 import os
 import re
+import time
 
 from .records import knowledge_files
 
@@ -83,6 +84,13 @@ UNSUCCESSFUL = ("cancelled", "failed", "no_changes", "test_failed", "sent_back",
 REASON_CAP = 80
 # One line never takes more than this, so one long review cannot fill the cap.
 LINE_CAP = 300
+# "Did not pass first time": how far back it looks, its most lines and the longest one.
+FIRST_PASS_DAYS, FIRST_PASS_LINES, FIRST_PASS_LINE = 30, 6, 160
+FIRST_PASS_HEAD = f"Did not pass first time, last {FIRST_PASS_DAYS} days (plan so these do not recur):"
+# A group of RULE_AT items or more asks the orchestrator, which reads the code, for a specific rule.
+RULE_AT, RULE_MARK = 3, ", propose a rule"
+RULE_ASK = (f'For a line marked "{RULE_MARK[2:]}", put one specific rule in your reply\'s "proposals" if you can '
+            "name what prevents it, at most two per plan.")
 
 
 def _clip(line):
@@ -207,6 +215,46 @@ class Policy:
         body = next((b for h, b in secs.items() if re.search(r"\bbriefs?\b", h, re.I)), "")
         return body[:limit]
 
+    def not_first_pass(self, store):
+        """First attempts of the last FIRST_PASS_DAYS that were sent back, failed the batch tests or
+        conflicted, grouped by (task type, send-back kind), most often first. Infrastructure failures teach
+        a plan nothing, so they are not counted."""
+        rows = store.query(
+            "SELECT id, title, task_type, status, notes, review, review_kind FROM work_items WHERE parent_id IS NULL "
+            "AND COALESCE(ended, updated, created) >= ? ORDER BY id DESC",
+            (time.time() - FIRST_PASS_DAYS * 86400,))
+        groups = {}
+        for r in rows:
+            # A retried item keeps its old status at the start of its notes.
+            was = str(r["notes"] or "").split(":")[0] if r["status"] == "retried" else r["status"]
+            kind = r["review_kind"] or {"sent_back": "other", "test_failed": "batch tests",
+                                        "conflict": "merge conflict"}.get(was)
+            if not kind:
+                continue
+            g = groups.setdefault((r["task_type"], kind), {"type": r["task_type"], "kind": kind, "count": 0,
+                                                           "example": ""})
+            g["count"] += 1
+            if not g["example"]:
+                # A batch or merge failure leaves the accepting review in the row: no reason to show.
+                why = "" if kind in ("batch tests", "merge conflict") else _reason(r)
+                g["example"] = f"#{r['id']} {' '.join(str(r['title']).split())[:40]}" + (f": {why}" if why else "")
+        return sorted(groups.values(), key=lambda g: -g["count"])
+
+    def first_pass(self, store):
+        """(lines, asked): the plan's "did not pass first time" lines and, for those that ask for a rule, the
+        (kv key, count) to mark once a plan has carried them. A group asks again only when it has doubled."""
+        records = (getattr(self.cfg, "data", self.cfg).get("records") or {}).get("enabled", True)
+        lines, asked = [], []
+        for g in self.not_first_pass(store)[:FIRST_PASS_LINES]:
+            line = f"- {g['type']}, {g['kind']}: {g['count']} (e.g. {g['example']})"[:FIRST_PASS_LINE]
+            if records and g["count"] >= RULE_AT:
+                key = f"rule_proposed:{g['type']}:{g['kind']}"
+                if g["count"] >= 2 * int(store.kv_get(key) or 0):
+                    line += RULE_MARK
+                    asked.append((key, g["count"]))
+            lines.append(line)
+        return lines, asked
+
     def tried_and_dropped(self, store, limit=30):
         """The Tried and dropped lines for the plan, at most TRIED_CAP characters. First the chains of
         attempts in the database that were given up (newest first, each by its last attempt, with the reason
@@ -228,6 +276,11 @@ class Policy:
             secs = sections(_read(path))
             body = next((b for h, b in secs.items() if h.lower() == "tried and dropped"), "")
             lines += [_clip(l.strip()) for l in body.splitlines() if l.strip().startswith("- ")]
+        # No line here starts "- #": a later plan of the same conversation takes only those, the new ones.
+        missed, asked = self.first_pass(store)
+        if missed:
+            head = [FIRST_PASS_HEAD] + ([RULE_ASK] if asked else [])
+            lines = head + missed + (["Dropped:"] + lines if lines else [])
         if sum(len(l) + 1 for l in lines) <= TRIED_CAP:
             return "\n".join(lines)
         tail = f"Older items: {kdir}, and older items in .aos/briefs"

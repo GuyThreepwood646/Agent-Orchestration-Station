@@ -148,7 +148,7 @@ IMPLEMENTER_ITEM = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
 
 {description}
-
+{context}
 ## Pass mark (set before you started)
 {pass_mark}
 
@@ -166,6 +166,22 @@ These files belong to other agents' work in flight. Do not edit them:
 {tests}
 
 When you finish, end with the report the rules above describe."""
+
+# Parts of the item text, each there only when there is something to say (never in the cached rules).
+GOAL_SECTION = """
+## The goal this is part of
+{goal}
+"""
+SIBLINGS = """Other items of the same plan:
+{lines}
+{advice}
+"""
+SIBLINGS_IMPLEMENTER = "Build your item so that it fits them; do not do their work."
+SIBLINGS_REVIEWER = "They own the rest: do not send back for work that a listed sibling covers."
+BUILT_SECTION = """
+## Built before you
+{entries}
+"""
 
 # Text-mode agents (Ollama) cannot edit files: how to answer is fixed, the files' contents come last.
 TEXT_MODE_HOW = """## How to answer
@@ -386,7 +402,7 @@ REVIEW_ITEM = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
 
 {description}
-
+{context}
 ## Pass mark (set before the work started)
 {pass_mark}
 
@@ -422,7 +438,7 @@ REVIEW_ITEM_DONE = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
 
 {description}
-
+{context}
 ## Pass mark (set before the work started)
 {pass_mark}
 

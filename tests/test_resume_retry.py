@@ -146,7 +146,26 @@ wait(e, lambda: e.store.get("work_items", nid)["status"] not in ("queued", "runn
 nxt = e.store.get("work_items", nid)
 assert "--resume" not in session_call(e, nxt)["argv"]
 
-# 5. Your Retry carries on from the failed attempt's branch and findings; Start clean does not.
+# 5. A plan's goal and other items are in both briefs, also on a later attempt, with what a merged
+#    dependency built.
+reviews = os.environ["AOS_TEST_REVIEWS"] = os.path.join(WORK, "reviews.txt")
+dep = e.create_item("the dependency", task_type="t", files=["dep.py"], status="proposed")
+s = e.store.insert("sessions", role="implementer", work_item_id=dep, provider="fake-cheap", model="m", status="done",
+                   touched=["dep.py"], summary="STATUS: complete\nAdded parse_row().", started=time.time())
+e.store.update("work_items", dep, status="merged", session_id=s)
+plan = {"plan_id": "p1", "plan_goal": "Ship the CSV import"}
+e.create_item("the sibling", task_type="t", files=["sib.py"], status="proposed", plan_of=plan)
+goal = e.create_item("bad goal item", task_type="t", files=["bad_goal_item.py"], depends_on=[dep], plan_of=plan)
+wait(e, lambda: len(chain(e, goal)) >= 2 and chain(e, goal)[1]["session_id"])
+e.set_paused(True)
+wait(e, lambda: e.store.get("work_items", chain(e, goal)[1]["id"])["status"] != "running")
+again = session_call(e, chain(e, goal)[1])["brief"]
+review = open(reviews, encoding="utf-8").read()
+for text, advice in ((again, providers.SIBLINGS_IMPLEMENTER), (review, providers.SIBLINGS_REVIEWER)):
+    assert "Ship the CSV import" in text and "the sibling (proposed)" in text and advice in text, text[-2000:]
+assert "## Built before you\n### the dependency\nFiles: dep.py\nAdded parse_row()." in again, again[-2000:]
+
+# 6. Your Retry carries on from the failed attempt's branch and findings; Start clean does not.
 e.set_paused(True)
 run("git", "branch", "agent/earlier")
 
@@ -162,6 +181,15 @@ def retried(action):
 kept, clean = retried("requeue"), retried("start_clean")
 assert kept["start_from"] == "agent/earlier" and "the parser still fails" in kept["description"], kept
 assert not clean["start_from"] and "the parser still fails" not in clean["description"], clean
+
+# 7. A group of three asks the plan for a rule; once a plan carried it, it is not asked again.
+for n in range(3):
+    i = e.create_item(f"untested {n}", task_type="t", files=["a.py"], status="proposed")
+    e.store.update("work_items", i, status="retried", review_kind="docs", ended=time.time())
+asked = [x for x in e.policy.first_pass(e.store)[1] if x[0] == "rule_proposed:t:docs"]
+assert asked == [("rule_proposed:t:docs", 3)], asked
+e.store.kv_set(*map(str, asked[0]))
+assert "rule_proposed:t:docs" not in dict(e.policy.first_pass(e.store)[1])
 
 e.stop() if hasattr(e, "stop") else None
 print("test_resume_retry: all passed")

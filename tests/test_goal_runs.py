@@ -115,6 +115,8 @@ r = e.goal_run()
 assert r["state"] == "running" and r["wave"] == 2 and r["remaining"] == ["story 3"], r
 w2 = wave_items(r)
 assert [i["title"] for i in w2] == ["story 2"], w2
+# Each item keeps the user's goal, not the wave's wrapping of it.
+assert w2[0]["plan_goal"] == w1[0]["plan_goal"] == "Work through Epic 6, stories 1 to 3, in order", w2
 
 # 4. A send-back's later attempt is part of the wave: the run waits for it.
 merge(w2)

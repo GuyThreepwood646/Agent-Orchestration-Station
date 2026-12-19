@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import traceback
 import urllib.error
 import urllib.request
@@ -41,7 +42,7 @@ from .contracting import RESEND_CONTRACTS, ContractMixin
 from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
-from .policy import Policy, cut_section
+from .policy import RULE_ASK, RULE_MARK, Policy, cut_section
 from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
@@ -271,6 +272,8 @@ VGAC_FINISHED = ("done", "paused", "error", "idle", "missing")
 VGAC_PROBLEM = ("paused", "error", "missing")
 VGAC_SECTION = "## VGAC builds (from AOS)"
 VGAC_SECTION_END = "(End of the VGAC build state.)"
+# The goal in each brief (characters), its sibling items (lines) and "Built before you" (characters).
+PLAN_GOAL_CAP, SIBLING_LINES, BUILT_CAP = 600, 12, 2500
 AWAY_PLAN_ANSWER = ("I am away and cannot answer now. Decide each question yourself: take the option you would "
                     "recommend, state the assumption in the item's description, and plan on.")
 VGAC_HELD_NOTE = "Needs you in VGAC: "      # an item waiting on a build the user must fix or continue
@@ -1409,7 +1412,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
                 w.get("files") or [],
                 [i for r, i in before if r.lower() == there.lower()], item["priority"], status,
-                notes=f"Split from {role} #{item['id']} by the orchestrator",
+                notes=f"Split from {role} #{item['id']} by the orchestrator", plan_of=item,
                 pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests") or ""),
                 depends_on_external=[{"member": r, "item": i} for r, i in before if r.lower() != there.lower()])
             made.append((there, iid, eng, w))
@@ -1485,7 +1488,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
 
     def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
                     priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
-                    round_=1, pass_mark="", tests="", start_from=None, resume=None, depends_on_external=None):
+                    round_=1, pass_mark="", tests="", start_from=None, resume=None, depends_on_external=None,
+                    plan_of=None):
         if task_type not in self.cfg["task_types"]:
             raise ValueError(f"unknown task type '{task_type}'")
         default = self.cfg["task_types"][task_type]["default_tier"]
@@ -1503,7 +1507,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                                 created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
                                 start_from=start_from, resume=resume, depends_on_external=list(depends_on_external),
-                                change_set=(parent or {}).get("change_set"))
+                                change_set=(parent or {}).get("change_set"),
+                                plan_id=(plan_of or parent or {}).get("plan_id") or "",
+                                plan_goal=(plan_of or parent or {}).get("plan_goal") or "")
         self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
         self.write_brief_file(iid)
         return iid
@@ -2228,7 +2234,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     NET_WAITS = (30, 120)      # a lost connection: the waits before the third try, which fails as usual
 
     def holds(self):
-        """provider -> {"kind", "until", "what", "kept"} for every provider waiting out a fault."""
+        """provider -> {"kind", "until", "since", "what", "kept"} for every provider waiting out a fault."""
         return json.loads(self.store.kv_get("holds") or "{}")
 
     def _held_text(self, pname, h):
@@ -2267,7 +2273,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             else:
                 until = now + self.NET_WAITS[tries]
             if f["kind"] == "limit" or old.get("kind") != "limit":
-                held[pname] = {"kind": f["kind"], "until": until, "what": f["line"], "kept": old.get("kept")}
+                # since: when this hold began, so its card shows a true age.
+                since = (old.get("kind") == f["kind"] and old.get("since")) or now
+                held[pname] = {"kind": f["kind"], "until": until, "since": since, "what": f["line"],
+                               "kept": old.get("kept")}
                 self.store.kv_set("holds", json.dumps(held))
         self._record_usage(sid, out)
         text = self._held_text(pname, held[pname])
@@ -3389,12 +3398,80 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         item_text = providers.IMPLEMENTER_ITEM.format(
             id=item["id"], title=item["title"], task_type=item["task_type"], model=model, tier=tier,
             reason=reason, round=item["round"],
+            context=self._goal_section(item, providers.SIBLINGS_IMPLEMENTER) + self._built_before(item),
             description=(item["description"] or "(no further description)") + self.ticket_note(item["id"]),
             pass_mark=item["pass_mark"] or "(none set) Make exactly the change described, small and focused.",
             files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared: keep the change small and focused)",
             keep_off="\n".join(f"- {f}" for f in keep_off[:60]) or "- (nothing else is in flight)",
             resources=resources, tests=tests)
         return rules, item_text
+
+    def _goal_section(self, item, advice):
+        """The plan's goal and the plan's other items, so a session fits them in and leaves their work to
+        them. "" for an item no plan made."""
+        if not item.get("plan_id"):
+            return ""
+        root = self._root(item)["id"]
+        mine = self.workspace_role()
+        linked, other = [], []
+        for role, eng in self.workspace_members():
+            for s in eng.store.query("SELECT * FROM work_items WHERE plan_id=? AND status NOT IN "
+                                     "('retried','cancelled') ORDER BY id", (item["plan_id"],)):
+                s = dict(s)
+                if eng is self and self._root(s)["id"] == root:
+                    continue
+                if eng is self:
+                    dep = (any(self._root_of(d, s["id"]) for d in item["depends_on"])
+                           or any(self._root_of(d, item["id"]) for d in s["depends_on"]))
+                else:
+                    dep = (any(d["member"] == role and eng._root_of(d["item"], s["id"])
+                               for d in item["depends_on_external"])
+                           or any(d["member"] == mine and self._root_of(d["item"], item["id"])
+                                  for d in s["depends_on_external"]))
+                title = " ".join(str(s["title"]).split())[:80]
+                (linked if dep else other).append(
+                    f"- #{s['id']} {role + ': ' if eng is not self else ''}{title} ({s['status']})")
+        out = providers.GOAL_SECTION.format(goal=item["plan_goal"])
+        lines = linked + other
+        if lines:
+            more = [f"- and {len(lines) - SIBLING_LINES} more"] if len(lines) > SIBLING_LINES else []
+            out += providers.SIBLINGS.format(lines="\n".join(lines[:SIBLING_LINES] + more), advice=advice)
+        return out
+
+    def _built_before(self, item):
+        """What the item's direct dependencies built: title, changed files and the report, newest first."""
+        done = [d for d in (self._latest_attempt(i) for i in item["depends_on"])
+                if d and d["status"] in ("merged", "applied", "reported")]
+        entries, size = [], 0
+        for d in sorted(done, key=lambda d: d["ended"] or d["updated"], reverse=True):
+            s = self.store.get("sessions", d["session_id"]) if d["session_id"] else None
+            report = (s or {}).get("summary") or ""
+            status = re.search(r"^\W*STATUS:.*$", report, re.M)
+            if status:
+                report = report[status.end():]
+            files = (s or {}).get("touched") or []
+            entry = f"### {d['title'][:100]}"
+            if files:
+                entry += "\nFiles: " + ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
+            if report.strip():
+                entry += "\n" + report.strip()[:500]
+            if size + len(entry) + 1 > BUILT_CAP:
+                break
+            entries.append(entry)
+            size += len(entry) + 1
+        return providers.BUILT_SECTION.format(entries="\n".join(entries)) if entries else ""
+
+    def _plan_of(self, goal, followup):
+        """(id, goal in short) for the items a plan makes. Answers to a plan's questions continue it. A goal
+        run's wave is planned from AOS's own wrapping of the goal, so the user's goal is taken instead."""
+        if followup and followup.get("plan"):
+            return tuple(followup["plan"])
+        text = (followup or {}).get("goal") or goal
+        run = self.goal_run()
+        if run and text in (run.get("pending"), run.get("wave_goal")):
+            text = run["goal"]
+        text = " ".join(text.split())
+        return uuid.uuid4().hex[:12], text if len(text) <= PLAN_GOAL_CAP else text[:PLAN_GOAL_CAP - 3] + "..."
 
     # ------------------------------------------------------------------ routing log
     def route_log(self, provider, model, description, reason):
@@ -5048,6 +5125,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 item_text = providers.REVIEW_ITEM_DONE.format(
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
+                    context=self._goal_section(item, providers.SIBLINGS_REVIEWER),
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                     tickets=self.ticket_note(item["id"]), report=_cut_report(impl["summary"] or "(no report)"),
@@ -5078,6 +5156,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 item_text = providers.REVIEW_ITEM.format(
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
+                    context=self._goal_section(item, providers.SIBLINGS_REVIEWER),
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                     tickets=self.ticket_note(item["id"]),
@@ -5952,7 +6031,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 made.append(self.create_item(str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
                                              w.get("files") or item["files"], deps, item["priority"], status,
                                              notes=f"Split from #{iid} by the orchestrator", pass_mark=str(w.get("pass_mark", "")),
-                                             tests=str(w.get("tests", "")) if w.get("tests") else "",
+                                             tests=str(w.get("tests", "")) if w.get("tests") else "", plan_of=item,
                                              depends_on_external=item["depends_on_external"]
                                              if parallel or len(made) == 0 else []))
                 if item["change_set"]:
@@ -7032,6 +7111,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else cur["task_type"]
                 made.append(self.create_item(str(w.get("title", "part"))[:200], str(w.get("description", "")), tt,
                                              self._file_list(w.get("files")), [], cur["priority"], status,
+                                             plan_of=cur,
                                              notes=f"Added for #{iid} by the orchestrator: the answer asks for more",
                                              pass_mark=str(w.get("pass_mark", "")),
                                              tests=str(w.get("tests", "")) if w.get("tests") else ""))
@@ -7109,7 +7189,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.plan(f"{q['goal']}\n\nYou asked:\n{qa}\n\nMy answers:\n{answers.strip()}\n\n"
                   "Plan the rest of the goal now (items you already planned exist; do not repeat them).",
                   followup={"questions": qa, "answers": answers.strip(), "seen": q.get("seen"),
-                            "goal": q.get("base_goal") or q["goal"], "chapter": q.get("chapter")})
+                            "goal": q.get("base_goal") or q["goal"], "chapter": q.get("chapter"), "plan": q.get("plan")})
 
     def dismiss_orchestrator_questions(self):
         self.store.kv_set("orch_questions", "")
@@ -7587,7 +7667,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 continue                                  # a lost connection waits by itself
             waits = ", ".join(uses.get(pname, [])) or "its sessions"
             out.append({"who": f"provider: {pname}", "key": f"u{pname}-{int(h['until'])}", "kind": "usage_limit",
-                        "ts": h["until"] - self.LIMIT_WAIT, "provider": pname, "said": h["what"],
+                        "ts": h.get("since") or time.time(), "provider": pname, "said": h["what"],
                         "text": f"{self._held_text(pname, h)}. Meanwhile {waits} wait, with nothing counted as "
                                 "failed. Other providers go on working."})
         loose = self.vgac_unclaimed()
@@ -8575,6 +8655,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     snap["ws"] = True
                     if seen:        # a conversation that planned before it joined needs the whole part once
                         ws_part = "\n\n" + self.workspace.plan_text(brief=bool((last or {}).get("ws")))
+                taken["rules"] = []
                 if seen and followup and followup.get("chapter") == ch["id"]:
                     return providers.PLAN_FOLLOWUP.format(
                         goal=(followup.get("goal") or goal) + tickets, questions=followup["questions"],
@@ -8582,10 +8663,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 if seen:
                     index, total = self.write_reports_index()
                     parts = self._next_parts(last)
+                    # The conversation has the other "did not pass" lines; those asking for a rule are new.
+                    lines, taken["rules"] = self.policy.first_pass(self.store)
+                    ask = [l for l in lines if l.endswith(RULE_MARK)]
+                    if ask:
+                        parts["dropped"] = "\n".join([RULE_ASK] + ask + [parts["dropped"]]).strip()
                     return providers.PLAN_NEXT.format(
                         changes=parts["changes"], dropped=parts["dropped"] or "(none added)",
                         findings=parts["findings"] or "(none added)", index=index, total=total,
                         existing=parts["existing"], goal=goal + tickets) + ws_part, snap
+                taken["rules"] = self.policy.first_pass(self.store)[1]
                 return self._plan_body(goal, tickets), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
@@ -8616,6 +8703,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return
             log_path = self.store.get("sessions", sid)["log_path"]
             chapter_id = self.store.get("sessions", sid)["chapter_id"]
+            plan_id, plan_goal = self._plan_of(goal, followup)
+            for key, count in taken.get("rules") or []:     # asked: not again until the group has doubled
+                self.store.kv_set(key, str(count))
             snap = taken.get("snap") or self._plan_snapshot()
             data = providers.extract_json(result or "") or providers.extract_json(out)
             if not data or not isinstance(data.get("work_items"), list):
@@ -8649,7 +8739,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 # answers go on in its conversation, and the follow-up names the goal it continues.
                 self.store.kv_set("orch_questions", json.dumps({
                     "goal": goal, "questions": qs, "sid": sid, "ts": time.time(), "seen": snap,
-                    "base_goal": (followup or {}).get("goal") or goal, "chapter": chapter_id}))
+                    "base_goal": (followup or {}).get("goal") or goal, "chapter": chapter_id,
+                    "plan": [plan_id, plan_goal]}))
                 self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
             # A workspace plan makes each item in its member's engine; any other plan makes them all here.
             items = data["work_items"]
@@ -8672,6 +8763,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             made, replaces = [], {}
             for w, eng, role in zip(items, engines, roles):
                 iid = eng._plan_item(w, sid, self._plan_jira)
+                eng.store.update("work_items", iid, plan_id=plan_id, plan_goal=plan_goal)
                 by_title[eng][eng.store.get("work_items", iid)["title"].strip().lower()] = iid
                 made.append((eng, role, iid))
                 replaces[eng, iid] = _replace_ids(w.get("replaces"))

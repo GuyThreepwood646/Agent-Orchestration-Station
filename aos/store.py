@@ -154,7 +154,10 @@ class Store:
                        ("merge_sha", "TEXT"), ("review_kind", "TEXT"),
                        # Workspaces: items of other members this one waits for, [{"member", "item"}],
                        # and the id of the change set it must land with.
-                       ("depends_on_external", "TEXT NOT NULL DEFAULT '[]'"), ("change_set", "TEXT")],
+                       ("depends_on_external", "TEXT NOT NULL DEFAULT '[]'"), ("change_set", "TEXT"),
+                       # The plan that made the item and its goal in short, kept by later attempts and
+                       # split parts. Empty for items made by hand.
+                       ("plan_id", "TEXT NOT NULL DEFAULT ''"), ("plan_goal", "TEXT NOT NULL DEFAULT ''")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),

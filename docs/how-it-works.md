@@ -60,6 +60,12 @@ Back to the [README](../README.md).
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
    A small change of the types in `review.skip_small` skips review only when the item claims files,
    stayed in them, changed no binary or test file and passed its targeted check (or names none).
+   **The whole goal.** An item a plan made carries that plan and its goal (600 characters; in a goal run,
+   your goal, not the wave's text). Its brief and its review show the goal and up to 12 other items of
+   the same plan, those it depends on or that depend on it first: the implementer fits its work to them,
+   and the reviewer does not send back for work a listed one covers. Later attempts and split parts keep
+   it; an item you made by hand has none. A brief of an item with dependencies also says what each merged
+   or reported one built: changed files and the start of its report, 2,500 characters in all.
 7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
    attempt's branch, with the findings in its brief. On the same tier it carries on in the previous
    session's own conversation and worktree, and is sent only the findings, so it keeps what it
@@ -396,7 +402,10 @@ What a plan prompt sends. A plan does not repeat the whole project history. It s
 the records have not taken in yet, the open findings, the tried and dropped rows and the goal for this
 wave. Tried and dropped lists only the chains of attempts that were given up: each once, by its last
 attempt, with a short reason. A chain is left out when any attempt in it merged, applied or reported or
-is still going, or when a plan replaced it. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
+is still going, or when a plan replaced it. Above them, under the same cap, up to six lines say what did
+not pass first time in the last 30 days (task type, send-back kind, count, one example). A line for three items
+or more asks the orchestrator for a specific rule for `RULES.md`, at most two per plan and again only when
+the count has doubled; a proposal waits in Needs you like any other. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
 beyond the first few are in `.aos/findings.md`, and the starting request of a goal run is in
 `.aos/goal-run.md`. Each section has a character budget (`plan_budgets` in [Configuration](configuration.md)),
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its

@@ -33,8 +33,10 @@ class Store:
     def __init__(self, rows):
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
-        self.db.execute("CREATE TABLE work_items (id, parent_id, title, status, notes, review)")
-        self.db.executemany("INSERT INTO work_items VALUES (:id, :parent_id, :title, :status, :notes, :review)", rows)
+        self.db.execute("CREATE TABLE work_items (id, parent_id, title, status, notes, review, "
+                        "task_type, review_kind, ended, updated, created)")
+        self.db.executemany("INSERT INTO work_items (id, parent_id, title, status, notes, review) "
+                            "VALUES (:id, :parent_id, :title, :status, :notes, :review)", rows)
         self.db.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
 
     def query(self, sql, params=()):
