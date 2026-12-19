@@ -224,6 +224,8 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.game_gates` | `true` | Game projects: after a wave that merged work, check the game (integration-check, playtest, triage) before the next wave ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)) |
 | `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
+| `art_bible` | `docs/art-bible.md` | Game projects: the one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references); when missing, a plan's first art item writes it |
+| `vision.judge_model` | `claude-sonnet-5-5` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |
 
 Records and plan prompts. The records folder has a size budget per file, in characters (see
 [Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records)):

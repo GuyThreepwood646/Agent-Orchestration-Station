@@ -94,18 +94,19 @@ work below the most attention, but judge the game as a whole.
 
 This wave merged:
 {listing}""",
-     "The report names each journey played and how far it got, ranks the fixes, and ends with the LOOP and FUN "
-     "lines."),
+     "The report names each journey played and how far it got, ranks the fixes, and ends with the BASIS, LOOP "
+     "and FUN lines."),
     ("triage", "Wave {wave}: one fix list from the checks",
      """Merge the reports of {checks} (and any other check reported in this wave) into one ranked fix list for
 the next wave, as the triage brief says.""",
      "One de-duplicated list, most-felt first, each fix with its task type and files."),
 )
-_VERDICT = re.compile(r"^\W*(LOOP|FUN|ROUTES|ORPHANS|SCENE|DRIFT)\W*:\s*(.+?)\s*$", re.M | re.I)
+_VERDICT = re.compile(r"^\W*(BASIS|LOOP|FUN|ROUTES|ORPHANS|SCENE|DRIFT)\W*:\s*(.+?)\s*$", re.M | re.I)
 
 
 def _verdicts(report):
-    """The verdict lines a check report ends with: LOOP works|broken, FUN 0 to 10, ROUTES a/b, ORPHANS n."""
+    """The verdict lines a check report ends with: BASIS, LOOP works|broken, FUN 0 to 10, ROUTES a/b, ORPHANS n.
+    A playtest that only read code is no playtest: its LOOP and FUN are dropped."""
     out = {}
     for key, val in _VERDICT.findall(report or ""):
         key, val = key.lower(), val.strip().strip("*`").strip()
@@ -113,12 +114,22 @@ def _verdicts(report):
             b, w = "broken" in val.lower(), "work" in val.lower()
             out[key] = "broken" if b and not w else "works" if w and not b else val[:20]   # both: the template
         elif key == "fun":
-            m = re.match(r"(\d+(?:\.\d+)?)", val)
-            if m:
-                out[key] = min(10.0, float(m.group(1)))
+            m = re.match(r"(\d+(?:\.\d+)?)\s*(?:(?:/|out of|of)\s*(\d+(?:\.\d+)?))?", re.sub(r"[*`]", "", val), re.I)
+            if m and float(m.group(2) or 10) == 10 and float(m.group(1)) <= 10:      # another scale is no score
+                out[key] = float(m.group(1))
+        elif key == "basis":
+            code, played = "code only" in val.lower(), "played" in val.lower()
+            out[key] = "code only" if code and not played else val[:20].lower()
         else:
             out[key] = val[:20]
+    if out.get("basis") == "code only":
+        out.pop("loop", None)
+        out.pop("fun", None)
     return out
+
+
+# Said wherever a wave's verdicts are, when its playtest ran nothing.
+CODE_ONLY = "the playtest only read code, so its LOOP and FUN do not count"
 
 
 class GoalRunMixin:
@@ -547,6 +558,8 @@ class GoalRunMixin:
                                       f"{got['wave']}; see the reports " + ", ".join(f"#{i}" for i in got["reports"]))
         said = ", ".join(f"{k} {v:g}" if isinstance(v, float) else f"{k} {v}"
                          for k, v in got.items() if k in ("loop", "fun", "routes", "orphans", "scene", "drift"))
+        if got.get("basis") == "code only":
+            said = f"{said}; {CODE_ONLY}" if said else CODE_ONLY
         self.log("orchestrator", f"goal run: wave {run['wave']} checked" + (f": {said}" if said else
                                                                             " (the reports gave no verdict lines)"))
 
@@ -558,6 +571,8 @@ class GoalRunMixin:
         got = gates[-1]
         said = ", ".join(f"{k.upper()}: {v:g}" if isinstance(v, float) else f"{k.upper()}: {v}"
                          for k, v in got.items() if k in ("loop", "fun", "routes", "orphans"))
+        if got.get("basis") == "code only":
+            said = f"{said}; {CODE_ONLY}" if said else CODE_ONLY
         return ("\n\nAOS checked the game after this wave (" + (said or "no verdict lines") + "). Read the reports "
                 + ", ".join(f"#{i}" for i in got.get("reports") or []) + " (in the reports list) and plan the triage "
                 "list's must-fix items before new work" + (": the core loop is broken, so fix it first and plan "

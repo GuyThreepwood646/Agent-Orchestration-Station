@@ -125,7 +125,15 @@ def test_verdict_lines():
     v = _verdicts("text\n**LOOP: broken** (no way to sell)\nFUN: 3.5/10\nROUTES: 4/9\nORPHANS: 12\n")
     assert v == {"loop": "broken", "fun": 3.5, "routes": "4/9", "orphans": "12"}, v
     assert _verdicts("LOOP: works | broken")["loop"] == "works | broken"   # the template, not a verdict
-    assert _verdicts("LOOP: works\nFUN: 11")["fun"] == 10.0
+    assert "fun" not in _verdicts("LOOP: works\nFUN: 85")
+
+
+def test_a_playtest_that_only_read_code_gives_no_verdicts():
+    assert _verdicts("BASIS: code only\nLOOP: broken\nFUN: 2/10") == {"basis": "code only"}
+    got = _verdicts("BASIS: partly played\nLOOP: works\nFUN: 7 out of 10 (journey 1)")
+    assert got["loop"] == "works" and got["fun"] == 7.0
+    assert _verdicts("LOOP: works\nFUN: 7/10") == {"loop": "works", "fun": 7.0}   # a report from before BASIS
+    assert "fun" not in _verdicts("BASIS: played\nFUN: 4/5")
 
 
 def test_wave_gate_adds_checks_once_and_stops_on_a_broken_loop():
@@ -371,7 +379,7 @@ def test_migration_to_18_adds_no_quit_to_unity_briefs():
     tt = engine(repo).cfg["task_types"]
     assert tt["unity-editor"]["brief"].count("--no-quit") == 1 and tt["unity-editor"]["brief"].endswith("My note.\n")
     assert tt["unity-editor"]["brief"].index(C.UNITY_NO_QUIT_AFTER) < tt["unity-editor"]["brief"].index("--no-quit")
-    assert tt["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF
+    assert tt["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF_KIT   # pinned: v23 adds the kit text
     assert tt["scene-check"]["brief"] == "my own brief"
 
 
@@ -504,6 +512,63 @@ def test_game_pass_marks_get_reach_and_kit_requirements():
     assert e._game_pass_mark("balance", "Tune prices", "", "sim in band") == ("sim in band", [])
     e.packs_active = lambda: ["software", "web"]
     assert e._game_pass_mark("feature", "Login", "", "tests pass") == ("tests pass", [])
+
+
+def test_audio_type_and_game_foundations_are_planned():
+    from aos import config as C
+    a = DEFAULTS["task_types"]["audio"]
+    assert a["default_tier"] == "cheap" and a["tiers"]["cheap"]["model"] == "claude-sonnet-5-5"
+    assert a["tiers"]["mid"]["model"] == a["tiers"]["top"]["model"] == "claude-opus-5-5"
+    assert (a["cpu"], a["ram_gb"], a["vram_gb"], a["max_running"]) == (1, 1.0, 0, 1)
+    assert "needs_service" not in a and "audio" in packs.PACKS["game-unity"]["types"]
+    assert packs.suggested("audio", ["game-unity"]) == ["comfyui-game-music"]
+    assert a["plan_notes"] == C.AUDIO_PLAN_NOTES and "pass_mark names each event" in C.AUDIO_PLAN_NOTES
+    for want in ("UI tokens asset", "Input Actions asset", "one-page conventions", "Later items name and use them",
+                 "says which sounds it needs", "an audio item makes them"):
+        assert want in C.GAME_PLAN_NOTES, want
+    for want in ("look sheet --frames", "burst captures", "telemetry file", "time to first input", "frames from input"):
+        assert want in C.GAME_PLAN_NOTES, want
+    pb = DEFAULTS["task_types"]["playtest"]["brief"]
+    assert "time to first input" in pb and pb.index("guess the numbers") < pb.index("End the report with exactly")
+    assert "guess the numbers" in C.PLAYTEST_KIT_BRIEF
+    assert DEFAULTS["task_types_version"] == 23
+
+
+def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
+    from aos import config as C
+    repo = make_repo("mig23a", UNITY)
+    e = engine(repo)
+    e.cfg.data["task_types"].pop("audio")
+    checks = {"integration-check": C.INTEGRATION_CHECK_BRIEF, "playtest": C.PLAYTEST_BRIEF,
+              "scene-check": C.SCENE_CHECK_BRIEF}
+    for name, rest in checks.items():
+        e.cfg.data["task_types"][name]["brief"] = C.PLAY_BRIEF_V22 + rest
+    e.cfg.data["vision"].pop("judge_model")
+    e.cfg.data.pop("art_bible")
+    e.cfg.data["task_types_version"] = 22
+    e.cfg.save()
+    t = engine(repo).cfg["task_types"]
+    assert t["audio"]["default_tier"] == "cheap" and t["audio"]["tiers"]["top"]["model"] == "claude-opus-5-5"
+    for name in checks:
+        assert t[name]["brief"] == DEFAULTS["task_types"][name]["brief"] != C.PLAY_BRIEF_V22 + checks[name], name
+    data = engine(repo).cfg.data
+    assert data["vision"]["judge_model"] == "claude-sonnet-5-5" and data["art_bible"] == "docs/art-bible.md"
+
+    repo2 = make_repo("mig23b", UNITY)
+    e2 = engine(repo2)
+    own = dict(DEFAULTS["task_types"]["audio"], about="My own audio", cpu=2, ram_gb=4.0)
+    e2.cfg.data["task_types"]["audio"] = own
+    e2.cfg.data["task_types_version"] = 22
+    e2.cfg.save()
+    t2 = engine(repo2).cfg["task_types"]
+    assert t2["audio"]["about"] == "My own audio" and t2["audio"]["cpu"] == 2, t2["audio"]
+    assert engine(repo2).cfg["task_types_version"] == 23
+    repo3 = make_repo("mig23c", UNITY)
+    e3 = engine(repo3)
+    e3.cfg.data["task_types"]["playtest"]["brief"] = C.PLAY_BRIEF + C.PLAYTEST_BRIEF + "My own line.\n"
+    e3.cfg.data["task_types_version"] = 22
+    e3.cfg.save()
+    assert engine(repo3).cfg["task_types"]["playtest"]["brief"].endswith("My own line.\n")   # an edited brief stays
 
 
 if __name__ == "__main__":
