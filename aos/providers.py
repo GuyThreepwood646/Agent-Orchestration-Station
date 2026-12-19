@@ -630,6 +630,9 @@ CONSULT_OPTIONS = {
   the batch's test run will prove it). The change goes on to be merged and tested.
 - retry: the objection holds; give a complete new description in "description" that settles it.
 - ask_user: only the user can settle it; put the question in "question".""",
+    "review_failed": """- rereview: run the review once more, when the failure looks passing (a network or service error,
+  a crash). You cannot accept the work: nobody has judged it.
+- ask_user: leave it for the user, who can accept it, send it back or run the review again.""",
     "unclear_pass_mark": """The reviewer keeps sending the item back because it does not match the brief or pass mark. A
 bigger model would not help; the definition of done is the problem. Choose:
 - rewrite: put a clear, checkable pass mark in "pass_mark" and, if the brief needs it, a complete new

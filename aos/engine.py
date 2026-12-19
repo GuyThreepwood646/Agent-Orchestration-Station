@@ -13,6 +13,7 @@ skill, section 9).
 """
 import contextlib
 import copy
+import hashlib
 import json
 import os
 import re
@@ -95,6 +96,9 @@ DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|
 REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "other")
 # A session's report that opens a line with this says the work was already on the branch.
 ALREADY_DONE_RE = r"(?im)^\W*ALREADY DONE:"
+# How the review text of an item starts when its review gave no judgement (the last two: written before
+# the review was run again by itself). Such work is unseen, so only you may accept it.
+REVIEW_FAILED = ("The review failed", "Review failed:", "The reviewer gave no verdict")
 # Send-back kinds that count toward moving up a tier by default: a bigger model can fix these. A spec
 # or scope objection is about the item's definition, which a bigger model cannot repair.
 ESCALATE_ON = ["bug", "tests", "other"]
@@ -4739,20 +4743,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif verdict == "send_back":
                 self.store.update("work_items", item["id"], review_kind=kind)
                 self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"), kind=kind)
-            elif claim:
-                self._settle_already_done(item, impl["summary"] or "",
-                                          f"no review (the reviewer gave no verdict, exit {code})")
             else:
-                self.store.update("work_items", item["id"], review="The reviewer gave no verdict.",
-                                  notes=f"The reviewer gave no verdict (exit {code}). Accept or send back yourself.")
-                self.log("review", f"#{item['id']}: reviewer gave no verdict; see review-{sid}.log")
+                self._review_failed(item, f"the reviewer gave no verdict, exit {code}; see review-{sid}.log")
         except Exception as e:
             self.log("error", f"review of #{item['id']}: {e}")
-            if claim:
-                self._settle_already_done(item, impl["summary"] or "", f"no review (the review failed: {e})"[:200])
-            else:
-                self.store.update("work_items", item["id"], review=f"Review failed: {e}"[:500],
-                                  notes="Review failed. Accept or send back yourself.")
+            if not self._closed:                 # AOS is shutting down: the next process reviews it
+                self._review_failed(item, str(e))
             if sid:
                 self.store.update("sessions", sid, status="failed", ended=time.time())
         finally:
@@ -4762,6 +4758,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 except OSError:
                     pass
             self.reviewing.discard(item["id"])
+
+    def _review_failed(self, item, why):
+        """A review that could not judge the work (it threw, or gave no verdict) is run once more by itself,
+        once per item. After that it waits for you: it is not a verdict, for an ALREADY DONE claim either."""
+        iid = item["id"]
+        cur = self.store.get("work_items", iid)
+        if not cur or cur["status"] != "review":
+            return
+        if not self.store.kv_get(f"review_retry:{iid}"):
+            self.store.kv_set(f"review_retry:{iid}", "1")
+            self.store.update("work_items", iid, review="", notes=f"The review failed ({why}). Running it once more."[:500])
+            self.log("review", f"#{iid}: the review failed ({why}); running it once more")
+            return
+        self.store.update("work_items", iid, review=f"{REVIEW_FAILED[0]}: {why}."[:500],
+                          notes=f"The review failed again ({why}). Accept or send back yourself."[:500])
+        self.log("review", f"#{iid}: the review failed again ({why}); it waits for you")
 
     def _unchanged_attempt(self, item):
         """True if this follow-up's branch holds exactly the previous attempt's files: it made no change."""
@@ -5264,11 +5276,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             note = f"Question for you: {item['review']}"
         elif situation == "stuck_review":
             note = "Review and implementer disagree: accept or send back yourself."
+        elif situation == "review_failed":
+            note = "The review failed: accept, send back or review again yourself."
         elif situation == "blocked_dependency":
             return                    # the dead item keeps its own note; the waiting items are under Needs you
         else:
             note = "Left for you: " + detail[:300]
-        self.store.update("work_items", item["id"], notes=((why + " ") if why else "") + note[:450])
+        upd = {"notes": ((why + " ") if why else "") + note[:450]}
+        if item["status"] in ("sent_back", "test_failed", "conflict") and not self.store.query(
+                "SELECT id FROM work_items WHERE parent_id=? LIMIT 1", (item["id"],)):
+            upd["status"] = "failed"  # no later attempt: without a card in Needs you nobody would see it again
+        self.store.update("work_items", item["id"], **upd)
 
     def _consult_run(self, iid, situation, detail, root):
         sid = None
@@ -5287,6 +5305,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 sit = {"question": f"The implementer stopped to ask a question:\n{detail}",
                        "exhausted": f"Every attempt failed and the tier ladder is used up.\n{detail}",
                        "stuck_review": f"The reviewer keeps sending it back, but the last attempt changed nothing.\n{detail}",
+                       "review_failed": f"The review could not judge the work: no one has checked it.\n{detail}",
                        "unclear_pass_mark": f"The reviewer keeps sending it back as not matching the brief or pass mark.\n{detail}",
                        "scope_creep": f"The reviewer sent it back for scope.\n{detail}",
                        "rescope": f"The user answered the item's question with a long text, which may bring scope the item does not have.\n{detail}",
@@ -5407,6 +5426,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               review=f"Accepted by the orchestrator: {reason}",
                               notes=f"The orchestrator accepted it: {reason}"[:500])
             return
+        if situation == "review_failed":
+            # Nobody has judged this work: it can be reviewed once more or left for you, never accepted.
+            if action == "rereview" and item["status"] == "review" \
+                    and not self.store.kv_get(f"rereview_advised:{iid}"):
+                self.store.kv_set(f"rereview_advised:{iid}", "1")
+                self.store.update("work_items", iid, review="", notes=f"Review queued again: {reason}"[:500])
+            else:
+                self._to_user(item, situation, detail)
+            return
         if situation in ("unclear_pass_mark", "scope_creep") and action in ("retry", "rewrite", "widen", "keep"):
             tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
@@ -5469,6 +5497,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # ask_user, or nothing usable: it comes to you, with the orchestrator's question when it gave one.
         q = str(data.get("question", "")).strip()
         if q and situation != "blocked_dependency":
+            # Its own question is for you: Work without me does not hand it back to the orchestrator.
+            self.store.kv_set(self._away_key(f"q{iid}", q), "1")
             chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": q, "ts": time.time()}]
             self.store.update("work_items", iid, status="needs_input", review=q, chat=json.dumps(chat),
                               notes=f"Question for you (from the orchestrator): {q}"[:500])
@@ -6919,8 +6949,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not self.away or self.paused or self._draining or not self.cfg.trusted:
             return
         for n in self.needs_you():
-            # An item's entry is new each time it changes; the others say the same thing until settled.
-            k, key = n["kind"], f"away:{n['key']}" + (f":{n.get('ts')}" if n.get("item") else "")
+            # An item's entry is new when what it says is (not when the item is merely written again); the
+            # others say the same thing until settled.
+            k, key = n["kind"], f"away:{n['key']}"
+            if n.get("item"):
+                said = n.get("text")
+                if k in ("item_question", "review_stuck"):
+                    said = (self.store.get("work_items", n["item"]) or {}).get("review")
+                key = self._away_key(n["key"], said)
             if self.store.kv_get(key):
                 continue
             try:
@@ -6930,6 +6966,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if done:
                 self.store.kv_set(key, "1")
                 self.log("away", f"{n.get('who') or k}: {done}")
+
+    @staticmethod
+    def _away_key(key, said):
+        return f"away:{key}:{hashlib.sha1(str(said or '').encode('utf-8', 'replace')).hexdigest()[:16]}"
 
     def _autopilot_one(self, n):
         k = n["kind"]
@@ -6966,7 +7006,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._consult(item, "question", item["review"] or "")
             return f"asked the orchestrator to answer #{item['id']}'s question"
         if k == "review_stuck":
-            self._consult(item, "stuck_review", item["review"] or "")
+            said = item["review"] or ""
+            if said.startswith("Review stopped"):
+                return ""                                  # you stopped it: the work is unseen and stays yours
+            if said.startswith(REVIEW_FAILED):
+                if self.store.kv_get(f"rereview_advised:{item['id']}"):
+                    return ""                              # already run again for you: now it is yours
+                self._consult(item, "review_failed", said)
+                return f"asked the orchestrator about #{item['id']}'s failed review"
+            self._consult(item, "stuck_review", said)
             return f"asked the orchestrator to settle #{item['id']}'s review"
         return ""                       # trust, grants, protected files, sign-ins, VGAC builds, rules: yours
 
@@ -7037,7 +7085,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     "These take effect once merged. Merge it anyway only if you meant this change."})
             elif st == "review" and it["review"] and it["id"] not in self.reviewing and not (it["notes"] or "").startswith("Waiting for review"):
                 out.append({"who": who, "key": f"r{it['id']}", "kind": "review_stuck", "item": it["id"], "ts": it["updated"],
-                            "text": f"#{it['id']} {it['title']}: {it['review'][:200]} Accept or send it back."})
+                            "text": f"#{it['id']} {it['title']}: {it['review'][:200]} Accept it, send it back or "
+                                    "run the review again."})
             elif st == "waiting_vgac":
                 out.append({"who": who, "key": f"v{it['id']}-{it['updated']}", "kind": "vgac_held", "item": it["id"],
                             "ts": it["updated"], "text": f"#{it['id']} {it['title']}: {it['notes'][len(VGAC_HELD_NOTE):]}"})

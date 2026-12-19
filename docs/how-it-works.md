@@ -441,9 +441,14 @@ line the report cites. It sends the claim back when a claim does not hold there,
 or the ticket asks for something the report calls not done, left undone, out of scope or a follow-up.
 Accepted, the item ends as *no_changes*; sent back, it goes through the usual send-back rules (the next
 attempt gets the findings, tiers and rounds as for any send-back, and a "scope" send-back asks the
-orchestrator). With review off, or no reviewer that can run, or a review that fails or gives no verdict,
-the claim is accepted as before and the activity log says why. Your own **Accept** on such an item ends it as
-*no_changes* too (there is nothing for a batch to merge).
+orchestrator). With review off, or no reviewer that can run, the claim is accepted and the activity log
+says why. Your own **Accept** on such an item ends it as *no_changes* too (there is nothing for a batch
+to merge).
+
+A review that fails (the reviewer cannot run, or gives no verdict) is not a judgement, of a change or of
+a claim. It is run once more by itself (once per item); if it fails again, the item waits for you with
+**Accept**, **Send back** and **Review again** (on the phone: reply accept, send back, or review again).
+A review you stopped is not run again by itself.
 
 ## Working on its own
 
@@ -473,7 +478,8 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   a question (it answers if the code, training document or goal settle it), when the ladder is used
   up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
   sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
-  to you, with its question.
+  to you, with its question. An item it leaves unsettled with no later attempt shows as `failed`, with
+  Retry and Cancel.
 - An item still marked running after its session ended (AOS stopped in the middle of finishing it) is
   found at startup, or within about two minutes: AOS finishes it from the session's log, or tries it again.
 - Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
@@ -485,7 +491,9 @@ the orchestrator. What the orchestrator suggests in the chat (plan, retry, answe
 carried out without a click; cancelling, pausing and resuming stay buttons. A suggested merge also runs
 by itself whenever automatic batches are on. Trust, command grants, protected files and sign-ins still wait for you. Once you
 have answered a question on an item, a repeat question gets up to `autonomy.answered_question_consults`
-(4) more consults before it comes back to you.
+(4) more consults before it comes back to you. It asks the orchestrator about a waiting question or
+review once; only new wording is asked about again. For a failed review the orchestrator can only have it
+run once more or leave it for you: it cannot accept unseen work, and a review you stopped stays yours.
 
 Every message to you starts with who sent it: session, role, and a few words on what it is working on.
 A batch held by uncommitted changes in the main checkout offers "Commit them" and "Stash them" (on the

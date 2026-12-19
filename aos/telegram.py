@@ -176,7 +176,7 @@ class Telegram:
         return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
                 "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
-                "review_stuck": [("Accept", "accept")],
+                "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
                 "vgac_commit": [("Commit them", "commit")],
                 "signed_out": [("I've signed in", "check")],
                 "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
@@ -236,7 +236,7 @@ class Telegram:
         if k == "item_failed":
             return f"{tag}{n['text']}\nReply retry or cancel."
         if k == "review_stuck":
-            return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
+            return f"{tag}{n['text']}\nReply accept, review again, or send back followed by what to fix."
         if k == "requirement":
             more = "".join(f"\n{lbl}: {n[key]}" for lbl, key in (("Get it", "link"), ("Command", "command")) if n.get(key))
             after = f"\nThen: {n['after']}" if n.get("after") else ""
@@ -617,11 +617,14 @@ class Telegram:
                 if low in ("accept", "accepted") or low in YES:
                     eng.item_action(iid, "accept")
                     return f"Accepted #{iid}; it merges with the next batch."
+                if low == "review again":
+                    eng.item_action(iid, "rereview")
+                    return f"Reviewing #{iid} again."
                 m = re.match(r"(?is)send\s*back[:\s-]*(.*)", text)
                 if m:
                     eng.item_action(iid, "send_back", m.group(1).strip() or "Sent back by you.")
                     return f"Sent #{iid} back."
-                return "Reply accept, or send back followed by what to fix."
+                return "Reply accept, review again, or send back followed by what to fix."
             if k == "batch_held":
                 if low in ("commit", "stash"):
                     return f"Done: changes {eng.settle_checkout(low)}. Automatic batches carry on."
