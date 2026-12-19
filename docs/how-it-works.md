@@ -92,8 +92,14 @@ Back to the [README](../README.md).
    branch and runs your test command **once**. With no test command or batch checks there is nothing to
    share, so each accepted item merges at once; a batch also starts at once when a queued item waits on
    an accepted one. If it passes, the base branch fast-forwards. If it
-   fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
-   test failures go back through step 7. Each batch that fails is also recorded as why: one item failed
+   fails, the batch is split in halves to find the culprits; an item that conflicts keeps its branch: when its next
+   attempt starts, AOS itself merges the current base branch into it (in Local Mode and in a lane's shared worktree there is no
+   branch to merge into: the patch or branch is kept where there is one, and the work is redone on the new base). The same
+   conversation is resumed in the same worktree (a fresh session if it cannot be), told which files conflict and which merged
+   items changed them, and resolves the markers; AOS commits the merge with both parents, so review and the claim check see only
+   the item's own change. This is done `batch.conflict_rounds` times (2) over the item's attempts; after that the item stays
+   "conflict" with its branch kept and the orchestrator is consulted, then it waits under Needs you. A conflict does not count
+   towards moving up a tier. Test failures go back through step 7. Each batch that fails is also recorded as why: one item failed
    alone, items failed only together (an interaction, tried once on its own unless
    `batch.probe_interactions` is off), only conflicts, or unknown. This changes nothing about what
    happens to the items; it is measured in the optimizer data ([Reports](reports.md)).

@@ -1632,7 +1632,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 extra += " What the last attempt reported:\n" + item["review"][:3000]
             start_from, s = None, None
             if action == "requeue" and item["status"] in ("failed", "no_changes", "cancelled", "test_failed",
-                                                          "sent_back"):
+                                                          "sent_back", "conflict"):
                 # Carry on from the last attempt's work and findings, unless there is none left to carry.
                 s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
                 start_from = self._carry(s) or item["start_from"]
@@ -3219,6 +3219,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if not item["start_from"]:
                         base_commit = git_ops.rev(wt, "HEAD")
                         self.store.update("sessions", sid, base_commit=base_commit)
+        if branch and not local and self.store.kv_get(f"conflict_merge:{self._root(item)['id']}"):
+            self._merge_base_for_attempt(item, sid, wt)          # the flag stays until the merge is committed
         scratch = self._open_scratch(wt, fresh=not res)
         prep_env, prep_line = {}, self._fill_lfs(wt, f"#{item['id']}")
         if self._ws_active(self._wt_kind(wt)):
@@ -3361,6 +3363,89 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                             f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
         threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
         return sid
+
+    def _commit_work(self, item, wt, s, message):
+        """git_ops.commit_all for a session's work, and what an open merge (see _merge_base_for_attempt) needs
+        besides. While the merge is open, git says where the item's own change starts: MERGE_HEAD, read before
+        the commit. Once it is committed the session's base_commit (and s, in place) moves there, or the
+        others' merged work would count as the item's own. The merge is then done, so the next attempt needs
+        no merge of its own."""
+        mh = git_ops.merge_head(wt)
+        made = git_ops.commit_all(wt, message)
+        if mh and git_ops.is_ancestor(wt, mh, "HEAD"):
+            self.store.update("sessions", s["id"], base_commit=mh)
+            s["base_commit"] = mh
+        if not git_ops.merge_in_progress(wt) and git_ops.is_ancestor(wt, self.cfg["base_branch"], "HEAD"):
+            self.store.kv_del(f"conflict_merge:{self._root(item)['id']}")
+        return made
+
+    def _merge_base_for_attempt(self, item, sid, wt):
+        """The attempt after a merge conflict starts with AOS merging the base branch, as it is now, into
+        the item's branch in wt. Conflict markers stay in the files (the session resolves them; AOS
+        commits the merge when it finishes, with both parents). The item's text then says which files
+        conflict and which merged items changed them."""
+        base = self.cfg["base_branch"]
+        if git_ops.merge_in_progress(wt) or git_ops.is_ancestor(wt, base, "HEAD"):
+            return                          # a session before this one did it (or is in the middle of it)
+        fork = git_ops.git(wt, "merge-base", base, "HEAD", check=False).stdout.strip()
+        try:
+            files, tip = git_ops.merge_in(wt, base)
+        except git_ops.GitError as e:
+            self.log("item", f"#{item['id']}: could not merge {base} into its branch: {str(e)[:200]}")
+            return
+        if files is None:
+            self.log("item", f"#{item['id']}: could not merge {base} into its branch, the attempt carries on without")
+            return
+        if not files:                       # nothing open: the item's own change starts at the merged base
+            self.store.update("sessions", sid, base_commit=tip)
+            self.store.kv_del(f"conflict_merge:{self._root(item)['id']}")
+        who = []
+        for f in files:
+            seen = {}
+            if fork:
+                for subject in git_ops.git(wt, "log", "--no-merges", "--format=%s", f"{fork}..{tip}", "--", f,
+                                           check=False).stdout.splitlines():
+                    m = re.match(r"#(\d+) (.*)", subject)
+                    if m:
+                        seen.setdefault(m.group(1), m.group(2))
+            who.append(f"- {f}: " + (", ".join(f"#{i} {t}" for i, t in list(seen.items())[:4]) or "changed by other work"))
+        if files:
+            text = (f"Other work was merged into {base} while this item waited, and it conflicts with this item. AOS "
+                    f"has merged {base} into your branch in this worktree; these files have conflict markers:\n"
+                    + "\n".join(who) + "\nResolve them so both changes work, keep your own change, and remove every "
+                    "marker (<<<<<<<, =======, >>>>>>>). Do not commit and do not abort the merge: AOS commits it "
+                    "when you finish.")
+        else:
+            text = (f"Other work was merged into {base} while this item waited. AOS has merged {base} into your branch "
+                    "in this worktree and nothing conflicts any more. Check that your change still works with it, "
+                    "then finish.")
+        desc = (item["description"] or "") + "\n\n## Merge conflict\n" + text
+        self.store.update("work_items", item["id"], description=desc)
+        item["description"] = desc
+        self.log("item", f"#{item['id']}: merged {base} into its branch, "
+                         + (f"{len(files)} file(s) conflict" if files else "no conflict"))
+
+    def _redo_after_conflict(self, item, s, bid):
+        """The batch could not merge item. Within batch.conflict_rounds (counted over the item's chain) the
+        next attempt keeps the branch (and, where the conversation can be resumed, the worktree) and has
+        the base merged in when it starts. Past that the item stays "conflict" with its branch kept, and
+        the orchestrator is consulted like for any other exhausted item."""
+        self.store.update("work_items", item["id"], status="conflict", notes=f"Batch {bid}: conflict.")
+        root = self._root(item)["id"]
+        done = int(self.store.kv_get(f"conflict_rounds:{root}") or 0)
+        limit = max(0, int(self.cfg["batch"].get("conflict_rounds", 2)))
+        if done >= limit:
+            self._free_worktree(s, keep_branch=True)
+            self.store.update("work_items", item["id"],
+                              notes=f"Batch {bid}: conflict again after {done} redo(s); the branch is kept.")
+            self._consult(self.store.get("work_items", item["id"]), "exhausted",
+                          f"The work conflicted with other merged work {done + 1} times (batch.conflict_rounds is "
+                          f"{limit}). Its branch is kept with the work.")
+            return
+        self.store.kv_set(f"conflict_rounds:{root}", str(done + 1))
+        self._next_attempt(item, "redo after conflict",
+                           f"The previous attempt (#{item['id']}) conflicted with work merged meanwhile. "
+                           "Its branch is kept; the current code is merged into it.", self._carry(s), session=s)
 
     def _implementer_brief(self, item, branch, model, tier, reason, gpu, need, prov):
         """The implementer's rules and its item, as one text (start_session puts more between them)."""
@@ -4312,8 +4397,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if self.local_mode:
                 changed = self._write_patch(item, wt, s)
             else:
-                git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}) "
-                                   f"timed out after {n:g} minutes; the work so far is kept.")
+                self._commit_work(item, wt, s, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']}) "
+                                  f"timed out after {n:g} minutes; the work so far is kept.")
                 changed = git_ops.changed_since(wt, s["base_commit"]) if s["base_commit"] else []
         summary = f"Timed out after {n:g} minutes"
         if (result or "").strip():
@@ -4402,8 +4487,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if local:
             changed = self._write_patch(item, wt, s)         # the patch holds inherited work too
         else:
-            git_ops.commit_all(wt, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']})."
-                               + (f"\nRestored by the coordinator: {', '.join(restored)}." if restored else ""))
+            self._commit_work(item, wt, s, f"#{item['id']} {item['title']}\n\nSession s{sid} ({s['provider']}/{s['model']})."
+                              + (f"\nRestored by the coordinator: {', '.join(restored)}." if restored else ""))
             changed = git_ops.changed_since(wt, s["base_commit"])
         if not changed and item["start_from"] and not local:
             # A follow-up that starts from an earlier attempt carries that attempt's work: if it found
@@ -4685,6 +4770,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Where the item's branch left the base branch: the state restored files go back to."""
         if self.local_mode and s and s["base_commit"]:
             return s["base_commit"]                     # the snapshot the worktree started from
+        merged = git_ops.merge_head(wt) if wt and os.path.isdir(wt) else ""
+        if merged:
+            return merged       # AOS merged the base in and the merge is still open: that is where the item's own change starts
         mb = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip()
         return mb or (s["base_commit"] if s else "") or "HEAD"
 
@@ -5664,9 +5752,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._consult(self.store.get("work_items", item["id"]), "exhausted",
                           f"Every tier used its {max_r} attempts. The last one: {why}. {extra[:1500]}")
             return None
-        same_line = (new_tier == tier and not infra and tier_override not in TIERS
-                     and not why.startswith("redo after conflict"))
-        resume, fresh_why = self._resume_retry(item, session) if same_line else (None, "")
+        same_line = new_tier == tier and not infra and tier_override not in TIERS
+        # After a merge conflict the branch is kept and the base merged into it when the attempt starts.
+        merge = bool(not self.local_mode and start_from and not str(start_from).startswith("patch:") and (
+            why.startswith("redo after conflict")
+            or (self.store.get("work_items", item["id"]) or item)["status"] == "conflict"))
+        resume, fresh_why = self._resume_retry(item, session, merge=merge) if same_line else (None, "")
         # An attempt that never ran (its start failed, or its prompt never arrived) still points at the
         # worktree and conversation it was to resume: the infrastructure retry carries them on.
         carry = json.loads(item["resume"] or "null") if infra and not session else None
@@ -5687,6 +5778,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if fresh_why:
                 self.log("item", f"#{item['id']}: next attempt starts a fresh conversation: {fresh_why}")
         root = self._root(item)
+        if merge:
+            self.store.kv_set(f"conflict_merge:{root['id']}", "1")
         # Every answer given on any attempt goes on; each attempt otherwise starts from the root's text,
         # and answers given on a later attempt would be lost.
         description = (_strip_answers(description or root["description"] or "") + _answers_block(self._answered(item))
@@ -5755,15 +5848,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._consult(self.store.get("work_items", item["id"]), situation, detail)
         return True
 
-    def _resume_retry(self, item, s):
+    def _resume_retry(self, item, s, merge=False):
         """(resume record, "") when the next attempt at item should resume s's conversation in its
-        worktree, else (None, why it starts fresh; "" when resuming was never possible)."""
+        worktree, else (None, why it starts fresh; "" when resuming was never possible). merge: the
+        attempt is to merge the base in first (after a conflict): a round that changed nothing is no reason
+        to start fresh then, but a lane's shared worktree or Local Mode cannot hold the open merge."""
         if not (s and self.cfg["review"].get("resume_retries", True)):
+            return None, ""
+        if merge and (self.local_mode or git_ops.is_lane(s["worktree"])):
             return None, ""
         prov = self.cfg["providers"].get(s["provider"]) or {}
         if not (prov.get("resume_args") and s["conversation_id"] and s["worktree"] and os.path.isdir(s["worktree"])):
             return None, ""
-        if not s["touched"] or self._unchanged_attempt(item):
+        if not merge and (not s["touched"] or self._unchanged_attempt(item)):
             return None, "the last round changed nothing, so it gets fresh eyes"
         limit = int(self.cfg["review"].get("resume_limit", 120000) or 0)
         if limit:
@@ -9945,11 +10042,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if s["worktree"] and git_ops.is_lane(s["worktree"]):
                         self._free_worktree(s, keep_branch=True)         # the lane serves the next item
             for it in conflicted:
-                self.store.update("work_items", it["id"], status="conflict", notes=f"Batch {bid}: conflict.")
-                self._free_worktree(sessions[it["id"]], keep_branch=False)
-                self._next_attempt(it, "redo after conflict",
-                                   f"The previous attempt (#{it['id']}) conflicted with work merged meanwhile. "
-                                   "Re-implement it on top of the current code.", None)
+                self._redo_after_conflict(it, sessions[it["id"]], bid)
             for it in failing:
                 self.store.update("work_items", it["id"], status="test_failed", notes=f"Batch {bid}: tests failed.",
                                   review="The full test suite failed with this item merged.")

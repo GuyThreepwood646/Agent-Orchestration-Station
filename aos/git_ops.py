@@ -203,10 +203,39 @@ def status_files(wt):
     return files
 
 
+def merge_in_progress(wt):
+    return git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
+
+
+def merge_head(wt):
+    """The commit an open merge brings in, else "". While the merge is open it is where the branch's own change starts."""
+    return rev(wt, "MERGE_HEAD") if merge_in_progress(wt) else ""
+
+
+def merge_in(wt, ref):
+    """Merge ref into the branch checked out in wt, leaving the conflict markers in the files when it
+    conflicts (the merge then stays open for commit_all to finish, so the commit has both parents).
+    Returns (files left conflicted, the commit merged in); the files are None when the merge could not
+    start for another reason (it is then aborted)."""
+    tip = rev(wt, ref)
+    r = git(wt, "merge", "--no-edit", "-m", f"Merge {ref} into the branch", tip, check=False,
+            ident=not has_identity(wt))
+    if r.returncode == 0:
+        return [], tip
+    files = [l.strip() for l in git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines()
+             if l.strip()]
+    if not files:
+        git(wt, "merge", "--abort", check=False)
+        return None, tip
+    return files, tip
+
+
 def commit_all(wt, message):
     git(wt, "add", "-A")
     git(wt, "reset", "-q", "--", ".aos-task.md", check=False)
-    if git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+    # An open merge is committed even when the resolution equals the branch's own side: it still has to
+    # become the merge commit, or the base would be merged in again.
+    if git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0 and not merge_in_progress(wt):
         return False
     git(wt, "commit", "-q", "-m", message, ident=not has_identity(wt))
     return True

@@ -266,6 +266,10 @@ are the "Moves up a tier on" and "Spec rounds" fields (comma-separated kinds for
 A `scope` send-back consults the orchestrator once and also does not count (unless listed in `review.escalate_on`). Whatever the kinds, a tier
 never runs more than twice `max_rounds_per_tier` rounds; after that the usual move up applies.
 
+`batch.conflict_rounds` (default `2`) is how many times an item whose work conflicts with other merged work is
+redone with its branch kept and the current base merged into it (counted over the item's attempts). After that it stays
+"conflict" with its branch kept, and the orchestrator is consulted. `0` keeps it at once.
+
 `batch.probe_interactions` (default `true`) makes a failed batch cost one extra test run per item that
 was blamed only while others were merged: AOS tests it alone to tell a single culprit from an
 interaction between items. It only feeds the Reports data ([Reports and cost](reports.md)); what happens

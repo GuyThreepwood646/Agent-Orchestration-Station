@@ -927,6 +927,9 @@ DEFAULTS = {
         # When untracked files in the main checkout are in the way of a batch's merge, clear them and go on
         # instead of waiting for you: files the merge brings unchanged are deleted, others are stashed.
         "clear_untracked": False,
+        # How often an item whose work conflicts with other merged work is redone with its branch kept and the
+        # current code merged into it (counted over the item's chain). Past it the item stays "conflict".
+        "conflict_rounds": 2,
     },
     # Plans from the orchestrator land as "proposed" until approved, unless this is on.
     "auto_approve_plans": False,
@@ -1186,6 +1189,9 @@ def tidy(data):
     if "jira" in data:
         from .trackers.jira import normalize_project
         data["jira"] = normalize_project(data["jira"])
+    bt = data.get("batch")
+    if isinstance(bt, dict) and "conflict_rounds" in bt:
+        bt["conflict_rounds"] = _number(bt["conflict_rounds"], DEFAULTS["batch"]["conflict_rounds"], 0, 20, int)
     rv = data.get("review")
     if isinstance(rv, dict) and "max_concurrent" in rv:
         rv["max_concurrent"] = _number(rv["max_concurrent"], DEFAULTS["review"]["max_concurrent"], 1, 64, int)
