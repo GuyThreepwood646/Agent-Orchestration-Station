@@ -2740,7 +2740,7 @@ function renderWork(full, runningS) {
   const o = S.config.orchestrator;
   const pol = S.policy || {};
   setHTML("#orchInfo", `Runs on <b>${esc(o.provider)}</b> / <span class="mono">${esc(o.model)}</span>, read-only, in the main checkout.`
-    + `<br>Rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
+    + `<br>Planning rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
     + ` &middot; Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
     + ` &middot; Review: ${S.config.review.enabled ? esc(S.config.review.model) : "off"}`);
 
@@ -3108,7 +3108,7 @@ function loadCfgForms() {
     + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
     + ". Checks starting with 'unity' or 'blender' run headless; Unity runs one at a time.";
   const pol = S.policy || {};
-  $("#policyNote").textContent = (pol.skill_found ? `Rules come from the model-router skill in ${pol.skill_dir}.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
+  $("#policyNote").textContent = (pol.skill_found ? `Planning rules come from the model-router skill in ${pol.skill_dir}; review rules are AOS's own.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
     + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
   $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs)).join("");
   packsView();

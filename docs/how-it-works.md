@@ -45,7 +45,7 @@ Back to the [README](../README.md).
 6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
    targeted check (without a shell, and only if it starts with an allowed program). A failing check
    sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
-   the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
+   the pass mark, with AOS's review rules, and accepts it or sends it back with numbered
    findings. You can also accept or send back by hand. The reviewer gets the diff stat and the claimed
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
 7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
@@ -430,9 +430,13 @@ Items that ended with no changes (ALREADY DONE) also give findings: their FINDIN
 
 ## What review checks
 
-Reviewers judge by reading. Proof that needs running (compiling, tests, timing) is the batch's job, so
-a reviewer that finds no defect accepts and says what the batch's test run should confirm; it never
-sends back only because something is unproven. If a review sends back an attempt that changed nothing
+Reviewers judge by reading, in a fixed order: each pass-mark condition; the whole change (other users of
+what the diff changes, docs, replaced code left behind); error and boundary paths; tests; and what the
+report says was left undone. A bug fix, or a change to behaviour someone relies on, needs a test or a
+stated reason in the report. The rules are AOS's own, not the model-router skill's. Proof that needs
+running (compiling, tests, timing) is the batch's job, so a reviewer that finds no defect accepts and says what
+the batch's test run should confirm. Apart from a missing test, it never sends back only because something is
+unproven. If a review sends back an attempt that changed nothing
 since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
 settle waits for you to accept or send back.
 

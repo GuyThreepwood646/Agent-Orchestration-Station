@@ -430,6 +430,37 @@ _e.store.update("work_items", _e.create_item("make a lamp", task_type="vgac"), s
 assert "2 at a time" in _e._why_waiting(_i, set(), {}), _e._why_waiting(_i, set(), {})
 assert "GPU time" in _e.cfg["task_types"]["vgac"]["plan_notes"] and "Blender" in _e.cfg["task_types"]["asset-3d"]["plan_notes"]
 assert "{type_notes}" in providers.PLAN_BRIEF and "vgac" not in providers.PLAN_BRIEF   # notes go on the types
+
+# Prompt wording: the point of each part is there, in the static part that sessions share.
+from aos import testing as _testing
+from aos.policy import Policy as _Policy
+_plan = providers.PLAN_BRIEF
+_cover = _plan[:_plan.index("Guidance:")]
+for _part in ("caller", "error", "migration", "docs", "removal", "sentence by sentence"):
+    assert _part in _cover, _part                                            # cover the whole change
+assert "10. Questions" in _plan and "11. next:" in _plan                      # numbers others refer to
+_mark = _plan[_plan.index("3. pass_mark"):_plan.index("4. tests")]
+assert "2 to 6" in _mark and "failure" in _mark and "4,000" in _mark, _mark
+assert "comes with a test" in _testing.PLAN_RULES or "has its test" in _testing.PLAN_RULES
+for _text in (providers.PLAN_REQUEST, providers.PLAN_NEXT):
+    assert "cannot see" not in _text and "report's" in _text                   # name the file, copy the findings
+_impl = providers.IMPLEMENTER_RULES
+_how = _impl[:_impl.index("## Rules")]
+for _part in ("neighbour", "user of what you change", "NEEDS_FILE", "docs", "comes with a test", "own diff"):
+    assert _part in _how, _part
+for _text in (providers.IMPLEMENTER_ITEM, providers.REPORT_ITEM, providers.REVIEW_ITEM, providers.REVIEW_ITEM_DONE,
+              providers.RESUME_ITEM):
+    assert "{model}" not in _text and "{tier}" not in _text, _text[:80]
+_rules = _Policy(_e.cfg).review_rules()
+assert len(_rules.splitlines()) <= 15 and "commits" not in _rules and "rounds" not in _rules, _rules
+_review = providers.REVIEW_BRIEF
+assert "model-router" not in _review and "Judge only what is in front of you" not in _review
+_order = [_review.index(_p) for _p in ("pass-mark condition", "other users", "boundary", "Tests:", "left undone")]
+assert _order == sorted(_order), _order
+for _part in ("file and line", "still works is not a finding", 'kind "tests"', "style preferences"):
+    assert _part in _review, _part
+for _name in ("unclear_pass_mark", "rescope"):
+    assert "not drop anything the goal or ticket asks for" in " ".join(providers.CONSULT_OPTIONS[_name].split()), _name
 _srv.shutdown()
 _e.store.close() if hasattr(_e.store, "close") else None
 print("OK vgac task type")

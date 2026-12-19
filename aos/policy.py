@@ -1,4 +1,4 @@
-"""Reads the model-router skill and the project's training document at run time.
+"""Reads the model-router skill (planning) and the project's training document at run time.
 
 Only the sections each prompt needs are pasted in, so prompts stay small (skill section 11) and
 edits to the skill or the training document take effect on the next plan, brief or review.
@@ -16,11 +16,21 @@ FALLBACK = {
               "by warrant a higher tier."),
     "split": ("Piece size matters more than model choice. One item per small unit: a file, a module, a few "
               "pages of a doc. For coding, name the targeted test or build command that checks the item."),
-    "review": ("Read the diff at the key functions and risky changes. Check scope: nothing outside the brief, "
-               "no leftover debug flags, skipped tests or dead code. Check that new tests would fail without "
-               "the change. Sniff-test every result, pass or fail. Send back numbered findings, each specific "
-               "enough to act on without asking."),
 }
+
+# The reviewer's rules are AOS's own, not the skill's: the skill's are written for an orchestrator that runs
+# commands and approves commits, and the reviewer only reads. The order of checks is in REVIEW_BRIEF.
+REVIEW_RULES = """\
+- Read the changed functions and risky lines in their files, not only the hunks: a clean stat hides wrong logic.
+- Treat the report as claims. Check in the code the ones your verdict rests on, above all surprising ones.
+- Follow the values: wrong conditions, off-by-one limits, swapped arguments, empty or missing input, state
+  left behind by an early return, two sessions or requests at once.
+- Leftovers are defects: debug output or flags, skipped or disabled tests, environment bypasses, dead code.
+- A test counts when it would fail without the change. One that only restates the code, or takes its
+  expected values from the code's own output, proves nothing.
+- A new check, gate or setting must be able to fail, and must change what it says it changes.
+- UI and pictures: open the evidence. The right screen, size and state (empty, loading, error, long text),
+  nothing hidden, cut off or overlapping, labels as asked."""
 
 
 def _expand(path):
@@ -151,9 +161,7 @@ class Policy:
                 "the sessions.")
 
     def review_rules(self):
-        secs = sections(self._skill("references/review-and-trials.md"))
-        text = _pick(secs, "Reviewing a helper", "Send-backs", "trustworthy test", "Sniff-test", "ways a result lies")
-        return text or FALLBACK["review"]
+        return REVIEW_RULES
 
     # ------------------------------------------------------------------ training document
     def training_path(self):

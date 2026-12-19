@@ -323,7 +323,7 @@ These also ship, for other uses:
 
 | Skill | Used for |
 |---|---|
-| model-router | The orchestrator's planning, routing, briefing and review rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
+| model-router | The orchestrator's planning, routing and briefing rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
 | game-playtest-harness, release-triage | Not attached to a check: the play checks' and triage's own briefs hold the method and name the reference files to open when needed (kit pitfalls, ranking methods, fix-list layout). Attach them to an item for a hands-on playtest outside AOS's lane or a release go/no-go |
 | product-reviewer, qa-engineer | Hand-offs the skills above point to |
