@@ -93,9 +93,14 @@ DEPENDENCY_TYPE = "dependency"
 # Manifests and lockfiles a dependency item claims (see Engine._with_dependency_files).
 DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|"
                               r"requirements[^/]*\.txt|package\.json|pyproject\.toml)$", re.I)
-REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "other")
+REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "incomplete", "other")
 # A session's report that opens a line with this says the work was already on the branch.
 ALREADY_DONE_RE = r"(?im)^\W*ALREADY DONE:"
+# The first line of an implementer's report. Only the three words count: anything else reads as no STATUS
+# line, and "partial" is never guessed from the rest of the report.
+STATUS_RE = (r"(?im)^\W*STATUS:[ \t*_`]*(complete|partial|blocked)(?!\w)[ \t*_`]*"
+             r"(?:[-:;,.(\u2013\u2014]+[ \t]*(.*?))?[ \t*_`\r]*$")
+INCOMPLETE_SEND_BACKS = 2        # "STATUS: partial" goes straight back this often per chain, then to review
 # How the review text of an item starts when its review gave no judgement (the last two: written before
 # the review was run again by itself). Such work is unseen, so only you may accept it.
 REVIEW_FAILED = ("The review failed", "Review failed:", "The reviewer gave no verdict")
@@ -342,6 +347,26 @@ def _latest_section(description):
     text = (description or "").strip()
     i = text.rfind("\n## ")
     return text[i + 1:] if i >= 0 else text
+
+
+def _status(report):
+    """(complete | partial | blocked, what it says after the word) from a report's STATUS line, else
+    (None, ""). Lines inside a text provider's FILE blocks are file content, not the report."""
+    m = re.search(STATUS_RE, providers.FILE_BLOCK.sub("", report or ""))
+    return (m.group(1).lower(), (m.group(2) or "").strip()) if m else (None, "")
+
+
+def _cut_report(report, cap=3000):
+    """The end of a report in cap characters, keeping its STATUS and ALREADY DONE lines, which open it."""
+    if len(report) <= cap:
+        return report
+    head = ""
+    for rx in (STATUS_RE, ALREADY_DONE_RE):
+        m = re.search(rx, report)
+        if m and m.start() < len(report) - cap + 700:      # 700: what the kept lines may push out
+            start = report.rfind("\n", 0, report.index(":", m.start())) + 1
+            head += report[start:].split("\n", 1)[0][:300] + "\n"
+    return (head + "...\n" + report[-(cap - len(head) - 4):]) if head else report[-cap:]
 
 
 def _question(report):
@@ -4136,7 +4161,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.contracts_stash_docs(item, result)         # from the full report, before it is cut to 3000
         if self.workspace_role() and "## contract" in (result or "").lower():
             self.store.kv_set(f"ws_contract_report:{item['id']}", result)   # for the workspace's contract docs
-        summary = (result or "").strip()[-3000:]
+        summary = _cut_report((result or "").strip())
         status = "done" if code == 0 else "failed"
         self._record_usage(sid, out)
         self.store.update("sessions", sid, status=status, ended=time.time(), exit_code=code, touched=changed,
@@ -4185,11 +4210,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("item", f"#{item['id']} asks: {question[:200]}")
             self._consult(self.store.get("work_items", item["id"]), "question", question)
             return
+        state, what = _status(result)
+        if state == "blocked" and code == 0:
+            # Running it again as it is would block again: the orchestrator settles what holds it up.
+            ask = (f"The session reported it is blocked: {what or 'it did not say on what'}\n\n"
+                   f"Its report:\n{_cut_report((result or '').strip(), 2000)}")
+            chat = json.loads(item["chat"] or "[]") + [{"who": "agent", "text": ask, "ts": time.time(), "sid": sid}]
+            self.store.update("work_items", item["id"], status="needs_input", review=ask, chat=json.dumps(chat),
+                              notes=f"Blocked: {what}"[:500])
+            self.log("item", f"#{item['id']} is blocked: {what[:200]}")
+            self._consult(self.store.get("work_items", item["id"]), "question", ask)
+            return
         if not changed:
             if code:
                 self._failed(item, f"the CLI exited with code {code} and changed nothing", "attempt",
                              extra=f"The previous session ended with exit code {code} without changing a file. "
                                    f"End of its report:\n{summary[-1500:]}")
+            elif self._send_partial(item, result):
+                return
             elif re.search(ALREADY_DONE_RE, summary):
                 no_reviewer = self._no_reviewer_why()
                 if no_reviewer:
@@ -4225,6 +4263,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._send_back(item, [f"1. The targeted check `{item['tests']}` failed. Make it pass. "
                                    f"End of its output:\n{test_note}"], "targeted tests failed")
             return
+        if self._send_partial(item, result):
+            return                                   # no review: the session itself says it is not done
         skip = self._review_skip(item, wt, s, ok, violations)
         if self.cfg["review"]["enabled"] and not skip:
             self.store.update("work_items", item["id"], status="review", review="",
@@ -4234,6 +4274,72 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               review=f"Review skipped: {skip}.", notes=note + f" Review skipped: {skip}.")
         else:
             self.store.update("work_items", item["id"], status="ready", ready_at=time.time(), notes=note)
+
+    def _send_partial(self, item, report):
+        """A "STATUS: partial" report goes straight back with its own list, on the same tier and
+        conversation, at most INCOMPLETE_SEND_BACKS times per chain. True when it was sent back."""
+        state, what = _status(report)
+        if state != "partial":
+            return False
+        key = f"auto_incomplete:{self._root(item)['id']}"
+        sent = int(self.store.kv_get(key) or 0)
+        if sent >= INCOMPLETE_SEND_BACKS:
+            return False
+        self.store.kv_set(key, str(sent + 1))
+        self.store.update("work_items", item["id"], review_kind="incomplete")
+        # Headings are lowered a level: a resumed session is sent the description's last "## " section.
+        own = re.sub(r"(?m)^## ", "### ", _cut_report(providers.FILE_BLOCK.sub("", report).strip(), 2000))
+        self._send_back(item, [f"1. Your report said the work is partial: {what or 'see your list'}. Finish what "
+                               f"is missing. Your report:\n{own}"],
+                        f"the session reported partial: {what}".rstrip(": "), kind="incomplete")
+        return True
+
+    def _blocked(self, item):
+        """Whether the item's last session reported itself blocked."""
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        return bool(s) and _status(s["summary"])[0] == "blocked"
+
+    def _blocked_options(self, item):
+        """What a consult on a blocked item may also do, with the items it could wait for."""
+        rows = self.store.query("SELECT id, title, status FROM work_items WHERE status IN (%s) AND id != ? "
+                                "ORDER BY id DESC LIMIT 40" % ",".join("?" * len(IN_FLIGHT)),
+                                (*IN_FLIGHT, item["id"]))
+        return providers.CONSULT_BLOCKED.format(
+            items="\n".join(f"  #{r['id']} [{r['status']}] {r['title'][:120]}" for r in rows) or "  (none)")
+
+    def _add_dependency(self, item, wanted, answer):
+        """The blocked item waits for other items and then goes on. False when none of the ids can be used
+        (unknown, cancelled, or waiting on this item itself)."""
+        chain, cur = set(), item
+        while cur:
+            chain.add(cur["id"])
+            cur = self.store.get("work_items", cur["parent_id"]) if cur["parent_id"] else None
+
+        def usable(d):
+            seen, todo = set(), [d]
+            while todo:
+                x = todo.pop()
+                if x in chain:
+                    return False
+                if x not in seen:
+                    seen.add(x)
+                    todo += (self._latest_attempt(x) or {}).get("depends_on") or []
+            last = self._latest_attempt(d)
+            return bool(last) and last["status"] != "cancelled"
+
+        ids = [d for d in dict.fromkeys(wanted if isinstance(wanted, list) else []) if isinstance(d, int) and usable(d)]
+        if not ids:
+            return False
+        self.store.update("work_items", item["id"],
+                          depends_on=item["depends_on"] + [d for d in ids if d not in item["depends_on"]])
+        s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
+        if s and not s["touched"]:
+            self._free_worktree(s, keep_branch=True)     # nothing to keep: start later from the newer base
+        names = ", ".join(f"#{d}" for d in ids)
+        self._requeue_answered(self.store.get("work_items", item["id"]),
+                               f"This item now waits for {names} and goes on after that. {answer}".strip(),
+                               "orchestrator")
+        return True
 
     def _no_reviewer_why(self):
         """Why no reviewer can judge an ALREADY DONE claim, or '' when one can."""
@@ -4728,7 +4834,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
-                    tickets=self.ticket_note(item["id"]), report=(impl["summary"] or "(no report)")[-3000:],
+                    tickets=self.ticket_note(item["id"]), report=_cut_report(impl["summary"] or "(no report)"),
                     evidence=self._evidence_list(item))
             else:
                 if self.local_mode:
@@ -4745,7 +4851,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                     tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
-                    report=(impl["summary"] or "(no report)")[-3000:], stat=stat or "(empty)", diff=diff or "(empty)",
+                    report=_cut_report(impl["summary"] or "(no report)"), stat=stat or "(empty)", diff=diff or "(empty)",
                     evidence=self._evidence_list(item))
             about = self.survey_brief_text(item["task_type"])
             contract_text = self.contracts_brief_text(item, "reviewer")
@@ -5093,8 +5199,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         on = set(ESCALATE_ON if on is None else on)
         hist = self._tier_history(item, tier, kind)
         counted, style_seen = 0, False
+        # The first "incomplete" of a chain never counts; a later one does: the model is too small.
+        incomplete = self._chain_kinds(item, kind).count("incomplete") - sum(k == "incomplete" for _, k in hist)
         for _, k in reversed(hist):
-            if not k or k in on:
+            if k == "incomplete":
+                counted += incomplete > 0
+                incomplete += 1
+            elif not k or k in on:
                 counted += 1
             elif k == "style" and not style_seen:
                 counted += 1
@@ -5378,6 +5489,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "rescope": f"The user answered the item's question with a long text, which may bring scope the item does not have.\n{detail}",
                        "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
+                if situation == "question" and self._blocked(item):
+                    options = self._blocked_options(item) + "\n" + options
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
                     files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
@@ -5479,6 +5592,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if item["status"] == "needs_input":
                 self.answer_item(item, str(data["answer"]), who="orchestrator")
             return
+        blocked = situation == "question" and item["status"] == "needs_input" and self._blocked(item)
+        if blocked and action == "depend" \
+                and self._add_dependency(item, data.get("depends_on"), str(data.get("answer") or "").strip()):
+            return
         if action == "restore" and situation in ("question", "stuck_review") and isinstance(data.get("files"), list) \
                 and item["status"] in ("needs_input", "review"):
             files = [str(f) for f in data["files"] if str(f).strip()][:20]
@@ -5530,7 +5647,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop") \
                 and self.apply_blocked_dependency(item, action, reason, data):
             return
-        if action == "split" and situation in ("exhausted", "blocked_dependency", "unclear_pass_mark", "scope_creep") and isinstance(data.get("items"), list) and data["items"]:
+        if action == "split" and (blocked or situation in ("exhausted", "blocked_dependency", "unclear_pass_mark",
+                                                           "scope_creep")) \
+                and isinstance(data.get("items"), list) and data["items"]:
+            if blocked and item["session_id"]:
+                self._free_worktree(self.store.get("sessions", item["session_id"]), keep_branch=True)
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             if self.workspace_role():
                 problem = self._split_across(item, data, reason, status)

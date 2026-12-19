@@ -39,10 +39,16 @@ Back to the [README](../README.md).
    targeted check, report format and the training document's Briefs section. A session that needs a
    file outside its claim does not edit it: it keeps its work and ends its report with
    `NEEDS_FILE: <path> - <why>` (one line per file); see [When agents need you](#when-agents-need-you).
+   Its report (about 250 words) opens with `STATUS: complete`, `STATUS: partial - <what is missing>` or
+   `STATUS: blocked - <on what>`, then one line per pass-mark condition: met at file:line, or why not.
 5. **Watch.** Every 10 seconds the app reads each running worktree's changed files and flags edits to
    files the item does not hold. It also resumes items that wait for a `NEEDS_FILE` file once its
    holder has merged or been cancelled.
-6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
+6. **Check and review.** When the CLI exits, the app commits the worktree and reads the STATUS line.
+   `blocked` stops the item and asks the orchestrator, which can answer, grant, split the item, make it
+   wait for other items, or pass the question to you. `partial` is not reviewed: after the targeted
+   check it goes straight back with its own list (send-back kind `incomplete`), at most twice per item
+   and its follow-ups, then it is reviewed. A missing or unreadable line changes nothing. It runs the item's
    targeted check (without a shell, and only if it starts with an allowed program). A failing check
    sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
    the pass mark, with AOS's review rules, and accepts it or sends it back with numbered
@@ -63,7 +69,8 @@ Back to the [README](../README.md).
    unclear pass mark. `spec` send-backs stay on the tier, and after `review.spec_rounds` (2) of them
    the orchestrator is asked to rewrite the pass mark, split or drop the item. A `scope` send-back
    consults the orchestrator once (widen the files, split or keep). `style` counts at most once per
-   tier. A tier never runs more than twice `max_rounds_per_tier` rounds, whatever the kinds. The
+   tier. `incomplete` (part of the pass mark, or a named user of the change, is missing) does not count
+   the first time on an item and its follow-ups and counts every time after, whatever `escalate_on` says. A tier never runs more than twice `max_rounds_per_tier` rounds, whatever the kinds. The
    escalation record and the item notes say why ("moved up: 3 send-backs (3 bug)", "kept on tier:
    spec, orchestrator consulted").
 8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
@@ -457,7 +464,7 @@ unproven. If a review sends back an attempt that changed nothing
 since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
 settle waits for you to accept or send back.
 
-A session that changes no file and starts its report with `ALREADY DONE:` is not taken at its word. The
+A session that changes no file and has an `ALREADY DONE:` line under its STATUS line is not taken at its word. The
 item goes to the reviewer, which has no diff: it gets the item, its pass mark, the ticket file (when the
 item was planned from a ticket) and the report, and checks each claim in the repository at the file and
 line the report cites. It sends the claim back when a claim does not hold there, or when the pass mark

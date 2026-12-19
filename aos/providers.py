@@ -111,9 +111,14 @@ item, its pass mark, the files you are cleared to change and its checks are at t
    this conversation stay as they are: the answer comes back to you here. Never ask again something
    listed under "Questions already answered": act on that answer.
 7. If the work is already done and nothing needs to change, change nothing and start your report
-   with ALREADY DONE: and the evidence (file and line).
+   with `STATUS: complete`, then a line ALREADY DONE: and the evidence (file and line).
 
-## Report (about 150 words, plain text, as your final message)
+## Report (about 250 words, plain text, as your final message)
+- First line, exactly one of: `STATUS: complete`, `STATUS: partial - <what is missing>` or
+  `STATUS: blocked - <on what>`. partial: part of the pass mark is not met, and it comes back to you.
+  blocked: you cannot go on until something outside this item changes (a question for the user still
+  takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).
+- Then one line per pass-mark condition: met at file:line, or not met and why.
 - What changed, file by file.
 - Tests or checks you ran and their result, or that you ran none.
 - What you did not verify.
@@ -134,7 +139,8 @@ the whole brief, updated, is in {brief}.
 {latest}
 
 Carry on from where you stopped, using what you already learned and tried. End with the same report
-as before."""
+as before. Its first line is `STATUS: complete`, `STATUS: partial - <what is missing>` or
+`STATUS: blocked - <on what>`, then one line per pass-mark condition: met at file:line, or not met and why."""
 
 IMPLEMENTER_ITEM = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
@@ -367,10 +373,11 @@ back as its own item. So apart from check 4, never send back only because someth
 finds no defect, accept, and say in the summary what the batch's test run should confirm.
 
 Reply with ONLY a JSON object, no prose and no code fence:
-{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
+{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "incomplete" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
 "kind" is the main reason for a send_back: "tests" (missing or weak tests), "spec" (does not match the brief or spec),
 "bug" (wrong behaviour), "scope" (outside the cleared files, or too much or too little), "style" (naming, structure,
-docs), or "other". It is required when the verdict is send_back and may be left out when it is accept.
+docs), "incomplete" (what is there is right, but part of the pass mark, or a named user of the change, is missing;
+use it rather than "spec", which is for work that does something else than asked), or "other". It is required when the verdict is send_back and may be left out when it is accept.
 """
 
 REVIEW_ITEM = """## Work item #{id}: {title}
@@ -623,6 +630,15 @@ Leave out task_type and tier when target is review or orchestrator. Leave out ef
 accepts none. Order suggestions by expected value, best first, and give at most 10. When the data is too
 thin for any change, say so in the summary and return no suggestions rather than guessing.
 """
+
+# Added to the question options when the session reported "STATUS: blocked".
+CONSULT_BLOCKED = """The agent reported itself blocked, so do not send it back unchanged. Besides the options
+below you may use:
+- split: the part that is blocked can be separated; give the smaller items in "items", each
+  {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
+- depend: it must wait for other work items; put their numbers in "depends_on" (a list of integers) and
+  anything it should know in "answer". Open items:
+{items}"""
 
 CONSULT_OPTIONS = {
     "question": """- answer: you can settle the agent's question from the code, the training document or the goal.
