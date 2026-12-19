@@ -73,9 +73,9 @@ class DevServer:
         self.argv, self.cwd, self.env, self.log_path, self.url, self.port = argv, cwd, env, log_path, url, port
         self.proc = None
 
-    def start(self, timeout_s, poll=0.3):
+    def start(self, timeout_s, poll=0.3, cancel=None):
         """Start it and wait for the URL. Raises DevServerError (after stopping it) when the command cannot
-        run, exits early or never answers; the message ends with the log's tail."""
+        run, exits early or never answers, or when cancel() says so; the message ends with the log's tail."""
         prog = shutil.which(self.argv[0])
         if not prog:
             raise DevServerError(f"dev server: '{self.argv[0]}' was not found on PATH",
@@ -89,6 +89,8 @@ class DevServer:
                                          creationflags=NO_WINDOW | NEW_GROUP)
         end = time.time() + timeout_s
         while True:
+            if cancel and cancel():
+                self._fail("the start was cancelled")
             code = self.proc.poll()
             if code is not None:
                 self._fail(f"the dev server exited with code {code} before {self.url} answered")

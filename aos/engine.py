@@ -880,6 +880,11 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.dev_servers = {}                    # session id (0: the integration worktree) -> its running DevServer
         self._dev_lock = threading.Lock()
         self._install_guard = threading.Lock()
+        # Sessions whose start runs on its own thread (see start_session): id -> {"cancel": None, "shutdown" or
+        # "cancel", "pid": the install running for it}. _prep_lock guards it and nothing else is taken inside it.
+        self._prep = {}
+        self._prep_lock = threading.Lock()
+        self._install_turn_lock = threading.Lock()    # one worktree install at a time (see _install_turn)
         self.install_runner = self._run_install_step
         self.services = services     # None (tests, embedding): treat every provider as available
         self.app_settings = None     # a callable returning the app settings dict; None: read .aos-app.json
@@ -1242,6 +1247,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if self.workspace is not None:
             self.workspace.detach(self)
         self.stopped = True
+        self._cancel_prep(None, "shutdown")    # starts still installing: killed, then given back and retried
+        end = time.time() + 10
+        while self._prep and time.time() < end:
+            time.sleep(0.1)                    # they give back their worktree and row before the process ends
         self._stop_dev_servers()               # AOS's own children: they never outlive it
         if kill_sessions:
             self._closed = True
@@ -1810,8 +1819,14 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                         self.start_session(item, (pname, model, tier), need, gpu)
                     per_provider[pname] = per_provider.get(pname, 0) + 1
                 except Exception as e:
-                    self.log("error", f"#{item['id']} could not start: {e}")
-                    self._failed(self.store.get("work_items", item["id"]), f"could not start: {e}", "infra")
+                    self._retry_failed_start(item["id"], e)
+
+    def _retry_failed_start(self, iid, err):
+        """A start failed and _abort_start gave back what it held: log it and make the infrastructure retry.
+        Needs SCHED_LOCK, like every change to the queue."""
+        self.log("error", f"#{iid} could not start: {err}")
+        it = self.store.get("work_items", iid)
+        self._failed(it, f"could not start: {err}", "infra", start_from=it and it["start_from"])
 
     # ------------------------------------------------------------------ measured usage
     USAGE_MIN_SESSIONS = 3
@@ -3138,6 +3153,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 res_vram=need["vram"], gpu_index=gpu, base_commit=base_commit, started=time.time(),
                                 tier=tier, reason=reason)
         made = {}                                    # what this start made, for _abort_start
+        if self._slow_start(item):
+            # The install and the dev server's wait take minutes and must not hold up the scheduler, so the
+            # rest of the start runs on its own thread. The row holds the slot and the resources (status
+            # "starting"), and the item is "running" now so nothing else can take it or its files.
+            with self._prep_lock:
+                self._prep[sid] = {"cancel": None, "pid": None}
+            self.store.update("work_items", item["id"], status="running", session_id=sid,
+                              provider=provider_name, model=model, notes="")
+            threading.Thread(target=self._start_on_thread, daemon=True, name=f"start-s{sid}",
+                             args=(item, route, need, gpu, sid, base_commit, res, held, reason, made)).start()
+            return sid
         try:
             return self._start_session_run(item, route, need, gpu, sid, base_commit, res, held, reason, made)
         except BaseException as e:
@@ -3146,6 +3172,101 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except Exception:
                 pass                                 # the start's own error is the one to report
             raise
+
+    def _slow_start(self, item):
+        """Whether starting item may take minutes: its worktree gets an install or a dev server."""
+        cmd, legacy = self._ws_install()
+        installs = bool(cmd) and not legacy and bool({"work", "lane"} & set(self._ws_install_in()))
+        return (installs or self._dev_wanted(item["task_type"])) and self._ws_active()
+
+    # Locks, outermost first: SCHED_LOCK, then _critical() (_crit_lock, only to count), then the store's lock,
+    # _dev_lock, _prep_lock and _install_turn_lock, which are leaves (nothing else is taken inside them).
+    # A start on its own thread (_start_on_thread) holds none of them while it installs or waits for the dev
+    # server. It counts as _critical() only from the end of the preparing to the spawn, so a restart never
+    # waits for an install: stop() cancels it instead. It takes SCHED_LOCK only for the infrastructure
+    # retry, with nothing else held. cancel, stop, kill_session and shutdown never take SCHED_LOCK.
+    def _start_on_thread(self, item, route, need, gpu, sid, base_commit, res, held, reason, made):
+        try:
+            with contextlib.ExitStack() as stack:
+                self._start_session_run(item, route, need, gpu, sid, base_commit, res, held, reason, made,
+                                        stack=stack)
+            err = None
+        except BaseException as e:
+            err = e
+        with self._prep_lock:
+            why = (self._prep.get(sid) or {}).get("cancel")
+        if err is not None:
+            try:
+                with self._critical():
+                    self._abort_start(item, sid, res, made, err)
+            except Exception:
+                pass
+            try:
+                with SCHED_LOCK:          # read the item and the cancel state in the lock: a cancel may come in between
+                    cur = self.store.get("work_items", item["id"])
+                    mine = bool(cur) and cur["status"] == "running" and cur["session_id"] == sid
+                    with self._prep_lock:
+                        why = (self._prep.get(sid) or {}).get("cancel")
+                    if why == "cancel" or not mine:      # stopped, or the item was cancelled or changed meanwhile
+                        self.killed.discard(sid)
+                        self.store.update("sessions", sid, status="killed")
+                        if mine:
+                            self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
+                        self.log("session", f"s{sid} stopped while it was being prepared")
+                    else:                                # a failed install or dev server, or a shutdown: retried
+                        self._retry_failed_start(item["id"], err)
+            except Exception:
+                self.log("error", f"s{sid} after a failed start: {traceback.format_exc(limit=3)}")
+        with self._prep_lock:
+            self._prep.pop(sid, None)
+
+    def _cancel_prep(self, sid=None, why="cancel"):
+        """Tell the start of session sid (every one when None) on its own thread to stop: its install is
+        killed, its dev server wait ends, and it never spawns. why: "cancel" (the user's; no retry) or
+        "shutdown" (the item is retried)."""
+        pids = []
+        with self._prep_lock:
+            for k, p in self._prep.items():
+                if (sid is None or k == sid) and not p["cancel"]:
+                    p["cancel"] = why
+                    if p["pid"]:
+                        pids.append(p["pid"])
+        for pid in pids:
+            Hardware.kill_tree(pid)
+
+    def _prep_cancelled(self, sid):
+        with self._prep_lock:
+            return bool((self._prep.get(sid) or {}).get("cancel"))
+
+    def _prep_install_pid(self, sid, pid):
+        """Record the install process of a start (None: it ended); one cancelled before it began is killed."""
+        with self._prep_lock:
+            p = self._prep.get(sid)
+            if p is None:
+                return
+            p["pid"] = pid
+            dead = pid and p["cancel"]
+        if dead:
+            Hardware.kill_tree(pid)
+
+    def _check_start(self, item, sid):
+        """Just before the session spawns: re-read the item and stop unless this start is still wanted."""
+        cur = self.store.get("work_items", item["id"])
+        if (self._prep_cancelled(sid) or sid in self.killed or self._draining or not cur
+                or cur["status"] != "running" or cur["session_id"] != sid):
+            raise RuntimeError("the start was cancelled")
+
+    @contextlib.contextmanager
+    def _install_turn(self, sid, cancel):
+        """One worktree install at a time: two at once could corrupt the shared package cache or overload the
+        PC. Only the install holds the turn; a dev server's wait does not. Waiting is cancellable."""
+        while not self._install_turn_lock.acquire(timeout=0.3):
+            if cancel and cancel():
+                raise wtsetup.SetupError("the start was cancelled")
+        try:
+            yield
+        finally:
+            self._install_turn_lock.release()
 
     def _abort_start(self, item, sid, res, made, err):
         """A start failed after its session row was inserted: give back what it held (the row's slot and
@@ -3178,7 +3299,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.log("error", f"s{sid} cleaning up a failed start: {e2}")
         self.log("session", f"s{sid} failed to start: {err}")
 
-    def _start_session_run(self, item, route, need, gpu, sid, base_commit, res, held, reason, made):
+    def _start_session_run(self, item, route, need, gpu, sid, base_commit, res, held, reason, made, stack=None):
+        """stack: given when this runs on its own thread (_start_on_thread); the part after the preparing then
+        counts as _critical() and first checks that the start is still wanted."""
         provider_name, model, tier = route
         prov = self.cfg["providers"][provider_name]
         local = self.local_mode
@@ -3219,13 +3342,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if not item["start_from"]:
                         base_commit = git_ops.rev(wt, "HEAD")
                         self.store.update("sessions", sid, base_commit=base_commit)
+        if stack is not None:
+            self.store.update("sessions", sid, worktree=wt, branch=branch)    # held while it prepares
         if branch and not local and self.store.kv_get(f"conflict_merge:{self._root(item)['id']}"):
             self._merge_base_for_attempt(item, sid, wt)          # the flag stays until the merge is committed
         scratch = self._open_scratch(wt, fresh=not res)
         prep_env, prep_line = {}, self._fill_lfs(wt, f"#{item['id']}")
         if self._ws_active(self._wt_kind(wt)):
             try:
-                prep = self._prepare_worktree(wt, str(item["id"]), os.path.join(self.logs, f"prep-s{sid}.log"))
+                prep = self._prepare_worktree(wt, str(item["id"]), os.path.join(self.logs, f"prep-s{sid}.log"),
+                                              sid=sid if stack is not None else None)
             except wtsetup.SetupError as e:
                 # Not the agent's fault: the session never starts, the worktree goes (_abort_start), and the
                 # item is retried as an infrastructure failure (the caller does that from this error).
@@ -3234,7 +3360,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             prep_env, prep_line = prep["env"], prep["line"]
             if self._dev_wanted(item["task_type"]):
                 try:
-                    dev_line = self._start_dev_server(sid, wt, prep, os.path.join(self.logs, f"dev-s{sid}.log"))
+                    dev_line = self._start_dev_server(sid, wt, prep, os.path.join(self.logs, f"dev-s{sid}.log"),
+                                                      cancel=(lambda: self._prep_cancelled(sid)) if stack is not None
+                                                      else None)
                 except wtsetup.SetupError as e:
                     self.store.update("sessions", sid,
                                       prep=json.dumps(dict(prep["info"], ok=False, error=str(e),
@@ -3243,6 +3371,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 prep_line += ("\n" if prep_line else "") + dev_line
                 prep["info"]["dev"] = {"url": self._dev_url(prep["info"]["ports"]), "log": True}
             self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
+        if stack is not None:
+            stack.enter_context(self._critical())
+            self._check_start(item, sid)
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
         report = self.is_report(item)
@@ -3357,8 +3488,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
             extra_env.update(self._vgac_env(pinned))
+        if stack is not None:
+            # The time limit counts from the spawn, not from waiting for an install's turn. (Nothing else
+            # reads `started` of a session before it has a process: _is_ours is only for rows with a pid.)
+            self.store.update("sessions", sid, started=time.time())
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
                            extra_env, prompt=text)
+        if sid in self.killed:                       # stopped after the check above: no session may outlive it
+            Hardware.kill_tree(proc.pid)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
                             f"attempt {item['round']}" + (", resuming the conversation" if conv else "") + ")" + (f" on GPU {gpu}" if gpu is not None else ""))
         threading.Thread(target=self._wait_session, args=(sid, proc), daemon=True).start()
@@ -4095,13 +4232,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         env.update({k: wtsetup.fill(v, ctx) for k, v in ws["env"].items()})
         return env
 
-    def _prepare_worktree(self, wt, ident, log_path, kind="work"):
+    def _prepare_worktree(self, wt, ident, log_path, kind="work", sid=None):
         """Before a session (or the batch tests) starts in wt: copy the listed git-ignored files, give it its
         ports, and run the install when it is new or an install_when_changed file differs from the last
         install there. Returns {"env", "line", "info"}; raises wtsetup.SetupError (an infrastructure
-        failure) when the install fails. ident names the worktree in {item}."""
+        failure) when the install fails. ident names the worktree in {item}. sid: the session whose start is on
+        its own thread; its cancel ends the install (and the wait for its turn)."""
         ws = self.cfg["worktree_setup"]
         reg = self.wt_registry
+        cancel = (lambda: self._prep_cancelled(sid)) if sid else None
+        if cancel and cancel():
+            raise wtsetup.SetupError("the start was cancelled")
         info = {"at": time.time(), "ok": True, "ran": False, "ports": [], "copied": 0, "refused": []}
         if ws["copy_files"]:
             items, bad = wtsetup.vet_copy_files(self.repo, ws["copy_files"])
@@ -4133,8 +4274,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 run_env.update(TEMP=tmp, TMP=tmp, TMPDIR=tmp)
                 os.makedirs(wtsetup.cache_root(self.cfg, ws), exist_ok=True)
                 self.log("session", f"worktree setup: installing in {wt}: {cmd}")
-                code, secs = wtsetup.run_install(argv, wt, run_env, log_path, self.cfg["test_timeout_minutes"] * 60,
-                                                 ws["install_cpu"], ws["install_ram_gb"])
+                with (self._install_turn(sid, cancel) if sid else contextlib.nullcontext()):
+                    if cancel and cancel():
+                        raise wtsetup.SetupError("the start was cancelled")
+                    try:
+                        code, secs = wtsetup.run_install(
+                            argv, wt, run_env, log_path, self.cfg["test_timeout_minutes"] * 60,
+                            ws["install_cpu"], ws["install_ram_gb"],
+                            on_start=(lambda p: self._prep_install_pid(sid, p.pid)) if sid else None)
+                    finally:
+                        if sid:
+                            self._prep_install_pid(sid, None)
                 info.update(ran=True, secs=round(secs, 1), log=True, at=time.time())
                 if code != 0:
                     reg.update(wt, installed_ok=False)
@@ -4191,7 +4341,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _dev_url(self, ports):
         return devserver.fill(self.cfg["dev_server"]["url"], ports[0] if ports else "")
 
-    def _start_dev_server(self, key, wt, prep, log_path):
+    def _start_dev_server(self, key, wt, prep, log_path, cancel=None):
         """Start the dev server in wt (prepared: prep has its ports and environment), wait for its url, and
         keep it under key (session id; 0 for the integration worktree) until _stop_dev_server. Returns the
         line the brief gets. Raises wtsetup.SetupError (an infrastructure failure) when it cannot start."""
@@ -4213,7 +4363,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             old = self.dev_servers.pop(key, None)
         if old:
             old.stop()
-        server.start(dv["start_timeout_s"])
+        server.start(dv["start_timeout_s"], cancel=cancel)
         with self._dev_lock:
             self.dev_servers[key] = server
         self.log("session", f"dev server: up at {url}")
@@ -8265,6 +8415,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._save_state()
         if s["pid"]:
             Hardware.kill_tree(s["pid"])
+        self._cancel_prep(sid, "cancel")             # a start still preparing: its install and wait end
 
     def _session_limit_minutes(self, role, task_type):
         """A session's time limit in minutes: its task type's own limit for implementers and reports,

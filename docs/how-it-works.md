@@ -34,6 +34,13 @@ Back to the [README](../README.md).
    the worktree on its port, waits for its address to answer, and tells the session where the app runs; it
    stops when the session ends. A server that does not start is retried like a failed install
    ([The dev server](web-and-software.md#the-dev-server)).
+   Preparing can take minutes, so an item whose worktree needs an install or a dev server is started on its
+   own thread: its session shows "starting" (holding its slot, CPU, RAM and GPU) and the item is already
+   "running", so nothing else takes it or its files, while the scheduler goes on with every other item.
+   Only one worktree install runs at a time (a dev server's wait does not hold that turn). Cancel or Stop
+   during it kills the install, starts no session and gives the slot and worktree back; AOS shutting down
+   or restarting does the same, and the item is retried by the next process. Pause does not cut a start
+   already under way. A failed install or dev server is retried as above.
    Its brief follows the skill's standard:
    pass mark, files to change, files to keep off (those other items hold), shared resources, the
    targeted check, report format and the training document's Briefs section. A session that needs a

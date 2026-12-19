@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 
+import psutil
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos import engine, providers  # noqa: E402
@@ -70,7 +72,7 @@ def make(name):
 
 def item(e, **kw):
     now = time.time()
-    return e.store.insert("work_items", title="an item", task_type="t", status="queued", files=["a.py"],
+    return e.store.insert("work_items", title="an item", task_type="t", status="queued", files=kw.pop("files", ["a.py"]),
                           depends_on=[], created=now, updated=now, **kw)
 
 
@@ -312,6 +314,78 @@ def test_h_a_failure_after_the_process_started_stops_it():
         assert "late" in str(err)
     started[0].wait(20)
     assert not e.procs
+
+
+def _slow_install(e, code):
+    """worktree_setup with an install that runs the given python code."""
+    c = e.cfg.data
+    c["worktree_setup"] = {"copy_files": [], "install_command": f'"{sys.executable}" -c "{code}"',
+                           "cache_dir": os.path.join(WORK, "cache"), "ports": {"enabled": False, "start": 41000,
+                                                                                "per_worktree": 1},
+                           "env": {}, "install_cpu": 0.1, "install_ram_gb": 0.1}
+    e.cfg.update(c)
+
+
+def test_i_a_start_that_prepares_does_not_hold_up_another():
+    e = make("prepslow")
+    e.cfg.data["providers"]["fake"]["cmd"] = SLEEP
+    a, b = item(e), item(e, files=["b.py"])
+    e.store.update("work_items", a, priority=1)
+    gate = threading.Event()
+    real = e._prepare_worktree
+    e._slow_start = lambda it: it["id"] == a
+    e._ws_active = lambda kind=None: True
+
+    def prep(wt, ident, log, kind="work", sid=None):
+        if ident == str(a):
+            gate.wait(30)
+        return {"env": {}, "line": "", "info": {"at": time.time(), "ok": True, "ports": []}}
+
+    e._prepare_worktree = prep
+    t = threading.Thread(target=e.schedule, daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive(), "the scheduler waited for the preparing"
+    ia, ib = e.store.get("work_items", a), e.store.get("work_items", b)
+    assert ib["status"] == "running", (ib["status"], ib["notes"], ia["status"], ia["notes"])
+    assert e.store.get("sessions", ib["session_id"])["status"] == "running"
+    assert ia["status"] == "running" and e.store.get("sessions", ia["session_id"])["status"] == "starting", \
+        "the item is taken and the slot held while it prepares"
+    gate.set()
+    wait(lambda: e.store.get("sessions", ia["session_id"])["status"] == "running")
+    for sid in (ia["session_id"], ib["session_id"]):
+        e.kill_session(sid)
+    e._prepare_worktree = real
+
+
+def test_j_cancel_during_the_install_starts_nothing_and_frees_the_slot():
+    e = make("prepcancel")
+    _slow_install(e, "import time; time.sleep(60)")
+    i = item(e)
+    e.schedule()
+    sid = e.store.get("work_items", i)["session_id"]
+    wait(lambda: (e._prep.get(sid) or {}).get("pid"))
+    pid = e._prep[sid]["pid"]
+    e.item_action(i, "cancel")
+    wait(lambda: not e._prep)
+    assert not psutil.pid_exists(pid), "the install is killed"
+    s = e.store.get("sessions", sid)
+    assert s["status"] == "killed" and not e.live_sessions() and not e.procs, "no session, the slot is free"
+    assert e.store.get("work_items", i)["status"] == "cancelled"
+    assert not e.store.query("SELECT id FROM work_items WHERE parent_id=?", (i,)), "a cancel is not retried"
+    assert not os.path.isdir(os.path.join(e.cfg.worktree_root, f"s{sid}-item{i}")), "its worktree is removed"
+
+
+def test_k_a_failed_install_still_retries():
+    e = make("prepfail")
+    _slow_install(e, "import sys; sys.exit(7)")
+    i = item(e, start_from="main")
+    e.schedule()
+    wait(lambda: not e._prep)
+    kid = e.store.query("SELECT * FROM work_items WHERE parent_id=?", (i,))
+    assert kid and kid[0]["tier_reason"].startswith("infra retry"), kid
+    assert kid[0]["start_from"] == "main", "the retry carries on from the kept branch"
+    assert not e.live_sessions() and not e.procs
 
 
 if __name__ == "__main__":
