@@ -166,7 +166,8 @@ PUSH = {"who": "workspace Deck", "member": "", "key": "setpush-cs-2-200", "kind"
 WS_CARDS[:] = [LAND, PUSH]
 tg._push()
 
-failed_text = "[web in Deck] Add login\n#4 failed: login form.\nReply retry or cancel."
+failed_text = ("[web in Deck] Add login\n#4 failed: login form.\n"
+               "Reply retry (carries on from the earlier work), start clean or cancel.")
 assert failed_text in texts(), texts()
 assert msg(failed_text)[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "retry"
 
