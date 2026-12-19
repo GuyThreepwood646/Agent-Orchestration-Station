@@ -101,6 +101,12 @@ CREATE TABLE IF NOT EXISTS batch_failures (
   id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL, ts REAL NOT NULL, outcome TEXT NOT NULL,
   items TEXT NOT NULL DEFAULT '[]', task_types TEXT NOT NULL DEFAULT '[]', shared_file INTEGER NOT NULL DEFAULT 0
 );
+-- One row per change to what an item's request asks (title, description, pass mark or files) after it
+-- started: who (owner, orchestrator, coordinator or reviewer) and why. files are JSON text.
+CREATE TABLE IF NOT EXISTS request_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER NOT NULL, root_id INTEGER NOT NULL,
+  field TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, who TEXT NOT NULL, why TEXT NOT NULL
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -112,9 +118,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_look_calls_session ON look_calls(session_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_chapter ON sessions(chapter_id)",
     "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_request_changes_root ON request_changes(root_id)",
 ]
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects"}
 
 
 class Store:
@@ -156,7 +163,10 @@ class Store:
                        ("depends_on_external", "TEXT NOT NULL DEFAULT '[]'"), ("change_set", "TEXT"),
                        # The plan that made the item and its goal in short, kept by later attempts and
                        # split parts. Empty for items made by hand.
-                       ("plan_id", "TEXT NOT NULL DEFAULT ''"), ("plan_goal", "TEXT NOT NULL DEFAULT ''")],
+                       ("plan_id", "TEXT NOT NULL DEFAULT ''"), ("plan_goal", "TEXT NOT NULL DEFAULT ''"),
+                       # On the first attempt: the request as first made, JSON {title, description, pass_mark,
+                       # files, task_type}. And the earlier items whose own request this one makes true.
+                       ("asked", "TEXT NOT NULL DEFAULT ''"), ("corrects", "TEXT NOT NULL DEFAULT '[]'")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),

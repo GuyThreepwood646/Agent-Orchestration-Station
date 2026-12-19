@@ -259,6 +259,8 @@ Guidance:
    the place of, when you redo, split or re-wire them. AOS cancels each one and moves what waited on it onto
    the items that replace it. Never queue a copy beside an item that is still queued or running, and do not
    also suggest a retry of an item you replace. Leave it out ([]) otherwise.
+   corrects: the #ids of merged items whose own request this item makes true because their result was
+   missing, wrong or had no effect. Not for new wishes, tests or runs.
 7. priority: 1 is most urgent, 9 least.
 8. Tests:
 {testing}

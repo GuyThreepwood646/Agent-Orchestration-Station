@@ -454,6 +454,19 @@ def _strip_answers(desc):
     return desc.rstrip()
 
 
+def _request_text(desc):
+    """The description without what AOS adds as an item goes on: answers, the last attempt's send-back, a
+    merge conflict and VGAC notes. What is left is what is asked."""
+    desc = _strip_answers(desc)
+    for mark in ("\n\n## Previous attempt (#", "\n\n## Merge conflict\n", "\n\n" + VGAC_SECTION):
+        desc = desc.split(mark, 1)[0]
+    return desc.rstrip()
+
+
+def _asked(item):
+    return json.dumps({k: item[k] for k in ("title", "description", "pass_mark", "files", "task_type")})
+
+
 def _answers_block(pairs):
     if not pairs:
         return ""
@@ -1535,6 +1548,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                                 change_set=(parent or {}).get("change_set"),
                                 plan_id=(plan_of or parent or {}).get("plan_id") or "",
                                 plan_goal=(plan_of or parent or {}).get("plan_goal") or "")
+        if not parent_id:
+            self.store.update("work_items", iid, asked=_asked(self.store.get("work_items", iid)))
         self.log("item", f"#{iid} {status}: {title} ({task_type}, {tier} tier)")
         self.write_brief_file(iid)
         return iid
@@ -1581,7 +1596,12 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 upd["priority"] = int(ch["priority"])
             if ch.get("task_type") in self.cfg["task_types"]:
                 upd["task_type"] = ch["task_type"]
+            started = item["parent_id"] or item["session_id"]
+            if started:
+                self._record_changes(item, upd, "owner", "you edited the item")
             self.store.update("work_items", iid, **upd)
+            if not started and item["asked"]:       # not begun yet: your wording is the request
+                self.store.update("work_items", iid, asked=_asked(self.store.get("work_items", iid)))
             self.write_brief_file(iid)
         elif action in ("allow_commands", "deny_commands") and item["status"] == "needs_input" \
                 and json.loads(item.get("wants") or "{}"):
@@ -5745,9 +5765,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return True
 
     def _widen(self, item, paths, st):
-        files = list(self.store.get("work_items", item["id"])["files"])
-        files += [p for p in paths if p not in files]
+        cur = self.store.get("work_items", item["id"])
+        files = cur["files"] + [p for p in paths if p not in cur["files"]]
         st["granted"] += [p for p in paths if p not in st["granted"]]
+        self._record_changes(cur, {"files": files}, "coordinator", "file grant: the session asked for "
+                             + ", ".join(paths))
         self.store.update("work_items", item["id"], files=files)
         self.log("item", f"#{item['id']}: claim widened by {', '.join(paths)} (grant {len(st['granted'])}, "
                          f"limit {int(self.cfg['guard'].get('max_file_grants', 5))})")
@@ -5819,6 +5841,30 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.kv_set(f"file_grants:{self._root(item)['id']}", json.dumps(st))
                 self._file_resume(self.store.get("work_items", iid), wait.get("free", []) + wait["files"],
                                   [tuple(x) for x in wait.get("refused") or []], st)
+
+    # ------------------------------------------------------------------ the record of the request
+    def _record_changes(self, item, changes, who, why):
+        """One row for each field of item's request that changes (changes: the values about to be written)."""
+        root = None
+        for field in ("title", "description", "pass_mark", "files"):
+            if field not in changes:
+                continue
+            before, after = item[field], changes[field]
+            if field == "description":
+                before, after = _request_text(before), _request_text(after)
+            if before == after:
+                continue
+            root = root or self._root(item)["id"]
+            if field == "files":
+                before, after = json.dumps(before), json.dumps(after)
+            self.store.insert("request_changes", ts=time.time(), item_id=item["id"], root_id=root, field=field,
+                              before=before or "", after=after or "", who=who, why=why[:1000])
+
+    def _agreed(self, root, field):
+        """The latest agreed text of a chain's title or description: its last recorded change, else the root's."""
+        rows = self.store.query("SELECT after FROM request_changes WHERE root_id=? AND field=? ORDER BY id DESC "
+                                "LIMIT 1", (root["id"], field))
+        return rows[0]["after"] if rows else root[field] or ""
 
     def _answered(self, item):
         """Every question answered on any attempt at item, oldest first, without repeats."""
@@ -5951,9 +5997,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         root = self._root(item)
         if merge:
             self.store.kv_set(f"conflict_merge:{root['id']}", "1")
-        # Every answer given on any attempt goes on; each attempt otherwise starts from the root's text,
-        # and answers given on a later attempt would be lost.
-        description = (_strip_answers(description or root["description"] or "") + _answers_block(self._answered(item))
+        # Every answer given on any attempt goes on; each attempt otherwise starts from the latest agreed
+        # text, and answers given on a later attempt would be lost.
+        description = (_strip_answers(description or self._agreed(root, "description")) + _answers_block(self._answered(item))
                        + f"\n\n## Previous attempt (#{item['id']}, {why})\n{extra}")
         if carry:
             # The conversation has not seen the text it was about to be sent (the answer, the findings),
@@ -5965,7 +6011,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # Replaced by the next attempt: nothing left to decide here.
             self.store.update("work_items", item["id"], status="retried",
                               notes=f"{cur['status']}: {cur['notes'] or ''}"[:500])
-        new = self.create_item(root["title"], description, item["task_type"], item["files"], item["depends_on"],
+        new = self.create_item(self._agreed(root, "title"), description, item["task_type"], item["files"], item["depends_on"],
                                max(1, item["priority"] - 1), status, parent_id=item["id"],
                                notes=(f"Attempt after #{item['id']}: {why}"[:220] + (
                                    f" ({moved})" if moved else ""))[:300],
@@ -6183,7 +6229,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     options = self._blocked_options(item) + "\n" + options
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
-                    files=", ".join(item["files"]) or "(any)", description=root["description"] or "(none)",
+                    files=", ".join(item["files"]) or "(any)", description=self._agreed(root, "description") or "(none)",
                     pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
                     answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
                                        for q, w, a in self._answered(item)) or "(none)",
@@ -6314,13 +6360,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 upd["pass_mark"] = pm
             if action == "widen" and isinstance(data.get("files"), list):
                 upd["files"] = [str(f) for f in data["files"] if str(f).strip()][:50]
+            desc = str(data.get("description", "")).strip()
+            self._record_changes(item, {**upd, **({"description": desc} if desc else {})}, "orchestrator", reason)
             if upd:
                 self.store.update("work_items", iid, **upd)
                 item = self.store.get("work_items", iid)
             self._next_attempt(item, f"{action} advised: {reason}"[:200], "The orchestrator reviewed the send-backs and "
                                f"advised: {reason}" + (f"\nThe pass mark is now: {pm}" if pm else ""),
-                               self._carry(s), tier_override=tier,
-                               description=str(data.get("description", "")).strip() or None)
+                               self._carry(s), tier_override=tier, description=desc or None)
             return
         if action == "retry" and situation in ("exhausted", "stuck_review"):
             want = _consult_grant(data)
@@ -6329,6 +6376,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             desc = str(data.get("description", "")).strip()
             if desc:
+                self._record_changes(item, {"description": desc}, "orchestrator", reason)
                 self._next_attempt(item, f"retry advised: {reason}"[:200], "The orchestrator reviewed the earlier "
                                    f"attempts and advised: {reason}", self._carry(s),
                                    tier_override=str(data.get("tier") or "top"), description=desc)
@@ -7429,6 +7477,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 upd["files"] = files
             if desc is None and not upd:
                 action = "keep"
+            self._record_changes(cur, {**upd, **({"description": new} if new else {})}, "orchestrator", reason)
         elif action == "add_items" and isinstance(data.get("items"), list) and data["items"]:
             status = "queued" if self.cfg["auto_approve_plans"] else "proposed"
             made = []
@@ -9252,9 +9301,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
                                notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
                                pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
+        corrects = self._landed(_replace_ids(w.get("corrects")), before=iid)
+        if corrects:
+            self.store.update("work_items", iid, corrects=corrects)
         if jira.get("tickets"):
             self.store.kv_set(f"tickets:{iid}", json.dumps(jira["tickets"]))
         return iid
+
+    def _landed(self, ids, before):
+        """Those of ids that are earlier items whose work landed, on that attempt or a later one."""
+        out = []
+        for n in ids:
+            item = self.store.get("work_items", n) if n < before else None
+            if item and any(a["status"] in ("merged", "applied", "reported")
+                            for a in self._chain(self._root(item)["id"])):
+                out.append(n)
+        return out
 
     PASS_MARK_MIN = 15          # shorter than this says nothing the reviewer can check
 

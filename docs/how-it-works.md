@@ -144,6 +144,24 @@ if it is missing, built-in rules are used. The training document is `training_do
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
 
+## The record of a request
+
+AOS keeps what was first asked, and what was changed afterwards, so a result can be compared with both.
+
+- **First request.** An item's first attempt keeps its title, description, pass mark, files and type as
+  first made (`work_items.asked`). Your edit before the item first starts updates it. Nothing else does.
+  Parts of a split and items the orchestrator adds are new items with their own.
+- **Agreed changes.** After the start, each change to the title, description, pass mark or files is a row in
+  `request_changes`: the field, before, after, who (owner, coordinator for a file grant, or orchestrator for
+  a consult) and why. The send-back text, answers and other notes AOS adds to a description are not changes.
+  A later attempt takes the latest agreed title and description.
+- **Corrections.** A planner may give a new item `corrects`: the ids of merged items whose own request it
+  makes true because their result was missing, wrong or had no effect. AOS keeps the ids whose work landed
+  and drops the rest (`work_items.corrects`).
+
+A database from an earlier version gets the columns and the table when it is opened. Items made before then
+have no first request, and changes made before then were not recorded.
+
 ## Local Mode
 
 Local Mode is for one-off ticket work that you commit yourself. With the `local_mode` setting on
