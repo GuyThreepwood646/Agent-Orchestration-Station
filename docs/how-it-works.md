@@ -63,7 +63,12 @@ Back to the [README](../README.md).
    session's own conversation and worktree, and is sent only the findings, so it keeps what it
    tried and why. It starts a fresh session instead after a round that changed nothing, on a move up
    a tier, or once the conversation reads more than `review.resume_limit` (120,000) tokens a call; a
-   fresh session gets the last one's report. `review.resume_retries` turns this off. After
+   fresh session gets the last one's report. `review.resume_retries` turns this off. A re-review
+   (round 2 on) shows only what changed since the commit the last review saw (recorded at send-back,
+   so a moved branch name does not matter; only when this attempt builds on that commit and on the same
+   base, else the whole change), with the line that gives the whole change's `git diff`; then the numbered
+   findings of every earlier round of the chain, shortened; the reviewer checks each by number. The implementer answers each by number in
+   its report (`N. fixed at file:line` or `N. not changed: reason`). After
    `review.max_rounds_per_tier` counting send-backs (3) on one tier, the next attempt moves up a tier;
    after the top tier the orchestrator is consulted (it may retry, split or drop the item), and only
    then does it wait for you. A send-back counts only when its reviewer `kind` is in

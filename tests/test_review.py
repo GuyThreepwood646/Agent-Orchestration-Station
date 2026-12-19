@@ -90,6 +90,20 @@ nxt = e.store.query("SELECT * FROM work_items WHERE parent_id=?", (fixed,))[0]
 assert nxt["tier"] == "cheap" and nxt["round"] == 2 and nxt["start_from"], nxt
 wait(e, lambda: e.store.get("work_items", nxt["id"])["status"] == "ready")
 
+# 2b. Round 2's review is of what changed since round 1 was reviewed, and shows round 1's findings.
+prev_head = e.store.kv_get(f"reviewed_head:{fixed}")
+nxt_row = e.store.get("work_items", nxt["id"])
+wt2 = e.store.get("sessions", nxt_row["session_id"])["worktree"]
+since = e._since_last_review(nxt_row, wt2)
+earlier = e._earlier_findings(nxt_row)
+assert prev_head and since and since[0] == prev_head, (prev_head, since)
+assert f"Attempt #{fixed}" in earlier and e.store.get("work_items", fixed)["review"][:40] in earlier, earlier
+# A recorded commit that is not an ancestor of this attempt (another item's branch) gives no since-diff.
+other_sha = subprocess.run(["git", "rev-parse", "agent/1-s1-add-fa"], cwd=repo, capture_output=True, text=True).stdout.strip()
+e.store.kv_set(f"reviewed_head:{fixed}", other_sha)
+assert e._since_last_review(nxt_row, wt2) is None
+e.store.kv_set(f"reviewed_head:{fixed}", prev_head)
+
 # 3. Always bad: cheap x2, mid x2, top x2, then left for the user.
 def chain(i):
     out = []

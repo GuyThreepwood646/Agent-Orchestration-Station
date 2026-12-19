@@ -119,6 +119,8 @@ item, its pass mark, the files you are cleared to change and its checks are at t
   blocked: you cannot go on until something outside this item changes (a question for the user still
   takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).
 - Then one line per pass-mark condition: met at file:line, or not met and why.
+- If your brief lists findings from an earlier attempt, numbered: one line per finding, numbered the
+  same, `N. fixed at file:line` or `N. not changed: reason`.
 - What changed, file by file.
 - Tests or checks you ran and their result, or that you ran none.
 - What you did not verify.
@@ -405,11 +407,11 @@ Renders, screenshots and logs the sessions saved as evidence. They are kept outs
 they are never in the diff: open them at these paths (you can view images). A path in the report
 under .aos-scratch/evidence means the same file here.
 
-{hygiene}## Changed files (stat)
+{hygiene}{earlier}## Changed files (stat){scope}
 {stat}
 
-## Diff
-{diff}
+## Diff{scope}
+{whole}{diff}
 
 Reply with ONLY the JSON verdict described above.
 """

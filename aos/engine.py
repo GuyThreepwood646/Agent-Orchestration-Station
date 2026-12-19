@@ -4852,7 +4852,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _review(self, item, sid):
         rv = self.cfg["review"]
         pname, model = rv["provider"], rv["model"]
-        impl, claim, brief_in_repo = None, False, ""
+        impl, claim, brief_in_repo, reviewed_head = None, False, "", None
         try:
             prov = self.cfg["providers"][pname]
             impl = self.store.get("sessions", item["session_id"])
@@ -4888,7 +4888,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD")
                     stat = git_ops.git(wt, "diff", "--stat", f"{base}..HEAD")
                     full_diff = git_ops.git(wt, "diff", f"{base}..HEAD")
-                diff = review_diff(full_diff, item["files"], base=base.strip() or "<base>")
+                    reviewed_head = git_ops.git(wt, "rev-parse", "HEAD").strip()   # kept if this review sends back
+                # From the second round the reviewer sees what changed since the last review, not the whole change.
+                since = None if self.local_mode else self._since_last_review(item, wt)
+                whole = ""
+                if since:
+                    prev, stat, since_diff = since
+                    diff = review_diff(since_diff, item["files"], base=prev)
+                    whole = f"The whole change: `git diff {base.strip()}..HEAD`.\n"
+                else:
+                    diff = review_diff(full_diff, item["files"], base=base.strip() or "<base>")
+                earlier = self._earlier_findings(item)
                 # Facts from the diff for the reviewer to judge; a clean change adds no text.
                 found = hygiene.review_notes(hygiene.parse(full_diff), impl["violations"] or [])
                 hygiene_text = ("## Mechanical findings\nChecked from the diff. Each is a fact for you to judge, not a "
@@ -4901,7 +4911,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     tickets=self.ticket_note(item["id"]),
                     tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
                     report=_cut_report(impl["summary"] or "(no report)"), stat=stat or "(empty)", diff=diff or "(empty)",
-                    evidence=self._evidence_list(item), hygiene=hygiene_text)
+                    evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
+                    scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
             about = self.survey_brief_text(item["task_type"])
             contract_text = self.contracts_brief_text(item, "reviewer")
             if contract_text:
@@ -4964,6 +4975,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               f"The reviewer sent it back again: {summary} " + " ".join(findings))
             elif verdict == "send_back":
                 self.store.update("work_items", item["id"], review_kind=kind)
+                if reviewed_head:
+                    # The commit this round reviewed: the next review's "since the last review" starts here.
+                    self.store.kv_set(f"reviewed_head:{item['id']}", reviewed_head)
                 self._send_back(item, findings or [f"1. {summary}"], "review: " + (summary or "sent back"), kind=kind)
             else:
                 self._review_failed(item, f"the reviewer gave no verdict, exit {code}; see review-{sid}.log")
@@ -4980,6 +4994,50 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 except OSError:
                     pass
             self.reviewing.discard(item["id"])
+
+    def _since_last_review(self, item, wt):
+        """(commit, stat, diff) of what changed in the worktree since the nearest earlier round of this item's
+        chain that was reviewed, or None when there is none or the diff would mislead. The commit is the one that
+        review saw, so a branch name that has moved on does not move the base. The diff is used only when this
+        attempt builds on that commit and on the same base: a fresh start, or a branch that took in a newer base,
+        would show old work as deleted or other items' changes as this one's."""
+        anc = item["parent_id"]
+        while anc:
+            row = self.store.get("work_items", anc)
+            if not row:
+                break
+            prev = self.store.kv_get(f"reviewed_head:{anc}")
+            if prev:
+                base = self.cfg["base_branch"]
+                builds_on = git_ops.git(wt, "merge-base", "--is-ancestor", prev, "HEAD", check=False).returncode == 0
+                now = git_ops.git(wt, "merge-base", base, "HEAD", check=False)
+                then = git_ops.git(wt, "merge-base", base, prev, check=False)
+                same_base = now.returncode == 0 and then.returncode == 0 and now.stdout.strip() == then.stdout.strip()
+                if not (builds_on and same_base):
+                    return None
+                return prev, git_ops.git(wt, "diff", "--stat", f"{prev}..HEAD"), git_ops.git(wt, "diff", f"{prev}..HEAD")
+            anc = row["parent_id"]
+        return None
+
+    def _earlier_findings(self, item):
+        """The findings of the earlier rounds of this item's chain, oldest first, each shortened, so the reviewer
+        checks each by number. A partial or conflict send-back has no reviewer findings: its text stands as that
+        round's finding. "" when there are no earlier rounds."""
+        rows, anc = [], item["parent_id"]
+        while anc:
+            row = self.store.get("work_items", anc)
+            if not row:
+                break
+            if row["status"] in ("sent_back", "retried") and row["review"]:
+                rows.append(row)
+            anc = row["parent_id"]
+        if not rows:
+            return ""
+        parts = [f"### Attempt #{r['id']} (round {r['round']}, {r['review_kind'] or 'send-back'})\n"
+                 + _cut_report(r["review"], 1200) for r in reversed(rows)]
+        return ("## Earlier findings\nEarlier rounds of this item were sent back with these findings. Check each one by "
+                "number against this attempt's change. Look at the rest of the change only for what this attempt broke.\n\n"
+                + "\n\n".join(parts) + "\n\n")
 
     def _review_failed(self, item, why):
         """A review that could not judge the work (it threw, or gave no verdict) is run once more by itself,
