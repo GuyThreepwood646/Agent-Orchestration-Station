@@ -9,7 +9,7 @@ This review describes AOS as it was on 2026-12-10. Most findings have since been
 
 1. Done: A1 (resumed plans get a delta; the repo overview replaces the path list; "in flight" is
    narrowed), A2 (static text first in every brief), A3 (no skills for review, consult, chat or plan),
-   A4.2 and A4.3 (chat resumes with a delta; turn cap), A5 (20,000-character review diff cap), B1.1,
+   A4.2 and A4.3 (chat resumes with a delta; turn cap), A5 (review diff cap, 8,000 characters), B1.1,
    B1.3, B2, B3, B4, B5, B6, the B7 nvidia-smi slow-down, `tools.status()` cache, `needs_you` batching
    and the isolated guard interpreter.
 2. Done differently: A4.1 (no separate consult and chat model; consults and chat run on the
