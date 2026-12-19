@@ -125,7 +125,15 @@ def test_verdict_lines():
     v = _verdicts("text\n**LOOP: broken** (no way to sell)\nFUN: 3.5/10\nROUTES: 4/9\nORPHANS: 12\n")
     assert v == {"loop": "broken", "fun": 3.5, "routes": "4/9", "orphans": "12"}, v
     assert _verdicts("LOOP: works | broken")["loop"] == "works | broken"   # the template, not a verdict
-    assert _verdicts("LOOP: works\nFUN: 11")["fun"] == 10.0
+    assert "fun" not in _verdicts("LOOP: works\nFUN: 85")
+
+
+def test_a_playtest_that_only_read_code_gives_no_verdicts():
+    assert _verdicts("BASIS: code only\nLOOP: broken\nFUN: 2/10") == {"basis": "code only"}
+    got = _verdicts("BASIS: partly played\nLOOP: works\nFUN: 7 out of 10 (journey 1)")
+    assert got["loop"] == "works" and got["fun"] == 7.0
+    assert _verdicts("LOOP: works\nFUN: 7/10") == {"loop": "works", "fun": 7.0}   # a report from before BASIS
+    assert "fun" not in _verdicts("BASIS: played\nFUN: 4/5")
 
 
 def test_wave_gate_adds_checks_once_and_stops_on_a_broken_loop():
@@ -531,12 +539,20 @@ def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
     repo = make_repo("mig23a", UNITY)
     e = engine(repo)
     e.cfg.data["task_types"].pop("audio")
-    e.cfg.data["task_types"]["playtest"]["brief"] = C.PLAY_BRIEF + C.PLAYTEST_BRIEF
+    checks = {"integration-check": C.INTEGRATION_CHECK_BRIEF, "playtest": C.PLAYTEST_BRIEF,
+              "scene-check": C.SCENE_CHECK_BRIEF}
+    for name, rest in checks.items():
+        e.cfg.data["task_types"][name]["brief"] = C.PLAY_BRIEF_V22 + rest
+    e.cfg.data["vision"].pop("judge_model")
+    e.cfg.data.pop("art_bible")
     e.cfg.data["task_types_version"] = 22
     e.cfg.save()
     t = engine(repo).cfg["task_types"]
     assert t["audio"]["default_tier"] == "cheap" and t["audio"]["tiers"]["top"]["model"] == "claude-opus-5-5"
-    assert t["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF_KIT
+    for name in checks:
+        assert t[name]["brief"] == DEFAULTS["task_types"][name]["brief"] != C.PLAY_BRIEF_V22 + checks[name], name
+    data = engine(repo).cfg.data
+    assert data["vision"]["judge_model"] == "claude-sonnet-5-5" and data["art_bible"] == "docs/art-bible.md"
 
     repo2 = make_repo("mig23b", UNITY)
     e2 = engine(repo2)

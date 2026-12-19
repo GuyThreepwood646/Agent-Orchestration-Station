@@ -272,6 +272,15 @@ PLAY_BRIEF = PLAY_BRIEF.replace("- Judge every picture with AOS's look command",
 # Before task_types_version 22, when captures went to the scratch folder, which goes with the session.
 PLAY_BRIEF_V21 = PLAY_BRIEF
 PLAY_BRIEF = PLAY_BRIEF.replace("the environment variable AOS_SCRATCH", "the environment variable AOS_EVIDENCE")
+# Before task_types_version 23, when the kit rendered the player camera, which leaves out overlay UI.
+PLAY_BRIEF_V22 = PLAY_BRIEF
+PLAY_BRIEF = PLAY_BRIEF.replace("a capture method that renders the player camera at",
+                                "a capture method that takes the finished frame at").replace(
+    "- Judge every picture with AOS's look command",
+    """- A kit that renders the camera to a texture leaves out the overlay UI: report "captures leave out the
+  overlay UI" as a finding and go on. The finished frame comes from ScreenCapture.CaptureScreenshotAsTexture()
+  after WaitForEndOfFrame (with -nographics that hangs).
+- Judge every picture with AOS's look command""")
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -299,9 +308,16 @@ not guess the numbers.
 """
 PLAYTEST_END_LINES = "End the report with exactly these two lines:"
 assert PLAYTEST_BRIEF.count(PLAYTEST_END_LINES) == 1
-# The playtest brief from task_types_version 23 on: the kit text sits before the two lines the report ends with.
-# Stored briefs from before (PLAYTEST_BRIEF) move to it only when they were not edited.
-PLAYTEST_BRIEF_KIT = PLAYTEST_BRIEF.replace(PLAYTEST_END_LINES, PLAYTEST_KIT_BRIEF + PLAYTEST_END_LINES)
+# The playtest brief from task_types_version 23 on: the kit text, then three last lines that say what the
+# verdicts rest on (goalrun reads them). Stored briefs from before (PLAYTEST_BRIEF) move to it only when
+# they were not edited.
+PLAYTEST_BRIEF_KIT = PLAYTEST_BRIEF[:PLAYTEST_BRIEF.index(PLAYTEST_END_LINES)] + PLAYTEST_KIT_BRIEF + \
+    """End the report with exactly these three lines:
+BASIS: played | partly played | code only  (code only: you ran no journey)
+LOOP: works | broken  (works: a player can go round the core loop from the boot scene unaided)
+FUN: <0 to 10>/10  (against the design brief's fun bar; name the evidence in the report)
+Score FUN, always out of 10, only when BASIS is played or partly played; otherwise write FUN: not scored.
+"""
 SCENE_CHECK_BRIEF = """## What this check proves
 Does the game look right where the player sees it? Capture the scenes the item lists from the player
 camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
@@ -346,19 +362,23 @@ placeholder art where art is not ready. Before breadth, one item each sets up wh
 where the project lacks it: the UI tokens asset, the single Input Actions asset, and a one-page conventions
 file (names, folders). Later items name and use them. Breadth (more systems, content, polish) comes after.
 Every feature, unity-scene and unity-editor item that adds something a player uses says in its pass_mark
-how a player reaches it in PlayMode: from which scene, with which input, and what they see. Unit tests
+how a player reaches it in PlayMode: from which scene, with which input, and what they see. One that adds
+a player action also says what the player sees, hears and feels at once (within about 100 ms): a visible
+reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
 The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
 that start from the boot scene and drive the loop with simulated input (Input System test fixtures), one of
 which reads its input script from a file, and the journeys write a telemetry file (time to first input, deaths,
-idle seconds, frames from input to response); and an Editor method that renders the player camera at named
+idle seconds, frames from input to response); and a capture method that takes the finished frame at named
 points, as single pictures and as burst captures of moving moments (numbered frames, so `look sheet --frames`
-can tile them). The pictures, bursts and telemetry go into the AOS_EVIDENCE folder. A unity-editor item then
-runs them once. Extend the kit whenever a new step joins the loop.
+can tile them). Capture with ScreenCapture.CaptureScreenshotAsTexture() after WaitForEndOfFrame, yielded by a
+helper MonoBehaviour (a [UnityTest] cannot in batch mode), with the Game view at the target size; it needs
+graphics, and a camera render would leave out the overlay UI. The pictures, bursts and telemetry go into the
+AOS_EVIDENCE folder. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
 Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
 it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
 small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
-render at the target resolution, wait for the game's own ready signals and then a settled picture (about
+are at the target resolution, wait for the game's own ready signals and then a settled picture (about
 3 minutes at most, the time logged), and skip the remaining points after the first timeout.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
 Every item that adds a player action or screen says which sounds it needs; an audio item makes them.
@@ -374,6 +394,10 @@ item that writes it, one page from the game's own design documents (GDD, narrati
 pillars in a line each, the core loop in one paragraph, the tone with three examples of right and wrong,
 what a player must feel in the first ten minutes, and the fun bar (what a playtest must see to call it
 fun). Its files: that path. Every other item of the plan depends on it."""
+# The same for the art bible, which only art work waits for.
+ART_BIBLE_PLAN_NOTE = """This game has no art bible yet ({path}). Make the first art item of this plan write it,
+one page: palette, shapes, lighting, camera, scale, UI tokens and references. Its files: that path. Every other
+art item depends on it."""
 
 
 # Placeholders available in provider command templates:
@@ -750,12 +774,15 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 23,         # 23: the playtest brief reads the kit's telemetry and burst sheets
+    "task_types_version": 23,         # 23: captures take the finished frame; the playtest says what it played
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
     # missing, the next plan starts with a design item that writes it.
     "design_brief": "docs/design-brief.md",
+    # The game's one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references),
+    # relative to the repository. When it is missing, a plan's first art item writes it.
+    "art_bible": "docs/art-bible.md",
     # Project packs (aos/packs.py): the kinds of work this project does. null = not chosen yet: AOS uses
     # what it detects from the files and asks once in Needs you. Otherwise a list of pack names;
     # "software" is always on. A task type whose packs are all off is left out of plans.
@@ -795,8 +822,9 @@ DEFAULTS = {
     # AOS's look command (aos/look.py), which sessions use instead of opening screenshots themselves:
     # the vision model it calls, the long edge images are shrunk to first (pixels), and the command
     # that runs the model (empty: Claude Code, "claude -p"; a JSON list with {model}, prompt on stdin).
+    # judge_model is for `look judge`, which weighs looks, not facts.
     # redirect_temp points each session's TEMP and TMP into its scratch folder, which is deleted after.
-    "vision": {"model": "claude-haiku-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True},
+    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True},
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
@@ -1343,10 +1371,14 @@ class Config:
                     tt = self.data["task_types"].get(name)
                     if tt is not None and tt.get("brief") == PLAY_BRIEF_V21 + rest:
                         tt["brief"] = PLAY_BRIEF + rest
-            if loaded_version < 23:         # the playtest brief reads the kit's telemetry and burst sheets
-                tt = self.data["task_types"].get("playtest")
-                if tt is not None and tt.get("brief") == PLAY_BRIEF + PLAYTEST_BRIEF:
-                    tt["brief"] = PLAY_BRIEF + PLAYTEST_BRIEF_KIT
+            if loaded_version < 23:         # finished-frame captures; the playtest reads the kit and says its basis
+                for name, rest, new in (("integration-check", INTEGRATION_CHECK_BRIEF, INTEGRATION_CHECK_BRIEF),
+                                        ("playtest", PLAYTEST_BRIEF, PLAYTEST_BRIEF_KIT),
+                                        ("scene-check", SCENE_CHECK_BRIEF, SCENE_CHECK_BRIEF)):
+                    tt = self.data["task_types"].get(name)
+                    # PLAY_BRIEF + rest: what the steps above just wrote.
+                    if tt is not None and tt.get("brief") in (PLAY_BRIEF_V22 + rest, PLAY_BRIEF + rest):
+                        tt["brief"] = PLAY_BRIEF + new
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
