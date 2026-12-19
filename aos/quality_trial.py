@@ -39,7 +39,8 @@ LISTS = {
 TYPE_LIST = {"ui": "screen", "bugfix": "fix", "debugging": "fix"}
 
 INTRO = ("## Quality questions (trial)\n"
-         "Each statement holds when the change is sound. Answer in the JSON field \"quality\": yes = holds, no = fault, "
+         "Each statement holds when the change is sound. Answer in the JSON field \"quality\", an object keyed by id, "
+         "for example {\"C2\": \"yes\", \"C4\": \"no: Hud.cs:88\"}: yes = holds, no = fault, "
          "run = only a run can show it, n/a = does not apply. Give the place or reason. A no is only recorded: it does "
          "not send the work back or change the verdict.\n")
 

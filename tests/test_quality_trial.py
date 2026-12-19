@@ -46,7 +46,7 @@ assert not qt.active(st, "bugfix", False)
 st.kv_set("quality_trial:bugfix", str(qt.LIMIT))
 assert not qt.active(st, "bugfix", True)
 assert qt.active(st, "debugging", True)
-assert len(qt.brief("ui")) < 900 and len(qt.brief("bugfix")) < 900
+assert len(qt.brief("ui")) < 950 and len(qt.brief("bugfix")) < 950
 
 # Engine run: a bugfix item whose reviewer answers "no" to one question lands as ready with the answer stored;
 # a type without a list gets no questions in its review brief and stores nothing.
@@ -81,9 +81,10 @@ def wait(cond, what):
     raise AssertionError("timed out: " + what + "; " + str([x["message"] for x in e.state()["events"][:10]]))
 
 
-repo, AD = os.path.join(WORK, "repo"), os.path.join(WORK, "scratch")
-if os.path.exists(repo):
-    shutil.rmtree(repo, onexc=force)
+ENG = os.path.join(WORK, "engine")
+repo, AD = os.path.join(ENG, "repo"), os.path.join(WORK, "scratch")
+if os.path.exists(ENG):
+    shutil.rmtree(ENG, onexc=force)
 os.makedirs(repo)
 os.makedirs(AD, exist_ok=True)
 os.environ["QT_DIR"] = AD
