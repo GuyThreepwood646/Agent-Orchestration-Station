@@ -625,8 +625,12 @@ def make_handler(app, port):
                     return self._send(200, {"ok": True})
                 if p == "/api/optimize":
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})
-                if p == "/api/optimize/apply":
-                    return self._send(200, {"applied": eng.apply_suggestion(int(b.get("index", -1)))})
+                if p in ("/api/optimize/apply", "/api/optimize/decline"):
+                    # ts names the analysis the page showed, so a newer list is never acted on by mistake.
+                    index, ts = int(b.get("index", -1)), float(b.get("ts") or 0)
+                    if p == "/api/optimize/apply":
+                        return self._send(200, {"applied": eng.apply_suggestion(index, ts)})
+                    return self._send(200, {"declined": eng.decline_suggestion(index, ts)})
                 if p in ("/api/local/revert", "/api/local/retry", "/api/local/drop"):
                     # Local Mode: a batch's applied changes (revert), or a held batch (retry or drop).
                     try:

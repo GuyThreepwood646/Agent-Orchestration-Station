@@ -965,6 +965,14 @@ DEFAULTS["jira"]["mcp_model"] = DEFAULTS["task_types"]["trivial"]["tiers"]["chea
 TIERS = ("cheap", "mid", "top")
 
 
+def planner_notes(tt):
+    """What the planner reads about one task type: its built-in notes, then the lines the owner added from the
+    optimizer's suggestions. The two are kept apart, so an update can change the built-in text."""
+    added = tt.get("added_notes")
+    lines = [tt.get("plan_notes") or "", *(added if isinstance(added, list) else [])]
+    return "\n".join(t for t in (str(x).strip() for x in lines) if t)
+
+
 def packs_normalize(names):
     from . import packs
     return packs.normalize(names)

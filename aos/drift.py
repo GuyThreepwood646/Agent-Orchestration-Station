@@ -163,6 +163,19 @@ def _request(it):
     return " ".join(text.split())[:200]
 
 
+class StoreDb:
+    """A Store seen as the connection this module reads."""
+    def __init__(self, store):
+        self.execute = store.query
+
+
+def type_counts(db, now=None):
+    """{task type: {landed, named, likely}} over the judged items: what a suggestion is measured against."""
+    its, _, final, links, _ = _scan(db, time.time() if now is None else now)
+    judged = _judged(its, final, time.time() if now is None else now)
+    return {name: _count(roots, links) for name, roots in _by_type(its, judged)}
+
+
 def optimizer_block(db, cfg, now=None):
     """The came-back figures the model optimizer reads, per task type and starting tier. A type with fewer than
     MIN_JUDGED judged items says "too few" and carries no figure that could be read as a rate."""

@@ -2279,9 +2279,12 @@ function optChange(sg) {
     if ("default_tier" in c) return `<b>${esc(sg.task_type)}</b>: start on ${esc(c.default_tier)}` + (tt ? ` <span class="muted">(now ${esc(tt.default_tier)})</span>` : "");
     return `<b>${esc(sg.task_type)}</b> ${esc(sg.tier || "?")} tier: ${esc(pm(c))}` + (tt && tt.tiers[sg.tier] ? ` <span class="muted">(now ${esc(pm(tt.tiers[sg.tier]))})</span>` : "");
   }
+  if (sg.target === "plan_notes") return `<b>${esc(sg.task_type)}</b>: add to the planner's notes: "${esc(String(c.add || "").trim())}"`;
   return `<b>${esc(sg.target || "?")}</b>: ${esc(pm(c))}` + (cfg && cfg[sg.target] ? ` <span class="muted">(now ${esc(pm(cfg[sg.target]))})</span>` : "");
 }
+let optShown = null;   // the analysis on screen: Apply and Decline act on this one
 function renderOpt(o, running) {
+  optShown = o;
   const btn = $("#optRun");
   btn.disabled = !!running; btn.textContent = running ? "Analysing..." : "Draw inferences and suggest optimizations";
   const oc = (S && S.config && S.config.optimizer) || {}, orch = (S && S.config && S.config.orchestrator) || {};
@@ -2292,12 +2295,14 @@ function renderOpt(o, running) {
   if (o.error) h += `<div class="warn" style="margin:6px 0">The analysis did not finish: ${esc(o.error.slice(0, 600))}</div>`;
   // The recommendations first, as a short list; the reasoning and data behind them fold away below.
   const sgs = o.suggestions || [], state = sg => sg.applied ? `<span class="s-merged">Applied</span>`
-    : sg.applicable ? "" : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`;
+    : sg.declined ? `<span class="muted">Declined</span>` : sg.applicable ? "" : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`;
   if (sgs.length) {
     h += `<h3>Recommendations</h3><ul class="recs">` + sgs.map((sg, i) => `<li><b>${esc(sg.title)}</b>` +
       (sg.expected ? `<span class="muted"> - ${esc(sg.expected)}</span>` : "") +
       (sg.confidence ? ` <span class="muted">(${esc(sg.confidence)} confidence)</span>` : "") +
-      (sg.applicable && !sg.applied ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : ` ${state(sg)}`) + `</li>`).join("") + `</ul>`;
+      (sg.applied || sg.declined ? ` ${state(sg)}` : (sg.applicable ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : ` ${state(sg)}`)
+        + `<button class="b shrink" onclick="declineOpt(${i})">Decline</button>`)
+      + (sg.target === "plan_notes" ? `<div class="optwords">${optChange(sg)}</div>` : "") + `</li>`).join("") + `</ul>`;
   } else if (!o.error) h += `<div class="muted" style="margin:6px 0">No changes recommended.</div>` + (o.summary ? `<div class="sum">${esc(o.summary)}</div>` : "");
   let more = "";
   if (o.summary && sgs.length) more += `<h3>Overview</h3><div class="sum">${esc(o.summary)}</div>`;
@@ -2320,11 +2325,17 @@ async function loadOpt() {
   optWas = r.optimizing; renderOpt(r.optimize, r.optimizing);
 }
 async function applyOpt(i) {
-  const r = await (await fetch(q("/api/reports"))).json(), sg = ((r.optimize || {}).suggestions || [])[i];
+  const o = optShown, sg = ((o || {}).suggestions || [])[i];
   if (!sg) return;
-  const plain = optChange(sg).replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
-  if (!confirm(`Change this setting?\n\n${plain}`)) return;
-  try { const j = await post("/api/optimize/apply", {index: i}); cfgLoaded = false; toast("Applied: " + j.applied); loadOpt(); } catch (e) {}
+  const plain = document.createElement("div"); plain.innerHTML = optChange(sg);
+  if (!confirm(`${sg.target === "plan_notes" ? "Add this note for the planner?" : "Change this setting?"}\n\n${plain.textContent}`)) return;
+  try { const j = await post("/api/optimize/apply", {index: i, ts: o.ts}); cfgLoaded = false; toast("Applied: " + j.applied); } catch (e) {}
+  loadOpt();
+}
+async function declineOpt(i) {
+  if (!optShown) return;
+  try { const j = await post("/api/optimize/decline", {index: i, ts: optShown.ts}); toast("Declined: " + j.declined); } catch (e) {}
+  loadOpt();
 }
 $("#optRun").onclick = async () => {
   try { await post("/api/optimize", {}); optWas = true; renderOpt(null, true); toast("The analyst is reading the reports."); loadOpt(); } catch (e) {}
@@ -3278,7 +3289,7 @@ function ttRow(k, t, provs) {
     <td><input data-f="cpu" type="number" step="0.5" value="${esc(t.cpu)}" style="width:60px"></td>
     <td><input data-f="ram_gb" type="number" step="0.5" value="${esc(t.ram_gb)}" style="width:60px"></td><td><input data-f="vram_gb" type="number" step="0.5" value="${esc(t.vram_gb)}" style="width:60px"></td>
     <td><input data-f="skills" list="skillList" value="${esc((t.skills || []).join(", "))}" placeholder="none" style="min-width:170px" title="${esc((t.skills || []).map(n => { const s = ((S && S.skills_available) || []).find(x => x.name === n); return n + ": " + (s ? s.description : "not installed"); }).join("\n"))}"></td>
-    <td><input data-f="about" value="${esc(t.about || "")}"></td>${planCell(k)}<td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
+    <td><input data-f="about" value="${esc(t.about || "")}">${(t.added_notes || []).map(n => `<div data-note style="margin-top:4px;min-width:220px">Planner note: <span>${esc(n)}</span> <button class="b" type="button" title="Take this note out; Save the settings to keep that" onclick="this.parentElement.remove()">Remove note</button></div>`).join("")}</td>${planCell(k)}<td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
 }
 
 let curTab = "work";
@@ -3956,6 +3967,9 @@ $("#saveSimple").onclick = async () => {
     const before = structuredClone(S.config.task_types[tr.dataset.orig] || {});
     const skills = g("skills").split(",").map(x => x.trim()).filter(Boolean);
     c.task_types[name] = {...before, default_tier: g("default_tier"), tiers, cpu: +g("cpu"), ram_gb: +g("ram_gb"), vram_gb: +g("vram_gb"), about: g("about"), skills};
+    // The planner notes added from suggestions that were not removed in the table.
+    const notes = [...tr.querySelectorAll("[data-note] span")].map(x => x.textContent);
+    if (notes.length) c.task_types[name].added_notes = notes; else delete c.task_types[name].added_notes;
   }
   c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(), effort: effortOf($("#revProv").closest(".pm")),
                max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2),
@@ -4242,6 +4256,7 @@ refresh(); setInterval(refresh, 2000);
     "Unpair": "Stop sending messages to this phone",
     "Remove token": "Forget this Telegram bot",
     "Apply": "Make this suggested change to your settings",
+    "Decline": "Turn this suggestion down; it is not offered again until there is twice as much to judge it by",
     "Copy": "Copy to the clipboard",
     "Copy command": "Copy the command so you can run it yourself",
     "Check again": "Check again whether this is sorted out",

@@ -8,6 +8,7 @@ import re
 import time
 from collections import defaultdict
 
+from .config import planner_notes
 from .status import MERGED
 
 TIER_ORDER = {"cheap": 0, "mid": 1, "top": 2}
@@ -346,13 +347,11 @@ def _add_came_back(store, cfg, data, now):
     them."""
     from . import drift                             # drift imports this module
 
-    class _Db:
-        execute = staticmethod(store.query)
-    block = drift.optimizer_block(_Db(), cfg, now)
+    block = drift.optimizer_block(drift.StoreDb(store), cfg, now)
     shown = (data.get("settings") or {}).get("task_types") or {}
     for row in block["types"]:
         name = row["task_type"]
-        notes = ((cfg.get("task_types") or {}).get(name) or {}).get("plan_notes")
+        notes = planner_notes((cfg.get("task_types") or {}).get(name) or {})
         if name in shown and notes and "evidence" not in row:
             shown[name] = {**shown[name], "plan_notes": notes}
     rest = dict(data)                               # first in the file: a text provider's copy is cut at the end

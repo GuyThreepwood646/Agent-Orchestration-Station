@@ -79,7 +79,7 @@ on a higher tier is charged to the cheap start. On top of that the data carries:
 - work that came back, per task type and starting tier (named and likely links apart), the 10 most redone
   requests and the pass marks changed on the way. A type with fewer than 20 landed items old enough to judge
   shows "too few" and no rate. From this the optimizer may also suggest up to 2 lines of planner wording for a
-  task type; these show as advice only, so nothing changes;
+  task type.
 - for each pair of starting tiers, the difference in cost per merge with a 90% bootstrap range, so a
   gap that is only noise is called that;
 - an estimate for sessions whose CLI reports no price, from `optimizer.reference_prices`.
@@ -93,8 +93,15 @@ Three settings tune these measures. They are in `<repo>\.aos\config.json` only, 
 |---|---|---|
 | `optimizer.rework_days` | 7 | How long after a merge a later fix still counts as rework of it (1 to 60) |
 | `optimizer.rework_types` | `["bugfix", "debugging"]` | Task types that count as rework when they touch the same files |
-| `optimizer.reference_prices` | `{}` | USD per million tokens, `{"input", "cache_read", "cache_write", "output"}`, by `"provider/model"`, `"provider/*"` or `"*"`. Used only to estimate sessions whose CLI gives no price (Antigravity); the estimates are labelled as such | "Apply" makes a suggested change in Settings (after you confirm); nothing changes until
-you do. The agent's provider, model, effort and how far back it reads are set in Settings, on the
+| `optimizer.reference_prices` | `{}` | USD per million tokens, `{"input", "cache_read", "cache_write", "output"}`, by `"provider/model"`, `"provider/*"` or `"*"`. Used only to estimate sessions whose CLI gives no price (Antigravity); the estimates are labelled as such |
+
+Each suggestion has Apply and Decline; nothing changes until you press Apply (and confirm), and if a new
+analysis has replaced the list meanwhile, the click is refused. Applying planner wording adds the exact text
+shown to that task type's own notes (`task_types.<type>.added_notes`): the planner reads them after the
+built-in `plan_notes`, an update never overwrites them, and Settings has a "Remove note" button beside each
+(then Save). A declined suggestion (same target, task type and change) is not offered again until its sample
+has doubled. The next run is told what you applied and declined, with the type's landed and came-back counts
+of that day beside today's. The agent's provider, model, effort and how far back it reads are set in Settings, on the
 Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
 
 ## Workspace totals

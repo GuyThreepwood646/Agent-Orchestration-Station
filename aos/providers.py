@@ -633,7 +633,9 @@ relative cost, not a charge. Sessions without a price still count their tokens.
 ## What the settings can change
 Each task type has three tiers (cheap, mid, top), each a provider, a model and an effort, and a default
 tier items start on. Items that fail move up a tier after the set rounds. The reviewer and the
-orchestrator each have one provider, model and effort.
+orchestrator each have one provider, model and effort. Each task type can also get a line of planner
+wording (target "plan_notes"), as the method says.
+The data may list what the user already applied or declined: do not suggest a declined change again.
 Providers configured: {providers}.
 Models seen in the data or settings, per provider: {models}.
 Effort levels a provider accepts: {efforts}.
@@ -646,16 +648,16 @@ Reply with ONLY a JSON object, no code fence, in this shape:
   at $0.04 per merge; mid tier ran 0 times.'"],
  "suggestions": [
   {{"title": "Short plain imperative, shown as a bullet at the top of the page, e.g. 'Start ui items on mid instead of cheap'",
-   "target": "task_type" | "review" | "orchestrator",
+   "target": "task_type" | "review" | "orchestrator" | "plan_notes",
    "task_type": "ui", "tier": "cheap" | "mid" | "top",
    "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
-            or {{"default_tier": "mid"}},
+            or {{"default_tier": "mid"}} or, for plan_notes, {{"add": "one or two sentences"}},
    "why": "The reasoning, with the numbers it rests on.",
    "expected": "A few words on what should happen, shown beside the title, e.g. 'about 30% less per merge' or 'fewer escalations'.",
    "confidence": "low" | "medium" | "high",
    "sample": 14}}],
  "data_gaps": ["What more data or a trial would settle, e.g. 'balance has only 2 items: run 5 more on cheap'."]}}
-Leave out task_type and tier when target is review or orchestrator. Leave out effort when the provider
+Leave out task_type and tier when target is review or orchestrator, and tier when it is plan_notes. Leave out effort when the provider
 accepts none. Order suggestions by expected value, best first, and give at most 10. When the data is too
 thin for any change, say so in the summary and return no suggestions rather than guessing.
 """

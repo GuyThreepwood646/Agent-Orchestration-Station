@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, git_ops, guard, hygiene, logview, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, skills, testing, wtsetup
+from . import devserver, drift, git_ops, guard, hygiene, logview, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -41,7 +41,7 @@ from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
-from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
+from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
 from .policy import RULE_ASK, RULE_MARK, Policy, cut_section
@@ -956,6 +956,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.talking = False       # the orchestrator is answering a chat message
         self.talk_partial = ""     # the chat reply written so far, while it is being written
         self.optimizing = False    # the optimization analyst is reading the reports
+        self.optimize_lock = threading.Lock()   # its record: the run that ends against the owner's click
         self._last_touch_scan = 0
         self.auth_stopped = set()  # session ids stopped because their CLI asked for a sign-in
         self._auth_ok = {}         # provider -> when its sign-in check last passed
@@ -6834,6 +6835,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.log("error", f"optimizer data: the extra measures failed: {e}"[:300])
             for c in data["chains_by_start"]:
                 c.pop("roots", None)
+        history = self._optimize_history()
+        if history:
+            # What the owner did with earlier suggestions: declined ones are not to be made again, and applied
+            # ones carry the came-back figures of then beside today's. Near the front, like drift.
+            counts = drift.type_counts(drift.StoreDb(self.store))
+            said = {"applied": [], "declined": []}
+            for h in history[-30:]:
+                row = {k: h.get(k) for k in ("title", "target", "task_type", "tier", "change")}
+                row["date"] = time.strftime("%Y-%m-%d", time.localtime(h["ts"]))
+                row["then"] = h.get("then")
+                row["now"] = self._came_back(counts, h.get("task_type"))
+                said[h["action"]].append(row)
+            data = {**{k: data[k] for k in ("drift",) if k in data}, **said, **data}
         return data
 
     def _item_costs(self):
@@ -7079,10 +7093,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             rec["summary"] = str(res.get("summary") or "").strip()
             rec["inferences"] = [str(x) for x in res.get("inferences") or [] if x][:30]
             rec["data_gaps"] = [str(x) for x in res.get("data_gaps") or [] if x][:15]
-            for sg in (res.get("suggestions") or [])[:10]:
+            counts, notes = None, 0
+            for sg in res.get("suggestions") or []:
+                if len(rec["suggestions"]) >= 10:
+                    break
                 if isinstance(sg, dict) and sg.get("title"):
                     sg = {k: sg.get(k) for k in ("title", "target", "task_type", "tier", "change", "why",
                                                  "expected", "confidence", "sample")}
+                    if counts is None:
+                        counts = drift.type_counts(drift.StoreDb(self.store))
+                    if self._declined(sg, counts):
+                        continue
+                    if sg["target"] == "plan_notes":
+                        notes += 1
+                        if notes > 2:                   # at most 2 lines of planner wording a run
+                            continue
                     sg["applicable"] = self._suggestion_problem(sg) is None
                     sg["applied"] = False
                     rec["suggestions"].append(sg)
@@ -7100,7 +7125,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("sessions", sid, status="failed", ended=time.time(), summary=str(e)[:2000])
         finally:
             rec["ended"] = time.time()
-            self.store.kv_set("optimize_last", json.dumps(rec))
+            with self.optimize_lock:
+                self.store.kv_set("optimize_last", json.dumps(rec))
             self.optimizing = False
 
     def _suggestion_problem(self, sg):
@@ -7109,6 +7135,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not isinstance(ch, dict) or not ch:
             return "it names no change"
         tgt = sg.get("target")
+        if tgt == "plan_notes":
+            if sg.get("task_type") not in self.cfg["task_types"]:
+                return f"there is no task type '{sg.get('task_type')}'"
+            text = ch.get("add")
+            if not isinstance(text, str) or not text.strip():
+                return "it has no text to add"
+            return "its text is over 300 characters" if len(text.strip()) > 300 else None
         if tgt == "task_type":
             if sg.get("task_type") not in self.cfg["task_types"]:
                 return f"there is no task type '{sg.get('task_type')}'"
@@ -7124,12 +7157,83 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return f"there is no provider '{ch['provider']}'"
         return None
 
-    def apply_suggestion(self, index):
-        """Apply one suggestion from the last analysis to the settings."""
+    def _optimize_history(self):
+        """What the owner applied or declined, oldest first. It outlives the analysis that suggested it."""
+        return json.loads(self.store.kv_get("optimize_history") or "[]")
+
+    @staticmethod
+    def _came_back(counts, task_type):
+        """{landed, named, likely} for one task type, or for all of them (a reviewer or orchestrator change)."""
+        rows = [counts.get(task_type, {})] if task_type else counts.values()
+        return {k: sum(r.get(k, 0) for r in rows) for k in ("landed", "named", "likely")}
+
+    @staticmethod
+    def _suggestion_key(sg):
+        """Same target, type and change: what makes two suggestions the same one."""
+        tgt, ch = sg.get("target"), sg.get("change")
+        ch = ch if isinstance(ch, dict) else {}
+        if tgt == "plan_notes":
+            ch = {"add": " ".join(str(ch.get("add") or "").lower().split())}
+        typed = tgt in ("task_type", "plan_notes")
+        return json.dumps([tgt, sg.get("task_type") if typed else None,
+                           sg.get("tier") if tgt == "task_type" and "default_tier" not in ch else None, ch],
+                          sort_keys=True, default=str)
+
+    def _declined(self, sg, counts):
+        """True while a suggestion the owner declined rests on less than twice the sample it had then (the
+        analyst's sample, else the type's landed count)."""
+        key = self._suggestion_key(sg)
+        last = next((h for h in reversed(self._optimize_history())
+                     if h["action"] == "declined" and self._suggestion_key(h) == key), None)
+        if not last:
+            return False
+        then, now = optdata._num(last.get("sample")), optdata._num(sg.get("sample"))
+        if not then or now is None:
+            then, now = last["then"]["landed"], self._came_back(counts, last.get("task_type"))["landed"]
+        return now < 2 * max(then, 1)
+
+    def _shown_suggestion(self, index, ts):
+        """(record, suggestion) the owner acted on. ts is the analysis their page showed: a newer one has other
+        suggestions at the same places."""
         rec = self.optimize_last()
+        if rec and ts is not None and ts != rec.get("ts"):
+            raise ValueError("a new analysis has replaced that list; look at the new suggestions first")
         if not rec or not (0 <= int(index) < len(rec.get("suggestions") or [])):
             raise ValueError("no such suggestion")
         sg = rec["suggestions"][int(index)]
+        if sg.get("applied") or sg.get("declined"):
+            raise ValueError("this suggestion was already " + ("applied" if sg.get("applied") else "declined"))
+        return rec, sg
+
+    def _keep_answer(self, rec, sg, action):
+        """Mark the suggestion and remember the answer with the came-back figures of that day."""
+        task_type = sg.get("task_type") if sg.get("target") in ("task_type", "plan_notes") else None
+        entry = {k: sg.get(k) for k in ("title", "target", "tier", "change", "sample")}
+        entry.update(action=action, ts=time.time(), task_type=task_type,
+                     then=self._came_back(drift.type_counts(drift.StoreDb(self.store)), task_type))
+        self.store.kv_set("optimize_history", json.dumps((self._optimize_history() + [entry])[-200:]))
+        sg[action] = True
+        self.store.kv_set("optimize_last", json.dumps(rec))
+
+    def decline_suggestion(self, index, ts=None):
+        """Turn down one suggestion from the last analysis."""
+        with self.optimize_lock:
+            rec, sg = self._shown_suggestion(index, ts)
+            self._keep_answer(rec, sg, "declined")
+        what = str(sg.get("title"))[:120]
+        self.log("optimizer", f"declined: {what}")
+        return what
+
+    def apply_suggestion(self, index, ts=None):
+        """Apply one suggestion from the last analysis to the settings."""
+        with self.optimize_lock:
+            rec, sg = self._shown_suggestion(index, ts)
+            what = self._apply_change(sg)
+            self._keep_answer(rec, sg, "applied")
+        self.log("optimizer", f"applied: {what}")
+        return what
+
+    def _apply_change(self, sg):
         why = self._suggestion_problem(sg)
         if why:
             raise ValueError(f"this suggestion cannot be applied: {why}")
@@ -7138,6 +7242,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         pm = {"provider": ch.get("provider"), "model": ch.get("model")}
         if ch.get("effort") and providers.effort_args(prov):
             pm["effort"] = ch["effort"]
+        if sg["target"] == "plan_notes":
+            tt, text = data["task_types"][sg["task_type"]], ch["add"].strip()
+            added = tt.get("added_notes") if isinstance(tt.get("added_notes"), list) else []
+            if text not in added:
+                tt["added_notes"] = added + [text]
+            self.cfg.update(data)
+            return f"planner note for {sg['task_type']}: {text}"
         if sg["target"] == "task_type":
             tt = data["task_types"][sg["task_type"]]
             if "default_tier" in ch:
@@ -7153,9 +7264,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if pm.get("effort") and "default_tier" not in ch:
             what += f" ({pm['effort']} effort)"
         self.cfg.update(data)
-        sg["applied"] = True
-        self.store.kv_set("optimize_last", json.dumps(rec))
-        self.log("optimizer", f"applied: {what}")
         return what
 
     # Groups for the hourly charts, in a fixed order so each keeps its colour.
@@ -8981,8 +9089,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
             + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
             for k, v in types.items())
-        notes = [f"- {k}: " + "\n  ".join(str(v["plan_notes"]).strip().splitlines())
-                 for k, v in types.items() if str(v.get("plan_notes") or "").strip()]
+        notes = [f"- {k}: " + "\n  ".join(text.splitlines())
+                 for k, text in ((k, planner_notes(v)) for k, v in types.items()) if text]
         type_notes = ("\n## Notes on these task types\nPick a type by what the item delivers, not by what it is "
                       "about.\n" + "\n".join(notes) + "\n") if notes else ""
         active = self.packs_active()
