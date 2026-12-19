@@ -500,6 +500,25 @@ def test_sessions_get_only_the_context_their_type_uses():
     assert "this brief wins" in sec and "Check first in an unfamiliar Unity project" not in sec
 
 
+def test_art_bible_and_judge_reach_only_the_types_that_see_art():
+    repo = make_repo("artbible", dict(UNITY, **{"docs/design-brief.md": "Pillar: scrap.\n",
+                                                "docs/art-bible.md": "Palette: rust.\n" + "x" * 5000}))
+    e = engine(repo)
+    tt = e.cfg["task_types"]
+    assert "Palette: rust." in e._art_bible_part("ui", tt["ui"])
+    assert e._art_bible_part("dependency", tt["dependency"]) == ""       # a type that sees no art gets nothing
+    judged = e._judge_against("ui", tt["ui"])                             # a reviewer of a visual item
+    assert "## Judge against these" in judged and "Pillar: scrap." in judged and "Palette: rust." in judged
+    assert "(shortened)" in judged and len(judged) < 2 * 3000 + 400       # each text cut to 3,000
+    feature = e._judge_against("feature", tt["feature"])
+    assert "Pillar: scrap." in feature and "Palette" not in feature
+    assert e._judge_against("dependency", tt["dependency"]) == ""
+    assert e._scratch_env(7, WORK)["AOS_LOOK_JUDGE_MODEL"] == "claude-sonnet-5-5"
+    plain = engine(make_repo("artbible-web", {"package.json": "{}"}))
+    assert plain._art_bible_part("ui", plain.cfg["task_types"]["ui"]) == ""
+    assert plain._judge_against("ui", plain.cfg["task_types"]["ui"]) == ""
+
+
 def test_game_pass_marks_get_reach_and_kit_requirements():
     e = engine(make_repo("passmarks", UNITY))
     e.packs_active = lambda: ["software", "game-unity"]

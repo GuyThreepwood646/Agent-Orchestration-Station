@@ -39,7 +39,7 @@ from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
-from .config import BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
+from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
 from .policy import RULE_ASK, RULE_MARK, Policy, cut_section
@@ -760,7 +760,7 @@ REACH_CLAUSE = ("If this adds something a player uses: show in PlayMode how a pl
 KIT_WORDS = re.compile(r"playtest kit|journey test|\bjourneys?\b|capture\.run|capture points?")
 KIT_CLAUSE = ("Playtest kit requirements: it compiles in Unity, not only in the .NET test project; journeys hold the "
               "Input System test fixture rather than derive from it; each run of a networked game takes a free port; "
-              "captures render at the target resolution, wait for the game's ready signals and a settled picture "
+              "captures take the finished frame at the target size, wait for the game's ready signals and a settled picture "
               "(about 3 minutes at most, the time logged), and skip the remaining points after the first timeout.")
 
 # Task types that make or judge pictures by their nature, beyond those with graphics or look/browse commands.
@@ -771,6 +771,10 @@ IMAGE_TYPES = frozenset({"asset-3d", "vgac", "storyboard", "ui", "visual-check",
 DESIGN_BRIEF_TYPES = frozenset({"design", "feature", "ui", "unity-scene", "balance", "copy", "creative-writing",
                                 "storyboard", "asset-3d", "vgac", "visual-check", "feature-review", "playtest",
                                 "scene-check", "pillar-review", "triage"})
+# Task types that make or judge what is seen get the art bible whole; the rest get nothing (its own
+# "art_bible": true or false overrides this).
+ART_BIBLE_TYPES = frozenset({"ui", "unity-scene", "asset-3d", "art-2d", "vgac", "storyboard", "visual-check",
+                             "scene-check"})
 
 
 def split_command(cmd):
@@ -3275,6 +3279,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
         shared = [static_card, use, rules]
         shared.append(self._design_brief_part(item["task_type"], tt))
+        shared.append(self._art_bible_part(item["task_type"], tt))
         if tt.get("brief"):
             here = os.path.dirname(os.path.abspath(__file__))
             shared.append(tt["brief"].replace("{repo}", self.repo)
@@ -3804,7 +3809,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         v = self.cfg["vision"]
         env = {"AOS_SESSION_ID": str(sid), "AOS_SCRATCH": scratch,
                "AOS_EVIDENCE": os.path.join(scratch, "evidence"),
-               "AOS_LOOK_MODEL": v.get("model") or "", "AOS_LOOK_MAX_EDGE": str(v.get("max_edge") or ""),
+               "AOS_LOOK_MODEL": v.get("model") or "", "AOS_LOOK_JUDGE_MODEL": v.get("judge_model") or "",
+               "AOS_LOOK_MAX_EDGE": str(v.get("max_edge") or ""),
                "AOS_LOOK_LOG": os.path.join(self.logs, "look.log")}
         if v.get("cmd"):
             env["AOS_LOOK_CMD"] = json.dumps(v["cmd"])
@@ -3842,12 +3848,38 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         game = self.design_brief_text()
         if not game:
             return ""
-        want = tt.get("design_brief")
-        if want if isinstance(want, bool) else name in DESIGN_BRIEF_TYPES:
+        if self._gets(name, tt, "design_brief", DESIGN_BRIEF_TYPES):
             return (f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: the pillars, the core "
                     f"loop and the tone it gives decide anything the item leaves open.\n\n{game}")
         return (f"The game's design brief is {self.cfg['design_brief']}: read it only if the item leaves open "
                 "something a player will see or feel.")
+
+    def _art_bible_part(self, name, tt):
+        """The game's art bible, whole, for the types that make or judge what is seen (ART_BIBLE_TYPES, or the
+        type's own "art_bible"). Every other type gets nothing, not even a line. "" for no game."""
+        game = self.art_bible_text()
+        if not game or not self._gets(name, tt, "art_bible", ART_BIBLE_TYPES):
+            return ""
+        return (f"## The game's art bible ({self.cfg['art_bible']})\nKeep to it: the palette, shapes, lighting, camera, "
+                f"scale and UI tokens decide anything the item leaves open.\n\n{game}")
+
+    def _judge_against(self, name, tt):
+        """The per-item part a reviewer gets for an item whose type gets the design brief or the art bible: each
+        text cut to 3,000 characters under "Judge against these". "" when neither applies."""
+        parts = []
+        game = self.design_brief_text(limit=3000)
+        if game and self._gets(name, tt, "design_brief", DESIGN_BRIEF_TYPES):
+            parts.append(f"Design brief ({self.cfg['design_brief']}):\n{game}")
+        art = self.art_bible_text(limit=3000)
+        if art and self._gets(name, tt, "art_bible", ART_BIBLE_TYPES):
+            parts.append(f"Art bible ({self.cfg['art_bible']}):\n{art}")
+        return ("\n\n## Judge against these\n" + "\n\n".join(parts) + "\n") if parts else ""
+
+    @staticmethod
+    def _gets(name, tt, key, types):
+        """Whether a type gets a game document whole: its own true or false under key, else membership of types."""
+        own = tt.get(key)
+        return own if isinstance(own, bool) else name in types
 
     def _never_run(self, tt):
         """Rule 2's limit, for this task type: Unity is named only in a Unity project, and a type whose brief
@@ -5166,6 +5198,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     report=_cut_report(impl["summary"] or "(no report)"), stat=stat or "(empty)", diff=diff or "(empty)",
                     evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
                     scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
+            item_text += self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
             about = self.survey_brief_text(item["task_type"])
             contract_text = self.contracts_brief_text(item, "reviewer")
             if contract_text:
@@ -8350,10 +8383,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return self.cfg.packs_active(vgac=bool(self.vgac_project().get("id")))
 
     def design_brief_text(self, limit=6000):
-        """The game's design brief while the game-unity pack is on: its text, '' when the file is missing
-        or empty (the plan then asks for it), None when this is not a game project or no path is set. Only
-        a file inside the repository is read."""
-        rel = str(self.cfg.data.get("design_brief") or "").strip()
+        """The game's design brief (see _game_doc)."""
+        return self._game_doc("design_brief", limit)
+
+    def art_bible_text(self, limit=6000):
+        """The game's art bible (see _game_doc)."""
+        return self._game_doc("art_bible", limit)
+
+    def _game_doc(self, key, limit):
+        """A game document named by the setting key, while the game-unity pack is on: its text, '' when the file
+        is missing or empty (the plan then asks for it), None when this is not a game project or no path is set.
+        Only a file inside the repository is read."""
+        rel = str(self.cfg.data.get(key) or "").strip()
         if not rel or "game-unity" not in self.packs_active():
             return None
         path = os.path.normpath(os.path.join(self.repo, rel))
@@ -8588,6 +8629,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if game is not None:
             type_notes += ("\n## The game's design brief (" + self.cfg["design_brief"] + ")\n"
                            + (game or DESIGN_BRIEF_PLAN_NOTE.format(path=self.cfg["design_brief"])) + "\n")
+        art = self.art_bible_text()
+        if art is not None:                      # the planner needs only the path, not the text
+            type_notes += ("\n## The game's art bible (" + self.cfg["art_bible"] + ")\n"
+                           + (f"The art bible is {self.cfg['art_bible']}; its text goes to the art sessions." if art
+                              else ART_BIBLE_PLAN_NOTE.format(path=self.cfg["art_bible"])) + "\n")
         parts = self._plan_parts(goal)
         if self.workspace_role():
             repo_part = self.workspace.plan_text()

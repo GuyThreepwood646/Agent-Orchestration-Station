@@ -1443,6 +1443,14 @@ SCRATCH_IMAGES = """## Screenshots and images
     python -X utf8 {look} ask <image> "<question>"
     python -X utf8 {look} diff <image> <baseline>
         (pixel comparison, no model: the share of changed pixels and the changed areas)
+  Also: sheet tiles pictures into one, contrast measures text and background pairs, and colors lists the colour
+  literals in source files; none of them calls a model.
+  Once per item that makes or changes something seen, judge the final picture against the art bible's rubric
+  (or one you write from it, in a file in your scratch folder: "- name: what to look for" per row, plus "pass: 7"
+  and "floor: 5"), with a reference picture if the art bible gives one:
+    python -X utf8 {look} judge <image> --rubric <file> [--ref <picture>]
+        (a score 0 to 10 per row and a VERDICT; a fact such as "is it there" stays with check)
+  One judge call per attempt, not a loop: below its bar, make one improvement round, then report the score.
   Write checks that a stranger could judge from the picture alone ("the Start button is fully
   visible and not covered", not "the menu looks right").
 - Read state as text first where you can (a UI hierarchy dump, the console or log, test output, page

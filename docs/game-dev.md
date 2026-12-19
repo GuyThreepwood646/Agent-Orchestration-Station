@@ -202,7 +202,11 @@ itself.
   session read it. When the file is missing, the next plan starts with a `design` item that writes it from
   the game's own design documents.
 - **The art bible.** `art_bible` (default `docs/art-bible.md`) is one page: palette, shapes, lighting, camera,
-  scale, UI tokens and references. When it is missing, a plan's first art item writes it.
+  scale, UI tokens and references. When it is missing, a plan's first art item writes it. The whole text goes to
+  the ui, unity-scene, asset-3d, vgac, storyboard, visual-check, scene-check and art-2d types (a type's own
+  `art_bible` setting overrides this); other types get nothing. A reviewer of one of those items gets it, and the
+  design brief, each cut to 3,000 characters under "Judge against these". `look judge` runs once per attempt on
+  the final picture, not in a loop.
 - **Planning rules for games.** The core loop is made playable from the boot scene before breadth; every
   item that adds something a player uses says in its pass mark how a player reaches it in PlayMode, and one that
   adds a player action says what the player sees, hears and feels at once (within about 100 ms); numbers
