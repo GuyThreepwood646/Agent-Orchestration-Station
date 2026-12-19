@@ -576,6 +576,8 @@ def make_handler(app, port):
                         return self._send(200, {"result": eng.add_unity_check()})
                     eng.store.kv_set("unity_check_dismissed", "1")
                     return self._send(200, {"ok": True})
+                if p == "/api/no_tests":
+                    return self._send(200, eng.accept_no_tests())
                 if p == "/api/checkout/dismiss":
                     eng.dismiss_checkout_notice()
                     return self._send(200, {"ok": True})

@@ -182,6 +182,8 @@ class Telegram:
                 "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty")
                 else [("Run a batch now", "run"), ("Not now", "not now")],
                 "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
+                # Setting a test command is a form in the dashboard: here only the risk can be accepted.
+                "no_tests": [("Accept the risk", "accept the risk")],
                 }.get(k, [])
 
     # ------------------------------------------------------------------ outgoing
@@ -252,6 +254,9 @@ class Telegram:
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
+        if k == "no_tests":
+            return (f"{tag}{n['text']}\nReply accept the risk to carry on without tests. To set a test command instead, "
+                    "open Settings in the dashboard and fill in Test command.")
         if k == "batch_untracked":
             return (f"{tag}{n['text']}\nReply clear to clear them now, or always to also clear such files by "
                     "themselves from now on.")
@@ -638,6 +643,12 @@ class Telegram:
                     eng.dismiss_batch_hold()
                     return "Left as it is: automatic batches try again by themselves."
                 return "Reply commit or stash (uncommitted changes), or run or not now."
+            if k == "no_tests":
+                if low in ("accept the risk", "accept"):
+                    eng.accept_no_tests()
+                    return ("Accepted: work merges without tests until a test command or batch check is set. "
+                            "Set one in Settings in the dashboard (Test command).")
+                return "Reply accept the risk, or set a test command in Settings in the dashboard."
             if k == "batch_untracked":
                 if low == "always":
                     return f"Done: {eng.set_clear_untracked(True) or 'nothing was in the way'}. From now on batches clear such files by themselves."

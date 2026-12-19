@@ -53,6 +53,8 @@ RESEND_WORKSPACE = """Your plan breaks the workspace's rules:
 {problems}
 Send the whole plan again, as ONLY one JSON object and nothing else, with these put right. Do not read any
 files or run anything first."""
+NO_TESTS_NOTE = ("No tests will run on this change: no test command or batch check is set, so nothing runs them before "
+                 "the merge. Judge it on the read alone. ")
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
@@ -4958,7 +4960,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                     tickets=self.ticket_note(item["id"]),
-                    tests=impl["tests_output"] or "(none named)", counts=self._test_counts(full_diff),
+                    tests=(NO_TESTS_NOTE if self.no_tests_configured() else "") + (impl["tests_output"] or "(none named)"),
+                    counts=self._test_counts(full_diff),
                     report=_cut_report(impl["summary"] or "(no report)"), stat=stat or "(empty)", diff=diff or "(empty)",
                     evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
                     scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
@@ -6057,6 +6060,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                                                   "same conversation.")
                 self.log("orchestrator", f"{reason[:80]}: {bad}; asking for the same reply again")
                 conv, resend = again, providers.RESEND_JSON.format(error=bad)
+                checked = True          # this resend is the plan's one: its check is not asked again
                 continue
             if check and not checked and code == 0 and again and prov.get("resume_args"):
                 checked = True
@@ -7475,6 +7479,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     f"{base}. AOS merges work into {base} and checks VGAC files in only there, so here "
                                     f"you do not see the agents' latest work, and VGAC files cannot be committed by "
                                     f"themselves.{mine}"})
+        if self.no_tests_due():
+            out.append({"who": "batch: automatic merge and test", "key": "notests", "kind": "no_tests",
+                        "ts": time.time(),
+                        "acts": [{"id": "set", "label": "Set one"}, {"id": "accept", "label": "Accept the risk"}],
+                        "text": "Work merges with no test command and no batch check, so nothing runs tests before a "
+                                "merge. Set a test command in Settings, or accept the risk: work then merges on the "
+                                "reviewer's read alone."})
         if self.unity_check_missing() and self.store.kv_get("unity_check_dismissed") != "1":
             out.append({"who": "batch: automatic merge and test", "key": "unitycheck", "kind": "unity_check",
                         "ts": time.time(), "command": self.UNITY_COMPILE_CHECK,
@@ -7722,6 +7733,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._unitycheck_cache = None
         self.log("batch", f"batches now compile the project in Unity ({self.UNITY_COMPILE_CHECK}) before merging")
         return f"added {self.UNITY_COMPILE_CHECK!r} to the batch checks"
+
+    def no_tests_configured(self):
+        """True when neither test_command nor a batch check is set: nothing runs tests before a merge."""
+        return not any(c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]])
+
+    def no_tests_due(self):
+        """The no-tests card (Needs you): work is merging or has merged, and nothing runs tests. Not while the survey
+        proposes a test command (its own card offers it), nor beside the Unity check card, nor once the risk is
+        accepted. Accepting is forgotten as soon as a check is set, so it applies again if the checks are cleared."""
+        if not self.no_tests_configured():
+            if self.store.kv_get("no_tests_accepted"):
+                self.store.kv_set("no_tests_accepted", "")
+            return False
+        if self.store.kv_get("no_tests_accepted") == "1":
+            return False
+        if not self.store.query("SELECT id FROM work_items WHERE status IN ('merging','merged','applied') LIMIT 1"):
+            return False
+        if any(d["key"] == "test_command" for d in self.survey_settings_diff()):
+            return False
+        return not (self.unity_check_missing() and self.store.kv_get("unity_check_dismissed") != "1")
+
+    def accept_no_tests(self):
+        """The no-tests card's Accept the risk: batches merge without tests until a check is set."""
+        self.store.kv_set("no_tests_accepted", "1")
+        self.log("batch", "no test command or batch check: merging without tests, as you accepted")
+        return {"ok": True}
 
     def dismiss_checkout_notice(self):
         """Hide the checkout notice until the branch, or either side's commits, change."""
@@ -8404,7 +8441,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 try:
                     ws = self.workspace if self.workspace_role() else None
                     r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator",
-                                        check=ws.plan_check if ws else self.contracts_plan_check,
+                                        check=ws.plan_check if ws else self.plan_check_all,
                                         resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS)
                 except _SignedOut:
                     raise ValueError(f"{pname} is signed out. Sign in from Needs you, then plan again")
@@ -8431,6 +8468,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "(headless sessions cannot ask for permission)" for d in denied.get("denied_actions", [])][:2]
                 raise ValueError("the orchestrator ended without a plan"
                                  + (": " + "; ".join(why) if why else f" (exit {code})") + f". Log: {log_path}")
+            if not ws:
+                # A plan still wrong after its one resend is kept, and the problems are logged (the contract rules
+                # keep their own warning). Checked before its items exist, as the resend saw them.
+                left = self._plan_general_problems(data)
+                if left:
+                    self.log("orchestrator", f"the plan still has {len(left)} problem(s): " + " ".join(left)[:300])
             if isinstance(data.get("dismissed"), list):
                 n = self.dismiss_findings(data["dismissed"])
                 if n:
@@ -8614,6 +8657,52 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if jira.get("tickets"):
             self.store.kv_set(f"tickets:{iid}", json.dumps(jira["tickets"]))
         return iid
+
+    PASS_MARK_MIN = 15          # shorter than this says nothing the reviewer can check
+
+    def plan_check_all(self, data):
+        """For _orch_call (a repository's own plan): every problem of a parsed plan reply, the contract rules and the
+        plan checks together, so one resend lists them all. [] when the plan is fine."""
+        return self.contracts_plan_check(data) + self._plan_general_problems(data or {})
+
+    def _plan_general_problems(self, data):
+        """Problem lines for a parsed plan's work_items that the contract rules do not cover. Checked as the plan will
+        be stored: an unknown task type is not reported, as _plan_item plans it as the first type, and the pass mark
+        is read after the game notes are added. A dependency is found as _plan_item's wiring finds it: a title of an
+        item in this plan or in flight, or an #id that exists."""
+        items = data.get("work_items")
+        if not isinstance(items, list):
+            return []
+        names = {str(w.get("title", "untitled"))[:200].strip().lower() for w in items if isinstance(w, dict)}
+        # Merged or applied items count too: a dependency on finished work is satisfied, not a mistake.
+        names |= {r["title"].strip().lower() for r in self.store.query(
+            "SELECT title FROM work_items WHERE status <> 'cancelled'")}
+        ids = {r["id"] for r in self.store.query("SELECT id FROM work_items")}
+        first_type = next(iter(self.cfg["task_types"]))
+        out = []
+        for w in items:
+            if not isinstance(w, dict):
+                continue
+            title = str(w.get("title", "untitled"))[:200]
+            who = f'Item "{title}"'
+            tt = w.get("task_type") if w.get("task_type") in self.cfg["task_types"] else first_type
+            desc = str(w.get("description", ""))
+            if len(desc) > DESCRIPTION_LIMIT:
+                out.append(f"{who}: its description is over {DESCRIPTION_LIMIT} characters; shorten it")
+            pass_mark, _ = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
+            if len(pass_mark.strip()) < self.PASS_MARK_MIN:
+                out.append(f"{who}: its pass mark is missing or too short; say what done looks like, as 2 to 6 "
+                           "yes-or-no conditions")
+            for d in w.get("depends_on") or []:
+                ref = str(d).strip()
+                found = int(ref.lstrip("#")) in ids if re.fullmatch(r"#?\d+", ref) else ref.lower() in names
+                if not found:
+                    out.append(f'{who}: it depends on "{ref}", which matches no item in this plan or in flight')
+            files = [str(f).strip() for f in (w.get("files") or []) if str(f).strip()]
+            # A dependency item's manifests and lockfiles are filled in by create_item, so it may name none.
+            if not files and tt != DEPENDENCY_TYPE and (self.cfg["task_types"][tt] or {}).get("produces") != "report":
+                out.append(f"{who}: it changes code but names no files; list the files it may touch")
+        return out
 
     def _is_unity_type(self, task_type):
         tt = self.cfg["task_types"].get(task_type) or {}

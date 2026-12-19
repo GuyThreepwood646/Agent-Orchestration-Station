@@ -235,6 +235,29 @@ def test_intake_logs_a_type_not_in_use():
     assert any("no-such-type" in m for m in msgs), msgs[:10]
 
 
+def test_no_tests_card_and_accept():
+    """With nothing to run tests, a merged item raises the no-tests card; Accept the risk (dashboard, or the phone's
+    reply) keeps it away until a check is set, and clearing the checks again brings it back."""
+    from aos.telegram import Telegram
+    e = engine(make_repo("no_tests_card", {"a.py": "# a\n"}))
+    kind = next(iter(e.cfg["task_types"]))
+    cards = lambda: [n for n in e.needs_you() if n["kind"] == "no_tests"]
+    assert not cards(), "nothing merged yet: no card"
+    e.create_item("merged one", "d", kind, ["a.py"], [], 5, "merged")
+    assert [a["id"] for a in cards()[0]["acts"]] == ["set", "accept"], cards()
+    assert Telegram._buttons(cards()[0]) == [("Accept the risk", "accept the risk")]
+    reply = Telegram._act(Telegram.__new__(Telegram), e, {"kind": "no_tests", "item": None}, "accept the risk",
+                          "accept the risk")
+    assert "Accepted" in reply and not cards(), reply
+    c = e.cfg.data
+    c["test_command"] = "python -c pass"
+    e.cfg.update(c)
+    assert not cards(), "a test command is set: no card"
+    c["test_command"] = ""
+    e.cfg.update(c)
+    assert len(cards()) == 1, "the risk is forgotten once the checks change"
+
+
 if __name__ == "__main__":
     import traceback
     failed = 0

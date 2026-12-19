@@ -276,6 +276,19 @@ the same conversation, listing the problems. If the second plan still breaks the
 adds a contract warning to the notes of the items concerned, and shows a warning with **Plan the missing
 items** and **Dismiss**. The warning goes away by itself once those items are merged or dropped.
 
+The plan checks beside the contract rules: an empty or very short pass mark (under 15 characters, after the
+game notes are added), a description over 4000 characters, a dependency that matches no item in the plan or in
+flight, and no files on an item that changes code (report types are exempt). They share the same one resend,
+which lists every problem at once. A plan still wrong after it is kept and the problems are logged. An unknown
+task type is not a problem: AOS plans it as the first task type. A plan reply that had to be asked for again
+for being unreadable is not checked again, so one plan is never resent twice.
+
+No tests: when neither test command nor batch check is set and work is merging or has merged, Needs you shows
+a card with **Set one** (opens Settings) and **Accept the risk**. On the phone only **Accept the risk** is
+offered. Accepting is remembered until a test command or batch check is set, and the reviewer is told that no
+tests run on the change. The card is not shown while the survey proposes a test command, or beside the Unity
+check card.
+
 The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
 reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**
 and **Details**. Approve lets it start. Refuse cancels it. Work without me does not approve these.

@@ -43,7 +43,7 @@ def wait(e, cond, timeout=90):
 
 def item(title, files):
     return {"title": title, "description": "d", "task_type": "t", "files": files, "independent": True,
-            "independent_reason": "alone"}
+            "independent_reason": "alone", "pass_mark": "1. the change is made. 2. the tests pass."}
 
 
 class Scene:
@@ -202,7 +202,7 @@ def case_c_plan_prompt_and_check():
     got = s.plan([item("change save", ["api/saves.py"])],
                  [item("change save", ["api/saves.py"]), item("update ui", ["web/ui.py"])])
     assert len(got) == 2, len(got)
-    assert "breaks the project's contract rules" in got[1] and 'Item "change save" changes contract save-api (api)' in got[1]
+    assert "breaks these rules" in got[1] and 'Item "change save" changes contract save-api (api)' in got[1]
     assert "web/**" in got[1] and "## Goal" not in got[1], "only the problems are sent again"
     rows = e.store.query("SELECT * FROM work_items ORDER BY id")
     assert [r["title"] for r in rows] == ["change save", "update ui"], rows
@@ -221,6 +221,25 @@ def case_c_plan_prompt_and_check():
     s.plan([item("fine", ["other.py"])])
     assert not e.store.kv_get("contracts:plan_warning")
     print("OK (c) Contracts block in the plan prompt; a plan missing a user is asked again once, then kept with a warning")
+
+
+def case_c2_plan_faults():
+    s = Scene("c2_faults", paused=True)
+    e = s.e
+    # Three faults the contract rules do not see: an empty pass mark, a dependency that matches nothing, and an item
+    # that changes code with no files. One resend names all three; a second bad reply is kept, not asked again.
+    bad = [{**item("no mark", ["api/saves.py"]), "pass_mark": ""},
+           {**item("needs ghost", ["web/ui.py"]), "depends_on": ["no such item"]},
+           {**item("no files", []), "description": "d"}]
+    got = s.plan(bad)
+    assert len(got) == 2, f"one resend, then no more: {len(got)}"
+    for part in ("pass mark is missing", 'depends on "no such item"', "changes code but names no files"):
+        assert part in got[1], (part, got[1][-800:])
+    assert len(e.store.query("SELECT id FROM work_items")) == 3, "the plan is kept as the reply came"
+    # A good plan causes no extra call.
+    got = s.plan([item("fine", ["other.py"])])
+    assert len(got) == 1, f"a good plan is asked once: {len(got)}"
+    print("OK (c2) three plan faults get one resend that names all of them; a good plan costs no extra call")
 
 
 def case_d_approval():
@@ -306,6 +325,7 @@ def main():
     case_a_candidates()
     case_b_nothing_without_contracts()
     case_c_plan_prompt_and_check()
+    case_c2_plan_faults()
     case_d_approval()
     case_e_briefs_docs_drift()
     print("ALL OK")
