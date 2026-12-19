@@ -45,7 +45,7 @@ Back to the [README](../README.md).
 6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
    targeted check (without a shell, and only if it starts with an allowed program). A failing check
    sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
-   the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
+   the pass mark, with AOS's review rules, and accepts it or sends it back with numbered
    findings. You can also accept or send back by hand. The reviewer gets the diff stat and the claimed
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
    A small change of the types in `review.skip_small` skips review only when the item claims files,
@@ -365,7 +365,9 @@ approve or correct it in Needs you.
 
 What a plan prompt sends. A plan does not repeat the whole project history. It sends only the reports
 the records have not taken in yet, the open findings, the tried and dropped rows and the goal for this
-wave. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
+wave. Tried and dropped lists only the chains of attempts that were given up: each once, by its last
+attempt, with a short reason. A chain is left out when any attempt in it merged, applied or reported or
+is still going, or when a plan replaced it. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
 beyond the first few are in `.aos/findings.md`, and the starting request of a goal run is in
 `.aos/goal-run.md`. Each section has a character budget (`plan_budgets` in [Configuration](configuration.md)),
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its
@@ -445,9 +447,13 @@ Items that ended with no changes (ALREADY DONE) also give findings: their FINDIN
 
 ## What review checks
 
-Reviewers judge by reading. Proof that needs running (compiling, tests, timing) is the batch's job, so
-a reviewer that finds no defect accepts and says what the batch's test run should confirm; it never
-sends back only because something is unproven. If a review sends back an attempt that changed nothing
+Reviewers judge by reading, in a fixed order: each pass-mark condition; the whole change (other users of
+what the diff changes, docs, replaced code left behind); error and boundary paths; tests; and what the
+report says was left undone. A bug fix, or a change to behaviour someone relies on, needs a test or a
+stated reason in the report. The rules are AOS's own, not the model-router skill's. Proof that needs
+running (compiling, tests, timing) is the batch's job, so a reviewer that finds no defect accepts and says what
+the batch's test run should confirm. Apart from a missing test, it never sends back only because something is
+unproven. If a review sends back an attempt that changed nothing
 since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
 settle waits for you to accept or send back.
 

@@ -17,8 +17,6 @@ import re
 import shutil
 import time
 
-from .policy import sections
-
 COPY_DIR = ".agents/plugins/aos-guard/skills"      # inside a worktree; git-ignored
 BUNDLED_PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aos-skills")
 BUNDLED = os.path.join(BUNDLED_PLUGIN, "skills")
@@ -70,29 +68,107 @@ def suggested_for(task_type, installed, packs=None):
 
 
 INLINE_CAP = 6000
-KEEP_HEADINGS = ("rules", "never", "always", "not your job", "definition of done", "quality bar", "report",
-                 "when this applies", "workflow", "references")
+# What an inline brief keeps, most valuable to a worker first: heading words for each rank. A heading takes
+# the first rank it matches; one that matches none is only named. Ranks below WORKFLOW_RANK are the craft.
+KEEP_RANKS = (
+    ("definition of done", "what you do", "output"),                                  # the job
+    ("how to think",),
+    ("rules", "never", "always"),
+    ("quality bar", "when you are done"),
+    ("not your job", "not for"),
+    ("report", "limits to state"),
+    ("workflow", "method", "read in this order", "how to find", "size limit"),
+    ("when this applies", "references"),
+)
+JOB_RANK, WORKFLOW_RANK = 0, 5
+
+
+def _split_sections(text):
+    """(text above the first '## ' heading, {heading: body}). A '## ' line inside a ``` block is part of
+    its section, so a skill can show the format it wants without that format splitting it up."""
+    head, secs, cur, fenced = [], {}, None, False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if not fenced and line.startswith("## "):
+            cur = line[3:].strip()
+            secs[cur] = []
+        else:
+            (head if cur is None else secs[cur]).append(line)
+    return "\n".join(head).strip(), {h: "\n".join(b).strip() for h, b in secs.items()}
+
+
+def _fit(body, limit):
+    """body cut to at most limit characters between paragraphs, list items or '###' parts, never inside a
+    ``` block. '' when not even the first of them fits."""
+    if len(body) <= limit:
+        return body
+    lines, fenced, ends = body.split("\n"), False, []
+    for i, line in enumerate(lines):
+        if not fenced and i and (not line.strip() or re.match(r"(- |\d+\. |### |```|\|)", line)
+                                 and not (line.startswith("|") and lines[i - 1].startswith("|"))):
+            ends.append(i)
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+    best = ""
+    for i in ends:
+        part = "\n".join(lines[:i]).rstrip()
+        if len(part) > limit:
+            break
+        best = part
+    # A lone '### ' line or a lead-in ending in ':' says nothing without what follows it.
+    while best and (best.rsplit("\n", 1)[-1].startswith("### ") or best.endswith(":")):
+        best = best.rsplit("\n", 1)[0].rstrip() if "\n" in best else ""
+    return best
 
 
 def inline_text(text, folder):
-    """The part of a SKILL.md an inline brief pastes. Keeps the text above the first '## ' heading and the
-    sections whose heading matches KEEP_HEADINGS, cut at INLINE_CAP characters. Then one line names the
-    other headings and the file to read for them. A file with no '## ' headings is cut at INLINE_CAP."""
+    """The part of a SKILL.md an inline brief pastes: the text above the first '## ' heading, then sections
+    by their value to a worker (KEEP_RANKS), at most INLINE_CAP characters. The job goes in whole; the other
+    craft sections share what is left, the long ones cut, so none of them is pushed out; then the workflow and
+    references take what remains. The last lines name what was cut and left out and the file to read for it.
+    A file with no '## ' headings is cut at INLINE_CAP."""
     path = f"{folder}/SKILL.md"
-    secs = sections(text)
+    head, secs = _split_sections(text)
     if not secs:
         if len(text) <= INLINE_CAP:
             return text
         return text[:INLINE_CAP] + f"\n...(shortened; the rest is in {path})"
-    head = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0].strip()
-    keep = [h for h in secs if any(k in h.lower() for k in KEEP_HEADINGS)]
-    body = "\n\n".join(p for p in [head] + [f"## {h}\n{secs[h]}" for h in keep] if p).strip()
-    if len(body) > INLINE_CAP:
-        body = body[:INLINE_CAP] + f"\n...(shortened; the rest is in {path})"
-    other = [h for h in secs if h not in keep]
-    if not other:
-        return body
-    return body + f"\n\nOther sections of this skill (read {path} when the task needs them): " + ", ".join(other)
+    head = _fit(head, INLINE_CAP)
+    ranks = {}
+    for h in secs:
+        rank = next((i for i, words in enumerate(KEEP_RANKS) if any(w in h.lower() for w in words)), None)
+        if rank is not None:
+            ranks[h] = rank
+    order = sorted(ranks, key=ranks.get)        # stable: file order within a rank
+    kept, room = {}, INLINE_CAP - len(head)
+
+    def take(h, limit):
+        nonlocal room
+        title = f"\n\n## {h}\n"
+        body = _fit(secs[h], min(limit, room) - len(title))
+        if body:
+            kept[h] = body
+            room -= len(title) + len(body)
+
+    for h in order:
+        if ranks[h] == JOB_RANK:
+            take(h, room)
+    # Shortest first: what a short section does not need of its share goes to the longer ones.
+    craft = sorted((h for h in order if JOB_RANK < ranks[h] < WORKFLOW_RANK), key=lambda h: len(secs[h]))
+    for n, h in enumerate(craft):
+        take(h, room // (len(craft) - n))
+    for h in order:
+        if ranks[h] >= WORKFLOW_RANK:
+            take(h, room)
+    body = "\n\n".join(p for p in [head] + [f"## {h}\n{kept[h]}" for h in order if h in kept] if p).strip()
+    short = [h for h in order if h in kept and kept[h] != secs[h]]
+    other = [h for h in secs if h not in kept]
+    if short:
+        body += f"\n\nCut short above (the rest is in {path}): " + ", ".join(short)
+    if other:
+        body += f"\n\nOther sections of this skill (read {path} when the task needs them): " + ", ".join(other)
+    return body
 
 
 def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):

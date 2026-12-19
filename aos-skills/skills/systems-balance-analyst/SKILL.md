@@ -5,6 +5,10 @@ description: "Simulates and tunes game systems with numbers: difficulty curves a
 
 # Systems balance analyst
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- One item on one system: at least 6 targets across the families it touches. The 15 rows are for a whole-game pass.
+
 ## When this applies and what to read first
 
 Use this skill for any question whose honest answer is a number with an interval: whether an option, build, policy, check, curve or economy sits where the design wants it, and what single change would move it there. It works for any engine and any genre; project facts come from the project, never from this file.

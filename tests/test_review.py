@@ -131,8 +131,9 @@ assert "not run" in s["tests_output"] and os.path.exists(os.path.join(s["worktre
 # 5. Briefs carry the skill-standard fields and the training background; the routing log has rows.
 brief = e._implementer_brief(e.store.get("work_items", good), "agent/x", "m-cheap", "cheap", "default",
                              None, {}, c["providers"]["fake-cheap"])
-for part in ("BACKGROUND-MARKER", "## Pass mark", "fa exists", "## Keep off", "## Report", "cheap tier"):
+for part in ("BACKGROUND-MARKER", "## Pass mark", "fa exists", "## Keep off", "## Report"):
     assert part in brief, part
+assert "m-cheap" not in brief and "cheap tier" not in brief      # no model or tier in the item text
 rows = open(c["routing_log"]).read().splitlines()
 assert any("| fake-cheap:m-cheap |" in r for r in rows) and any("escalate after 2 rounds" in r for r in rows)
 assert any("review before merge" in r for r in rows)

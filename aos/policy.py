@@ -1,4 +1,4 @@
-"""Reads the model-router skill and the project's training document at run time.
+"""Reads the model-router skill (planning) and the project's training document at run time.
 
 Only the sections each prompt needs are pasted in, so prompts stay small (skill section 11) and
 edits to the skill or the training document take effect on the next plan, brief or review.
@@ -16,11 +16,21 @@ FALLBACK = {
               "by warrant a higher tier."),
     "split": ("Piece size matters more than model choice. One item per small unit: a file, a module, a few "
               "pages of a doc. For coding, name the targeted test or build command that checks the item."),
-    "review": ("Read the diff at the key functions and risky changes. Check scope: nothing outside the brief, "
-               "no leftover debug flags, skipped tests or dead code. Check that new tests would fail without "
-               "the change. Sniff-test every result, pass or fail. Send back numbered findings, each specific "
-               "enough to act on without asking."),
 }
+
+# The reviewer's rules are AOS's own, not the skill's: the skill's are written for an orchestrator that runs
+# commands and approves commits, and the reviewer only reads. The order of checks is in REVIEW_BRIEF.
+REVIEW_RULES = """\
+- Read the changed functions and risky lines in their files, not only the hunks: a clean stat hides wrong logic.
+- Treat the report as claims. Check in the code the ones your verdict rests on, above all surprising ones.
+- Follow the values: wrong conditions, off-by-one limits, swapped arguments, empty or missing input, state
+  left behind by an early return, two sessions or requests at once.
+- Leftovers are defects: debug output or flags, skipped or disabled tests, environment bypasses, dead code.
+- A test counts when it would fail without the change. One that only restates the code, or takes its
+  expected values from the code's own output, proves nothing.
+- A new check, gate or setting must be able to fail, and must change what it says it changes.
+- UI and pictures: open the evidence. The right screen, size and state (empty, loading, error, long text),
+  nothing hidden, cut off or overlapping, labels as asked."""
 
 
 def _expand(path):
@@ -67,12 +77,42 @@ PLAN_HEADINGS = re.compile(r"rules|plan|planning|override|never|always", re.I)
 TRIED_CAP = 2000
 # Most database rows sent in Tried and dropped; they come before the knowledge bullets.
 DB_FIRST = 12
+# Statuses of an attempt that did not succeed. Any other ("retried" aside) succeeded or is still in progress.
+UNSUCCESSFUL = ("cancelled", "failed", "no_changes", "test_failed", "sent_back", "conflict")
+# Longest reason shown beside a Tried and dropped item; short, so many items still fit under TRIED_CAP.
+REASON_CAP = 80
 # One line never takes more than this, so one long review cannot fill the cap.
 LINE_CAP = 300
 
 
 def _clip(line):
     return line if len(line) <= LINE_CAP else line[:LINE_CAP - 3] + "..."
+
+
+def _dropped_ids(store, limit):
+    """The ids, newest first, of the chains (attempts linked by parent_id) that were given up, each by its last
+    attempt. A chain is left out when any attempt in it succeeded or is still in progress, and when a plan
+    replaced it (the "Replaced by" mark Engine._apply_replaces leaves): that work moved to other items. Two
+    queries of small columns, so it stays cheap with thousands of items."""
+    rows = sorted(store.query("SELECT id, parent_id, status, substr(notes, 1, 13) mark FROM work_items"),
+                  key=lambda r: r["id"])
+    # The kv mark is kept because a stopped session rewrites its item's notes when it ends.
+    replaced = {r["k"] for r in store.query("SELECT k FROM kv WHERE k LIKE 'replaced:%'")}
+    root, last, kept = {}, {}, set()
+    for r in rows:                      # oldest first: a parent is always older than its retry
+        top = root[r["id"]] = root.get(r["parent_id"], r["id"])
+        last[top] = r
+        if (r["status"] not in UNSUCCESSFUL + ("retried",) or r["mark"] == "Replaced by #"
+                or f"replaced:{r['id']}" in replaced):
+            kept.add(top)
+    ids = [r["id"] for top, r in last.items() if top not in kept and r["status"] in UNSUCCESSFUL]
+    return sorted(ids, reverse=True)[:limit]
+
+
+def _reason(row):
+    """Why an attempt did not succeed, in one short line: its review, or else its notes."""
+    text = " ".join(str(row["review"] or row["notes"] or "").split())
+    return text if len(text) <= REASON_CAP else text[:REASON_CAP - 3] + "..."
 
 
 def cut_section(text, limit, path=""):
@@ -121,9 +161,7 @@ class Policy:
                 "the sessions.")
 
     def review_rules(self):
-        secs = sections(self._skill("references/review-and-trials.md"))
-        text = _pick(secs, "Reviewing a helper", "Send-backs", "trustworthy test", "Sniff-test", "ways a result lies")
-        return text or FALLBACK["review"]
+        return REVIEW_RULES
 
     # ------------------------------------------------------------------ training document
     def training_path(self):
@@ -170,21 +208,22 @@ class Policy:
         return body[:limit]
 
     def tried_and_dropped(self, store, limit=30):
-        """The Tried and dropped lines for the plan, at most TRIED_CAP characters. First the failed and
-        sent-back items from the database (newest first, each with the path of its brief), then the bullets
-        of the knowledge files' Tried and dropped sections (newest file first). The reasons stay in the
-        briefs."""
+        """The Tried and dropped lines for the plan, at most TRIED_CAP characters. First the chains of
+        attempts in the database that were given up (newest first, each by its last attempt, with the reason
+        and the path of its brief), then the bullets of the knowledge files' Tried and dropped sections
+        (newest file first)."""
         kdir = os.path.join(self.cfg.dir, "records", "knowledge")
-        # Database rows first, so the recent failed and sent-back items always get through; they may not
-        # be folded into the knowledge files yet.
-        rows = store.query(
-            "SELECT id, title, status, notes, review FROM work_items WHERE status IN "
-            "('cancelled','failed','no_changes','test_failed','sent_back','conflict') ORDER BY id DESC LIMIT ?",
-            (min(limit, DB_FIRST),))
+        # Database rows first, so the recent dropped items always get through; they may not be folded into
+        # the knowledge files yet.
+        ids = _dropped_ids(store, min(limit, DB_FIRST))
+        rows = store.query(f"SELECT id, title, status, notes, review FROM work_items WHERE id IN "
+                           f"({','.join('?' * len(ids))}) ORDER BY id DESC", tuple(ids)) if ids else []
         lines = []
         for r in rows:
             title = str(r["title"] or "").replace("\n", " ")[:80]
-            lines.append(_clip(f"- #{r['id']} {title} [{r['status']}] (brief: .aos/briefs/{r['id']}.md)"))
+            why = _reason(r)
+            lines.append(_clip(f"- #{r['id']} {title} [{r['status']}]{': ' + why if why else ''} "
+                               f"(brief: .aos/briefs/{r['id']}.md)"))
         for path in knowledge_files(os.path.join(self.cfg.dir, "records")):
             secs = sections(_read(path))
             body = next((b for h, b in secs.items() if h.lower() == "tried and dropped"), "")

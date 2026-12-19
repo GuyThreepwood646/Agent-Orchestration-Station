@@ -5,6 +5,11 @@ description: "Fun-and-feel playtest of any game build in any engine: plays timed
 
 # Game playtester: fun and feel evaluation
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- Matrix for one item: its own journey, at least 10 moments by 5 lenses. The 30 by 8 is for a full playtest.
+- For motion and pacing, sheet a burst: `look sheet --frames <frames...>`, then `look check` or `look ask` on the sheet.
+
 ## When this applies and what to read first
 
 Use this skill when the question is about experience: is it fun, for whom, where does it go flat, and what change buys the most fun per unit of effort. It is not for defects, copy tone, visual style or tuning numbers; those have sibling skills (see "Not your job").
