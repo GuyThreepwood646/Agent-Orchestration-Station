@@ -138,9 +138,10 @@ def test_b_a_red_base_blames_nobody():
     assert count(root) == 2, "the batch, then the base alone; no search"
     card = next(n for n in e.needs_you() if n["kind"] == "batch_held")
     assert "fails its own tests" in card["text"] and "the base is red" in card["text"] and not card["dirty"], card
-    # The retry runs the batch, not the base's tests again for the same commit; the card is the same one.
+    # The retry asks the base again (its failure may have been the machine's); the card is the same one.
     batch(e, ids)
-    assert count(root) == 3
+    assert count(root) == 4
+    assert not e.store.query("SELECT id FROM work_items WHERE title LIKE 'Repair%'"), "you are here: yours to decide"
     assert next(n for n in e.needs_you() if n["kind"] == "batch_held")["key"] == card["key"]
     # Put away, it stays away while the reason stays.
     said = telegram.Telegram._act(None, e, {"kind": "batch_held"}, "not now", "not now")
@@ -151,7 +152,7 @@ def test_b_a_red_base_blames_nobody():
     end = time.time() + 60
     while e.batch_lock.locked() and time.time() < end:
         time.sleep(0.2)
-    assert e.store.get("batches", bid)["status"] == "error" and count(root) == 5, count(root)
+    assert e.store.get("batches", bid)["status"] == "error" and count(root) == 6, count(root)
     assert [n for n in e.needs_you() if n["kind"] == "batch_held"]
 
 
@@ -217,6 +218,107 @@ def test_e_a_moved_base_or_files_in_the_way_set_no_timed_hold():
     open(os.path.join(repo, "one.txt"), "w").write("mine\n")
     b = batch(e, ids)
     assert b["status"] == "error" and e.held_untracked and e.batch_hold is None, (b, e.batch_hold)
+
+
+def test_f_a_base_that_failed_once_by_accident_does_not_block():
+    e, repo, root = make("accident", red="x\n")
+    ids = [item(e, repo, "bad_one"), item(e, repo, "good")]
+    assert batch(e, ids)["status"] == "error"
+    check = os.path.join(root, "check.py")
+    text = open(check).read()
+    open(check, "w").write(text.replace("red.txt", "never.txt"))      # same commit, and now it passes
+    b = batch(e, ids)
+    assert b["merged"] == [ids[1]] and b["failed"] == [ids[0]] and not e._base_red and not e._hold_streak, b
+
+
+def test_g_away_a_failing_base_gets_one_repair_that_lands_alone():
+    e, repo, root = make("repair", red="x\n")
+    e.away = True
+    repairs = lambda: e.store.query("SELECT * FROM work_items WHERE title LIKE 'Repair%'")
+    ids = [item(e, repo, "one")]
+    waits = []
+    for n in range(5):
+        batch(e, ids)
+        waits.append(round((e.batch_hold[0] - time.time()) / 60))
+        assert len(repairs()) == (0 if n == 0 else 1), (n, repairs())
+    assert waits == [10, 20, 40, 60, 60], waits
+    fix = repairs()[0]
+    assert "the base is red" in fix["description"] and fix["task_type"] == "bugfix", fix
+    assert e.maybe_auto_batch() is None, "held"
+    # The repair is accepted: it does not wait for the hold, and goes without the others.
+    git(repo, "checkout", "-q", "-b", "fix", "main")
+    git(repo, "rm", "-q", "red.txt")
+    git(repo, "commit", "-qm", "fix")
+    git(repo, "checkout", "-q", "main")
+    sid = e.store.insert("sessions", role="implementer", provider="fake", model="m", status="done", branch="fix",
+                         started=time.time())
+    e.store.update("work_items", fix["id"], status="ready", ready_at=time.time() + 1, session_id=sid)
+    e.cfg.trusted or e.cfg.trust()
+    bid = e.maybe_auto_batch()
+    end = time.time() + 60
+    while e.batch_lock.locked() and time.time() < end:
+        time.sleep(0.2)
+    assert bid and e.store.get("batches", bid)["merged"] == [fix["id"]], (bid, e.batch_hold)
+    assert status(e, ids) == ["ready"] and batch(e, ids)["merged"] == ids
+
+
+def test_h_a_repair_that_does_not_work_is_blamed_not_held():
+    e, repo, root = make("badfix", red="x\n")
+    ids = [item(e, repo, "try")]
+    e.store.kv_set(f"base_fix:{ids[0]}", "x")
+    b = batch(e, ids)
+    assert b["status"] == "done" and b["failed"] == ids and "the base is red" in dict(e._next)[ids[0]], b
+
+
+def test_i_a_unity_run_killed_from_outside_is_the_machines():
+    e, repo, root = make("cut")
+    said = os.path.join(root, "unity.py")
+    runs = os.path.join(root, "unity_runs")
+    open(said, "w").write("import os, sys\n"
+                          f"p = {runs!r}\n"
+                          "n = int(open(p).read()) if os.path.exists(p) else 0\n"
+                          "open(p, 'w').write(str(n + 1))\n"
+                          "lines = open(sys.argv[1]).read().split('|')\n"
+                          "text = lines[min(n, len(lines) - 1)]\n"
+                          "print(text); sys.exit(0 if 'successfully' in text else 1)\n")
+    script = os.path.join(root, "script")
+    e.tools.build = lambda name, argv, cwd: ([sys.executable, said, script], cwd)
+    e.tools.seed_library = lambda project: None
+
+    def go(text):
+        open(script, "w").write(text)
+        open(runs, "w").write("0")
+        code, out = e.tools.run("unity", ["unity", "-quit"], repo, 60, lambda need: (True, None, ""))
+        return code, out, int(open(runs).read())
+    code, out, n = go("Initialized.|Exiting batchmode successfully now!")
+    assert code == 0 and n == 2, (code, out, n)
+    code, out, n = go("it timed out somewhere")
+    assert code == -1 and n == 2 and "stopped from outside" in out and "timed out" not in out, (code, out, n)
+    code, out, n = go("error CS0246\nAborting batchmode due to failure: Scripts have compiler errors.")
+    assert code == 1 and n == 1 and "CS0246" in out, (code, out, n)
+    code, out, n = go("Aborting batchmode due to fatal error: It looks like another Unity instance is running")
+    assert code == -1 and n == 2 and "another Unity" in out, (code, out, n)
+
+
+def test_j_stop_ends_only_this_lanes_unity():
+    from aos import unity_cmd
+    logs = os.path.join(WORK, "stop")
+    os.makedirs(logs)
+    mine, other = os.path.join(logs, "mine"), os.path.join(logs, "other")
+    nap = [sys.executable, "-c", "import time; time.sleep(120)", "-projectPath"]
+    a, b = subprocess.Popen(nap + [mine]), subprocess.Popen(nap + [other])
+    try:
+        open(unity_cmd.pid_file(mine, logs), "w").write(str(b.pid))       # a reused id: not this lane's process
+        unity_cmd.stop(mine, logs)
+        assert b.poll() is None, "stopped another project's Unity"
+        open(unity_cmd.pid_file(mine, logs), "w").write(str(a.pid))
+        unity_cmd.stop(mine, logs)
+        a.wait(30)
+        assert b.poll() is None and not os.path.exists(unity_cmd.pid_file(mine, logs))
+    finally:
+        for p in (a, b):
+            if p.poll() is None:
+                p.kill()
 
 
 if __name__ == "__main__":

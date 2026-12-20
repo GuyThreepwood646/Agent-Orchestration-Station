@@ -129,10 +129,14 @@ Back to the [README](../README.md).
    happens to the items; it is measured in the optimizer data ([Reports](reports.md)).
 
    An item is blamed only for what is its own:
-   - When the first run of a batch fails, the base branch is tested by itself (once per base commit). If
-     it fails too, nobody is blamed: the items stay ready, and Needs you says the base fails its own tests,
+   - When the first run of a batch fails, the base branch is tested by itself (a pass is remembered for that
+     commit, a failure never is). If it fails too, nobody is blamed: the items stay ready, and Needs you says the base fails its own tests,
      with the first lines of the output, with **Run a batch now** (which tests the base again) and
-     **Not now**. Automatic batches try again after 10 minutes.
+     **Not now**. Automatic batches try again after 10 minutes and test the base afresh. With Work without
+     me on, the waits grow (10, 20, 40, then 60 minutes), and a base that fails two batches in a row gets one
+     repair item, which merges by itself ahead of what waits. The retries run tests only, no agents.
+   - A Unity run that was killed from outside, or found the project open in another Unity, is run once more; if that ends
+     the same way it is the machine's fault, like a timeout. The guard refuses commands that stop programs by name.
    - An item is run a second time before it is blamed. If it passes, it merges with the rest and the batch
      log says the first run was not repeatable.
    - A timeout, a tool that stayed busy or had no room, and a test machine's timeout are the machine's

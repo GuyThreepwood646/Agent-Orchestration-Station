@@ -202,6 +202,29 @@ IMP_NO = [
 for c in IMP_NO:
     expect(imp, c, False, "implementer")
 
+# ---- stopping programs by name hits other sessions' and AOS's own runs; by process id is fine
+KILL_NO = [
+    'taskkill //F //T //IM Unity.exe; sleep 3; tasklist | grep -i "python\\|Unity.exe"',      # what a session really ran
+    "taskkill /F /IM Unity.exe", "taskkill.exe /im node.exe /f", 'taskkill /F /FI "IMAGENAME eq Unity.exe"',
+    "taskkill -F -IM Unity.exe", "Stop-Process -Name Unity -Force", "spps -n Unity", "Stop-Process -ProcessName Unity",
+    "Get-Process Unity | Stop-Process -Force", "Get-Process Unity | ForEach-Object { $_.Kill() }",
+    "(Get-Process Unity).Kill()", "Stop-Process -Id (Get-Process Unity).Id", "$p = Get-Process Unity; Stop-Process $p",
+    "pkill -f Unity", "killall Unity", "kill $(pgrep Unity)", "ps -W | grep Unity | awk '{print $1}' | xargs kill -9", "pgrep Unity | xargs kill -9",
+    'powershell -Command "Stop-Process -Name Unity"', 'cmd /c "taskkill /IM Unity.exe"',
+    "wmic process where name='Unity.exe' delete", "PIDS=$(tasklist | grep Unity); taskkill //PID $PIDS",
+    "for p in $(tasklist | grep Unity); do taskkill //PID $p; done",
+]
+KILL_OK = ["taskkill /F /T /PID 1234", "taskkill //PID 1234 //F", "Stop-Process -Id 1234 -Force", "kill 1234", "kill -9 $!",
+           "tasklist | grep -i unity", "Get-Process Unity", "grep -rn taskkill docs", 'rg "taskkill /IM" docs',
+           "Get-Process -Id 12 | Stop-Process",
+           """pid=$(ps -ef | grep "[s]h .aos-scratch/b.sh" | awk '{print $2}'); kill $pid""",      # its own script, by path
+           f"python -X utf8 {UNITY} --stop"]
+for c in KILL_NO:
+    expect(imp, c, False, "kill by name")
+    expect(dict(imp_unity, worktree=wt), c, False, "kill by name")
+for c in KILL_OK:
+    expect(imp, c, True, "kill by id")
+
 # ---- the word "git" as an argument (a pattern or a path) is not a git call; git run through a wrapper,
 # a shell or a pipe into one still is.
 GIT_WORD_OK = ["grep git a.py", "rg git docs", 'rg "git push" docs', "Select-String -Pattern git x.txt", "cat git/x.txt",

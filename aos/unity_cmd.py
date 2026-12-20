@@ -14,7 +14,12 @@ works over several frames and calls EditorApplication.Exit itself (one that ente
 say) needs Unity to stay up: pass --no-quit with its -executeMethod. Unity then runs until the method
 exits it, or until a hard time limit (30 minutes, or --timeout-min N; never past the coordinator's own
 limit), when the wrapper kills Unity and its helper processes and exits with code 124.
+
+To stop a run you started in this lane, and nothing else:
+    python -X utf8 <AOS>/aos/unity_cmd.py --stop
+Never stop Unity by name: other sessions, AOS's own checks and the user run it too.
 """
+import hashlib
 import os
 import re
 import shutil
@@ -38,6 +43,58 @@ def kill_tree(p):
         pass
 
 
+def pid_file(project, logs):
+    """Where a lane's running Unity is noted, for --stop."""
+    key = hashlib.sha1(os.path.normcase(os.path.abspath(project)).encode("utf-8")).hexdigest()[:12]
+    return os.path.join(logs, f"unity-lane-{key}.pid")
+
+
+def command_line(pid):
+    """The command line of a running process, or ''."""
+    if os.name == "nt":
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+               f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"]
+    else:
+        cmd = ["ps", "-o", "args=", "-p", str(int(pid))]
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                              timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def stop(project, logs):
+    """--stop: end this lane's Unity run. The process must still be one on this project: Windows reuses ids."""
+    path = pid_file(project, logs)
+    try:
+        with open(path, encoding="utf-8") as f:
+            pid = int(f.read())
+    except (OSError, ValueError):
+        print("No Unity run of this lane is going.")
+        return 0
+    if os.path.normcase(project) not in os.path.normcase(command_line(pid)):
+        print("No Unity run of this lane is going.")
+    else:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            os.kill(pid, 9)
+        print(f"Stopped this lane's Unity run (process {pid}).")
+    forget(path, pid)
+    return 0
+
+
+def forget(path, pid):
+    """Remove a lane's note, unless a newer run has written its own."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            mine = f.read().strip() == str(pid)
+        if mine:
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def main(argv):
     exe = os.environ.get("AOS_UNITY_EXE", "")
     project = os.environ.get("AOS_UNITY_PROJECT", "")
@@ -47,6 +104,9 @@ def main(argv):
     if not project or not os.path.isdir(os.path.join(project, "ProjectSettings")):
         print(f"No Unity project at {project!r}.")
         return 2
+    logs = os.environ.get("AOS_UNITY_LOG_DIR") or project
+    if "--stop" in argv:
+        return stop(project, logs)
     args, i, no_quit, own_limit = [], 0, False, None
     while i < len(argv):                       # the coordinator owns these; drop the session's copies
         a = argv[i]
@@ -78,7 +138,6 @@ def main(argv):
         print(f"First run in this lane: copying the Unity Library from {seed} (once; this can take a while).", flush=True)
         shutil.copytree(seed, lib, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"), dirs_exist_ok=True)
     graphics = os.environ.get("AOS_UNITY_GRAPHICS") == "1"
-    logs = os.environ.get("AOS_UNITY_LOG_DIR") or project
     saved = os.path.join(logs, f"unity-lane-{time.strftime('%Y%m%d-%H%M%S')}.log")
     try:
         os.makedirs(logs, exist_ok=True)
@@ -100,6 +159,12 @@ def main(argv):
     if not graphics:
         print("Unity has no graphics device in this lane (-nographics): rendering and pictures will fail.", flush=True)
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    note = pid_file(project, logs)
+    try:
+        with open(note, "w", encoding="utf-8") as f:
+            f.write(str(p.pid))
+    except OSError:
+        pass
     late = ""
     try:
         code = p.wait(timeout=timeout)
@@ -109,6 +174,7 @@ def main(argv):
         code, late = 124, f"\nUnity timed out after {timeout / 60:g} minutes and was stopped."
         if no_quit:
             late += " With --no-quit the method must call EditorApplication.Exit when it is done."
+    forget(note, p.pid)
     try:
         with open(saved, encoding="utf-8", errors="replace") as f:
             out = f.read() + late

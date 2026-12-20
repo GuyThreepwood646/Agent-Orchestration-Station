@@ -176,6 +176,14 @@ def _db_id(path):
         return None
 
 
+class _BaseFails(RuntimeError):
+    """The base branch fails its own tests. tree: the base's tree; output: the failing check's output."""
+
+    def __init__(self, said, tree, output):
+        super().__init__(said)
+        self.tree, self.output = tree, output
+
+
 class _BatchWaitsElsewhere(RuntimeError):
     """A batch stopped for something that needs no timed hold: the base moved (the next one tests on the new
     base), or files are in the way of the merge (held_untracked does the waiting)."""
@@ -286,6 +294,7 @@ VGAC_SECTION = "## VGAC builds (from AOS)"
 VGAC_SECTION_END = "(End of the VGAC build state.)"
 # The goal in each brief (characters), its sibling items (lines) and "Built before you" (characters).
 PLAN_GOAL_CAP, SIBLING_LINES, BUILT_CAP = 600, 12, 2500
+HOLD_WAITS = (10, 20, 40, 60)     # minutes before a held batch is tried again: the first, or with Work without me on each in turn
 AWAY_PLAN_ANSWER = ("I am away and cannot answer now. Decide each question yourself: take the option you would "
                     "recommend, state the assumption in the item's description, and plan on.")
 VGAC_HELD_NOTE = "Needs you in VGAC: "      # an item waiting on a build the user must fix or continue
@@ -922,7 +931,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.orch_busy = ""
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
         self.batch_hold_dismissed = ""   # the reason of a hold whose card you dismissed
-        self._base_checks = {}     # (base tree, checks) -> "" when the base passes alone, else its first lines
+        self._base_checks = {}     # (base tree, checks) -> True once the base passed alone; a failure is not kept
+        self._base_red = {}        # base tree -> batches in a row that found it failing
+        self._hold_streak = 0      # batches in a row that ended in a hold
+        self._hold_set_at = 0.0
         # {"target", "same", "differ"}: the last batch could not fast-forward the main checkout because
         # untracked files there are in the way. Batches wait until they are cleared (by you, or by
         # themselves with batch.clear_untracked on).
@@ -9573,8 +9585,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not (b["auto"] or self.away) or self.batch_lock.locked() or self.paused or self._draining \
                 or not self.cfg.trusted:
             return
-        if self.batch_hold and time.time() < self.batch_hold[0]:
-            return                       # a batch just failed for a reason retrying will not fix
+        ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at")
+        repair = any((it["ready_at"] or 0) > self._hold_set_at and self._is_base_fix(it) for it in ready)
+        if self.batch_hold and time.time() < self.batch_hold[0] and not repair:
+            return                       # a batch just failed: wait, unless the base's repair has come in since
         if self.remote_hold():
             return                       # the base and the remote diverged: waits for you in Needs you
         if self.held_untracked:
@@ -9593,7 +9607,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except Exception as e:                                  # noqa: BLE001
                 self.log("batch", f"could not look at the untracked files in the way: {e}")
                 return
-        ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at")
         if not ready:
             return
         oldest_wait = (time.time() - (ready[0]["ready_at"] or time.time())) / 60
@@ -9602,11 +9615,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # Batching only saves time by sharing one test run. With nothing to run, every wait is lost time.
         untested = not any(c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]])
         if len(ready) >= b["min_items"] or oldest_wait >= b["max_wait_minutes"] or nothing_else_coming \
-                or untested or now or self._ready_blocks_queued(ready):
+                or untested or now or repair or self._ready_blocks_queued(ready):
             try:
                 return self.run_batch()
             except ValueError as e:
-                self.batch_hold = (time.time() + 300, str(e))
+                self._hold_set_at = time.time()
+                self.batch_hold = (self._hold_set_at + 300, str(e))
                 self.log("batch", f"auto batch held for 5 minutes: {e}")
 
     def _unity_sharded(self, argv, wt, n, note):
@@ -9990,6 +10004,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def run_batch_now(self):
         """You asked for a batch: what is remembered about the base is checked again."""
         self._base_checks.clear()
+        self._hold_streak = 0
         self.batch_hold_dismissed = ""
         return self.run_batch()
 
@@ -10006,8 +10021,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.batch_hold = None
         if not self.batch_lock.acquire(blocking=False):
             raise ValueError("a batch is already running")
-        ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at LIMIT ?",
-                                 (self.cfg["batch"]["max_items"],))
+        ready = self.store.query("SELECT * FROM work_items WHERE status='ready' ORDER BY ready_at")
+        # The repair of a failing base goes by itself: nothing else can pass before it has landed.
+        ready = [it for it in ready if self._is_base_fix(it)][:1] or ready[:int(self.cfg["batch"]["max_items"])]
         held = []
         for it in ready:
             bad = self._protect_unapproved(it)
@@ -10280,7 +10296,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
             results = {}                    # ids tested -> (ok, fault, output): no combination runs twice by chance
             blamed = {}                     # failing item id -> the output of the run it is blamed for
-            base_ok = []                    # set once the base has passed by itself
+            # Set once the base has passed by itself. The repair of a failing base is judged on its own result:
+            # the base is known to fail without it.
+            base_ok = [True] if any(self._is_base_fix(i) for i in items) else []
 
             def run(subset, again=False):
                 key = tuple(sorted(i["id"] for i in subset))
@@ -10293,15 +10311,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 """Before anything is blamed: does the base pass by itself? Raises when it does not."""
                 key = (git_ops.rev(self.repo, f"{base_head}^{{tree}}"), self.cfg["test_command"],
                        tuple(self.cfg["batch_checks"]))
-                known = self._base_checks.get(key)
-                if known is None:
+                if not self._base_checks.get(key):
                     ok, fault, out = run([])
                     if fault:
                         raise RuntimeError(f"the tests could not run on {base} alone: {_first_lines(out)}")
-                    known = self._base_checks[key] = "" if ok else _first_lines(out)
-                if known:
-                    where = "your checkout" if local else f"{base} {base_head[:8]}"
-                    raise RuntimeError(f"the base branch ({where}) fails its own tests: {known}")
+                    if not ok:
+                        # Not remembered: the failure may have been the machine's, so the next batch asks again.
+                        where = "your checkout" if local else f"{base} {base_head[:8]}"
+                        raise _BaseFails(f"the base branch ({where}) fails its own tests: {_first_lines(out)}",
+                                         key[0], out)
+                    self._base_checks[key] = True
+                self._base_red.pop(key[0], None)
                 base_ok.append(True)
 
             def resolve(good, cand):
@@ -10447,6 +10467,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.store.insert("batch_failures", batch_id=bid, ts=time.time(), **failure)
                 except Exception as e:                              # noqa: BLE001
                     self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
+            self._hold_streak = 0
             self.store.update("batches", bid, status="done" if applied_ok else "held", merged=[i["id"] for i in good],
                               failed=[i["id"] for i in conflicted + failing], ended=time.time(),
                               test_runs=state["runs"])
@@ -10460,10 +10481,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.store.update("work_items", it["id"], status="ready")
             self.store.update("batches", bid, status="error", ended=time.time(), test_runs=state["runs"])
             self.log("error", f"batch {bid}: {e}")
-            # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes.
-            # (A sync hold has its own Needs you card and waits for it instead.)
+            # Do not rerun the whole batch every 2 seconds: wait for a manual run or 10 minutes, and longer each
+            # time while nobody is there to look. (A sync hold has its own Needs you card and waits for it instead.)
             if not isinstance(e, (RemoteHold, _BatchWaitsElsewhere)):
-                self.batch_hold = (time.time() + 600, str(e))
+                wait = HOLD_WAITS[min(self._hold_streak, len(HOLD_WAITS) - 1)] if self.away else HOLD_WAITS[0]
+                self._hold_streak += 1
+                self._hold_set_at = time.time()
+                self.batch_hold = (self._hold_set_at + wait * 60, str(e))
+            if isinstance(e, _BaseFails):
+                try:
+                    self._base_failed(e)
+                except Exception as err:                            # noqa: BLE001
+                    self.log("error", f"could not queue a repair of the base branch: {err}"[:300])
         finally:
             logf.close()
             self.batch_lock.release()
@@ -10471,6 +10500,35 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._after_landing()
         if self.workspace_role():
             setlanding.advance(self.workspace)
+
+    # A base branch that fails its own tests blocks every merge. While you are away AOS queues one repair of it
+    # (once per base commit's content), and that repair is merged by itself, ahead of what waits.
+    def _base_failed(self, e):
+        self._base_red[e.tree] = n = self._base_red.get(e.tree, 0) + 1
+        if not self.away or self.paused or self._draining or self.local_mode or n < 2 \
+                or self.store.kv_get(f"base_fix_for:{e.tree}"):
+            return None
+        types = self.cfg["task_types"]
+        tool = self.tools.tool_of(split_command((e.output.strip().splitlines() or [""])[0].removeprefix("$ ")))
+        kind = next((t for t in (["unity-editor"] if tool == "unity" else []) + ["bugfix", "debugging", "feature"]
+                     if t in types), None)
+        if not kind:
+            return None
+        base = self.cfg["base_branch"]
+        iid = self.create_item(
+            f"Repair {base}: it fails its own tests",
+            f"The {base} branch fails the project's test command with nothing merged into it, {n} batches in a row, so "
+            "no work can merge. Find the cause and fix it with the smallest change. Fix the code, or a test that is "
+            "wrong; never delete, skip or weaken a test to make it pass. If the tests pass in your worktree as it is, "
+            "change nothing and say so in your report.\n\nThe failing run's output:\n\n```\n" + _excerpt(e.output) + "\n```",
+            kind, priority=1, pass_mark="The project's test command passes.")
+        self.store.kv_set(f"base_fix:{iid}", e.tree)
+        self.store.kv_set(f"base_fix_for:{e.tree}", str(iid))
+        self.log("away", f"{base} failed its own tests {n} batches in a row: queued #{iid} to repair it")
+        return iid
+
+    def _is_base_fix(self, item):
+        return bool(self.store.kv_get(f"base_fix:{self._root(item)['id']}"))
 
     def _set_units(self, items, sessions):
         """{change set id: its items already held here} for the sets this batch's items belong to. Adds those

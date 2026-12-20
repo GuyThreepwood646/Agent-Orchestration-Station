@@ -640,6 +640,36 @@ def _program_refusal(prog, toks):
     return ""
 
 
+# Stopping programs by name (or by a search for one) hits every program of that name on the machine: other
+# sessions' runs, AOS's own batch checks, an editor the user has open. Read on one statement, quotes dropped.
+_KILL = r"(?:stop-process|spps|taskkill(?:\.exe)?|kill|terminate)\b"
+_LISTS = (r"(?:(?:get-process|gps)\b(?!\s+-id\b)|\b(?:pgrep|pidof|tasklist(?:\.exe)?)\b"
+          r"|\bps\s[^;]*\bgrep\b(?![^;|]*[\\/])|win32_process\b(?![^;]*(?:processid|commandline)))")
+_KILL_BY_NAME = [re.compile(p, re.I) for p in (
+    r"\btaskkill(?:\.exe)?\b[^;|\n]*\s(?:/{1,2}|-)(?:im|fi)\b",
+    r"(?:^|[\s;|&({/])(?:pkill|killall)(?:\.exe)?\s",
+    r"\b(?:stop-process|spps)\b[^;|\n]*\s-(?:n|na|nam|name|pr\w*)\b",
+    r"\bkill\b[^;|\n]*\s-(?:name|processname)\b",
+    r"\bwmic(?:\.exe)?\s+process\b(?![^;\n]*processid)[^;\n]*\b(?:delete|terminate)\b",
+    _LISTS + r"[^;\n]*\b" + _KILL,
+    r"\b" + _KILL + r"[^;\n]*" + _LISTS,
+    r"=\s*\$?\(?" + _LISTS + r"[\s\S]*\b" + _KILL,
+    r"\bfor\b[^;\n]*" + _LISTS + r"[\s\S]*\b" + _KILL)]
+
+
+def _kill_refusal(segs, toks_of, command):
+    """Why a command that stops programs by name is refused, or ''. A line that only runs plain reading
+    programs may mention one (grep taskkill notes.md)."""
+    if all(_ASSIGN.match(s) or _plain(s, toks_of(s)) for s in segs):
+        return ""
+    text = re.sub(r"[\"'`^]", "", command)
+    if not any(p.search(text) for p in _KILL_BY_NAME):
+        return ""
+    return ("stopping programs by name would also stop other sessions' work, AOS's own checks and programs the user "
+            "has open. Stop only a process your own command started, by its process id (taskkill /PID <id> or "
+            "Stop-Process -Id <id>). For a Unity run you started, use AOS's Unity wrapper: unity_cmd.py --stop")
+
+
 def check_command(sess, command):
     """Reason to refuse a shell command, or ''."""
     role = sess.get("role", "implementer")
@@ -651,6 +681,9 @@ def check_command(sess, command):
     names, cwd = {}, ""             # literal shell variables and the folder a cd moved to, for allow_run
     unused = {}                     # read-only roles: variables set but not yet used by a helper call
     segs = _segments(command)
+    why = _kill_refusal(segs, lambda s: [t for t in _tokens(s) if t], command)
+    if why:
+        return why
     # The git rules, for every word that is really run as git (see _git_calls).
     for toks, i in _git_calls(segs, lambda s: [t for t in _tokens(s) if t]):
         if ro:
