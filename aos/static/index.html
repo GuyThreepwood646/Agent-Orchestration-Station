@@ -3380,11 +3380,22 @@ function devCheck(j) {
 }
 function linkBar(down) { $("#linkBar").style.display = down ? "block" : "none"; }
 $("#devRestart").onclick = () => post("/api/reload", {force: true}).catch(() => {});
+// One refresh at a time: a poll that finds one under way is skipped, or slow answers would pile up faster than
+// they come back. Asked for by a click (refresh) while one is under way, it runs once more when that one ends.
+let refreshing = false, refreshAgain = false;
+function poll() { if (!refreshing) refresh(); }
 async function refresh() {
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  try { do { refreshAgain = false; await refreshOnce(); } while (refreshAgain); }
+  finally { refreshing = false; }
+}
+const REFRESH_LIMIT = 120000;               // ms: an answer that never comes must not stop the polling for good
+async function refreshOnce() {
   if (document.hidden) return;              // a background tab does not poll; it catches up when shown
   if (S && busy()) return;
   try {
-    const ra = await fetch("/api/app");
+    const ra = await fetch("/api/app", {signal: AbortSignal.timeout(REFRESH_LIMIT)});
     // 403: this page carries the token of an AOS process that has gone (a restart outside dev mode, or
     // the first start in dev mode). A fresh load gets the current one; at most once in 15 s, so a
     // refusal for another reason cannot loop.
@@ -3408,9 +3419,12 @@ async function refresh() {
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
-    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : "") + (S && S.hash ? "&since=" + S.hash : ""));
+    const asked = repo;
+    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : "") + (S && S.hash ? "&since=" + S.hash : ""),
+                          {signal: AbortSignal.timeout(REFRESH_LIMIT)});
     if (!r.ok) throw Object.assign(new Error("state " + r.status), {status: r.status});
     const j = await r.json();
+    if (repo !== asked || wsFolder) return;  // you switched while it was on its way: the next refresh shows that
     devCheck(j);
     if (j.same) {
       if (!S || S.hash !== j.hash) return;    // another reply replaced S meanwhile; the next poll catches up
@@ -3442,7 +3456,7 @@ async function closeRepo(p) {
 function switchWorkspace(folder) { $("#wsContractForm").style.display = "none"; wsFolder = folder; WS = null; panelForced = false; refresh(); }
 function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
 async function refreshWorkspace() {
-  const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder));
+  const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder), {signal: AbortSignal.timeout(REFRESH_LIMIT)});
   if (!r.ok) throw Object.assign(new Error("workspace " + r.status), {status: r.status});
   WS = await r.json();
   renderWorkspace();
@@ -4210,7 +4224,7 @@ const loOpen = () => { document.querySelector('nav button[data-tab="settings"]')
 $("#loChip").onclick = loOpen;
 $("#loChip").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loOpen(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-refresh(); setInterval(refresh, 2000);
+refresh(); setInterval(poll, 2000);
 </script>
 <script>
 /* UI help only: section info icons and button tooltips. It reads and restores title attributes and

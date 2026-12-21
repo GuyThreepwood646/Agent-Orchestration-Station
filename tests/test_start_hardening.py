@@ -67,6 +67,8 @@ def make(name):
     c["review"]["enabled"] = False
     c["routing_log"] = ""
     e.cfg.update(c)
+    # An idle machine, whatever else runs on this one: a busy CPU would hold the starts back.
+    e.hw.snapshot = lambda: {"cpu_pct": 1.0, "cpu_count": 64, "ram_total_gb": 64, "ram_avail_gb": 32, "gpus": []}
     return e
 
 
@@ -203,6 +205,7 @@ def test_d_a_session_that_never_got_its_prompt_is_retried_without_a_round():
 
 def _start_failing(e, i, res=None):
     e._open_scratch = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    e._slow_start = lambda it: False         # on this thread, so the error reaches the caller
     row = e.store.get("work_items", i)
     try:
         e.start_session(row, ("fake", "m", "cheap"), NEED, None)
@@ -271,6 +274,7 @@ def test_f_a_resumed_worktree_is_left_and_the_retry_resumes():
 
 def test_g_a_start_removes_only_what_it_made():
     e = make("notmine")
+    e._slow_start = lambda it: False
     i = item(e)
     nxt = 1 + (e.store.query("SELECT MAX(id) m FROM sessions")[0]["m"] or 0)
     branch = f"agent/{i}-s{nxt}-an-item"
@@ -297,6 +301,7 @@ def test_g_a_start_removes_only_what_it_made():
 
 def test_h_a_failure_after_the_process_started_stops_it():
     e = make("latefail")
+    e._slow_start = lambda it: False
     i = item(e)
     e.cfg.data["providers"]["fake"]["cmd"] = SLEEP
     started = []
@@ -386,6 +391,83 @@ def test_k_a_failed_install_still_retries():
     assert kid and kid[0]["tier_reason"].startswith("infra retry"), kid
     assert kid[0]["start_from"] == "main", "the retry carries on from the kept branch"
     assert not e.live_sessions() and not e.procs
+
+
+def _slow_checkouts(e, gate):
+    """New worktrees wait for gate. Returns the list of [paths being made now, most at once]."""
+    real, lock, seen = engine.git_ops.add_worktree, threading.Lock(), [0, 0]
+
+    def add(repo, path, branch, base):
+        with lock:
+            seen[0] += 1
+            seen[1] = max(seen)
+        try:
+            assert gate.wait(30)
+            return real(repo, path, branch, base)
+        finally:
+            with lock:
+                seen[0] -= 1
+
+    engine.git_ops.add_worktree = add
+    return real, seen
+
+
+def test_l_slow_checkouts_hold_up_neither_the_scheduler_nor_each_other():
+    e = make("coslow")
+    e.cfg.data["providers"]["fake"]["cmd"] = SLEEP
+    ids = [item(e, files=[f"{n}.py"]) for n in "abc"]
+    gate = threading.Event()
+    real, seen = _slow_checkouts(e, gate)
+    try:
+        t = threading.Thread(target=e.schedule, daemon=True)
+        t.start()
+        t.join(10)
+        assert not t.is_alive(), "the scheduler waited for a checkout"
+        rows = [e.store.get("work_items", i) for i in ids]
+        assert [r["status"] for r in rows] == ["running"] * 3, rows
+        wait(lambda: seen[0] == engine.MAX_CHECKOUTS)
+        assert not e.drained(), "a restart waits for a checkout under way"
+        gate.set()
+        wait(lambda: all(e.store.get("sessions", r["session_id"])["status"] == "running" for r in rows))
+        assert seen[1] == engine.MAX_CHECKOUTS, seen
+        assert all(e.store.get("sessions", r["session_id"])["prep_s"] is not None for r in rows)
+        for r in rows:
+            e.kill_session(r["session_id"])
+    finally:
+        gate.set()
+        engine.git_ops.add_worktree = real
+
+
+def test_m_an_item_cancelled_during_its_checkout_never_runs():
+    e = make("cocancel")
+    i = item(e)
+    gate = threading.Event()
+    real, seen = _slow_checkouts(e, gate)
+    try:
+        e.schedule()
+        wait(lambda: seen[0] == 1)
+        sid = e.store.get("work_items", i)["session_id"]
+        e.item_action(i, "cancel")
+        gate.set()
+        wait(lambda: not e._prep)
+    finally:
+        gate.set()
+        engine.git_ops.add_worktree = real
+    history = [r["status"] for r in e.store.query("SELECT status FROM item_status WHERE item_id=? ORDER BY id", (i,))]
+    assert history == ["queued", "running", "cancelled"], history
+    assert e.store.get("sessions", sid)["status"] == "killed" and not e.procs and not e.live_sessions()
+    assert not os.path.isdir(os.path.join(e.cfg.worktree_root, f"s{sid}-item{i}")), "its worktree is removed"
+    assert not e.store.query("SELECT id FROM work_items WHERE parent_id=?", (i,)), "a cancel is not retried"
+
+
+def test_n_an_item_cancelled_after_the_queue_was_read_is_not_started():
+    e = make("stalequeue")
+    i = item(e)
+    row = e.store.get("work_items", i)
+    e.item_action(i, "cancel")
+    assert e.start_session(row, ("fake", "m", "cheap"), NEED, None) is None
+    assert e.store.get("work_items", i)["status"] == "cancelled"
+    assert not e.store.query("SELECT id FROM sessions") and not e._prep
 
 
 if __name__ == "__main__":

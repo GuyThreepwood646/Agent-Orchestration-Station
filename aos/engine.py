@@ -63,6 +63,9 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # One lock for every open repo, so two repos never both pass the budget check for the same room.
 SCHED_LOCK = threading.RLock()
+# New worktrees made at once, over every open repo: each can be a copy of gigabytes, and they share the disk.
+MAX_CHECKOUTS = 2
+CHECKOUT_TURNS = threading.BoundedSemaphore(MAX_CHECKOUTS)
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 BROWSE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browse.py")
@@ -1863,16 +1866,29 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     with self._critical():
                         if self._draining:
                             return
-                        self.start_session(item, (pname, model, tier), need, gpu)
-                    per_provider[pname] = per_provider.get(pname, 0) + 1
+                        sid = self.start_session(item, (pname, model, tier), need, gpu)
+                    if sid:
+                        per_provider[pname] = per_provider.get(pname, 0) + 1
                 except Exception as e:
-                    self._retry_failed_start(item["id"], e)
+                    self._settle_failed_start(item["id"], None, e)
 
-    def _retry_failed_start(self, iid, err):
-        """A start failed and _abort_start gave back what it held: log it and make the infrastructure retry.
-        Needs SCHED_LOCK, like every change to the queue."""
-        self.log("error", f"#{iid} could not start: {err}")
+    def _settle_failed_start(self, iid, sid, err):
+        """A start failed and _abort_start gave back what it held. When it was stopped, or its item was cancelled
+        or changed meanwhile, that is the end of it; else (a failed checkout, install or dev server, or a shutdown)
+        log it and make the infrastructure retry. sid: its session, None for the item's latest. Needs SCHED_LOCK,
+        like every change to the queue, and reads the item inside it: a cancel may come in between."""
         it = self.store.get("work_items", iid)
+        if it and it["status"] != "queued":          # still queued: it failed before it was taken
+            sid = sid or it["session_id"]
+            mine = it["status"] == "running" and it["session_id"] == sid
+            if sid in self.killed or not mine:
+                self.killed.discard(sid)
+                self.store.update("sessions", sid, status="killed")
+                if mine:
+                    self.store.update("work_items", iid, status="cancelled", notes="Session was stopped.")
+                self.log("session", f"s{sid} stopped while it was being prepared")
+                return
+        self.log("error", f"#{iid} could not start: {err}")
         self._failed(it, f"could not start: {err}", "infra", start_from=it and it["start_from"])
 
     # ------------------------------------------------------------------ measured usage
@@ -3192,19 +3208,27 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if start.returncode == 0:
                 base_commit = start.stdout.strip()
         reason = self._tier_reason(item)
-        sid = self.store.insert("sessions", role="implementer", work_item_id=item["id"], provider=provider_name,
-                                model=model, status="starting", res_cpu=need["cpu"], res_ram=need["ram"],
-                                res_vram=need["vram"], gpu_index=gpu, base_commit=base_commit, started=time.time(),
-                                tier=tier, reason=reason)
-        made = {}                                    # what this start made, for _abort_start
-        if self._slow_start(item):
-            # The install and the dev server's wait take minutes and must not hold up the scheduler, so the
-            # rest of the start runs on its own thread. The row holds the slot and the resources (status
-            # "starting"), and the item is "running" now so nothing else can take it or its files.
-            with self._prep_lock:
-                self._prep[sid] = {"cancel": None, "pid": None}
+        slow = self._slow_start(item)
+        # The row holds the slot and the resources (status "starting"), and the item is "running" from here on, so
+        # nothing else can take it or its files, and a cancel finds the session to stop. The item was read when
+        # the queue was: one cancelled since then is not started.
+        with self.store.lock:
+            cur = self.store.get("work_items", item["id"])
+            if not cur or cur["status"] != "queued":
+                return None
+            sid = self.store.insert("sessions", role="implementer", work_item_id=item["id"], provider=provider_name,
+                                    model=model, status="starting", res_cpu=need["cpu"], res_ram=need["ram"],
+                                    res_vram=need["vram"], gpu_index=gpu, base_commit=base_commit,
+                                    started=time.time(), tier=tier, reason=reason)
+            if slow:
+                with self._prep_lock:
+                    self._prep[sid] = {"cancel": None, "pid": None}
             self.store.update("work_items", item["id"], status="running", session_id=sid,
                               provider=provider_name, model=model, notes="")
+        made = {}                                    # what this start made, for _abort_start
+        if slow:
+            # A checkout, an install and the dev server's wait take minutes and must not hold up the scheduler
+            # (which starts reviews and batches too), so the rest of the start runs on its own thread.
             threading.Thread(target=self._start_on_thread, daemon=True, name=f"start-s{sid}",
                              args=(item, route, need, gpu, sid, base_commit, res, held, reason, made)).start()
             return sid
@@ -3218,7 +3242,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             raise
 
     def _slow_start(self, item):
-        """Whether starting item may take minutes: its worktree gets an install or a dev server."""
+        """Whether starting item may take minutes: it needs a checkout (all but an item that carries on in its
+        worktree), or its worktree gets an install or a dev server."""
+        res = json.loads(item["resume"] or "null")
+        if not res or not os.path.isdir(res["worktree"]):
+            return True
         cmd, legacy = self._ws_install()
         installs = bool(cmd) and not legacy and bool({"work", "lane"} & set(self._ws_install_in()))
         return (installs or self._dev_wanted(item["task_type"])) and self._ws_active()
@@ -3226,9 +3254,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     # Locks, outermost first: SCHED_LOCK, then _critical() (_crit_lock, only to count), then the store's lock,
     # _dev_lock, _prep_lock and _install_turn_lock, which are leaves (nothing else is taken inside them).
     # A start on its own thread (_start_on_thread) holds none of them while it installs or waits for the dev
-    # server. It counts as _critical() only from the end of the preparing to the spawn, so a restart never
-    # waits for an install: stop() cancels it instead. It takes SCHED_LOCK only for the infrastructure
-    # retry, with nothing else held. cancel, stop, kill_session and shutdown never take SCHED_LOCK.
+    # server. It counts as _critical() during its checkout (git must not be left writing a worktree the next
+    # process would use) and from the end of the preparing to the spawn, so a restart waits for a checkout under
+    # way but never for an install or a checkout's turn: stop() cancels those instead. It takes SCHED_LOCK only to
+    # settle a failed start, with nothing else held. cancel, stop, kill_session and shutdown never take SCHED_LOCK.
     def _start_on_thread(self, item, route, need, gpu, sid, base_commit, res, held, reason, made):
         try:
             with contextlib.ExitStack() as stack:
@@ -3237,8 +3266,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             err = None
         except BaseException as e:
             err = e
-        with self._prep_lock:
-            why = (self._prep.get(sid) or {}).get("cancel")
         if err is not None:
             try:
                 with self._critical():
@@ -3246,19 +3273,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except Exception:
                 pass
             try:
-                with SCHED_LOCK:          # read the item and the cancel state in the lock: a cancel may come in between
-                    cur = self.store.get("work_items", item["id"])
-                    mine = bool(cur) and cur["status"] == "running" and cur["session_id"] == sid
-                    with self._prep_lock:
-                        why = (self._prep.get(sid) or {}).get("cancel")
-                    if why == "cancel" or not mine:      # stopped, or the item was cancelled or changed meanwhile
-                        self.killed.discard(sid)
-                        self.store.update("sessions", sid, status="killed")
-                        if mine:
-                            self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
-                        self.log("session", f"s{sid} stopped while it was being prepared")
-                    else:                                # a failed install or dev server, or a shutdown: retried
-                        self._retry_failed_start(item["id"], err)
+                with SCHED_LOCK:
+                    self._settle_failed_start(item["id"], sid, err)
             except Exception:
                 self.log("error", f"s{sid} after a failed start: {traceback.format_exc(limit=3)}")
         with self._prep_lock:
@@ -3294,11 +3310,29 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             Hardware.kill_tree(pid)
 
     def _check_start(self, item, sid):
-        """Just before the session spawns: re-read the item and stop unless this start is still wanted."""
+        """Re-read the item and stop unless this start is still wanted. A restart stops one on its own thread; it
+        waits for one the scheduler runs itself."""
         cur = self.store.get("work_items", item["id"])
-        if (self._prep_cancelled(sid) or sid in self.killed or self._draining or not cur
+        if (self._prep_cancelled(sid) or sid in self.killed or (self._draining and sid in self._prep) or not cur
                 or cur["status"] != "running" or cur["session_id"] != sid):
             raise RuntimeError("the start was cancelled")
+
+    @contextlib.contextmanager
+    def _checkout_turn(self, item, sid, wt):
+        """A turn to make a new worktree, MAX_CHECKOUTS at a time. A lane needs none: it only rewrites what
+        changed. Waiting is cancellable; the checkout itself is not, and what is no longer wanted once it is done
+        goes no further."""
+        turn = None if git_ops.is_lane(wt) else CHECKOUT_TURNS
+        while turn and not turn.acquire(timeout=0.3):
+            self._check_start(item, sid)
+        try:
+            with self._critical():
+                self._check_start(item, sid)
+                yield
+        finally:
+            if turn:
+                turn.release()
+        self._check_start(item, sid)
 
     @contextlib.contextmanager
     def _install_turn(self, sid, cancel):
@@ -3345,7 +3379,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _start_session_run(self, item, route, need, gpu, sid, base_commit, res, held, reason, made, stack=None):
         """stack: given when this runs on its own thread (_start_on_thread); the part after the preparing then
-        counts as _critical() and first checks that the start is still wanted."""
+        counts as _critical(). Just before the spawn it checks that the start is still wanted."""
+        t0 = time.time()
         provider_name, model, tier = route
         prov = self.cfg["providers"][provider_name]
         local = self.local_mode
@@ -3365,7 +3400,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 made["branch"] = branch
             if local:
                 branch = None                               # no branch: a detached worktree
-                git_ops.add_detached_worktree(self.repo, wt, base_commit)
+                with self._checkout_turn(item, sid, wt):
+                    git_ops.add_detached_worktree(self.repo, wt, base_commit)
                 if held:
                     for h in held:
                         patch = self._read_patch(h["id"])
@@ -3376,7 +3412,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.store.update("sessions", sid, base_commit=base_commit)
                 self._carry_attempt(item, wt)
             else:
-                git_ops.add_worktree(self.repo, wt, branch, base_commit)
+                with self._checkout_turn(item, sid, wt):
+                    git_ops.add_worktree(self.repo, wt, branch, base_commit)
                 if held:
                     for h in held:
                         br = self.store.get("sessions", h["session_id"])["branch"]
@@ -3417,7 +3454,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
         if stack is not None:
             stack.enter_context(self._critical())
-            self._check_start(item, sid)
+        self._check_start(item, sid)
         conv = res["conv"] if res and (res["provider"], res["model"]) == (provider_name, model) else None
         brief = os.path.join(wt, providers.BRIEF_NAME)
         report = self.is_report(item)
@@ -3513,8 +3550,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # conversation_id starts as the one this session resumes, so a session stopped before it ends
         # (a sign-in) hands it on; the session's own id replaces it when it finishes.
         self.store.update("sessions", sid, worktree=wt, branch=branch, log_path=log_path, conversation_id=conv)
-        self.store.update("work_items", item["id"], status="running", session_id=sid, provider=provider_name,
-                          model=model, notes="")
         self.route_log(provider_name, model, f"#{item['id']} {item['title']}", reason)
         tier_cfg = self.cfg["task_types"].get(item["task_type"], {}).get("tiers", {}).get(tier, {})
         effort = tier_cfg.get("effort") if tier_cfg.get("provider") == provider_name else None
@@ -3536,12 +3571,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
             extra_env.update(self._vgac_env(pinned))
-        if stack is not None:
-            # The time limit counts from the spawn, not from waiting for an install's turn. (Nothing else
-            # reads `started` of a session before it has a process: _is_ours is only for rows with a pid.)
-            self.store.update("sessions", sid, started=time.time())
+        # The time limit counts from the spawn, not from the checkout or waiting for an install's turn; prep_s keeps
+        # how long those took. (Nothing else reads `started` of a session before it has a process: _is_ours is
+        # only for rows with a pid.)
+        self.store.update("sessions", sid, started=time.time(), prep_s=round(time.time() - t0, 1))
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
                            extra_env, prompt=text)
+        cur = self.store.get("work_items", item["id"])
+        if not cur or cur["status"] != "running" or cur["session_id"] != sid:
+            self.killed.add(sid)                     # cancelled without finding this session
         if sid in self.killed:                       # stopped after the check above: no session may outlive it
             Hardware.kill_tree(proc.pid)
         self.log("session", f"s{sid} started for #{item['id']} on {provider_name}/{model} ({tier} tier, "
