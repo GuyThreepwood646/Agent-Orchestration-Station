@@ -35,7 +35,7 @@ def main():
         subprocess.run(cmd, cwd=repo, check=True, capture_output=True)
     e = Engine(repo)
     wording, other = "Give the gap in pixels.", "Name the screen."
-    e.store.kv_set("optimize_last", json.dumps({"ts": 1.5, "suggestions": [note("ui", wording), note("ui", other)]}))
+    e.store.kv_set("optimize_last", json.dumps({"ts": 1.5, "suggestions": [note("refactor", wording), note("refactor", other)]}))
 
     try:
         e.apply_suggestion(0, 0.5)
@@ -47,14 +47,14 @@ def main():
 
     e.cfg.update(json.loads(json.dumps(e.cfg.data)))              # a Settings save
     types = Config(repo).data["task_types"]                       # a reload
-    assert types["ui"]["added_notes"] == [wording]
-    assert [k for k, v in types.items() if v.get("added_notes")] == ["ui"]
-    assert planner_notes(types["ui"]) == wording                  # a type with no plan_notes of its own
-    assert f"- ui: {wording}" in e._plan_body("a goal")
+    assert types["refactor"]["added_notes"] == [wording]
+    assert [k for k, v in types.items() if v.get("added_notes")] == ["refactor"]
+    assert planner_notes(types["refactor"]) == wording            # a type with no plan_notes of its own
+    assert f"- refactor: {wording}" in e._plan_body("a goal")
 
-    counts = {"ui": {"landed": 20, "named": 0, "likely": 0}}
-    assert e._declined(note("ui", other.upper(), 39), counts)     # same change, not yet twice the sample
-    assert not e._declined(note("ui", other, 40), counts)
+    counts = {"refactor": {"landed": 20, "named": 0, "likely": 0}}
+    assert e._declined(note("refactor", other.upper(), 39), counts)     # same change, not yet twice the sample
+    assert not e._declined(note("refactor", other, 40), counts)
     assert not e._declined(note("docs", other), counts)
     assert [h["action"] for h in e._optimize_history()] == ["applied", "declined"]
     e.store.db.close()

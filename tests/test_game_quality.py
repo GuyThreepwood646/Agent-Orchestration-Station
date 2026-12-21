@@ -100,6 +100,26 @@ def test_lane_is_shared_with_unity_editor():
     assert "unity-editor lane is in use by #%d" % a in why, why
 
 
+def test_design_brief_comes_from_the_base_branch_when_the_checkout_is_elsewhere():
+    repo = make_repo("brief-base", dict(UNITY, **{"docs/design-brief.md": "Pillar one: from main.\n"}))
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True)
+    git("checkout", "-q", "-b", "old")
+    git("rm", "-q", "docs/design-brief.md")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "no brief here")
+    e = engine(repo)
+    e.cfg.data["packs"] = ["software", "game-unity"]
+    e.cfg.data["base_branch"] = "main"
+    assert e.design_brief_text() == "Pillar one: from main."
+
+
+def test_plan_check_refuses_files_under_dot_claude():
+    e = engine(make_repo("dotclaude", UNITY))
+    item = {"title": "Kit profile", "task_type": "docs", "description": "d", "pass_mark": "1. It names every journey."}
+    said = lambda *files: [p for p in e._plan_general_problems({"work_items": [dict(item, files=list(files))]})
+                           if ".claude/" in p]
+    assert said("docs/kit.md", ".claude/playtest-profile.md") and not said("docs/kit.md", "docs/.claude-notes.md")
+
+
 def test_design_brief_reaches_plans():
     repo = make_repo("brief", UNITY)
     e = engine(repo)
@@ -550,7 +570,7 @@ def test_audio_type_and_game_foundations_are_planned():
     pb = DEFAULTS["task_types"]["playtest"]["brief"]
     assert "time to first input" in pb and pb.index("guess the numbers") < pb.index("End the report with exactly")
     assert "guess the numbers" in C.PLAYTEST_KIT_BRIEF
-    assert DEFAULTS["task_types_version"] == 23
+    assert DEFAULTS["task_types_version"] == 24
 
 
 def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
@@ -581,13 +601,32 @@ def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
     e2.cfg.save()
     t2 = engine(repo2).cfg["task_types"]
     assert t2["audio"]["about"] == "My own audio" and t2["audio"]["cpu"] == 2, t2["audio"]
-    assert engine(repo2).cfg["task_types_version"] == 23
+    assert engine(repo2).cfg["task_types_version"] == DEFAULTS["task_types_version"]
     repo3 = make_repo("mig23c", UNITY)
     e3 = engine(repo3)
     e3.cfg.data["task_types"]["playtest"]["brief"] = C.PLAY_BRIEF + C.PLAYTEST_BRIEF + "My own line.\n"
     e3.cfg.data["task_types_version"] = 22
     e3.cfg.save()
     assert engine(repo3).cfg["task_types"]["playtest"]["brief"].endswith("My own line.\n")   # an edited brief stays
+
+
+
+def test_migration_to_24_updates_built_in_text_and_keeps_the_owners():
+    from aos import config as C
+    repo = make_repo("mig24", UNITY)
+    e = engine(repo)
+    tt = e.cfg.data["task_types"]
+    tt["playtest"]["brief"] = C.PLAY_BRIEF_V23 + C.PLAYTEST_BRIEF_KIT
+    tt["scene-check"]["brief"] = C.PLAY_BRIEF_V23 + C.SCENE_CHECK_BRIEF + "My own line.\n"
+    tt["asset-3d"]["plan_notes"], tt["vgac"]["plan_notes"] = C.ASSET_3D_PLAN_NOTES_V23, "mine"
+    tt["ui"].pop("plan_notes")
+    e.cfg.data["task_types_version"] = 23
+    e.cfg.save()
+    t, d = engine(repo).cfg["task_types"], DEFAULTS["task_types"]
+    assert t["playtest"]["brief"] == d["playtest"]["brief"] != C.PLAY_BRIEF_V23 + C.PLAYTEST_BRIEF_KIT
+    assert "never for a settled picture" in t["playtest"]["brief"]
+    assert t["asset-3d"]["plan_notes"] == d["asset-3d"]["plan_notes"] and t["ui"]["plan_notes"] == C.UI_PLAN_NOTES
+    assert t["scene-check"]["brief"].endswith("My own line.\n") and t["vgac"]["plan_notes"] == "mine"
 
 
 if __name__ == "__main__":

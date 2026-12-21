@@ -222,9 +222,12 @@ itself.
   simulated input, one of which reads its input script from a file; the journeys also write a telemetry file
   (time to first input, deaths, idle seconds, frames from input to response). A capture method takes the
   finished frame (`ScreenCapture.CaptureScreenshotAsTexture()` after `WaitForEndOfFrame`, in a graphics session;
-  rendering the camera leaves out overlay UI, and a kit that does so is a finding) at named points, as single pictures and as burst captures of moving moments (numbered frames,
+  where that never resumes in batch mode, a camera render with the overlay UI drawn over it; a kit that leaves
+  the overlay UI out is a finding) at named points, as single pictures and as burst captures of moving moments (numbered frames,
   for `look sheet --frames`). Pictures, bursts and telemetry go into the evidence folder. The playtest reads the
   telemetry and the sheets; a kit without them is a finding, not a guess.
+  A burst waits for the game's ready signals only, never for a settled picture. When the world is random, every
+  journey and capture starts from one fixed seed.
   Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
   batch that breaks the loop fails.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project

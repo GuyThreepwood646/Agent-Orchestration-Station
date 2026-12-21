@@ -63,6 +63,11 @@ adds one after the vgac item reports. All of a game's assets go in its one VGAC 
 game's own art folders: say in the vgac item what each asset is in the game, not where to put files.
 While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
 once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time)."""
+# VGAC_PLAN_NOTES before task_types_version 24, when it did not say what VGAC is bad at.
+VGAC_PLAN_NOTES_V23 = VGAC_PLAN_NOTES
+VGAC_PLAN_NOTES = VGAC_PLAN_NOTES + """
+Thin, folded or finely branching shapes (draped cloth, bonsai, chandeliers) often fail its mesh checks: plan
+those as asset-3d."""
 VGAC_PLAN_NOTES_V9 = """a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
 weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One asset
 list per item; it changes no repo files itself and reports what it made.
@@ -70,9 +75,17 @@ Chain 3D work: a vgac item makes a creature, then a unity-scene or unity-editor 
 into the game (copy the asset names and prefab paths into its description).
 While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
 once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time)."""
-ASSET_3D_PLAN_NOTES = """Blender: geometry where the numbers are the spec (modular kit pieces on a
+ASSET_3D_PLAN_NOTES_V23 = """Blender: geometry where the numbers are the spec (modular kit pieces on a
 grid, greybox blockouts, collision meshes, simple geometric props) and edits to a mesh that exists
 (pivot, scale, decimate, UVs), plus preview renders and icons."""
+ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES_V23 + """ The pass_mark of a prop the player
+sees asks for a preview render from the distance and eye height it is seen at in the game: a close-up hides
+detail too small to read there."""
+# Before task_types_version 24, debugging and ui had no notes.
+DEBUGGING_PLAN_NOTES = """when the cause is unknown, ask for a logged reason on every silent early return on the
+failing path, and the cause named from that log, before any fix."""
+UI_PLAN_NOTES = """for a text on screen, list every place it comes from and every state it shows in. A key or button
+it names is read from the input bindings, never typed in."""
 UNITY_SCENE_PLAN_NOTES = """Unity work an agent can do by editing text: C# (game code and editor
 scripts), and small edits to scenes or assets in their text form. It cannot run Unity, so its pass_mark
 must not need Unity to have run (no "the generator created X", no "the audit prints 0 problems").
@@ -281,6 +294,15 @@ PLAY_BRIEF = PLAY_BRIEF.replace("a capture method that renders the player camera
   overlay UI" as a finding and go on. The finished frame comes from ScreenCapture.CaptureScreenshotAsTexture()
   after WaitForEndOfFrame (with -nographics that hangs).
 - Judge every picture with AOS's look command""")
+# Before task_types_version 24, when it said every end-of-frame capture works in batch mode.
+PLAY_BRIEF_V23 = PLAY_BRIEF
+PLAY_BRIEF = PLAY_BRIEF.replace(
+    "- A kit that renders the camera to a texture leaves out the overlay UI: report",
+    "- A kit that renders the camera to a texture and does not draw the overlay UI over it: report").replace(
+    "  after WaitForEndOfFrame (with -nographics that hangs).\n",
+    "  after WaitForEndOfFrame. With -nographics that hangs, and in some projects it never resumes in batch mode;\n"
+    "  a camera render with the overlay UI drawn over it is then right, not a finding.\n"
+    "- A burst shows motion, so it waits for the ready signals only, never for a settled picture.\n")
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -374,13 +396,18 @@ idle seconds, frames from input to response); and a capture method that takes th
 points, as single pictures and as burst captures of moving moments (numbered frames, so `look sheet --frames`
 can tile them). Capture with ScreenCapture.CaptureScreenshotAsTexture() after WaitForEndOfFrame, yielded by a
 helper MonoBehaviour (a [UnityTest] cannot in batch mode), with the Game view at the target size; it needs
-graphics, and a camera render would leave out the overlay UI. The pictures, bursts and telemetry go into the
-AOS_EVIDENCE folder. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
+graphics, and a bare camera render would leave out the overlay UI. Give that wait a timeout: in some projects it
+never resumes in batch mode, and the kit then renders the camera and draws the overlay UI over it. The
+pictures, bursts and telemetry go into the AOS_EVIDENCE folder. When the world is random, journeys and captures
+all start from one fixed seed. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
 Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
 it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
 small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
-are at the target resolution, wait for the game's own ready signals and then a settled picture (about
-3 minutes at most, the time logged), and skip the remaining points after the first timeout.
+are at the target resolution, wait for the game's own ready signals and, for single pictures but not bursts,
+then a settled picture (about 3 minutes at most, the time logged), and skip the remaining points after the
+first timeout.
+A visual defect that two code fixes have missed gets one unity-editor item that captures it, looks, fixes the
+code and captures it again.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
 Every item that adds a player action or screen says which sounds it needs; an audio item makes them.
 Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
@@ -704,10 +731,11 @@ DEFAULTS = {
                                 # VGAC imports into the Unity project, through the VGAC skill.
                                 plan_notes=VGAC_PLAN_NOTES, plan_needs=["unity_project", "skill:vgac-unity-assets"]),
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
-                                about="Find and fix the cause of a failure that is not yet understood"),
+                                about="Find and fix the cause of a failure that is not yet understood",
+                                plan_notes=DEBUGGING_PLAN_NOTES),
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Screens and flows; follow with a visual-check item",
-                                allow_commands=[BROWSE_HELPER]),
+                                allow_commands=[BROWSE_HELPER], plan_notes=UI_PLAN_NOTES),
         # Software and web types. A migration runs alone because numbers and order collide across worktrees.
         "e2e":              _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Write or fix end-to-end tests that drive the running app in a browser; "
@@ -779,7 +807,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 23,         # 23: captures take the finished frame; the playtest says what it played
+    "task_types_version": 24,         # 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1404,6 +1432,18 @@ class Config:
                     # PLAY_BRIEF + rest: what the steps above just wrote.
                     if tt is not None and tt.get("brief") in (PLAY_BRIEF_V22 + rest, PLAY_BRIEF + rest):
                         tt["brief"] = PLAY_BRIEF + new
+            if loaded_version < 24:         # lessons from a long game run; text the owner changed stays
+                for name, new in (("integration-check", INTEGRATION_CHECK_BRIEF), ("playtest", PLAYTEST_BRIEF_KIT),
+                                  ("scene-check", SCENE_CHECK_BRIEF)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("brief") == PLAY_BRIEF_V23 + new:
+                        tt["brief"] = PLAY_BRIEF + new
+                for name, old, new in (("asset-3d", ASSET_3D_PLAN_NOTES_V23, ASSET_3D_PLAN_NOTES),
+                                       ("vgac", VGAC_PLAN_NOTES_V23, VGAC_PLAN_NOTES),
+                                       ("debugging", None, DEBUGGING_PLAN_NOTES), ("ui", None, UI_PLAN_NOTES)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("plan_notes") == old:
+                        tt["plan_notes"] = new
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
