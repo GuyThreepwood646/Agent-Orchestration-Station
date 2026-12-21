@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, drift, git_ops, guard, hygiene, logview, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, skills, testing, wtsetup
+from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -297,6 +297,7 @@ PLAN_GOAL_CAP, SIBLING_LINES, BUILT_CAP = 600, 12, 2500
 HOLD_WAITS = (10, 20, 40, 60)     # minutes before a held batch is tried again: the first, or with Work without me on each in turn
 AWAY_PLAN_ANSWER = ("I am away and cannot answer now. Decide each question yourself: take the option you would "
                     "recommend, state the assumption in the item's description, and plan on.")
+MODEL_FAULT_NOTE = "Model fault: "           # an item whose session stayed on the wrong model twice over
 VGAC_HELD_NOTE = "Needs you in VGAC: "      # an item waiting on a build the user must fix or continue
 
 
@@ -971,6 +972,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.optimize_lock = threading.Lock()   # its record: the run that ends against the owner's click
         self._last_touch_scan = 0
         self.auth_stopped = set()  # session ids stopped because their CLI asked for a sign-in
+        self.model_faults = set()  # session ids still served the wrong model after their corrections (modelcheck)
         self._auth_ok = {}         # provider -> when its sign-in check last passed
         self._auth_lock = threading.Lock()
         self._deferred_consults = []   # (iid, situation, detail, root) waiting for the orchestrator's sign-in
@@ -3911,14 +3913,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 out = open(s["log_path"], encoding="utf-8", errors="replace").read()
             except (OSError, TypeError):
                 return
+        rep, rep_out = modelcheck.reply_stats(out)
+        if rep:
+            self.store.update("sessions", sid, replies=rep, reply_out=rep_out)
         u = providers.parse_usage(out)
         if not u:
             return
+        lost = json.loads(self.store.kv_get(f"killed_usage:{sid}") or "{}")
+        p = (self.cfg["providers"].get(s["provider"], {}).get("prices") or {}).get(s["model"])
+        extra = ((lost.get("input", 0) * p.get("input", 0) + lost.get("cache_read", 0) * p.get("cache_read", 0)
+                  + lost.get("cache_write", 0) * p.get("cache_write", p.get("input", 0))
+                  + lost.get("output", 0) * p.get("output", 0)) / 1e6) if lost and p else 0.0
+        for k in ("input", "cache_read", "cache_write", "output"):
+            u[k] += lost.get(k, 0)
         cost = u["cost_usd"]
         if cost is not None:
-            cost = self._run_cost(sid, providers.parse_output(out)[1] or s["conversation_id"], cost)
+            cost = self._run_cost(sid, providers.parse_output(out)[1] or s["conversation_id"], cost) + extra
         else:
-            p = (self.cfg["providers"].get(s["provider"], {}).get("prices") or {}).get(s["model"])
             if p:
                 cost = (u["input"] * p.get("input", 0) + u["cache_read"] * p.get("cache_read", 0)
                         + u["cache_write"] * p.get("cache_write", p.get("input", 0))
@@ -4491,16 +4502,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except OSError:
             pass
 
-    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None, prompt=None):
-        self._need_trust()
-        if self._closed:
-            raise RuntimeError("AOS is shutting down; a new session would not get its prompt")
-        self._save_prompt(log_path, prompt if prompt is not None else stdin_text)
-        cmd = self._guard_hooks(sid, cmd, cwd, prov)
-        env = dict(os.environ)
-        env.update(extra_env or {})
-        if gpu is not None and prov.get("local"):
-            env["CUDA_VISIBLE_DEVICES"] = str(gpu)   # honoured by CLIs that load models in-process
+    def _popen(self, sid, cmd, cwd, env, log_path, stdin_text):
+        """Start the process, its command line at the top of the log, and deliver the prompt."""
         logf = open(log_path, "ab")
         logf.write(f"$ {' '.join(cmd)}\n(cwd {cwd})\n\n".encode())
         logf.flush()
@@ -4531,6 +4534,126 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self._feeds.pop(token, None)
                 proc.kill()
                 raise
+        return proc
+
+    def _model_checked(self, sid, prov, cmd):
+        """True for a Claude session started with an explicit --model: its replies are checked against it
+        (aos/modelcheck.py). A provider entry can set "model_check" to turn it on or off. Other CLIs
+        are left alone."""
+        on = prov.get("model_check", providers._is_claude(prov))
+        return bool(on) and bool(modelcheck.asked_of(cmd)[0])
+
+    def _guard_model(self, sid, proc, cmd, cwd, env, log_path, prov):
+        """Wrap a Claude session's process so a reply from the wrong model is corrected: the process is
+        stopped and the same conversation resumed on the asked-for --model and --effort, with a note. This
+        is not a failed attempt and not an escalation. The CLI reads its prompt from a stdin that is closed
+        after delivery, so a model switch cannot be sent to the live process; resuming is the way back."""
+        role = (self.store.get("sessions", sid) or {}).get("role")
+
+        def start(c, note):
+            p = self._popen(sid, c, cwd, env, log_path, note)
+            self.store.update("sessions", sid, pid=p.pid, proc_created=Hardware.created(p.pid))
+            return p
+
+        def on_fix(served, asked, effort, n):
+            self.store.update("sessions", sid, served_model=served, model_fixes=n, model_mismatches=n)
+            self.log("session", f"s{sid} was served {served} instead of {asked}; correction {n} of "
+                                f"{modelcheck.MAX_FIXES}: the conversation resumes on {asked}"
+                                + (f" at {effort} effort" if effort else ""))
+
+        def on_fault(served, asked):
+            row = self.store.get("sessions", sid) or {}
+            self.store.update("sessions", sid, served_model=served,
+                              model_mismatches=int(row.get("model_fixes") or 0) + 1)
+            self.model_faults.add(sid)
+            self.log("session", f"s{sid} is still served {served} instead of {asked} after "
+                                f"{modelcheck.MAX_FIXES} corrections; it is not corrected again")
+
+        return modelcheck.Guarded(
+            proc, cmd, log_path, start, lambda p: Hardware.kill_tree(p.pid), self.log,
+            lambda: self._closed or sid in self.killed or sid in self.timed_out or sid in self.auth_stopped,
+            aliases=prov.get("model_aliases"), on_fix=on_fix, on_fault=on_fault,
+            on_killed=lambda u: self._add_killed_usage(sid, u),
+            arg_prompt=any(a.startswith(("-p=", "--print=")) for a in cmd),
+            kill_on_fault=role in ("implementer", "report"))
+
+    def effort_unset(self):
+        """The places a Claude model is configured with no effort: those sessions run at the CLI's default.
+        AOS never picks an effort for the user; it only says where none is set. Consults, chat and records
+        use the orchestrator's setting."""
+        def takes(pname):
+            prov = self.cfg["providers"].get(pname) or {}
+            return providers._is_claude(prov) and bool(providers.effort_args(prov))
+        out = []
+        for name, spec in (self.cfg["task_types"] or {}).items():
+            tiers = [t for t, v in (spec.get("tiers") or {}).items()
+                     if isinstance(v, dict) and takes(v.get("provider")) and not v.get("effort")]
+            if tiers:
+                out.append(f"task type {name}: {', '.join(tiers)} tier")
+        o = self.cfg["orchestrator"]
+        if takes(o.get("provider")) and not o.get("effort"):
+            out.append(f"orchestrator ({o.get('model')}; also consults and chat)")
+        op = self.cfg["optimizer"]
+        if not op.get("same_as_orchestrator") and takes(op.get("provider")) and not op.get("effort"):
+            out.append(f"optimizer ({op.get('model')})")
+        rv = self.cfg["review"]
+        if rv.get("enabled") and takes(rv.get("provider")) and not rv.get("effort"):
+            out.append(f"reviewer ({rv.get('model')})")
+        return out
+
+    def hide_effort_unset(self):
+        """Not now: the card stays hidden until the list of unset places changes."""
+        self.store.kv_set("effort_unset_hidden", hashlib.sha1("|".join(self.effort_unset()).encode()).hexdigest()[:12])
+
+    def _add_killed_usage(self, sid, u):
+        """A run stopped for a wrong model writes no result event, so its tokens are read from its assistant
+        records and kept to be added to the session's totals (_record_usage)."""
+        old = json.loads(self.store.kv_get(f"killed_usage:{sid}") or "{}")
+        self.store.kv_set(f"killed_usage:{sid}", json.dumps({k: old.get(k, 0) + v for k, v in u.items()}))
+
+    def _model_fault_end(self, sid, s, item, code, out):
+        """An implementer or report session still served the wrong model after its corrections: it ends as
+        an infrastructure fault (no attempt used) and the item carries on in the same conversation. A
+        second such fault on the item is left for you (an item_failed card: Retry, Start clean, Cancel)."""
+        root = self._root(item)["id"]
+        key = f"model_faults:{root}"
+        n = int(self.store.kv_get(key) or 0)
+        self.store.kv_set(key, str(n + 1))
+        why = f"{s['model']} was asked for but {s.get('served_model') or 'another model'} answered, after {modelcheck.MAX_FIXES} corrections"
+        conv = providers.parse_output(out)[1] or modelcheck.session_id_of(out)
+        self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
+                          summary=f"Infrastructure fault: {why}."[:3000])
+        if conv and s["worktree"]:
+            self.store.update("work_items", item["id"], resume=json.dumps(
+                {"provider": s["provider"], "model": s["model"], "conv": conv,
+                 "worktree": s["worktree"], "branch": s["branch"], "base_commit": s["base_commit"]}))
+            self.store.update("sessions", sid, worktree=None, conversation_id=conv)
+        else:
+            self._free_worktree(s, keep_branch=True)
+        self.log("session", f"s{sid} ended as an infrastructure fault: {why}")
+        if n == 0:
+            self._failed(item, why, "infra", start_from=item["start_from"])
+        else:
+            self.store.update("work_items", item["id"], status="failed",
+                              notes=(MODEL_FAULT_NOTE + why + ". It was tried again and the same happened; "
+                                     "Retry, or Cancel it.")[:500])
+
+    def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None, prompt=None):
+        self._need_trust()
+        if self._closed:
+            raise RuntimeError("AOS is shutting down; a new session would not get its prompt")
+        self._save_prompt(log_path, prompt if prompt is not None else stdin_text)
+        cmd = self._guard_hooks(sid, cmd, cwd, prov)
+        env = dict(os.environ)
+        env.update(extra_env or {})
+        if gpu is not None and prov.get("local"):
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu)   # honoured by CLIs that load models in-process
+        proc = self._popen(sid, cmd, cwd, env, log_path, stdin_text)
+        if providers._is_claude(prov):
+            # What was sent, or empty when nothing was: a session started with no --effort ran at the CLI's default.
+            self.store.update("sessions", sid, effort=modelcheck.asked_of(cmd)[1] or None)
+        if self._model_checked(sid, prov, cmd):
+            proc = self._guard_model(sid, proc, cmd, cwd, env, log_path, prov)
         self.procs[sid] = proc
         self.store.update("sessions", sid, pid=proc.pid, status="running", proc_created=Hardware.created(proc.pid))
         if providers.auth_spec(prov).get("signed_out"):
@@ -4638,6 +4761,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if self._auth_after(sid, s["provider"], out):
             self._requeue_waiting(item, s, self._signed_out_text(s["provider"]))
             return
+        if sid in self.model_faults:
+            self.model_faults.discard(sid)
+            if (item and s["role"] in ("implementer", "report") and sid not in self.killed
+                    and sid not in self.timed_out):
+                self._model_fault_end(sid, s, item, code, out)
+                return
         if (item and s["role"] in ("implementer", "report") and sid not in self.killed and sid not in self.timed_out
                 and self._fault_after(sid, s["provider"], out, item["id"])):
             self._requeue_waiting(item, s, self.auth_blocked(s["provider"]))
@@ -6831,6 +6960,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "tuning_task_type_by_model": m["tuning"],
             "first_try_by_task_type_tier": m["first_try_by_tier"],
             "reviewers": m["reviewers"],
+            "model_mismatches_by_model_and_role": m["model_checks"],
+            "effort_watch_output_tokens_per_reply": m["effort_watch"],
             "work_by_task_type_all_time": r["summary"],
             "escalations": trim(r["escalations"], ("ts", "root_id", "task_type", "from_tier", "from_provider",
                                                    "from_model", "to_tier", "to_provider", "to_model", "reason",
@@ -7372,7 +7503,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return {"hours": hours, "start": start, "end": end, "groups": list(self.METRIC_GROUPS), "buckets": buckets,
                 "totals": totals, "kinds": sorted(kinds.values(), key=lambda k: -(k["cost"] or 0) - k["tokens"] / 1e9),
                 "first_try_by_tier": optdata.first_try_rows(self.chain_costs(start, end)),
+                "effort_watch": self._effort_watch(start, end),
+                "model_checks": self.store.query(
+                    "SELECT model, role, COUNT(*) AS sessions, SUM(model_mismatches) AS mismatches, "
+                    "SUM(model_fixes) AS corrections, MAX(served_model) AS served FROM sessions "
+                    "WHERE model_mismatches > 0 AND started >= ? AND started < ? GROUP BY model, role "
+                    "ORDER BY mismatches DESC", (start, end)),
                 **self._tuning(sess, start, end)}
+
+    def _effort_watch(self, start, end):
+        """Per Claude model and launched effort, the replies' output tokens in this window and the one before:
+        sessions, replies, mean (output tokens over replies) and median of the sessions' means. Read from the
+        sums kept on each session row, so no log is read. A fleet-wide sign only."""
+        span = end - start
+        groups = {}
+        for r in self.store.query("SELECT model, effort, started, replies, reply_out FROM sessions WHERE replies > 0 "
+                                  "AND started >= ? AND started < ?", (start - span, end)):
+            g = groups.setdefault((r["model"], r["effort"] or None), {"now": [], "before": []})
+            g["now" if r["started"] >= start else "before"].append((r["replies"], r["reply_out"]))
+
+        def stats(rows):
+            n = sum(x[0] for x in rows)
+            return {"sessions": len(rows), "replies": n,
+                    "mean": sum(x[1] for x in rows) / n if n else None,
+                    "median": statistics.median(o / c for c, o in rows) if rows else None}
+        return [{"model": m, "effort": e, "now": stats(g["now"]), "before": stats(g["before"])}
+                for (m, e), g in sorted(groups.items(), key=lambda kv: (-len(kv[1]["now"]), str(kv[0])))]
 
     def _tuning(self, sess, start, end):
         """Per task type and implementer model: how attempts ended and what a merge cost. Per reviewer model:
@@ -8070,8 +8226,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not item:
             return ""
         if k == "item_failed":
-            if self.is_goal_check(item):
-                return ""                                  # the goal check is never repeated
+            if self.is_goal_check(item) or (item["notes"] or "").startswith(MODEL_FAULT_NOTE):
+                return ""                                  # a goal check is never repeated; a model fault waits for you
             root = self._root(item)
             if self.store.kv_get(f"away_retry:{root['id']}"):
                 return ""                                  # one retry per item while you are away
@@ -8174,6 +8330,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             out.append({"who": "orchestrator: plan awaiting approval", "key": "p" + ",".join(str(p["id"]) for p in proposed), "kind": "proposed",
                         "ts": time.time(), "text": f"{len(proposed)} proposed item(s) wait for your approval"})
         out += self.requirements_needed()
+        unset = self.effort_unset()
+        sig = hashlib.sha1("|".join(unset).encode()).hexdigest()[:12]
+        hidden = self.store.kv_get("effort_unset_hidden")
+        if hidden and hidden != sig:
+            self.store.kv_set("effort_unset_hidden", "")      # the list changed: Not now no longer applies
+        if unset and hidden == sig:
+            pass
+        elif unset:
+            out.append({"who": "Settings", "key": "eu" + sig, "kind": "effort_unset", "ts": time.time(), "places": unset,
+                        "text": "No effort is set for these Claude models, so they run at the CLI's default effort, "
+                                "which AOS cannot read. AOS does not choose one for you."})
         uses = self._provider_uses()
         for pname, h in self.signed_out_providers().items():
             spec = providers.auth_spec(self.cfg["providers"].get(pname) or {})

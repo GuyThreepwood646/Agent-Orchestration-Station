@@ -178,6 +178,7 @@ class Telegram:
                 "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
                 "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
                 "usage_limit": [("Resume now", "resume"), ("Keep waiting", "keep waiting")],
+                "effort_unset": [("Not now", "not now")],
                 "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
                 "vgac_commit": [("Commit them", "commit")],
                 "signed_out": [("I've signed in", "check")],
@@ -256,6 +257,8 @@ class Telegram:
             how = f" (it runs {n['login']})" if n.get("login") else ""
             return (f"{tag}{n['text']}\nIt said: {n.get('said', '')}\n\nSigning in needs the computer: press Sign in "
                     f"under Needs you in the dashboard{how}. AOS notices by itself; reply check to look now.")
+        if k == "effort_unset":
+            return f"{tag}{n['text']}\n{'; '.join(n['places'])}\nSet them in Settings on the computer, or reply not now to hide this."
         if k == "usage_limit":
             return f"{tag}{n['text']}\nIt said: {n.get('said', '')}\nReply resume or keep waiting."
         if k == "vgac_commit":
@@ -677,6 +680,9 @@ class Telegram:
                 if low in ("commit", "commit them") or low in YES:
                     return f"Done: {eng.item_action(iid, 'commit_vgac')}. The items waiting for them can start."
                 return "Reply commit to commit the files, or commit them yourself."
+            if k == "effort_unset":
+                eng.hide_effort_unset()
+                return "Hidden until the list of unset efforts changes."
             if k == "usage_limit":
                 p = t.get("provider")
                 if low in ("resume", "resume now"):

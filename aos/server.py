@@ -546,6 +546,9 @@ def make_handler(app, port):
                 if p == "/api/providers/resume":
                     (eng.keep_waiting if b.get("keep") else eng.resume_provider)(b.get("provider", ""))
                     return self._send(200, {"ok": True})
+                if p == "/api/effort_unset/hide":
+                    eng.hide_effort_unset()
+                    return self._send(200, {"ok": True})
                 if p == "/api/checkout/clear_untracked":
                     return self._send(200, {"result": eng.set_clear_untracked(b.get("on"))})
                 if p == "/api/checkout/settle":

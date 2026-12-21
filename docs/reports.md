@@ -16,6 +16,8 @@ The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 
   rates, escalations away from that model, cost per merge, and what failed attempts cost. Use it
   to pick each task type's models.
 - **Reviewers:** send-back rate, and misses (work passed that then failed the batch tests).
+- **Effort watch:** per Claude model and launched effort ("not set" when none was sent), the sessions, replies, and median and mean output tokens per assistant reply, in the window and the one before it. It is a fleet-wide sign only: a fall at the same model and effort may mean a silent effort downgrade; it proves nothing about one session, and AOS takes no action on it. It reads the reply count and output-token sum kept on each session row, not the logs, so sessions that ran in json mode (no assistant records) are not in it.
+- **Wrong model served:** shown only when it happened: per asked model and role, the sessions that were served another model, the mismatches, the corrections and the model served instead (see "Model and effort check" in how-it-works). The optimizer's data has the same rows.
 - **First try by starting tier:** per task type and the tier a chain started on, the chains, how many
   merged, how many merged on the first try, the first-try rate (over chains that merged or were dropped),
   dropped chains, hiccup retries, escalations, and cost per merge. A first try is a merge with no

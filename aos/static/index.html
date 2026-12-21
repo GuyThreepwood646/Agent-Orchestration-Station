@@ -569,7 +569,11 @@
       <div id="metAsked" class="tablewrap"></div></section>
     <section><h2>Reviewers <span class="info" tabindex="0" role="img" aria-label="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do." data-tip="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do."></span></h2>
       
-      <div id="metReviewers" class="tablewrap"></div></section>
+      <div id="metReviewers" class="tablewrap"></div>
+      <div id="metModelChecks" class="tablewrap"></div></section>
+    <section><h2>Effort watch</h2>
+      <div class="muted" style="font-size:12px;margin-bottom:4px">A fleet-wide sign only. Output tokens per assistant reply, by model and the effort it was launched with, against the window before. A fall at the same model and effort may mean a silent effort downgrade. It proves nothing about one session, and AOS takes no action on it. Only Claude sessions that ran in stream-json mode are counted.</div>
+      <div id="metEffortWatch" class="tablewrap"></div></section>
     <section><h2>How work went, by task type (all time) <span class="info" tabindex="0" role="img" aria-label="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge." data-tip="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge."></span></h2>
       
       <div id="repSummary" class="tablewrap"></div></section>
@@ -1286,6 +1290,12 @@ function needCard(e) {
       const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
       btns = `<button class="b primary" onclick="post('/api/providers/resume', {provider: ${p}})">Resume now</button> `
         + `<button class="b" onclick="post('/api/providers/resume', {provider: ${p}, keep: true})">Keep waiting</button>`;
+    }
+    if (e.kind === "effort_unset") {
+      body = `<ul class="muted" style="margin:4px 0 0 18px">${(e.places || []).map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
+      btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=settings]').click()">Open Settings</button> `
+        + `<button class="b" onclick="post('/api/effort_unset/hide', {})">Not now</button>`;
+      return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
     }
     if (e.kind === "ws_landing") return wsLandingCard(e);
     if (e.kind === "ws_push") return wsPushCard(e);
@@ -2530,6 +2540,11 @@ async function loadMetrics() {
       <td class="num">${r.missed}</td><td class="num"><b>${rate(r.miss_rate)}</b></td><td class="num mono">${ktok(r.tokens)}</td><td class="num mono" data-v="${np(r) ? "" : r.cost}">${price(r)}</td>${p1mTd(r.cost, r.tokens, np(r))}<td class="num mono">${np(r) ? "" : money(r.cost / r.reviews)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No reviews in this time range.</div>`;
   rtable("#metReviewers");
+  const ew = x => x.sessions ? `<td class="num">${x.sessions}</td><td class="num">${x.replies}</td><td class="num">${Math.round(x.median)}</td><td class="num">${Math.round(x.mean)}</td>` : `<td class="num">0</td><td class="num">0</td><td class="num">-</td><td class="num">-</td>`;
+  $("#metEffortWatch").innerHTML = (m.effort_watch || []).length ? `<table><thead><tr><th>Model</th><th>Effort</th><th class="num">Sessions</th><th class="num">Replies</th><th class="num">Median out</th><th class="num">Mean out</th><th class="num">Sessions before</th><th class="num">Replies before</th><th class="num">Median before</th><th class="num">Mean before</th></tr></thead><tbody>` +
+    m.effort_watch.map(r => `<tr><td class="mono">${esc(r.model)}</td><td>${esc(r.effort || "not set")}</td>${ew(r.now)}${ew(r.before)}</tr>`).join("") + `</tbody></table>` : `<div class="empty">No Claude replies in this time range.</div>`;
+  $("#metModelChecks").innerHTML = (m.model_checks || []).length ? `<h3>Wrong model served</h3><table><thead><tr><th>Asked model</th><th>Role</th><th class="num">Sessions</th><th class="num">Mismatches</th><th class="num">Corrections</th><th>Served instead</th></tr></thead><tbody>` +
+    m.model_checks.map(r => `<tr><td class="mono">${esc(r.model)}</td><td>${esc(r.role)}</td><td class="num">${r.sessions}</td><td class="num">${r.mismatches}</td><td class="num">${r.corrections}</td><td class="mono">${esc(r.served || "")}</td></tr>`).join("") + `</tbody></table>` : "";
 }
 $("#metHours").onchange = loadMetrics;
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadMetrics);
@@ -3214,7 +3229,7 @@ function effortsFor(p, model) {
   return m && m.efforts ? all.filter(e => m.efforts.includes(e)) : all;
 }
 function setEffort(sel, provider, value, model) {
-  sel.innerHTML = `<option value="">Default effort</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
+  sel.innerHTML = `<option value="">Effort not set (CLI default)</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
   sel.style.display = hasEffort(provider) ? "" : "none";
 }
 const effortOf = pm => { const e = pm.querySelector(".effSel"), p = pm.querySelector(".provSel").value; return e && e.value && hasEffort(p) ? e.value : undefined; };
@@ -3273,7 +3288,7 @@ function tierCell(tier, r, provs) {
   return `<td><div class="pm" data-tier="${tier}" style="display:grid;gap:3px">
     <select class="provSel">${provs.map(p => `<option value="${esc(p)}" ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
     <select class="modelSel">${modelOptions(r.provider, r.model)}</select>
-    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></td>`;
+    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Effort not set (CLI default)</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></td>`;
 }
 // Whether the planner offers this type now, and why not (from the state poll; a new row shows nothing).
 function planCell(k) {

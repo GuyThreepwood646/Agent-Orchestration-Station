@@ -188,7 +188,14 @@ class Store:
                      ("turns", "INTEGER"), ("rate_limits", "INTEGER"),
                      # When the process (pid) was really created, from the OS: a reload recognises its own
                      # process by it. `started` is when the row was made, before the worktree was prepared.
-                     ("proc_created", "REAL")],
+                     ("proc_created", "REAL"),
+                     # Model check (aos/modelcheck.py): the wrong model a reply came from, and how often the
+                     # session was put back on the asked-for one.
+                     ("served_model", "TEXT"), ("model_mismatches", "INTEGER NOT NULL DEFAULT 0"),
+                     ("model_fixes", "INTEGER NOT NULL DEFAULT 0"),
+                     # Assistant replies in the log and the output tokens they hold, for the effort watch
+                     # in Reports (a Claude stream-json log; 0 when it has no assistant records).
+                     ("replies", "INTEGER NOT NULL DEFAULT 0"), ("reply_out", "INTEGER NOT NULL DEFAULT 0")],
     }
 
     def _migrate(self):
