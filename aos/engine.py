@@ -229,6 +229,19 @@ class AttemptChoice(NamedTuple):
     exhausted: bool = False
 
 
+# AOS's folders a session may open with its file tools. Never all of .aos: guard/ and config.json stay closed.
+READABLE = ("reports", "records", "evidence", "answers", "briefs")
+
+
+def _read_rules(aos_dir):
+    """Claude Code permission rules that let a session read AOS's reports and records, which its brief may name.
+    They lie outside its worktree, where a headless session is otherwise refused. Reading only."""
+    path = os.path.abspath(aos_dir).replace("\\", "/")
+    drive = re.match(r"([A-Za-z]):(/.*)", path)
+    path = f"/{drive.group(1).lower()}{drive.group(2)}" if drive else path     # //f/... is how a rule names F:\...
+    return [f"Read(/{path}/{d}/**)" for d in READABLE]
+
+
 def _allow_shell(cmd, kind, shell=True, allow=()):
     """Let a headless Claude Code session run shell commands without asking. shell on: every command,
     because the guard hook decides each one. shell off: only commands starting with an allow_commands
@@ -795,8 +808,9 @@ REACH_CLAUSE = ("If this adds something a player uses: show in PlayMode how a pl
 KIT_WORDS = re.compile(r"playtest kit|journey test|\bjourneys?\b|capture\.run|capture points?")
 KIT_CLAUSE = ("Playtest kit requirements: it compiles in Unity, not only in the .NET test project; journeys hold the "
               "Input System test fixture rather than derive from it; each run of a networked game takes a free port; "
-              "captures take the finished frame at the target size, wait for the game's ready signals and a settled picture "
-              "(about 3 minutes at most, the time logged), and skip the remaining points after the first timeout.")
+              "captures take the finished frame, overlay UI included, at the target size, wait for the game's ready signals "
+              "and, for single pictures but not bursts, a settled picture (about 3 minutes at most, the time logged), "
+              "and skip the remaining points after the first timeout.")
 
 # Task types that make or judge pictures by their nature, beyond those with graphics or look/browse commands.
 IMAGE_TYPES = frozenset({"asset-3d", "vgac", "storyboard", "ui", "visual-check", "feature-review"})
@@ -3862,7 +3876,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         run = f'"{py}" -I -S "{script}" {kind} "{sess.replace(chr(92), "/")}"'
         if kind == "claude":
             hook = [{"type": "command", "command": run, "timeout": 20}]
-            settings = {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hook}],
+            settings = {"permissions": {"allow": _read_rules(self.cfg.dir)},
+                        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": hook}],
                                   "PreCompact": [{"matcher": "", "hooks": hook}],
                                   "SessionStart": [{"matcher": "compact", "hooks": hook}]}}
             path = os.path.join(self.guard_dir, f"s{sid}-claude.json")
@@ -9046,18 +9061,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _game_doc(self, key, limit):
         """A game document named by the setting key, while the game-unity pack is on: its text, '' when the file
         is missing or empty (the plan then asks for it), None when this is not a game project or no path is set.
-        Only a file inside the repository is read."""
+        Only a file inside the repository is read. When the main checkout is on another branch, the base branch's
+        text is read, since that is what the sessions get."""
         rel = str(self.cfg.data.get(key) or "").strip()
         if not rel or "game-unity" not in self.packs_active():
             return None
         path = os.path.normpath(os.path.join(self.repo, rel))
         if os.path.isabs(rel) or not path.startswith(os.path.normpath(self.repo) + os.sep):
             return None
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = f.read().strip()
-        except OSError:
-            return ""
+        text = ""
+        if self.checkout_off_base():
+            name = os.path.relpath(path, self.repo).replace("\\", "/")
+            text = git_ops.git(self.repo, "show", f"{self.cfg['base_branch']}:./{name}", check=False).stdout.strip()
+        if not text:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read().strip()
+            except OSError:
+                return ""
         return text[:limit] + ("\n... (shortened)" if len(text) > limit else "")
 
     def lane_name(self, task_type):
@@ -9672,6 +9693,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # A dependency item's manifests and lockfiles are filled in by create_item, so it may name none.
             if not files and tt != DEPENDENCY_TYPE and (self.cfg["task_types"][tt] or {}).get("produces") != "report":
                 out.append(f"{who}: it changes code but names no files; list the files it may touch")
+            shut = [f for f in files if re.match(r"(\./)?\.claude/", f.replace("\\", "/"))]
+            if shut:
+                out.append(f"{who}: agents cannot write under .claude/ ({', '.join(shut)[:200]}); leave it "
+                           "out, and have the item put the text in another file for the user to move")
         return out
 
     def _is_unity_type(self, task_type):
