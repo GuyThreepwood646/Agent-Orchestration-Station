@@ -9622,18 +9622,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             listed += (f"\nEach item's full brief is in {self.briefs_dir}{os.sep}<id>.md (cancelled items' too). "
                        "A dependency counts once the item or a retry of it merges: AOS follows retries itself.")
         busy = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
-        return (listed + f"\nAOS can run {self.session_capacity()} implementer sessions at once; {busy} run now. "
+        return (listed + f"\nAOS can run {self.session_capacity()} implementer sessions at once{self._capacity_split()}; {busy} run now. "
                 "Plan so that many items can start side by side.")
 
     def session_capacity(self):
-        """How many implementer sessions can run at once: the providers the task types start on by default,
-        each up to its own limit, and never more than limits.max_sessions."""
-        provs = set()
-        for tt in self.cfg["task_types"].values():
-            tier = (tt.get("tiers") or {}).get(tt.get("default_tier") or "cheap") or {}
-            if tier.get("provider") in self.cfg["providers"]:
-                provs.add(tier["provider"])
-        cap = sum(int(self.cfg["providers"][p].get("max_concurrent") or 1) for p in provs) or 1
+        """How many implementer sessions can run at once for the work at hand: the sum of the limits of the
+        providers it goes to (capacity_by_provider), and never more than limits.max_sessions."""
+        cap = sum(self.capacity_by_provider().values()) or 1
         lim = int(self.cfg["limits"].get("max_sessions") or 0)
         return min(cap, lim) if lim else cap
 
@@ -9683,6 +9678,33 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Fetch the tickets the goal names (a goal run's later waves: the run's own keys) and remember them
         for the items and the run. Returns the text to put after the goal in the plan prompt: "" when no
         ticket is named or no tracker is set up, in which case nothing was requested. Never raises."""
+    def _capacity_split(self):
+        """" (claude 4, antigravity 3)" when the work goes to more than one provider, else ""."""
+        caps = self.capacity_by_provider()
+        return " (" + ", ".join(f"{p} {n}" for p, n in caps.items()) + ")" if len(caps) > 1 else ""
+
+    def capacity_by_provider(self, waiting=False):
+        """{provider: max_concurrent} for the providers the work at hand goes to: those the queued, proposed and
+        running implementer items route to (waiting: those the queued items route to). With none of that, the
+        provider most task types start on by default. Providers only some task type names, that no item routes
+        to, add nothing."""
+        names = set() if waiting else {s["provider"] for s in self.live_sessions() if s["role"] == "implementer"}
+        for it in self.store.query("SELECT task_type, tier FROM work_items WHERE archived=0 AND status IN "
+                                   + ("('queued')" if waiting else "('queued','proposed','running')")):
+            if it["task_type"] in self.cfg["task_types"]:
+                names.add(self.cfg.route(it["task_type"], it["tier"])[0])
+        if not names and waiting:
+            return {}
+        if not names:
+            count = {}
+            for tt in self.cfg["task_types"].values():
+                prov = ((tt.get("tiers") or {}).get(tt.get("default_tier") or "cheap") or {}).get("provider")
+                if prov in self.cfg["providers"]:
+                    count[prov] = count.get(prov, 0) + 1
+            names = {max(count, key=count.get)} if count else set()
+        return {p: int(self.cfg["providers"][p].get("max_concurrent") or 1)
+                for p in sorted(names) if p in self.cfg["providers"]}
+
         self._plan_jira = {}
         try:
             from . import trackers
@@ -9695,6 +9717,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 text = " ".join(t["url"] or t["key"] for t in run.get("tickets") or [])
             else:
                 text = (followup or {}).get("goal") or goal
+    def free_session_slots(self, waiting=False):
+        """Sessions that could start now: per provider the limit less the sessions running on it, summed, and
+        never more than max_sessions less all that run. waiting: only the providers queued items route to."""
+        per = self._per_provider()
+        free = sum(max(0, cap - per.get(p, 0)) for p, cap in self.capacity_by_provider(waiting).items())
+        lim = int(self.cfg["limits"].get("max_sessions") or 0)
+        return min(free, lim - sum(per.values())) if lim else free
+
             app = self._app_settings()
             by_mcp = trackers.project_settings(self.cfg.data, "jira")["source"] == "mcp"   # no app settings needed
             if not text.strip() or not (by_mcp or isinstance(app.get("jira"), dict)):
