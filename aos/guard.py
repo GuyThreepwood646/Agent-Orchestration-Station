@@ -834,11 +834,15 @@ def run(fmt, sess, data):
     if fmt == "claude":
         ev = data.get("hook_event_name", "")
         if ev == "PreToolUse":
+            # One line per call before it is decided: a start with no decision line after it is a call whose
+            # hook died, and can be counted.
+            _log(sess, event=ev, tool=data.get("tool_name"), decision="start")
             why = decide(sess, data.get("tool_name", ""), data.get("tool_input") or {})
             if why:
                 _log(sess, event=ev, tool=data.get("tool_name"), decision="deny", reason=why,
                      detail=json.dumps(data.get("tool_input"))[:300])
                 return "", f"AOS guard: {why}.", 2
+            _log(sess, event=ev, tool=data.get("tool_name"), decision="allow")
             return "", "", 0
         if ev == "PreCompact":
             return sess.get("keep", ""), "", 0

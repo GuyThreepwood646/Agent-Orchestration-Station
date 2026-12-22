@@ -1449,6 +1449,7 @@ function needCard(e) {
         + `<button class="b" onclick="post('/api/checkout/dismiss').then(() => toast('Hidden until the branch or its commits change.'))">Not now</button>`;
     }
     if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="openSet('jira')">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
+    if (e.kind === "guard_old_claude") btns = `<button class="b primary" onclick="post('/api/guard/update').then(() => toast('Updating Claude Code in the background.'))">Update Claude Code</button> <button class="b" onclick="post('/api/guard/decline').then(() => toast('Running without it.'))">Run without it</button>`;
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="openSet('tools')">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
