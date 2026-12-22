@@ -241,6 +241,98 @@ def _first_lines(text):
     return " | ".join(lines[:5])[:400] or "no output"
 
 
+def wait_code(why):
+    """The item_waits code of a waiting reason, read from its text (the text itself is what the item's notes show)."""
+    if why.startswith("max sessions"):
+        return "sessions_cap"
+    if why.startswith("CPU"):
+        return "cpu"
+    if why.startswith("RAM") or why.startswith("no GPU and not enough RAM"):
+        return "ram"
+    if why.startswith("no GPU with"):
+        return "vram"
+    if "approval to change contract" in why:
+        return "contract"
+    if why.startswith("waits for") or why.startswith("waiting for VGAC files"):
+        return "dependency"
+    if "is not running" in why or "could not be reached" in why:
+        return "service"
+    if "signed out" in why or "usage limit" in why:
+        return "auth" if "signed out" in why else "provider_cap"
+    if "items run" in why or "VGAC already has" in why:
+        return "max_running"
+    if " lane is in use by " in why:
+        return "lane"
+    if " is held by #" in why:
+        return "files"
+    if "concurrency limit" in why:
+        return "provider_cap"
+    return "other"
+
+
+# The parts of a plan call's prompt, by size in characters (see Engine._plan_size_line). rest is what none of them is.
+PLAN_PART_KEYS = ("goal", "items", "records", "survey", "tracker", "card")
+
+
+def plan_stream_sizes(out):
+    """From a planner's stream-json log: each tool call it made, with the size of its result, and the usage of
+    its first model call (what that request wrote to the cache is the new prompt it sent)."""
+    names, calls, first = {}, [], {}
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{") or '"type"' not in line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        content = msg.get("content") if isinstance(msg.get("content"), list) else []
+        if obj.get("type") == "assistant":
+            u = msg.get("usage")
+            if not first and isinstance(u, dict):
+                first = {k: int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                         "cache_read_input_tokens", "output_tokens")}
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    names[b.get("id")] = b.get("name") or "?"
+        elif obj.get("type") == "user":
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    calls.append({"tool": names.get(b.get("tool_use_id"), "?"),
+                                  "result_chars": len(logview._content_text(b.get("content")))})
+    return {"tools": calls, "first_request": first}
+
+
+def plan_size_table(logs_dir):
+    """Every plan call's size line in logs_dir, added up: the calls, the characters of each prompt part and of
+    the whole prompt, the tool calls by name (how many, and the characters of their results), and the tokens the
+    first request of each call wrote to the cache."""
+    out = {"calls": 0, "prompt_chars": 0, "parts": {k: 0 for k in (*PLAN_PART_KEYS, "rest")}, "tools": {},
+           "first_cache_write": 0}
+    for name in sorted(os.listdir(logs_dir)) if os.path.isdir(logs_dir) else []:
+        if not name.endswith(".plansizes.jsonl"):
+            continue
+        with open(os.path.join(logs_dir, name), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue                  # a line cut short or damaged: skipped
+                out["calls"] += 1
+                out["prompt_chars"] += row["prompt_chars"]
+                for k, v in row["parts"].items():
+                    out["parts"][k] = out["parts"].get(k, 0) + v
+                for t in row["tools"]:
+                    agg = out["tools"].setdefault(t["tool"], {"calls": 0, "result_chars": 0})
+                    agg["calls"] += 1
+                    agg["result_chars"] += t["result_chars"]
+                out["first_cache_write"] += int(row["first_request"].get("cache_creation_input_tokens") or 0)
+    return out
+
+
 class _SignedOut(Exception):
     """A provider's CLI is signed out (its name is the argument)."""
 
@@ -1889,9 +1981,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     # ------------------------------------------------------------------ scheduling
     def _note_waiting(self, item, why):
         """Say why a queued item waits. Written only when the reason changes: every write moves the item's
-        "updated" time."""
+        "updated" time. The code of the reason goes to item_waits, which also only changes when it does."""
         if item["notes"] != "Waiting: " + why:
             self.store.update("work_items", item["id"], notes="Waiting: " + why)
+        self.store.note_wait(item["id"], wait_code(why), why)
 
     def schedule(self):
         if self.paused or self._draining or not self.cfg.trusted:
@@ -1903,12 +1996,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             merged = {r["id"] for r in self.store.query(
                 f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
             per_provider = self._per_provider()
-            for item in queued:
+            for n, item in enumerate(queued):
                 wait = self._why_waiting(item, merged, per_provider)
                 if wait:
                     self._note_waiting(item, wait)
-                    if wait.startswith("max sessions"):
-                        break
                     continue
                 tt = self.cfg["task_types"][item["task_type"]]
                 pname, model, tier = self.cfg.route(item["task_type"], item["tier"])
@@ -1922,6 +2013,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 if not ok:
                     self._note_waiting(item, reason)
                     if reason.startswith("max sessions"):
+                        # The rest of the queue is skipped by this break: each item gets its code, and no reason is worked out.
+                        for later in queued[n + 1:]:
+                            self.store.note_wait(later["id"], "sessions_cap", "max sessions reached")
                         break
                     continue
                 try:
@@ -1930,6 +2024,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                             return
                         sid = self.start_session(item, (pname, model, tier), need, gpu)
                     if sid:
+                        self.store.note_wait(item["id"], "started", "")
                         per_provider[pname] = per_provider.get(pname, 0) + 1
                 except Exception as e:
                     self._settle_failed_start(item["id"], None, e)
@@ -5029,7 +5124,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except Exception as e:
                 # Usually passing (a git index lock held by an editor, antivirus or another git): try again
                 # a little later before giving up on the session's work.
-                self.log("error", f"s{sid} finish failed (try {attempt + 1} of 3): {e}")
+                self.log("engine" if "index.lock" in str(e) and attempt < 2 else "error",
+                         f"s{sid} finish failed (try {attempt + 1} of 3): {e}")
                 err = e
                 time.sleep(5 * (attempt + 1))
         s = self.store.get("sessions", sid)
@@ -7039,7 +7135,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return nxt["id"]
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
-                   on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None):
+                   on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None, measure=None):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
@@ -7051,6 +7147,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         on_text(log):
         called about twice a second with the output so far, and the command prints events as they
         happen (providers.chat_command).
+        measure: a dict (a plan's) that gets the first request's prompt sizes, and when the call ends one line
+        about it beside its saved prompt (see _plan_size_line). Its "sizes" key is set by make_text.
         Raises _SignedOut when the orchestrator's provider needs a sign-in."""
         o = self.cfg["orchestrator"]
         pname, model = o["provider"], o["model"]
@@ -7075,18 +7173,26 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             else:
                 body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
                 offered = about._fold_list() if about.records_on() else []
-                body += self.records_section(bool(conv), kind, about)
+                rec = self.records_section(bool(conv), kind, about)
+                body += rec
                 text = body if conv else card + "\n\n" + body
+                if measure is not None and "first" not in measure:
+                    measure["first"] = dict(measure.get("sizes") or {}, tracker=len(rec),
+                                            card=0 if conv else len(card) + 2, prompt=len(text))
             sid = self.store.insert("sessions", role="orchestrator", about_item=about_item, provider=pname,
                                     model=model, status="starting", worktree=self.repo, started=time.time(),
                                     conversation_id=conv, reason=reason, chapter_id=ch["id"],
                                     effort=o.get("effort") if providers.effort_args(prov) else None)
+            if measure is not None and "first" in measure and "sid" not in measure:
+                measure["sid"] = sid
             brief = os.path.join(self.cfg.dir, f"{log_name}-brief-{sid}.md")
             with open(brief, "w", encoding="utf-8") as f:
                 f.write(text)
             self._guard_session(sid, "orchestrator", self.repo, card)
             before = self._checkout_snapshot()
             log_path = os.path.join(self.logs, f"{log_name}-{sid}.log")
+            if measure is not None and measure.get("sid") == sid:
+                measure["log"] = log_path
             self.store.update("sessions", sid, log_path=log_path, status="running")
             # Every orchestrator call prints events as they happen: the chat shows its reply as it is
             # written, and each model call's own size is known (the chapter's cost limit reads it).
@@ -7108,6 +7214,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
                 return {"sid": sid, "code": code, "out": "", "result": "", "killed": True}
             out = open(log_path, encoding="utf-8", errors="replace").read()
+            if measure is not None and measure.get("sid") == sid:
+                measure["out"] = out
             if self._auth_after(sid, pname, out):
                 self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code)
                 raise _SignedOut(pname)
@@ -7169,7 +7277,29 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             st["last_input"] = providers.last_context(out) or sum(
                 u.get(k) or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write"))
             self._chapter_save(ch, conv=keep, state=st)
+        if measure is not None and "out" in measure and "first" in measure:
+            self._plan_size_line(measure)
         return {"sid": sid, "code": code, "out": out, "result": result, "killed": False}
+
+    def _plan_size_line(self, measure):
+        """One JSON line per plan call, in <log>.plansizes.jsonl beside the first request's saved prompt: the
+        characters of each part of that prompt (rest is what none of the named parts is, so the parts add up to
+        the whole), and from the planner's stream, each tool call with the size of its result and the first
+        request's usage. Measurement only: the prompt is not changed."""
+        # Measuring must never lose a plan: whatever goes wrong here is logged, and the plan is returned.
+        try:
+            first = dict(measure["first"])
+            prompt = first.pop("prompt")
+            parts = {k: first.pop(k, 0) for k in PLAN_PART_KEYS}
+            parts["rest"] = prompt - sum(parts.values())
+            stream = plan_stream_sizes(measure["out"])
+            row = {"ts": time.time(), "sid": measure["sid"], "prompt_chars": prompt, "parts": parts,
+                   "tools": stream["tools"], "first_request": stream["first_request"]}
+            root = measure["log"][:-4] if measure["log"].endswith(".log") else measure["log"]
+            with open(root + ".plansizes.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        except Exception as e:
+            self.log("engine", f"the plan's size line was not written: {e!r}")
 
     def _wait_watching(self, proc, log_path, on_text):
         """proc.wait(), calling on_text with the log so far whenever it has grown, about twice a second."""
@@ -9598,11 +9728,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.kv_set("jira_auth", "")
         return {"ok": True}
 
-    def _plan_body(self, goal, tickets=""):
+    def _plan_body(self, goal, tickets="", sizes=None):
         """A whole plan request: the rules, task types, guidance, training document and reply format first
         (the same for every plan of this project, so the prompt cache can share them), then the
         repository overview, what was dropped, the reports, the work in flight and the goal (and the tickets
-        it names, when there are any)."""
+        it names, when there are any). sizes, when given, gets the characters of its parts (see _plan_size_line)."""
         use = [k for k, v in self.plan_types().items() if v["in"]]
         types = {k: self.cfg["task_types"][k] for k in use}
         tts = "\n".join(
@@ -9637,14 +9767,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         else:
             flist = repo_overview(git_ops.git(self.repo, "ls-files").splitlines())
             repo_part = (flist or "(empty)") + "\n\n" + self.survey_plan_text() + self._contracts_plan_part()
+        dropped = parts["dropped"] or "(nothing yet)"
+        reports = (parts["reports"] or "(none)") + parts["findings"]
+        if sizes is not None:
+            sizes.update(goal=len(goal + tickets), items=len(parts["existing"]),
+                         records=len(dropped) + len(reports), survey=len(repo_part))
         return providers.PLAN_BRIEF.format(
             task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal + tickets, existing=parts["existing"],
             files=repo_part,
-            dropped=parts["dropped"] or "(nothing yet)",
-            reports=(parts["reports"] or "(none)") + parts["findings"])
+            dropped=dropped,
+            reports=reports)
 
     def _plan_parts(self, goal):
         """The sections of a whole plan request that vary from plan to plan, each cut to its plan_budgets
@@ -9692,8 +9827,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 # rules and reply format: an answer to its questions sends the answers and what changed, a
                 # new goal sends what changed, what is in flight, the goal and only the dropped ideas and
                 # findings added since (the rest is in the conversation; the reports are in INDEX.md).
-                # Otherwise the whole request.
+                # Otherwise the whole request. taken["sizes"] gets the characters of each part of the text made.
                 snap = taken["snap"] = self._plan_snapshot()
+                taken["sizes"] = sizes = {}
                 ch = self.chapter()
                 last = ch["state"].get("plan_seen")
                 ws_part = ""
@@ -9706,6 +9842,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     ws_part += "\n\n" + docs if docs else ""
                 taken["rules"] = []
                 if seen and followup and followup.get("chapter") == ch["id"]:
+                    sizes.update(goal=len(goal + tickets),
+                                 records=len(str(followup["answers"])) + len(str(followup["questions"])))
                     return providers.PLAN_FOLLOWUP.format(
                         goal=(followup.get("goal") or goal) + tickets, questions=followup["questions"],
                         answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))) + ws_part, snap
@@ -9717,12 +9855,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     ask = [l for l in lines if l.endswith(RULE_MARK)]
                     if ask:
                         parts["dropped"] = "\n".join([RULE_ASK] + ask + [parts["dropped"]]).strip()
+                    dropped = parts["dropped"] or "(none added)"
+                    found = parts["findings"] or "(none added)"
+                    sizes.update(goal=len(goal + tickets), items=len(parts["existing"]),
+                                 records=len(parts["changes"]) + len(dropped) + len(found), survey=len(index))
                     return providers.PLAN_NEXT.format(
-                        changes=parts["changes"], dropped=parts["dropped"] or "(none added)",
-                        findings=parts["findings"] or "(none added)", index=index, total=total,
+                        changes=parts["changes"], dropped=dropped,
+                        findings=found, index=index, total=total,
                         existing=parts["existing"], goal=goal + tickets) + ws_part, snap
                 taken["rules"] = self.policy.first_pass(self.store)[1]
-                return self._plan_body(goal, tickets), snap
+                return self._plan_body(goal, tickets, sizes=sizes), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
             if not self.chapter_before_plan(
@@ -9738,7 +9880,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     ws = self.workspace if self.workspace_role() else None
                     r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator",
                                         check=ws.plan_check if ws else self.plan_check_all,
-                                        resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS)
+                                        resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS, measure=taken)
                 except _SignedOut:
                     if pname not in self.signed_out_providers():
                         self._plan_later(goal, followup, self.auth_blocked(pname))
