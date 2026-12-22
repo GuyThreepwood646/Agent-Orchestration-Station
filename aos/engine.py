@@ -187,6 +187,14 @@ class _BaseFails(RuntimeError):
         self.tree, self.output = tree, output
 
 
+class _RescuedBase(Exception):
+    """The base fails its own tests, but this one item passed its full run on it: it alone may land."""
+
+    def __init__(self, item, base_fails):
+        super().__init__(f"#{item['id']} passes on a failing base")
+        self.item, self.base_fails = item, base_fails
+
+
 class _BatchWaitsElsewhere(RuntimeError):
     """A batch stopped for something that needs no timed hold: the base moved (the next one tests on the new
     base), or files are in the way of the merge (held_untracked does the waiting)."""
@@ -951,6 +959,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.batch_hold_dismissed = ""   # the reason of a hold whose card you dismissed
         self._base_checks = {}     # (base tree, checks) -> True once the base passed alone; a failure is not kept
         self._base_red = {}        # base tree -> batches in a row that found it failing
+        self._alone_tried = set()  # (red base tree, item id): tried alone on that base once; not again
         self._hold_streak = 0      # batches in a row that ended in a hold
         self._hold_set_at = 0.0
         # {"target", "same", "differ"}: the last batch could not fast-forward the main checkout because
@@ -10570,8 +10579,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if not ok:
                         # Not remembered: the failure may have been the machine's, so the next batch asks again.
                         where = "your checkout" if local else f"{base} {base_head[:8]}"
-                        raise _BaseFails(f"the base branch ({where}) fails its own tests: {_first_lines(out)}",
+                        err = _BaseFails(f"the base branch ({where}) fails its own tests: {_first_lines(out)}",
                                          key[0], out)
+                        # Blame nobody, but an item whose own full run passes on this base may land (it can be
+                        # the repair). One run per item and base; a run that fails or cannot run says nothing.
+                        for it in alive:
+                            if (key[0], it["id"]) in self._alone_tried:
+                                continue
+                            self._alone_tried.add((key[0], it["id"]))
+                            ok1, fault1, _ = run([it])
+                            if fault1:              # the machine said nothing about the item: stop, try it later
+                                self._alone_tried.discard((key[0], it["id"]))
+                                raise err
+                            if ok1:
+                                raise _RescuedBase(it, err)
+                        raise err
                     self._base_checks[key] = True
                 self._base_red.pop(key[0], None)
                 base_ok.append(True)
@@ -10613,16 +10635,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return good, fa + fb
 
             alive = [i for i in candidates if not i["change_set"] or i["change_set"] not in units]
-            good, failing = resolve([], [[i] for i in alive])
-            # Then each change set's part (what is already held included), on top of what lands.
-            parts = []
-            for cs, held in units.items():
-                new = [i for i in candidates if i["change_set"] == cs]
-                if new:
-                    parts.append(held + new)
-            with_sets, set_failing = resolve(good, parts)
-            set_good = with_sets[len(good):]
-            failing += set_failing
+            rescued = None
+            try:
+                good, failing = resolve([], [[i] for i in alive])
+                # Then each change set's part (what is already held included), on top of what lands.
+                parts = []
+                for cs, held in units.items():
+                    new = [i for i in candidates if i["change_set"] == cs]
+                    if new:
+                        parts.append(held + new)
+                with_sets, set_failing = resolve(good, parts)
+                set_good = with_sets[len(good):]
+                failing += set_failing
+            except _RescuedBase as r:       # a failing base: only this item lands, the rest wait unblamed
+                rescued = r
+                good, failing, set_good = [r.item], [], []
+                note(f"\n#{r.item['id']} passes its own full test run although the base fails: it lands alone")
             def probe(subset):
                 state["probing"] = True
                 try:
@@ -10634,6 +10662,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     state["probing"] = False
 
             try:                            # a record only: nothing below depends on it
+                if rescued:
+                    raise RuntimeError("a failing base, not the items")      # no reason recorded for a rescue
                 failure = self._classify_failure(candidates, conflicted, good, failing, seen["whole"], context,
                                                  probe)
             except Exception as e:                                  # noqa: BLE001
@@ -10703,7 +10733,32 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     s = sessions[it["id"]]
                     if s["worktree"] and git_ops.is_lane(s["worktree"]):
                         self._free_worktree(s, keep_branch=True)         # the lane serves the next item
-            for it in conflicted:
+            if rescued:
+                for it in items:
+                    if self.store.get("work_items", it["id"])["status"] == "merging":
+                        self.store.update("work_items", it["id"], status="ready",
+                                          notes=f"Batch {bid}: the base fails its own tests; waits unblamed.")
+            # An item dropped for a conflict with work that did not land: if it merges cleanly onto what did land
+            # (or the unchanged base), it is ready again, with no new attempt and no round used. Its next batch
+            # tests it, so this never means landed.
+            if conflicted and not local and not set_good:
+                tip = new_head if good else base_head
+                still = []
+                for it in conflicted:
+                    try:
+                        clean = self._merges_onto(wt, tip, sessions[it["id"]]["branch"])
+                    except Exception:                                   # noqa: BLE001  (the base has moved: any doubt is a conflict)
+                        clean = False
+                    if clean:
+                        self.store.update("work_items", it["id"], status="ready",
+                                          notes=f"Batch {bid}: its conflict was with work that did not land.")
+                        note(f"#{it['id']} merges cleanly onto what landed: ready again, no new attempt")
+                    else:
+                        still.append(it)
+                conflicted_redo = still
+            else:
+                conflicted_redo = conflicted
+            for it in conflicted_redo:
                 self._redo_after_conflict(it, sessions[it["id"]], bid)
             for it in failing:
                 self.store.update("work_items", it["id"], status="test_failed", notes=f"Batch {bid}: tests failed.",
@@ -10714,6 +10769,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    + _excerpt(blamed.get(it["id"], "")) + "\n```",
                                    self._carry(sessions[it["id"]]), session=sessions[it["id"]])
             self.contracts_drift(items, sessions, note)
+            if rescued and applied_ok:
+                self._base_red.pop(rescued.base_fails.tree, None)    # the item passed on it: the new base is tested
+            elif rescued:                                            # nothing landed (a patch held): still red
+                try:
+                    self._base_failed(rescued.base_fails)
+                except Exception as err:                        # noqa: BLE001
+                    self.log("error", f"could not queue a repair of the base branch: {err}"[:300])
             if failure:
                 try:
                     self.store.insert("batch_failures", batch_id=bid, ts=time.time(), **failure)
@@ -10721,9 +10783,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.log("batch", f"batch {bid}: failure record not saved: {e}"[:300])
             self._hold_streak = 0
             self.store.update("batches", bid, status="done" if applied_ok else "held", merged=[i["id"] for i in good],
-                              failed=[i["id"] for i in conflicted + failing], ended=time.time(),
+                              failed=[i["id"] for i in conflicted_redo + failing], ended=time.time(),
                               test_runs=state["runs"])
-            self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted)}, "
+            self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted_redo)}, "
                               f"test failures {len(failing)}, {state['runs']} test run(s)"
                               + (f", {len(set_good)} held for a change set" if set_good else ""))
         except Exception as e:
@@ -10752,6 +10814,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._after_landing()
         if self.workspace_role():
             setlanding.advance(self.workspace)
+
+    def _merges_onto(self, wt, head, branch):
+        """Does branch merge cleanly onto head? Tried in the integration worktree; nothing is kept."""
+        git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, head)
+        git_ops.git(wt, "clean", "-q", "-fd")
+        r = git_ops.git(wt, "merge", "--no-ff", "--no-edit", "-m", "probe", branch, check=False,
+                        ident=not git_ops.has_identity(wt))
+        if r.returncode != 0:
+            git_ops.git(wt, "merge", "--abort", check=False)
+        return r.returncode == 0
 
     # A base branch that fails its own tests blocks every merge. While you are away AOS queues one repair of it
     # (once per base commit's content), and that repair is merged by itself, ahead of what waits.

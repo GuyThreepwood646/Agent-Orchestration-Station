@@ -129,9 +129,16 @@ Back to the [README](../README.md).
    `batch.probe_interactions` is off), only conflicts, or unknown. This changes nothing about what
    happens to the items; it is measured in the optimizer data ([Reports](reports.md)).
 
+   An item dropped for a conflict is first tried again on what really landed in that batch (the unchanged base if
+   nothing did). If it merges cleanly, the conflict was with work that did not land: the item goes back to ready, with
+   no new attempt and no conflict round used, and its next batch tests it. (Not in Local Mode, and not when the
+   batch holds items for a change set.)
+
    An item is blamed only for what is its own:
    - When the first run of a batch fails, the base branch is tested by itself (a pass is remembered for that
-     commit, a failure never is). If it fails too, nobody is blamed: the items stay ready, and Needs you says the base fails its own tests,
+     commit, a failure never is). If it fails too, nobody is blamed. Each item (not of a change set) is then run
+     alone on that base, once per item and base; the first whose own full test run passes lands by itself (it may be the
+     repair), the others stay ready. If none passes: the items stay ready, and Needs you says the base fails its own tests,
      with the first lines of the output, with **Run a batch now** (which tests the base again) and
      **Not now**. Automatic batches try again after 10 minutes and test the base afresh. With Work without
      me on, the waits grow (10, 20, 40, then 60 minutes), and a base that fails two batches in a row gets one
