@@ -823,11 +823,8 @@ class GoalRunMixin:
         return time.time() - run["starved_since"] >= STARVED_SECONDS
 
     def goal_run_spend(self, run):
-        # Every session since the run started, other work included: the limit's own count. The ledger's cost_usd
-        # counts only the run's own sessions (run_totals); the limit moves to that sum only once approved.
-        return sum(float(e.store.query("SELECT COALESCE(SUM(cost_usd), 0) s FROM sessions WHERE started >= ?",
-                                       (float(run.get("started") or 0),))[0]["s"] or 0)
-                   for _, e in self.workspace_members())
+        """The run's own spend: the same sum the ledger shows (run_totals), not every session since it started."""
+        return run_totals([e.store for _, e in self.workspace_members()], run, self._check_item_ids(run))["cost_usd"]
 
     def _run_stuck(self, low):
         """The run's queued items (ids above low) that can never start, as "#id title can never start: why";
