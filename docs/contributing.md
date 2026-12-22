@@ -13,11 +13,28 @@ Ctrl+C stops AOS and the sessions it runs, as without dev mode.
 
 ## Tests
 
+The one command for the whole suite, from the checkout folder:
+
+```powershell
+python tests\run_all.py
+```
+
+It runs every `tests\test_*.py` as its own process, longest first, and reruns any failure alone. It exits
+non-zero only when a test fails alone. To run some tests only, name them: `python tests\run_all.py test_guard test_flow`.
+Use the project's Python (`.venv\Scripts\python`) if `python` on your PATH does not have AOS's requirements installed.
+Do not use `pytest`: the test files are scripts, and `pytest tests` refuses to run them.
+
+To run one test alone, by hand:
+
 ```powershell
 .venv\Scripts\python tests\test_flow.py
 ```
 
-Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitting and follow-ups.
+Each test by hand gets its own settings and trust files under `.tmp\isolated`, so two can run at once.
+
+What each test file checks:
+
+`tests\test_flow.py` uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitting and follow-ups.
 `tests\test_app.py` checks that two open repos share one session and hardware budget.
 `tests\test_review.py` checks review, send-backs, the tier ladder, targeted checks and the routing log.
 `tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
