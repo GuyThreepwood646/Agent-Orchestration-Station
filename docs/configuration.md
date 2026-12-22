@@ -1,6 +1,6 @@
 # Configuration
 
-Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings; the same keys are in `<repo>\.aos\config.json`.
+Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings, which shows one category at a time (a **Save** bar appears once you change something); the same keys are in `<repo>\.aos\config.json`.
 
 Back to the [README](../README.md).
 
@@ -31,7 +31,7 @@ it costs, is in [How AOS works](how-it-works.md#local-mode).
 
 `remote` sets pushing and syncing for the repository. The default is
 `{"name": "origin", "push": "off", "sync": "off"}`: nothing is pushed or fetched until you change it. It is
-a trusted setting, and it is off in Local Mode. In Settings it is the **Remote** row. What each mode does is
+a trusted setting, and it is off in Local Mode. In Settings it is **Remote**, under **Git and clean-up**. What each mode does is
 in [How AOS works](how-it-works.md#pushing-and-syncing).
 
 | Key | Values | Meaning |
@@ -90,7 +90,7 @@ in [How AOS works](how-it-works.md#project-documents).
 
 A project turns on packs for the kinds of work it does: `software` (always on), `web`, `game-unity`,
 `game-3d` and `narrative`. `"packs"` in config is a list of names, or `null` while you have not chosen:
-AOS then uses what it detects from the files and asks once in Needs you. Settings has a **Packs** row. A
+AOS then uses what it detects from the files and asks once in Needs you. Settings, **Project** has **Packs**. A
 pack decides which task types plans offer, which skills each type is suggested, and which Settings sections
 show (Unity, Blender and VGAC hide while their pack is off). `plan_types.include` and `plan_types.exclude`
 still win. Packs are built into AOS, so a repository's config cannot define one. What each pack adds and
@@ -98,7 +98,7 @@ how detection works: [Web apps and software projects](web-and-software.md#packs-
 
 ## Requirements
 
-Settings, **Requirements** lists the programs the packs that are on need, found or missing, with the
+Settings, **Tools**, **Requirements** lists the programs the packs that are on need, found or missing, with the
 download link, the command and a **Check again** button, and **Browse** or **Change** buttons for where a
 program lives. These settings hold the locations:
 
@@ -121,7 +121,7 @@ Playwright **Install** button, are in
 
 `worktree_setup` prepares each new worktree before its session or the batch tests start: files copied
 from the main checkout, an install run by AOS with a shared package cache, ports of its own and extra
-environment. It is all off until you fill it in. Settings, **Preparing worktrees** has a field for each:
+environment. It is all off until you fill it in. Settings, **Worktrees** has a field for each:
 
 | Config key | Default |
 |---|---|
@@ -237,7 +237,7 @@ still runs in batches. See [Running commands](safety.md#running-commands).
 Within a chapter, the orchestrator's plans, consults and chat are one conversation (Claude `--resume`,
 agy `--conversation`; Codex starts fresh each run). See [Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records).
 
-Goal runs (Settings, "Plan the next wave by itself" on the New orchestrator rows) carry a goal that is too
+Goal runs (Settings, **Automation**, "Plan the next wave by itself") carry a goal that is too
 big for one plan through wave after wave. See [Goals bigger than one plan](how-it-works.md#goals-bigger-than-one-plan).
 
 | Setting | Default | What it does |
@@ -305,7 +305,7 @@ to the items does not change.
 
 ## Skills per task type
 
-Each task type can name skills (Settings, Skills column; comma separated, with your installed skills
+Each task type can name skills (Settings, **Task types**, Skills; comma separated, with your installed skills
 offered as you type). AOS finds skills in `~/.claude/skills`, its bundled `aos-skills`, and the
 project's `.claude/skills` and `.agents/skills`. Every session of that type is told to use them, in the
 way its CLI can: Claude Code gets them in its brief (below); Antigravity and Codex get a copy in the
@@ -413,7 +413,7 @@ part of the gated `guard` block, so a repo's own config cannot raise it until yo
 ## Task loadouts
 
 A loadout is a named set of routing settings. Save the way work is routed now, then switch back to it
-later in one step. Settings, **Loadouts** (at the top of the page) holds the list, and the top bar shows
+later in one step. Settings, **Models**, **Loadouts** holds the list, and the top bar shows
 the active loadout.
 
 **What a loadout holds.** Only routing:
@@ -436,7 +436,7 @@ stored, so they cannot be updated, renamed or deleted. They can be applied, and 
 | `AOS: Budget` | Every task type starts on its `cheap` tier, at `low` effort where the provider takes an effort setting |
 | `AOS: Quality` | Every task type starts on at least its `mid` tier, at `high` effort where the provider takes an effort setting |
 
-**Save.** Save current as... stores the current routing under a name you give, with an optional About
+**Save.** Save current as... (under **Manage loadouts**, like the rest below) stores the current routing under a name you give, with an optional About
 text (up to 500 characters), and makes it the active loadout. A name is 1 to 40 characters, is trimmed,
 cannot hold control characters, and cannot start with `AOS: `. Names are unique ignoring case. Saving under
 a name that exists asks first, then replaces it.
@@ -455,7 +455,7 @@ On confirm:
 - A provider that is not configured leaves that tier as it is.
 
 Skipped items and left-out skills are listed as warnings, and apply still goes ahead. Apply refuses while
-the Settings form has unsaved edits, and says so. Save the edits or reload first.
+the Settings form has unsaved edits, and says so. Save or discard the edits first.
 
 **Rename and delete.** Both work on user loadouts only. Renaming the active loadout keeps it active under
 the new name. Deleting the active loadout leaves no loadout active. Delete asks first.
@@ -493,19 +493,19 @@ A goal can name a Jira Cloud ticket. AOS fetches the ticket itself, before the p
 planner its text. The planner never gets Jira access. AOS only reads from Jira (every request is a GET),
 and nothing is ever written back to Jira. Data Center and Jira Server are not supported.
 
-**The Use Jira switch.** Jira is off until you turn it on. In Settings, **Jira tickets**, tick **Use Jira**.
+**The Use Jira switch.** Jira is off until you turn it on. In Settings, **Jira**, tick **Use Jira**.
 It is off by default. While it is off, AOS never looks for Jira tickets in a goal, makes no request, starts
 no session and shows no Jira card in Needs you, whatever else is saved, and the other Jira controls are
 hidden. The switch is an app setting (`jira.use` in `.aos-app.json`), so it covers every repository. Turning
 it on or off needs no site or token, and keeps what you saved.
 
-**Two sources.** With the switch on, choose a **Source** (saved per repository, with the project settings
-Save below):
+**Two sources.** With the switch on, choose a **Source** (saved per repository, with **Save
+connection**):
 
 - **API token** (the default): AOS calls the Jira REST API with your token. Set it up like this:
   1. Make an Atlassian API token from your Atlassian account settings.
   2. Type the site, such as `https://example.atlassian.net`, and the email of the account the token
-     belongs to. Paste the token and press **Save**. The site must start with `https://`.
+     belongs to. Paste the token and press **Save connection**. The site must start with `https://`.
   3. Press **Test**. AOS asks Jira for your account (`/rest/api/3/myself`) and shows the name, or the
      reason it could not connect.
 - **Atlassian MCP server**: for people who cannot get an API token. AOS runs one short read-only Claude Code
@@ -517,7 +517,7 @@ Save below):
 1. Add Atlassian's MCP server in Claude Code: `claude mcp add --transport http atlassian <url from
    Atlassian's docs>`.
 2. Run `claude`, then `/mcp`, choose the server and sign in in the browser.
-3. In Settings, tick **Use Jira**, choose **Atlassian MCP server**, press **Save** in the Jira section
+3. In Settings, tick **Use Jira**, choose **Atlassian MCP server**, press **Save connection**
    (it saves the source, server name, model and timeout for the open repository, as the project settings
    Save does), then press **Test**. The status line says "Server 'atlassian' found in Claude Code" when the name is
    defined, or "Not found: add it in Claude Code, then sign in with /mcp". Until the source and name are

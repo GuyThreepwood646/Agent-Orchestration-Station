@@ -498,7 +498,7 @@ you plan, or, by default, when AOS decides (a merged-item weight of 15, where an
 when its type is listed as heavy or it took more than one round, or a change of subject). In every mode,
 a conversation whose last model call read more than 150,000 input tokens (`chapters.cost_limit`) also
 hands over. That is one model call, not the whole run: an answer that reads a few files makes several
-calls, and their total says nothing about the conversation's size. AOS asks once which you want, and Settings has it on the "New orchestrator" row with the weight,
+calls, and their total says nothing about the conversation's size. AOS asks once which you want, and Settings, **Automation** has it under **New orchestrator** with the weight,
 the token limit and the heavy types; "New orchestrator" in the top bar starts one now. The handover
 waits for a quiet point (no merge, test, review, plan, consult or chat reply half done). The outgoing
 orchestrator brings the records up to date and writes its notes; the new one reads the rules, the state
@@ -807,8 +807,7 @@ a line for every change.
 ## Dashboard tables
 
 Work items, Sessions, Batches and Activity fold away by clicking their heading (Work items starts
-folded). So does the Task types table in Settings, which starts folded and remembers how you left
-it. Work item rows are one line; click one to see all of it (description, pass mark, check,
+folded). In Settings, Task types has one line per type; click one to change it. Work item rows are one line; click one to see all of it (description, pass mark, check,
 branch, worktree, notes, review). Every table has filters under its headings: a list for columns
 such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
 and batches show when they started and ended. "Clear finished", "Show cleared" and "Delete cleared"

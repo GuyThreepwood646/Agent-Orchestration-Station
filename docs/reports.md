@@ -103,8 +103,8 @@ shown to that task type's own notes (`task_types.<type>.added_notes`): the plann
 built-in `plan_notes`, an update never overwrites them, and Settings has a "Remove note" button beside each
 (then Save). A declined suggestion (same target, task type and change) is not offered again until its sample
 has doubled. The next run is told what you applied and declined, with the type's landed and came-back counts
-of that day beside today's. The agent's provider, model, effort and how far back it reads are set in Settings, on the
-Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
+of that day beside today's. The agent's provider, model, effort and how far back it reads are set in Settings, **Models**, under
+Optimizer; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
 
 ## Workspace totals
 

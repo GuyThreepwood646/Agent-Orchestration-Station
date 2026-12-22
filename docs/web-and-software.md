@@ -41,7 +41,7 @@ Needs you asks once ("This looks like a web app: turn on these packs?") with the
 line on what each pack adds. Until you answer, AOS uses what it found. Repositories opened before packs
 existed were moved to the packs that match what they use, so a Unity project kept all its task types.
 
-**Changing packs.** Settings has a **Packs** row of tick boxes (hover a pack for what it adds); tick or
+**Changing packs.** Settings, **Project** has **Packs**, a row of tick boxes (hover a pack for what it adds); tick or
 untick and press Save. Software stays on. The task types of packs that are off are hidden in the Task
 types table, which has a **Show all task types** box if you want to see them.
 
@@ -50,7 +50,7 @@ only stores which are on: `"packs": ["software", "web"]`, or `null` while you ha
 
 ## Requirements and install prompts
 
-Settings has a **Requirements** section listing every program the packs that are on need. Each one is
+Settings, **Tools** has a **Requirements** section listing every program the packs that are on need. Each one is
 marked found (with its path and version) or missing, and a missing one shows:
 
 - what it is and why the pack wants it;
@@ -105,7 +105,7 @@ AOS installs nothing else for you: for everything else it shows the link and the
 ## Preparing each worktree
 
 A new worktree starts bare: no `node_modules`, no `.env`, no local database, and two dev servers that both
-want port 3000 collide. The **Preparing worktrees** section of Settings (`worktree_setup` in config) fixes
+want port 3000 collide. The **Worktrees** page of Settings (`worktree_setup` in config) fixes
 that. Everything is off until you fill it in. It applies to item worktrees, the Unity lane and the
 integration worktree that runs batch tests. AOS does the work, never the agent, and the session starts
 only after it succeeded.
@@ -220,7 +220,7 @@ call is also logged to `.aos\logs\browse.log`.
 ## The dev server
 
 Pictures and end-to-end checks need the app running. With a `dev_server` command set, AOS starts it in the
-worktree, not the agent, and stops it when the session ends. The **Dev server** block in Settings (shown
+worktree, not the agent, and stops it when the session ends. **Dev server** in Settings, **Testing** (shown
 while the Web pack is on) holds the fields:
 
 | Field in config | Settings label | Default | What it does |

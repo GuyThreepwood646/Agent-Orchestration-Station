@@ -92,7 +92,7 @@ ssh -i "$env:USERPROFILE\.ssh\aos_laptop" user@192.168.1.42 "echo it works"
 
 ### In AOS
 
-Settings, **Test machine**: tick **use it**, set **Host** to `user@192.168.1.42` and **Key file** to
+Settings, **Testing**, **Test machine**: tick **Use a test machine**, set **Host** to `user@192.168.1.42` and **Key file** to
 `C:\Users\<you>\.ssh\aos_laptop`, then **Check connection**. Set **Setup there** to the project's install
 (for example `python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt`, or `npm ci`) and,
 when the test command differs on Linux, **Test command there** (for example `.venv/bin/python -m pytest -q`).
