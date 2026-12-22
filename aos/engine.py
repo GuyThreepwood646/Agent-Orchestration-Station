@@ -139,6 +139,16 @@ STATUS_RE = (r"(?im)^\W*STATUS:[ \t*_`]*(complete|partial|blocked)(?!\w)[ \t*_`]
 # when that run is all that is missing. Anything else after OTHER GAPS is work it could have done.
 NOT_RUN_RE = r"(?im)^\W*NOT RUN HERE:[ \t*_`]*(.+?)[ \t*_`\r]*$"
 ONLY_GAP_RE = r"(?im)^\W*OTHER GAPS:[ \t*_`]*none[ \t*_`.\r]*$"
+OTHER_GAPS_RE = r"(?im)^\W*OTHER GAPS:[ \t*_`]*(.+?)[ \t*_`.\r]*$"
+# A run item's report that ran its check and says it failed: a result, not unfinished work.
+RESULT_FAIL_RE = r"(?im)^\W*RESULT:[ \t*_`]*FAIL(?!\w)"
+# One missing part of a partial that is only a compile, run or render a Unity-barred session cannot do.
+BARRED_UNITY_RE = re.compile(r"(?i)\b(?:unity|play ?mode|compil\w*|render\w*|run here)\b")
+BARRED_PART_RE = re.compile(r"(?i)(?=.*(?:\b(?:not|never|cannot|can't|unable|barred|pending)\b|\bun(?:verified|confirmed|tested|checked)\b))"
+                            r"(?=.*(?:\b(?:run|ran|running|compil\w*|render\w*|verif\w*|confirm\w*|check\w*|tested)\b"
+                            r"|\bun(?:verified|confirmed|tested|checked)\b))")
+# A part that says something is not written, wired, placed or made is work to do, whatever else it names.
+BARRED_WORK_RE = re.compile(r"(?i)\b(?:written|wired|placed|added|implemented|made|missing|created|built|handled|fixed|updated|changed|finished|no|without)\b")
 # A NOT RUN HERE that says there is nothing: the same as no line.
 NOT_RUN_EMPTY_RE = r"(?i)(?:(?:none|nothing|n/?a)(?=\s*(?:$|[.,;:(\u2013\u2014]|-\s))|-(?=\s|$))"
 INCOMPLETE_SEND_BACKS = 2        # "STATUS: partial" goes straight back this often per chain, then to review
@@ -940,6 +950,12 @@ REACH_INPUT = re.compile(r"\b(press|presses|click|clicks|tap|input|key|button|wa
 REACH_CLAUSE = ("If this adds something a player uses: show in PlayMode how a player reaches it from the boot scene "
                 "(which scene, which input, what they see). A part nothing in the game calls yet is not done: wire it, "
                 "or say exactly what is missing.")
+# The same, for a type that is barred from running Unity: shown by reading.
+REACH_CLAUSE_READ = ("If this adds something a player uses: name the route a player takes to it from the boot scene "
+                     "(scene, input, what they see) and cite the file:line of each link in the chain. You cannot run "
+                     "Unity here, so this is shown by reading; the next Unity run confirms it (list it under NOT RUN "
+                     "HERE). A part nothing in the game calls yet is not done: wire it, or say exactly what is missing "
+                     "(a part outside your files: NEEDS_FILE, rule 1).")
 KIT_WORDS = re.compile(r"playtest kit|journey test|\bjourneys?\b|capture\.run|capture points?")
 KIT_CLAUSE = ("Playtest kit requirements: it compiles in Unity, not only in the .NET test project; journeys hold the "
               "Input System test fixture rather than derive from it; each run of a networked game takes a free port; "
@@ -3903,6 +3919,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         bg = self.policy.brief_background() + self.worker_records_note()
         rules = providers.IMPLEMENTER_RULES.format(
             brief=providers.BRIEF_NAME, writing_tests=writing, never_run=self._never_run(self.cfg["task_types"].get(item["task_type"]) or {}),
+            report_extra=self._report_extra(item),
             background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
         item_text = providers.IMPLEMENTER_ITEM.format(
             id=item["id"], title=item["title"], task_type=item["task_type"], model=model, tier=tier,
@@ -4448,7 +4465,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out, added = pass_mark.strip(), []
         low = out.lower()
         if task_type in REACH_TYPES and not ("playmode" in low or ("scene" in low and REACH_INPUT.search(low))):
-            out += ("\n" if out else "") + REACH_CLAUSE
+            reads = not self._runs_unity(self.cfg["task_types"].get(task_type) or {})
+            out += ("\n" if out else "") + (REACH_CLAUSE_READ if reads else REACH_CLAUSE)
             added.append("how a player reaches it")
         text = f"{title}\n{description}".lower()
         if KIT_WORDS.search(text) and "free port" not in low:
@@ -4511,6 +4529,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         cmds = list(tt.get("allow_commands") or []) + list(tt.get("report_commands") or [])
         return "{unity_cmd}" in (tt.get("brief") or "") or UNITY_HELPER in cmds
 
+    def _report_extra(self, item):
+        """Lines added to the report section of the rules: a barred session's check never makes the item partial,
+        and a type that runs Unity may report a run that failed as complete."""
+        tt = self.cfg["task_types"].get(item["task_type"]) or {}
+        out = ""
+        if self._unity_barred(item):
+            out += "\n  " + providers.BARRED_STATUS_RULE
+        if self._runs_unity(tt):
+            out += "\n  " + providers.RESULT_FAIL_RULE
+        return out
+
     def _unity_barred(self, item):
         """Whether the item's session is barred from running Unity: a Unity project, and a type that does not."""
         return (self.tools.unity_project() is not None
@@ -4522,7 +4551,31 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not self._unity_barred(item):
             return ""
         found = re.findall(NOT_RUN_RE, providers.FILE_BLOCK.sub("", report or ""))
-        return "; ".join(x for x in found if not re.match(NOT_RUN_EMPTY_RE, x))[:400]
+        return "; ".join(x for x in found if not re.match(NOT_RUN_EMPTY_RE, x))[:400] or self._barred_gap(item, report)
+
+    def _barred_gap(self, item, report):
+        """The missing part of a "STATUS: partial" report from a barred session, when every part of it is a
+        compile, run or render it cannot do and the report names no other gap. "" otherwise: any other part
+        is work it could have done, and the item goes back."""
+        state, what = _status(report)
+        if state != "partial" or not what or not self._unity_barred(item):
+            return ""
+        body = providers.FILE_BLOCK.sub("", report or "")
+        if any(not re.match(r"(?i)none\b", g.strip()) for g in re.findall(OTHER_GAPS_RE, body)):
+            return ""
+        parts = [p for p in re.split(r"\s*(?:;|\.(?:\s|$))\s*", what) if p.strip()]
+        return what[:400] if parts and all(self._barred_sentence(p) for p in parts) else ""
+
+    @staticmethod
+    def _barred_sentence(text):
+        """Whether one sentence of a partial only says a compile, run or render was not done. Its clauses (split at
+        ", and", ", but", a colon) must each say so; what follows "so", "because", "since" or "per" is the reason and
+        is let through. A word for work not written, wired or made anywhere in it sends the item back."""
+        if BARRED_WORK_RE.search(text):
+            return False
+        head = re.split(r"(?i)[,\s]\s*\b(?:so|because|since|per|which)\b", text, maxsplit=1)[0]
+        clauses = [c for c in re.split(r"(?i),\s*(?:and|but)\b\s*|:\s*", head) if c.strip()]
+        return bool(BARRED_UNITY_RE.search(head)) and all(BARRED_PART_RE.search(c) for c in clauses)
 
     def _images_likely(self, name, tt):
         """Whether sessions of this task type make or judge pictures, so they get the look instructions whole.
@@ -5439,6 +5492,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return False
         if self._not_run(item, report) and re.search(ONLY_GAP_RE, providers.FILE_BLOCK.sub("", report)):
             return False
+        if self._barred_gap(item, report):
+            return False                             # only a compile, run or render it cannot do: review sees it
+        if (self._runs_unity(self.cfg["task_types"].get(item["task_type"]) or {})
+                and re.search(RESULT_FAIL_RE, providers.FILE_BLOCK.sub("", report))):
+            return False                             # a run that ran and failed: a result, a retry cannot change it
         key = f"auto_incomplete:{self._root(item)['id']}"
         sent = int(self.store.kv_get(key) or 0)
         if sent >= INCOMPLETE_SEND_BACKS:
@@ -9625,12 +9683,47 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return (listed + f"\nAOS can run {self.session_capacity()} implementer sessions at once{self._capacity_split()}; {busy} run now. "
                 "Plan so that many items can start side by side.")
 
+    def _capacity_split(self):
+        """" (claude 4, antigravity 3)" when the work goes to more than one provider, else ""."""
+        caps = self.capacity_by_provider()
+        return " (" + ", ".join(f"{p} {n}" for p, n in caps.items()) + ")" if len(caps) > 1 else ""
+
+    def capacity_by_provider(self, waiting=False):
+        """{provider: max_concurrent} for the providers the work at hand goes to: those the queued, proposed and
+        running implementer items route to (waiting: those the queued items route to). With none of that, the
+        provider most task types start on by default. Providers only some task type names, that no item routes
+        to, add nothing."""
+        names = set() if waiting else {s["provider"] for s in self.live_sessions() if s["role"] == "implementer"}
+        for it in self.store.query("SELECT task_type, tier FROM work_items WHERE archived=0 AND status IN "
+                                   + ("('queued')" if waiting else "('queued','proposed','running')")):
+            if it["task_type"] in self.cfg["task_types"]:
+                names.add(self.cfg.route(it["task_type"], it["tier"])[0])
+        if not names and waiting:
+            return {}
+        if not names:
+            count = {}
+            for tt in self.cfg["task_types"].values():
+                prov = ((tt.get("tiers") or {}).get(tt.get("default_tier") or "cheap") or {}).get("provider")
+                if prov in self.cfg["providers"]:
+                    count[prov] = count.get(prov, 0) + 1
+            names = {max(count, key=count.get)} if count else set()
+        return {p: int(self.cfg["providers"][p].get("max_concurrent") or 1)
+                for p in sorted(names) if p in self.cfg["providers"]}
+
     def session_capacity(self):
         """How many implementer sessions can run at once for the work at hand: the sum of the limits of the
         providers it goes to (capacity_by_provider), and never more than limits.max_sessions."""
         cap = sum(self.capacity_by_provider().values()) or 1
         lim = int(self.cfg["limits"].get("max_sessions") or 0)
         return min(cap, lim) if lim else cap
+
+    def free_session_slots(self, waiting=False):
+        """Sessions that could start now: per provider the limit less the sessions running on it, summed, and
+        never more than max_sessions less all that run. waiting: only the providers queued items route to."""
+        per = self._per_provider()
+        free = sum(max(0, cap - per.get(p, 0)) for p, cap in self.capacity_by_provider(waiting).items())
+        lim = int(self.cfg["limits"].get("max_sessions") or 0)
+        return min(free, lim - sum(per.values())) if lim else free
 
     def _app_settings(self):
         """The app settings dict (.aos-app.json): the getter an embedding gave, else the file as it is now."""
@@ -9678,33 +9771,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """Fetch the tickets the goal names (a goal run's later waves: the run's own keys) and remember them
         for the items and the run. Returns the text to put after the goal in the plan prompt: "" when no
         ticket is named or no tracker is set up, in which case nothing was requested. Never raises."""
-    def _capacity_split(self):
-        """" (claude 4, antigravity 3)" when the work goes to more than one provider, else ""."""
-        caps = self.capacity_by_provider()
-        return " (" + ", ".join(f"{p} {n}" for p, n in caps.items()) + ")" if len(caps) > 1 else ""
-
-    def capacity_by_provider(self, waiting=False):
-        """{provider: max_concurrent} for the providers the work at hand goes to: those the queued, proposed and
-        running implementer items route to (waiting: those the queued items route to). With none of that, the
-        provider most task types start on by default. Providers only some task type names, that no item routes
-        to, add nothing."""
-        names = set() if waiting else {s["provider"] for s in self.live_sessions() if s["role"] == "implementer"}
-        for it in self.store.query("SELECT task_type, tier FROM work_items WHERE archived=0 AND status IN "
-                                   + ("('queued')" if waiting else "('queued','proposed','running')")):
-            if it["task_type"] in self.cfg["task_types"]:
-                names.add(self.cfg.route(it["task_type"], it["tier"])[0])
-        if not names and waiting:
-            return {}
-        if not names:
-            count = {}
-            for tt in self.cfg["task_types"].values():
-                prov = ((tt.get("tiers") or {}).get(tt.get("default_tier") or "cheap") or {}).get("provider")
-                if prov in self.cfg["providers"]:
-                    count[prov] = count.get(prov, 0) + 1
-            names = {max(count, key=count.get)} if count else set()
-        return {p: int(self.cfg["providers"][p].get("max_concurrent") or 1)
-                for p in sorted(names) if p in self.cfg["providers"]}
-
         self._plan_jira = {}
         try:
             from . import trackers
@@ -9717,14 +9783,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 text = " ".join(t["url"] or t["key"] for t in run.get("tickets") or [])
             else:
                 text = (followup or {}).get("goal") or goal
-    def free_session_slots(self, waiting=False):
-        """Sessions that could start now: per provider the limit less the sessions running on it, summed, and
-        never more than max_sessions less all that run. waiting: only the providers queued items route to."""
-        per = self._per_provider()
-        free = sum(max(0, cap - per.get(p, 0)) for p, cap in self.capacity_by_provider(waiting).items())
-        lim = int(self.cfg["limits"].get("max_sessions") or 0)
-        return min(free, lim - sum(per.values())) if lim else free
-
             app = self._app_settings()
             by_mcp = trackers.project_settings(self.cfg.data, "jira")["source"] == "mcp"   # no app settings needed
             if not text.strip() or not (by_mcp or isinstance(app.get("jira"), dict)):
