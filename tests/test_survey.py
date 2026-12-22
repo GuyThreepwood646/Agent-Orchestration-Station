@@ -73,7 +73,7 @@ assert list(p["sections"]) == SECTION_NAMES, list(p["sections"])
 assert [g["path"] for g in p["guidance"]] == ["README.md", "CLAUDE.md", "docs/plan-multi-repo-workspaces.md"]
 assert p["guidance"][0]["read_by"] == ["docs", "all"], p["guidance"][0]
 assert p["settings"] == {"test_command": "python tests/test_units.py", "packs": [],
-                         "copy_files": [".env.example"], "pre_review_checks": []}, p["settings"]
+                         "copy_files": [".env.example"], "pre_review_checks": [], "project_docs": []}, p["settings"]
 assert [c["name"] for c in p["contracts"]] == ["save-api", "design-tokens"], p["contracts"]
 assert p["contracts"][0]["change"] == "with-users" and p["contracts"][1]["change"] == "approve"
 print("OK good sample parses with no warnings")
@@ -83,7 +83,7 @@ broken = _replace_once(GOOD, '{"test_command": "python tests/test_units.py", "pa
                        '{"test_command": "python tests/test_units.py",')
 broken = _replace_once(broken, '[{"name": "save-api"', '[{"name": "save-api",,')
 p = survey.parse(broken)
-assert p["settings"] == {"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": []}, p["settings"]
+assert p["settings"] == {"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": [], "project_docs": []}, p["settings"]
 assert p["contracts"] == [], p["contracts"]
 assert any("Suggested settings json does not parse" in w for w in p["warnings"]), p["warnings"]
 assert any("Candidate contracts json does not parse" in w for w in p["warnings"]), p["warnings"]

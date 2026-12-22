@@ -60,6 +60,32 @@ writes it (**Contracts**), and so does accepting the survey's candidates. Each e
 
 What each change rule means, and the plan check, is in [How AOS works](how-it-works.md#contracts).
 
+## Project documents
+
+`.aos\project_docs.json` lists the files that settle what the product is, how it looks and how it is built.
+Settings writes it (**Project documents**), and so does applying the survey's suggestion. Each entry has:
+
+| Field | Meaning |
+|---|---|
+| `path` | The file, inside the repository. |
+| `kind` | `product`, `experience`, `look`, `architecture`, `decisions` or `story`. It sets the defaults below. |
+| `about` | One line on what the file settles. Blank: the kind's own line. |
+| `types` | The task types that get it. Empty: the default for the kind. |
+| `give` | `whole`, `sections` (the ones the item names) or `path`. Blank: the default for the kind. |
+| `judge` | Whether reviewers judge work against it. |
+
+| Kind | Default task types | Given as | Judged |
+|---|---|---|---|
+| `product` | `feature`, `ui`, `design`, `e2e`, `copy`, `feature-review` | sections | yes |
+| `experience` | `ui`, `design`, `e2e`, `visual-check`, `feature-review` | sections | yes |
+| `look` | `ui`, `visual-check`, `feature-review` | whole | yes |
+| `architecture` | `feature`, `refactor`, `design`, `migration`, `dependency`, `build-config` | sections | yes |
+| `decisions` | `design`, `refactor`, `dependency` | path | no |
+| `story` | `copy`, `creative-writing`, `storyboard` | sections | yes |
+
+A Unity game's `design_brief` and `art_bible` keep their own settings and are not listed here. Who gets what is
+in [How AOS works](how-it-works.md#project-documents).
+
 ## Packs
 
 A project turns on packs for the kinds of work it does: `software` (always on), `web`, `game-unity`,
@@ -251,6 +277,7 @@ its newest entries, and the line after it names the file that holds the rest. Th
 | `plan_budgets.training` | `6000` | Training document sections the plan needs | the training document, by path |
 | `plan_budgets.survey` | `3000` | The project survey's Layout, build and test and Conventions sections | `.aos/records/PROJECT.md` |
 | `plan_budgets.contracts` | `2000` | The contracts list | `.aos/contracts.json` |
+| `plan_budgets.docs` | `4000` | The project documents, their headings and the start of the product document (per member) | the documents themselves |
 
 ## Review and escalation
 

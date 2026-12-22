@@ -303,7 +303,35 @@ Needs you shows a **Project survey** card with **Apply** and **Dismiss**. Apply 
 and only adds packs and copy files. Dismiss hides that suggestion until it changes. Work without me does
 not apply it.
 
+The survey also suggests which of the repository's files are project documents. They are on the same card, and
+Apply adds them to the list.
+
 Candidate contracts from the survey go to Needs you too; see [Contracts](#contracts).
+
+## Project documents
+
+Project documents are the files that settle what the product is, how it looks and how it is built, such as a
+requirements document, a UI guide or an architecture document. List them in Settings, under **Project
+documents** ([fields and defaults](configuration.md#project-documents)). Each session gets only its part:
+
+- **The planner** gets the list with each document's headings and the start of the product document, cut to
+  `plan_budgets.docs`. It names, per work item, the sections the item must follow. In a planning conversation
+  that goes on, the list is sent again only when a document changed.
+- **An implementer** gets the sections its item names and the documents its task type is assigned, up to 6,000
+  characters for a whole document, 3,000 for a section and 12,000 in all. A text that is cut names its file.
+- **A reviewer** gets the same under "Judge against these", at half those lengths, unless `judge` is off.
+- **The goal check** is told where the product documents are, and reports each requirement id the goal or an
+  item names as met or not met.
+- A task type with no document assigned, on an item that names no section, gets nothing.
+
+Later attempts and the parts of a split item keep the sections of the first one. Documents are read from your
+checkout, so an edit counts from the next session on.
+
+A document of kind `look` is the UI guide. Work that gets it is told to use its tokens and components, and the
+reviewer checks for values typed by hand where a token exists and new components where a listed one fits. A
+surveyed web project that lists none gets one offer on Needs you: **Write it** queues an item that writes
+`docs/ui-guide.md` from what the app does now and lists where screens differ, changing no screen. **Not now**
+hides the offer; **Write a UI guide** in Settings stays.
 
 ## Contracts
 

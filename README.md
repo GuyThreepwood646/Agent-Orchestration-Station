@@ -87,6 +87,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **A project survey.** An agent maps the project's layout, build and test commands, conventions and
   guidance files into `PROJECT.md`, which planners and agents read before they start.
   [The project survey](docs/how-it-works.md#the-project-survey)
+- **Project documents.** List the files that settle what the product is and how it looks, such as a requirements
+  document or a UI guide. Work is planned from them, briefed with its part and reviewed against it.
+  [Project documents](docs/how-it-works.md#project-documents)
 - **Contracts.** Name what other work relies on, such as an API, shared types or a locked spec. Plans must
   cover the users of a `with-users` contract they change, and briefs and review carry the contract.
   [Contracts](docs/how-it-works.md#contracts)

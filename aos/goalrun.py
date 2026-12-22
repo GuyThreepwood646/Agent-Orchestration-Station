@@ -734,6 +734,7 @@ class GoalRunMixin:
             lines.append(f"- {where}#{it['id']} {it['title'][:100]} ({it['task_type']}, {it['status']})"
                          + (": " + ", ".join(files[:8]) if files else ""))
         text = CHECK_TEXT.format(goal=rec["goal"][:12000], items="\n".join(lines[:80]) or "- (none)")
+        text = text.replace("\n\nEnd with exactly one line:", self.docs_check_text() + "\n\nEnd with exactly one line:")
         try:
             iid = self.create_item("Check the goal: " + " ".join(rec["goal"].split())[:80], text, CHECK_TYPE,
                                    status="queued", notes="Added by the goal check.",

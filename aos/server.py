@@ -663,6 +663,14 @@ def make_handler(app, port):
                     return self._send(200, eng.survey_settings_apply())
                 if p == "/api/survey/settings_dismiss":
                     return self._send(200, eng.survey_settings_dismiss())
+                if p == "/api/project_docs/save":
+                    return self._send(200, eng.project_doc_set(b.get("doc") or {}, b.get("old") or None))
+                if p == "/api/project_docs/remove":
+                    return self._send(200, eng.project_doc_remove(str(b.get("path", ""))))
+                if p == "/api/project_docs/guide":
+                    return self._send(200, eng.ui_guide_run())
+                if p == "/api/project_docs/guide_dismiss":
+                    return self._send(200, eng.ui_guide_dismiss())
                 if p.startswith("/api/contracts/"):
                     what = p[len("/api/contracts/"):]
                     if what == "accept":

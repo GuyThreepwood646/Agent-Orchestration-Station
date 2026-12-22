@@ -41,6 +41,7 @@ from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
+from .projectdocs import ProjectDocsMixin
 from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
@@ -877,7 +878,7 @@ def _hiccup_link(item):
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, OpenChecksMixin):
+             ContractMixin, OpenChecksMixin, ProjectDocsMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1470,6 +1471,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests") or ""),
                 depends_on_external=[{"member": r, "item": i} for r, i in before if r.lower() != there.lower()])
             made.append((there, iid, eng, w))
+            if eng is self:                 # another member's documents are its own
+                self.copy_item_docs(item, iid)
         if item["change_set"]:
             made[-1][2].store.update("work_items", made[-1][1], change_set=item["change_set"])
         ws.link_change_sets([(r, i) for r, i, _, _ in made])
@@ -3457,6 +3460,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         shared = [static_card, use, rules]
         shared.append(self._design_brief_part(item["task_type"], tt))
         shared.append(self._art_bible_part(item["task_type"], tt))
+        docs_shared, docs_own = self.docs_parts(item, "report" if report else "build")
+        shared.append(docs_shared)
         if tt.get("brief"):
             here = os.path.dirname(os.path.abspath(__file__))
             shared.append(tt["brief"].replace("{repo}", self.repo)
@@ -3482,6 +3487,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         contract_text = "" if report else self.contracts_brief_text(item, "implementer")
         if contract_text:
             about = (about + "\n\n" if about else "") + contract_text
+        if docs_own:
+            about = (about + "\n\n" if about else "") + docs_own
         if item.get("depends_on_external") and self.workspace_role():
             external = self.workspace.external_brief(item["depends_on_external"])
             if external:
@@ -5647,6 +5654,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
                     scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
             item_text += self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
+            item_text += "".join("\n\n" + part for part in self.docs_parts(item, "judge") if part)
             trial = quality_trial.active(self.store, item["task_type"], self.cfg["quality_trial"]["enabled"])
             if trial:
                 item_text += quality_trial.brief(item["task_type"])
@@ -6574,6 +6582,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              tests=str(w.get("tests", "")) if w.get("tests") else "", plan_of=item,
                                              depends_on_external=item["depends_on_external"]
                                              if parallel or len(made) == 0 else []))
+                self.copy_item_docs(item, made[-1])
                 if item["change_set"]:
                     self.store.update("work_items", made[-1], change_set=item["change_set"])
             self.store.update("work_items", iid, status="cancelled",
@@ -7790,6 +7799,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              notes=f"Added for #{iid} by the orchestrator: the answer asks for more",
                                              pass_mark=str(w.get("pass_mark", "")),
                                              tests=str(w.get("tests", "")) if w.get("tests") else ""))
+                self.copy_item_docs(cur, made[-1])
             self.log("item", f"#{iid} rescope: added " + (", ".join(f"#{m}" for m in made) or "nothing"))
         elif action == "ask_user" and str(data.get("question", "")).strip():
             q = str(data["question"]).strip()
@@ -8436,6 +8446,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 "and Retry, or Drop the batch."})
         out += self.remote_needs()
         out += self.survey_needs()
+        out += self.project_docs_needs()
         out += self.contract_needs()
         out += self.chapter_needs()
         out += self.deadlock_needs()
@@ -8955,7 +8966,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         dropped = [int(m) for m in re.findall(r"^- #(\d+) ", self.policy.tried_and_dropped(self.store) or "", re.M)]
         findings = re.findall(r"^- #(\d+(?:\.\d+)?) ", self.findings_section() or "", re.M)
         return {"items": {str(r["id"]): r["status"] for r in rows}, "max_id": top, "reports": reports,
-                "dropped": dropped, "findings": findings}
+                "dropped": dropped, "findings": findings,
+                "docs": hashlib.sha1(self.docs_plan_text().encode("utf-8")).hexdigest()[:12]}
 
     def _lines_since(self, text, seen_ids):
         """The `- #id ...` lines of a list (and their indented follow-on lines) whose id is not in seen_ids."""
@@ -9287,6 +9299,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             type_notes += ("\n## The game's art bible (" + self.cfg["art_bible"] + ")\n"
                            + (f"The art bible is {self.cfg['art_bible']}; its text goes to the art sessions." if art
                               else ART_BIBLE_PLAN_NOTE.format(path=self.cfg["art_bible"])) + "\n")
+        docs = self.docs_plan_text()
+        if docs:
+            type_notes += "\n" + docs + "\n"
         parts = self._plan_parts(goal)
         if self.workspace_role():
             repo_part = self.workspace.plan_text()
@@ -9357,6 +9372,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     snap["ws"] = True
                     if seen:        # a conversation that planned before it joined needs the whole part once
                         ws_part = "\n\n" + self.workspace.plan_text(brief=bool((last or {}).get("ws")))
+                if seen and snap["docs"] != (last or {}).get("docs"):
+                    docs = self.docs_plan_text()        # added or changed since this conversation last planned
+                    ws_part += "\n\n" + docs if docs else ""
                 taken["rules"] = []
                 if seen and followup and followup.get("chapter") == ch["id"]:
                     return providers.PLAN_FOLLOWUP.format(
@@ -9616,6 +9634,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("work_items", iid, corrects=corrects)
         if jira.get("tickets"):
             self.store.kv_set(f"tickets:{iid}", json.dumps(jira["tickets"]))
+        self.take_item_docs(iid, w.get("docs"))
         return iid
 
     def _landed(self, ids, before):
@@ -10860,6 +10879,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if table == "work_items":            # the tickets a plan named for these items
                         db.execute(f"DELETE FROM kv WHERE k IN ({','.join('?' * len(chunk))})",
                                    [f"tickets:{i}" for i in chunk])
+                        db.execute(f"DELETE FROM kv WHERE k IN ({','.join('?' * len(chunk))})",
+                                   [f"docs:{i}" for i in chunk])     # the document sections they follow
             n_events = db.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount if older_than_days else 0
             db.commit()
         if items or sessions or batches or n_events:
@@ -11055,6 +11076,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "remote": self.remote_status(),                 # push and sync (aos/gitsync.py); no fetch here
             "contracts": self.contracts_status(),
             "survey": self.survey_status(),                 # the project survey (aos/surveying.py)
+            "project_docs": self.project_docs_status(),     # aos/projectdocs.py
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
             # Every live session, archived ones and those past the list's limit included: a restart kills them.

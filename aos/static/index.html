@@ -760,6 +760,20 @@
           <span id="surveyNote" class="muted" style="flex:1 1 0;min-width:0"></span>
           <button class="b shrink" id="surveyBtn" onclick="surveyRun()">Survey again</button>
         </div>
+        <div id="projectDocsBox">
+          <div class="row"><label class="shrink muted lblw" title="The files that settle what the product is, how it looks and how it is built. The planner sees the list and names the sections each item must follow; sessions get those sections, and reviewers judge the work against them. Kept in .aos/project_docs.json.">Project documents</label><span id="pdNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" id="pdGuide" style="display:none" title="One item writes docs/ui-guide.md from what the app does now and lists where screens differ. It changes no screen." onclick="uiGuideRun()">Write a UI guide</button> <button class="b shrink" onclick="docForm()">Add a document</button></div>
+          <div id="pdList"></div>
+          <div id="pdForm" style="display:none;margin:6px 0">
+            <input type="hidden" id="pdOld">
+            <div class="row"><label class="shrink muted lblw" for="pdPath">Path</label><input id="pdPath" placeholder="docs/ui-guide.md (inside the repository)"></div>
+            <div class="row"><label class="shrink muted lblw" for="pdKind">Kind</label><select id="pdKind" onchange="docKind()"></select></div>
+            <div class="row"><label class="shrink muted lblw" for="pdAbout">What it settles</label><input id="pdAbout" placeholder="one line"></div>
+            <div class="row"><label class="shrink muted lblw" for="pdTypes">Task types</label><input id="pdTypes"></div>
+            <div class="row"><label class="shrink muted lblw" for="pdGive">Sessions get</label><select id="pdGive"><option value="">default for the kind</option><option value="whole">the whole document</option><option value="sections">the sections the item names</option><option value="path">its path only</option></select></div>
+            <div class="row"><label class="shrink muted lblw" for="pdJudge">Reviews</label><label><input type="checkbox" id="pdJudge" style="width:auto"> Judge work against it</label></div>
+            <div class="row"><button class="b primary shrink" onclick="docSave()">Save</button> <button class="b shrink" onclick="$('#pdForm').style.display='none'">Cancel</button></div>
+          </div>
+        </div>
         <div id="contractsBox">
           <div class="row"><label class="shrink muted lblw" title="Things other work depends on staying as they are (an API, shared types, a schema, a locked spec, design tokens, golden values, env variables). Kept in .aos/contracts.json; each has a doc in the records.">Contracts</label><span id="contractsNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" onclick="contractForm()">Add a contract</button></div>
           <div id="contractsList"></div>
@@ -1177,6 +1191,9 @@ function needCard(e) {
     }
     if (e.kind === "survey_first" || e.kind === "survey_stale") {
       btns = `<button class="b primary" onclick="surveyAct('run')">Survey</button> <button class="b" onclick="surveyAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "ui_guide") {
+      btns = `<button class="b primary" onclick="uiGuideRun()">Write it</button> <button class="b" onclick="post('/api/project_docs/guide_dismiss', {}).then(() => toast('Done.'))">Not now</button>`;
     }
     if (e.kind === "contract_candidates") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
@@ -2796,6 +2813,7 @@ function renderWork(full, runningS) {
   renderRemote();
   renderSurvey();
   renderContracts();
+  renderProjectDocs();
   renderPlanWarn();
   if (!full) return;
   const o = S.config.orchestrator;
@@ -2980,6 +2998,50 @@ async function surveyRun() {
 async function surveyAct(what) {
   const j = await post(`/api/survey/${what}`, {});
   toast(what === "run" ? `Survey item #${j.id} queued.` : what === "settings_apply" ? "Settings applied." : "Done.");
+}
+// Project documents (aos/projectdocs.py): the Settings list, its form, and the UI guide offer.
+const GIVE_WORDS = {whole: "whole", sections: "the sections an item names", path: "path only"};
+function renderProjectDocs() {
+  const v = S.project_docs || {items: [], game: [], kinds: {}, warnings: []};
+  setHTML("#pdNote", esc(v.items.length ? `${v.items.length} document(s) that work is planned from and judged against.` : "None listed. Sessions then get only the paths the survey found.")
+    + (v.warnings.length ? ` <span class="warn">${esc(v.warnings.join(" "))}</span>` : ""));
+  const missing = d => d.exists ? "" : ` <span class="warn">not found in the checkout, so no session gets it yet</span>`;
+  const rows = v.items.map((d, n) => { const k = v.kinds[d.kind]; return `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(d.path)}</b> (${esc(d.kind)})${missing(d)}<div class="muted">${esc(d.about || k.about)}; given to: ${esc((d.types.length ? d.types : k.types).join(", "))}, ${esc(GIVE_WORDS[d.give || k.give])}; ${d.judge ? "work is judged against it" : "for reference"}</div></div><button class="b shrink" onclick="docForm(${n})">Edit</button> <button class="b shrink" onclick="docRemove(${n})">Remove</button></div>`; });
+  const game = v.game.map(d => `<div class="row"><div style="flex:1 1 0;min-width:0"><b>${esc(d.path)}</b> (${d.setting === "art_bible" ? "this game's art bible" : "this game's design brief"})${missing(d)}</div></div>`);
+  setHTML("#pdList", rows.join("") + game.join(""));
+  $("#pdGuide").style.display = v.items.some(d => d.kind === "look") || v.game.length ? "none" : "";
+}
+function docKind() {
+  const k = S.project_docs.kinds[$("#pdKind").value];
+  $("#pdTypes").placeholder = `comma separated (blank: ${k.types.join(", ")})`;
+  if (!$("#pdOld").value) $("#pdJudge").checked = k.judge;
+}
+function docForm(n) {
+  const v = S.project_docs, d = n === undefined ? {path: "", kind: "product", about: "", types: [], give: "", judge: true} : v.items[n];
+  setHTML("#pdKind", Object.entries(v.kinds).map(([k, x]) => `<option value="${esc(k)}">${esc(k)}: ${esc(x.about)}</option>`).join(""));
+  $("#pdOld").value = n === undefined ? "" : d.path;
+  $("#pdPath").value = d.path; $("#pdKind").value = d.kind; $("#pdAbout").value = d.about;
+  $("#pdTypes").value = d.types.join(", "); $("#pdGive").value = d.give; $("#pdJudge").checked = d.judge;
+  docKind();
+  $("#pdForm").style.display = "";
+  $("#pdPath").focus();
+}
+async function docSave() {
+  const doc = {path: $("#pdPath").value.trim(), kind: $("#pdKind").value, about: $("#pdAbout").value.trim(),
+    types: $("#pdTypes").value.split(",").map(x => x.trim()).filter(Boolean), give: $("#pdGive").value, judge: $("#pdJudge").checked};
+  await post("/api/project_docs/save", {doc, old: $("#pdOld").value});
+  toast("Document saved.");
+  $("#pdForm").style.display = "none";
+}
+async function docRemove(n) {
+  const d = S.project_docs.items[n];
+  if (!confirm(`Take ${d.path} off the list? The file itself stays.`)) return;
+  await post("/api/project_docs/remove", {path: d.path});
+  toast("Taken off the list.");
+}
+async function uiGuideRun() {
+  const j = await post("/api/project_docs/guide", {});
+  toast(j.id ? `Item #${j.id} will write ${j.listed}.` : `${j.listed} was there already and is now listed.`);
 }
 // Contracts (aos/contracting.py): the Settings list, the add and edit form, and the cards' buttons.
 async function contractsPost(what, body, msg) {

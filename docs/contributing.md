@@ -45,7 +45,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_away.py` checks Work without me; `tests\test_repeat_questions.py` that answered questions do not come back.
 `tests\test_untracked.py` checks untracked files in a batch's way; `tests\test_guard.py` the guard's shell decisions.
 `tests\test_trust.py` checks the repo-config trust gate, MCP precedence, protected paths and clickjacking headers.
-`tests\test_planner_modules.py` checks that plan briefs carry only the task types in use; `tests\test_telegram.py` the phone bridge against a fake Bot API.
+`tests\test_planner_modules.py` checks that plan briefs carry only the task types in use; `tests\test_project_docs.py` which sessions get which project documents, and the UI guide offer; `tests\test_telegram.py` the phone bridge against a fake Bot API.
 `tests\test_jira.py`, `tests\test_jira_plan.py` and `tests\test_jira_ui.py` check Jira tickets: finding and fetching them, the ticket files and plan block, the 401 and 403 card, the settings routes and the token. All three run against a fake Jira server (`tests\fake_jira.py`), never a real site.
 `tests\test_supervisor.py`, `tests\test_hot_reload_server.py` and `tests\test_reload_adopt.py` check dev mode and adopting running sessions.
 `tests\test_engine_runtime.py`, `tests\test_runtime_caches.py`, `tests\test_config_rev.py` and `tests\test_migrate.py` check runtime caches, stale Settings saves and the old-name migration.
