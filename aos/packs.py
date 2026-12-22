@@ -88,7 +88,7 @@ PACKS = {
         "about": "Ordinary code: features, fixes, tests, refactors, screens, reviews and build files. Always on.",
         "types": ["feature", "bugfix", "tests", "refactor", "design", "docs", "trivial", "debugging",
                   "code-review", "research", "build-config", "ui", "visual-check", "feature-review", "migration",
-                  "dependency", "survey"],
+                  "dependency", "survey", "security-review"],
         "skills": {**{t: ["senior-fullstack-engineer"] for t in
                       ("feature", "bugfix", "refactor", "debugging", "tests", "code-review", "migration",
                        "dependency")},

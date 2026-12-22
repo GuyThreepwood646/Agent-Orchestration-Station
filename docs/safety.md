@@ -13,7 +13,7 @@ no work until you trust that file, or choose AOS's defaults, in Needs you. Your 
 
 The settings that run commands or name programs are trusted settings, which come from AOS's own defaults
 until you trust the file: `providers`, `test_command`, `setup_command`, `worktree_setup` (the install
-command, copied files, ports and environment), `batch_checks`, `tools` (where Unity, Blender and
+command, copied files, ports and environment), `batch_checks`, `landing_checks` (commands run after a landing), `tools` (where Unity, Blender and
 Playwright's browsers are), `vgac.url` and `vgac.exe`, `guard`, and the others listed in
 `GATED` in `aos/config.py`. The `packs` setting is not one of them: a pack is only a list of names, and
 what a pack contains is built into AOS, so a repository's config cannot add a command by naming one.

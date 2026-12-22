@@ -331,6 +331,7 @@ class GoalRunMixin:
         g.setdefault("game_gates", True)         # game projects: check the game after each wave (_wave_gate)
         g.setdefault("fun_drop_stop", 2)         # stop the run when the playtest's fun score falls this much; 0: never
         g.setdefault("goal_check", True)         # compare the goal with what was merged before it counts as done
+        g.setdefault("web_gates", False)         # the landing checks' findings go to the next wave's plan (aos/screens.py)
         return g
 
     # ------------------------------------------------------------------ nothing to do
@@ -865,8 +866,21 @@ class GoalRunMixin:
         name = run.get("epic") or run["goal"].splitlines()[0][:80]
         if state == "done":
             self.log("orchestrator", f"goal run done: {name}, {run['wave']} wave(s)" + (f" ({why})" if why else ""))
+            threading.Thread(target=self._scan_tree, daemon=True, name="tree-scan").start()
         else:
             self.log("orchestrator", f"goal run stopped: {name}, after {run['wave']} wave(s): {why}")
+
+    def _scan_tree(self):
+        """At a goal's end: the secret match over every tracked file (hygiene.scan_tree), once, on a thread of its
+        own, so no lock is held while it reads the tree. Each hit becomes a finding by file, line and kind, never
+        the value; one the last scan also had is not raised again."""
+        try:
+            from . import git_ops, hygiene
+            paths = git_ops.git(self.repo, "ls-files").splitlines()
+            hits = hygiene.scan_tree(self.repo, paths)
+            self.raise_landing("tree scan", [(h, h) for h in hits], source="tree scan")
+        except Exception as e:                              # noqa: BLE001
+            self.log("orchestrator", f"tree scan: {e}"[:300])
 
     # ------------------------------------------------------------------ the goal check
     def _checks(self):

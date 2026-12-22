@@ -595,7 +595,7 @@ def test_audio_type_and_game_foundations_are_planned():
     pb = DEFAULTS["task_types"]["playtest"]["brief"]
     assert "time to first input" in pb and pb.index("guess the numbers") < pb.index("End the report with exactly")
     assert "guess the numbers" in C.PLAYTEST_KIT_BRIEF
-    assert DEFAULTS["task_types_version"] == 28
+    assert DEFAULTS["task_types_version"] == 29
 
 
 def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
