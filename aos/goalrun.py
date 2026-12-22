@@ -19,7 +19,7 @@ import threading
 import time
 
 from .deadlock import DEP_DONE
-from .status import MERGED, PROGRESSING, WAITS_ON_YOU
+from .status import FINAL_ITEM, MERGED, PROGRESSING, WAITS_ON_YOU
 
 KV = "goal_run"
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
@@ -411,6 +411,7 @@ class GoalRunMixin:
                 run["floor"] = floor
                 run["floors"] = floors or {}
                 run["wave_goal"] = goal
+                run["gate_noted"] = (run.get("gates") or [{}])[-1].get("wave") or 0   # _gate_note told it
             run["state"], run["pending"], run["failures"] = "running", "", 0
             if nxt is None:
                 run["done"] = True
@@ -592,11 +593,16 @@ class GoalRunMixin:
         low = next((lo for _, e, _, lo in members if e is self), floor)
         busy = sum(e.store.query(f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND status IN {held}"
                                  + e._not_stuck(), (lo,))[0]["n"] for _, e, _, lo in members)
+        game = next(((e, lo) for _, e, _, lo in members if "game-unity" in e.packs_active()), None)
+        gate_out = self._settle_gate(run, game[0]) if game else 0
+        if run.get("stopped_by_gate"):
+            return self._end_run(run, "stopped", run.pop("stopped_by_gate"))
         early = False
         if busy:
             # The wave is still going. If what is left of it cannot use the free session slots (it waits
             # on its own chain, a lane or held files), plan the next wave now instead of letting them idle.
-            if run.get("done") or not self._wave_starved(run, members, held):
+            # Not while the game checks of this wave are out: the next plan is made from their verdicts.
+            if run.get("done") or gate_out or not self._wave_starved(run, members, held):
                 return
             early = True
         else:
@@ -606,7 +612,6 @@ class GoalRunMixin:
             if run.get("counted_wave") != run["wave"]:
                 run["counted_wave"] = run["wave"]
                 run["stalls"] = 0 if got else int(run.get("stalls", 0)) + 1
-        game = next(((e, lo) for _, e, _, lo in members if "game-unity" in e.packs_active()), None)
         if not early and game and self._wave_gate(run, game[1], game[0]):
             return
         if run.get("stopped_by_gate"):
@@ -667,25 +672,21 @@ class GoalRunMixin:
     def _wave_gate(self, run, low, at=None):
         """In a game project, a settled wave that merged work is not done until the game has been checked:
         AOS adds an integration-check, a playtest and a triage item (those the wave did not plan itself) and
-        the wave waits for them. True when it added some. Once they have reported, their verdicts are kept
-        on the run, and a core loop broken two waves running, or fun dropping by fun_drop_stop or more, stops
-        the run for you (stopped_by_gate)."""
+        the wave waits for them. True when it added some. The gate is kept on the run (gate_for_wave) and
+        judged once its items have settled, whatever wave the run is on by then (_settle_gate): their verdicts
+        are kept on the run, and a core loop broken two waves running, or fun dropping by fun_drop_stop or
+        more, stops the run for you (stopped_by_gate)."""
         at = at or self
         g = self.goal_runs_cfg()
         if not g.get("game_gates", True) or "game-unity" not in at.packs_active():
             return False
         if run.get("gated_wave") == run["wave"]:
-            pending = at.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND task_type IN "
-                                       "('integration-check','playtest','triage') AND status NOT IN "
-                                       "('reported','cancelled','failed')", (low,))[0]["n"]
-            if not pending and run.get("judged_wave") != run["wave"]:
-                run["judged_wave"] = run["wave"]
-                self._judge_gate(run, low, g, at)
-                self._save_run(run)
+            self._settle_gate(run, at)
             return False
         types = at.plan_types()
         if not all(types.get(t, {}).get("in") for t in GATE_TYPES):
             return False
+        low = max(low, int(run.get("gate_top") or 0))     # the last gate's wave and checks are judged already
         reports = {k for k, v in at.cfg["task_types"].items() if v.get("produces") == "report"}
         built = [r for r in at.store.query("SELECT id, title, task_type FROM work_items WHERE id > ? AND "
                                              "status='merged' ORDER BY id", (low,)) if r["task_type"] not in reports]
@@ -696,6 +697,7 @@ class GoalRunMixin:
         have = {r["task_type"]: r["id"] for r in at.store.query(
             "SELECT id, task_type FROM work_items WHERE id > ? AND status NOT IN ('cancelled','failed') "
             "AND task_type IN ('integration-check','playtest','triage')", (low,))}
+        run["gate_for_wave"], run["gate_low"] = run["wave"], low
         listing = "\n".join(f"- #{r['id']} {r['title']} ({r['task_type']})" for r in built[:60])
         status = "queued" if at.cfg["auto_approve_plans"] else "proposed"
         made = []
@@ -708,16 +710,37 @@ class GoalRunMixin:
                                    t, depends_on=deps, status=status, pass_mark=mark)
             have[t] = iid
             made.append(iid)
+        run["gate_top"] = at.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
         self._save_run(run)
         if made:
             self.log("orchestrator", f"goal run: wave {run['wave']} merged {len(built)} item(s); checking the game "
                                      f"before the next wave (" + ", ".join(f"#{i}" for i in made) + ")")
+        else:
+            self._settle_gate(run, at)      # the wave planned its own checks: judge them before the next plan
         return bool(made)
 
-    def _judge_gate(self, run, low, g, at=None):
+    def _settle_gate(self, run, at):
+        """The gate kept on the run (gate_for_wave): how many of its items are still out, judging it once none
+        is. An item that ended (reported, failed, cancelled, sent back) or can never start is not out."""
+        wave = run.get("gate_for_wave")
+        if wave is None:
+            return 0
+        low = int(run.get("gate_low") or 0)
+        out = at.store.query("SELECT COUNT(*) n FROM work_items WHERE id > ? AND archived=0 AND task_type IN "
+                             f"('integration-check','playtest','triage') AND status NOT IN {FINAL_ITEM}"
+                             + at._not_stuck(), (low,))[0]["n"]
+        if not out:
+            run.pop("gate_for_wave")
+            run["judged_wave"] = wave
+            self._judge_gate(run, low, self.goal_runs_cfg(), at, wave)
+            self._save_run(run)
+        return out
+
+    def _judge_gate(self, run, low, g, at=None, wave=None):
+        wave = run["wave"] if wave is None else wave
         rows = (at or self).store.query("SELECT id, task_type, review FROM work_items WHERE id > ? AND status='reported' "
                                 "AND task_type IN ('integration-check','playtest','triage') ORDER BY id", (low,))
-        got = {"wave": run["wave"], "reports": [r["id"] for r in rows]}
+        got = {"wave": wave, "reports": [r["id"] for r in rows]}
         for r in rows:
             for key, val in _verdicts(r["review"] or "").items():
                 got[key] = val
@@ -736,20 +759,22 @@ class GoalRunMixin:
                          for k, v in got.items() if k in ("loop", "fun", "routes", "orphans", "scene", "drift"))
         if got.get("basis") == "code only":
             said = f"{said}; {CODE_ONLY}" if said else CODE_ONLY
-        self.log("orchestrator", f"goal run: wave {run['wave']} checked" + (f": {said}" if said else
+        self.log("orchestrator", f"goal run: wave {wave} checked" + (f": {said}" if said else
                                                                             " (the reports gave no verdict lines)"))
 
     def _gate_note(self, run):
-        """For the next wave's plan: the last checks' verdicts and reports, which it plans from first."""
+        """For the next wave's plan: the latest judged checks' verdicts and reports, which it plans from first,
+        unless an earlier plan of the run was given them (gate_noted; a run from before it: older waves were)."""
         gates = run.get("gates") or []
-        if not gates or gates[-1].get("wave") != run["wave"]:
+        if not gates or int(gates[-1].get("wave") or 0) <= int(run.get("gate_noted", run["wave"] - 1) or 0):
             return ""
         got = gates[-1]
         said = ", ".join(f"{k.upper()}: {v:g}" if isinstance(v, float) else f"{k.upper()}: {v}"
                          for k, v in got.items() if k in ("loop", "fun", "routes", "orphans"))
         if got.get("basis") == "code only":
             said = f"{said}; {CODE_ONLY}" if said else CODE_ONLY
-        return ("\n\nAOS checked the game after this wave (" + (said or "no verdict lines") + "). Read the reports "
+        return (f"\n\nAOS checked the game after wave {got['wave']} (" + (said or "no verdict lines") + "). Read the "
+                "reports "
                 + ", ".join(f"#{i}" for i in got.get("reports") or []) + " (in the reports list) and plan the triage "
                 "list's must-fix items before new work" + (": the core loop is broken, so fix it first and plan "
                                                            "nothing else that needs it." if got.get("loop") == "broken" else "."))
@@ -885,9 +910,11 @@ class GoalRunMixin:
         return bool(self.store.kv_get(f"goal_check:{self._root(item)['id']}"))
 
     def _hold_for_check(self, run):
-        """True while a run whose last wave has settled waits for its goal check."""
+        """True while a run whose last wave has settled waits for its goal check. A run that Work without me
+        started has the idle request as its goal: it is checked against its epic, and not at all without one."""
+        idle = run["goal"] == IDLE_GOAL
         if (not self.goal_runs_cfg()["goal_check"] or run.get("checked") or not run.get("plans")
-                or run["goal"] == IDLE_GOAL):
+                or (idle and not run.get("epic"))):
             return False
         with self._check_lock:
             recs = self._checks()
@@ -896,7 +923,9 @@ class GoalRunMixin:
             if rec.get("state") == "check" and rec.get("run") == run["started"]:
                 return True
             goal = run["goal"]
-            if run.get("epic"):
+            if idle:
+                goal = f"All of {run['epic']}."
+            elif run.get("epic"):
                 goal = f"All of {run['epic']}. The request that started it:\n{goal}"
             rec.setdefault("goal", goal)    # an extra wave does not change what you asked for
             rec.update(plans=run["plans"], run=run["started"])
