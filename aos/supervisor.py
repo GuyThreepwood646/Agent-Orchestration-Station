@@ -5,8 +5,9 @@ AOS imports. The worker's running agent sessions are handed to the next worker.
 Stdlib only, and it must never import aos.app, aos.engine or aos.server: those are the files it
 restarts, and a broken edit must not take the supervisor down with them.
 
-Worker exit codes: 3 means "start me again". Any other code ends the session, unless the worker died
-within a few seconds of a reload: then the supervisor waits for the next change instead.
+Worker exit codes: 3 means "start me again", after the same import check as the gate. Any other code ends
+the session, unless the worker died within a few seconds of a reload: then the supervisor starts it again
+a few times, with a growing wait, and after that waits for the next change.
 """
 import json
 import os
@@ -26,6 +27,8 @@ QUIET = 3             # a change is gated only after this long with no further c
 GATE_TIMEOUT = 60
 RESTART_CODE = 3
 FAST_CRASH = 10       # seconds: a worker that dies this soon after a reload is not the end of the session
+RETRIES = 3           # starts again after a fast crash, before the supervisor waits for the next change
+RETRY_WAIT = 5.0      # seconds before the first retry; doubles each time
 
 
 def say(msg):
@@ -166,6 +169,8 @@ class Dev:
         self.worker = None
         self.started = 0.0
         self.after_reload = False
+        self.retries = 0
+        self.retry_at = None
 
     def put_status(self, **kw):
         self.status.update(kw, time=time.time())
@@ -182,7 +187,22 @@ class Dev:
         self.worker = subprocess.Popen(cmd, cwd=HERE, env=worker_env())
         self.started = time.time()
         self.after_reload = after_reload
+        self.retry_at = None
         self.put_status(pending=False, changed=[])
+
+    def start_checked(self, what):
+        """Starts the worker after the gate's import check. False, with the error in status.json, when the
+        tree does not import: the supervisor then waits for the next change."""
+        err = import_errors(HERE, CONTROL)
+        if err:
+            say(f"{what} not done: the code does not import (also in .tmp/dev/status.json):")
+            print(err, flush=True)
+            self.put_status(error=err, pending=False)
+            self.retry_at = None
+            return False
+        self.put_status(error=None)
+        self.start_worker(after_reload=True)
+        return True
 
     def gate_and_act(self, changed):
         rels = sorted(changed)
@@ -195,6 +215,7 @@ class Dev:
                 os.remove(self.rq)      # the old request would load the broken tree
             return
         self.put_status(error=None, changed=rels)
+        self.retries = 0
         if self.worker is None:
             say(f"loading {', '.join(rels)}")
             self.start_worker(after_reload=True)
@@ -218,21 +239,43 @@ class Dev:
         say(f"watching {PKG}; Ctrl+C stops AOS and the sessions it runs")
         while True:
             time.sleep(POLL)
-            if self.worker is not None and self.worker.poll() is not None:
-                rc = self.worker.returncode
-                self.worker = None
-                if rc == RESTART_CODE:
-                    say("restarting on the new code")
-                    self.start_worker(after_reload=True)
-                    continue
-                uptime = time.time() - self.started
-                if self.after_reload and uptime < FAST_CRASH:
-                    say(f"AOS stopped with code {rc} {uptime:.0f} s after a reload; "
-                        f"waiting for the next change to try again")
+            try:
+                rc = self.step()
+            except OSError as e:
+                say(f"supervisor loop error, carrying on: {e}")
+                continue
+            if rc is not None:
+                return rc
+
+    def step(self):
+        """One pass of the loop. The exit code when the session is over, else None."""
+        if self.worker is not None and self.worker.poll() is not None:
+            rc = self.worker.returncode
+            self.worker = None
+            if rc == RESTART_CODE:
+                self.retries = 0
+                say("restarting on the new code")
+                self.start_checked("restart")
+                return None
+            uptime = time.time() - self.started
+            if self.after_reload and uptime < FAST_CRASH:
+                reason = f"AOS stopped with code {rc} {uptime:.0f} s after a reload"
+                self.put_status(error=reason)
+                if self.retries < RETRIES:
+                    wait = RETRY_WAIT * 2 ** self.retries
+                    self.retries += 1
+                    self.retry_at = time.time() + wait
+                    say(f"{reason}; trying again in {wait:g} s ({self.retries} of {RETRIES})")
                 else:
-                    say(f"AOS stopped with code {rc}")
-                    return rc
-            self.check_files()
+                    say(f"{reason}; waiting for the next change to try again")
+            else:
+                say(f"AOS stopped with code {rc}")
+                return rc
+        elif self.worker is None and self.retry_at is not None and time.time() >= self.retry_at:
+            self.retry_at = None
+            self.start_checked("retry")
+        self.check_files()
+        return None
 
     def check_files(self):
         static = static_rev(PKG)
