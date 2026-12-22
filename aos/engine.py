@@ -2986,9 +2986,10 @@ its look and folders, so assets match and land in the same places.
         specs = []
         for d in self._vgac_roots():
             specs += [d, d + ".meta"]
+        # No optional locks: status would otherwise take index.lock, and a VGAC check-in on another thread fails.
         for attempt in range(5):                         # another git call may hold the index for a moment
             p = git_ops.git(self.repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", *specs,
-                            check=False)
+                            check=False, env={"GIT_OPTIONAL_LOCKS": "0"})
             if p.returncode == 0:
                 break
             time.sleep(0.5)
