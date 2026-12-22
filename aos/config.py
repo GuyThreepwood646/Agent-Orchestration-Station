@@ -376,6 +376,24 @@ design (copy, names, art, music, pacing). Rank the drifts by how much a player w
 End the report with exactly this line:
 DRIFT: <pillars weakened or broken>
 """
+SECURITY_REVIEW_BRIEF = """## What this check proves
+Read-only security review of what the wave added or changed. Do not fix anything. Take the item's files and
+the wave's diff as the scope; read the code each entry point calls.
+List every entry point the wave added or changed: each route, handler, form action, API call, upload,
+webhook, message listener, background job and command-line argument that outside input can reach. For each:
+- who may call it (anonymous, signed-in user, the owner of the record, an admin, another service), and the
+  `file:line` where that is enforced, or "not enforced";
+- what is checked: sign-in, role, that the record belongs to the caller, the size and type of an upload,
+  the shape of the input, and where user text is shown to others (escaped?);
+- what goes out: new calls to outside services and what data they send.
+Raise a finding only with a `file:line` and the caller who can do what they should not. A guess without
+both is not a finding: leave it out. Do not list style, performance or missing tests. Do not print a secret
+you see: name the file, line and kind.
+Report each finding on its own line as `FINDING: file:line, who can do what, what check is missing`.
+End the report with exactly this line:
+SECURITY: <n> findings
+(n is the number of FINDING lines; write `SECURITY: 0 findings` when there are none).
+"""
 TRIAGE_BRIEF = """## What this check proves
 Turn the wave's check reports into one fix list. The reports are files under {repo}/.aos/reports; the
 item names the ones to merge. De-duplicate, rank by what a player feels
@@ -628,7 +646,8 @@ DEFAULTS = {
     # the goal with what was merged before it counts as done.
     "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
                   "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True, "scene_fail_limit": 0,
-                  "routes_gate": False},
+                  "routes_gate": False,
+                  "web_gates": False},      # web_gates: the landing checks' findings go to the next wave's plan (off: shown, not planned)
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
@@ -722,6 +741,13 @@ DEFAULTS = {
                                 report_commands=[LOOK_HELPER, BROWSE_HELPER]),
         "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
                                 about="Audit one small area for defects, with file:line citations"),
+        "security-review":  _tt("mid", "claude-sonnet-5-6", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
+                                about="Read-only check of what a wave added: every entry point, who may call it "
+                                      "and what is checked; findings with file:line and a named caller",
+                                brief=SECURITY_REVIEW_BRIEF,
+                                plan_notes="once at the end of a goal that adds sign-in, roles, payments, uploads, "
+                                           "user content shown to others or a new outside call: depends on the "
+                                           "items that built them and names their files."),
         "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-6",
                                 report=True, about="Look things up and report, with sources"),
         # The project survey (aos/survey.py): the agent changes no files; its final report is the PROJECT.md
@@ -831,7 +857,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 27,         # 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 29,         # 29: security-review report type; landing_checks and goal_runs.web_gates settings. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -885,6 +911,10 @@ DEFAULTS = {
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
+    # Run after every landing, beside the Current look pictures (aos/screens.py). commands: each is run in the
+    # merged tree and a non-zero exit is a finding with the last lines of its output. Empty: nothing runs, and
+    # AOS names no scanner. They are commands, so the trust rule covers them (GATED), as batch_checks is.
+    "landing_checks": {"commands": []},
     # Checks run in an item's worktree after its session ends and before its targeted test, for example a build,
     # a typecheck or a lint: the same rules as the targeted test (allowed programs, no shell, the same timeout).
     # A real failure goes back to the same conversation with its output; a check that could not run is noted
@@ -1074,7 +1104,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
@@ -1251,6 +1281,11 @@ def tidy(data):
         gr["idle_plan_limit"] = _number(gr.get("idle_plan_limit"), base["idle_plan_limit"], 1, 100, int)
         gr["scene_fail_limit"] = _number(gr.get("scene_fail_limit"), base["scene_fail_limit"], 0, 100, int)
         gr["routes_gate"] = bool(gr.get("routes_gate", base["routes_gate"]))
+        gr["web_gates"] = bool(gr.get("web_gates", base["web_gates"]))
+    lc = data.get("landing_checks")
+    if isinstance(lc, dict):
+        cmds = lc.get("commands")
+        lc["commands"] = [c.strip() for c in cmds if isinstance(c, str) and c.strip()] if isinstance(cmds, list) else []
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:
