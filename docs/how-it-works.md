@@ -440,7 +440,7 @@ consults and the chat all go on in it, so it remembers what it planned and decid
 it is the records in `.aos/records`, which git ignores and agents only read:
 
 - `RULES.md`: the project's rules (the training document moves here). The orchestrator only proposes
-  changes; each waits in Needs you for your approval.
+  changes; each waits in Needs you for your approval (see [Keeping the rules short](#keeping-the-rules-short)).
 - `LESSONS.md`: dated lessons, each with a review date.
 - `knowledge/<chapter or epic>.md`: done-when, facts with their evidence, tried and dropped, open items.
 - `chapters/<n>.md`: each chapter's summary and up to ten lines of notes for the next orchestrator.
@@ -480,6 +480,25 @@ beyond the first few are in `.aos/findings.md`, and the starting request of a go
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its
 last plan, because it already holds the rest. A fresh conversation starts before a plan would pass
 `chapters.cost_limit`, not after, so the first plan of a chapter never pays for a long history twice.
+
+### Keeping the rules short
+
+Each proposed rule change says how large `RULES.md` would be after it, against its budget
+(`records.budgets.rules`), in Needs you, on the Records tab and on the phone. Beside **Approve** and
+**Reject**, **Trim and approve** asks the orchestrator to fold the change into the existing rules within the
+budget. Nothing is written yet: the card then shows what was merged, shortened or dropped and what would
+change in the file, with **Write this version** and **Discard it**. If the file changed in the meantime, AOS
+asks for a new trim. A version still over the budget is asked for once more, then the card says it failed.
+A proposal whose text is no longer in the file cannot be approved as it is, but it can be trimmed in.
+
+Before it proposes a rule, the orchestrator is told to look for a setting or built-in guidance that does it
+already (AOS writes both to `.aos/guidance.md` for it to search) and for an existing rule or waiting proposal
+that says the same. AOS leaves out a proposal that repeats one word for word.
+
+When AOS's built-in guidance changes, Needs you offers a review of the rules once, with **Review the rules**
+and **Not now**, in a project whose rules are over 1,000 characters. The review is one orchestrator call. It
+looks for rules AOS now covers, rules a setting could replace, and duplicates; each finding (at most 12)
+is an ordinary proposal, and a summary goes to the chat. Nothing changes without your approval.
 
 ## Task types and packs
 

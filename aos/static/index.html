@@ -1248,10 +1248,10 @@ function needCard(e) {
     }
     if (e.kind === "chapter_ask") btns = `<button class="b primary" onclick="post('/api/chapter/ask', {yes: true})">Yes, a fresh orchestrator</button> <button class="b" onclick="post('/api/chapter/ask', {yes: false})">No, keep this one</button>`;
     if (e.kind === "records_proposal") {
-      body = (e.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.old)}</pre>` : "")
-        + `<div class="muted" style="margin-top:4px">${e.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.new)}</pre>`;
-      btns = `<button class="b primary" onclick="decideProposal(${e.proposal}, true)">Approve</button> <button class="b" onclick="decideProposal(${e.proposal}, false)">Reject</button>`;
+      body = ruleBody(e.p);
+      btns = ruleBtns(e.p);
     }
+    if (e.kind === "rules_review") btns = `<button class="b primary" onclick="post('/api/records/review', {yes: true}).then(() => toast('The orchestrator is reviewing the rules. Its findings come as proposals.'))">Review the rules</button> <button class="b" onclick="post('/api/records/review', {yes: false})">Not now</button>`;
     if (e.kind === "requirement") {
       body = (e.link ? `<div style="margin-top:4px">Get it: <a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.link)}</a></div>` : "")
         + (e.command ? `<div style="margin-top:4px"><span class="mono">${esc(e.command)}</span></div>` : "")
@@ -3915,6 +3915,31 @@ async function readbackFix() {
   const t = prompt("What did it get wrong? This goes into its conversation before it acts.");
   if (t && t.trim()) { await post("/api/chapter/readback", {correction: t.trim()}); toast("Sent; the new orchestrator goes on with your correction."); }
 }
+// A rule proposal, the same on its Needs you card and on the Records tab: the change and the size the rules
+// would have, or, once the orchestrator has folded it in, what that version changes in the file.
+function ruleBody(p) {
+  const part = (label, text) => `<div class="muted" style="margin-top:4px">${label}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(text)}</pre>`;
+  const t = p.trim || {};
+  if (t.text) return `<div style="margin-top:4px">The orchestrator folded it into the rules. ${esc(t.size_text)}</div>`
+    + (t.note ? part("What it merged, shortened or dropped", t.note) : "") + part("What changes in the file (- out, + in)", t.diff);
+  const change = !p.old ? part(p.whole ? "The whole file becomes" : "Adds", p.text)
+    : p.text.trim() ? part("Replaces", p.old) + part("With", p.text) : part("Removes", p.old);
+  return change + `<div class="${p.over || !p.applies ? "warn" : "muted"}" style="margin-top:4px">${esc(p.size_text)}</div>`
+    + (p.trimming ? `<div class="muted">The orchestrator is folding it in. You see the result before it is written.</div>` : "")
+    + (t.error ? `<div class="warn">Trimming failed: ${esc(t.error)}</div>` : "");
+}
+function ruleBtns(p) {
+  if (p.trim && p.trim.text) return `<button class="b primary" onclick="ruleAction(${p.id}, 'write', ${p.trim.ts})">Write this version</button> <button class="b" onclick="ruleAction(${p.id}, 'discard')">Discard it</button>`;
+  const trimFirst = p.over || !p.applies;
+  return (p.applies ? `<button class="b${trimFirst ? "" : " primary"}" onclick="decideProposal(${p.id}, true)">Approve</button> ` : "")
+    + (p.trimming ? "" : `<button class="b${trimFirst ? " primary" : ""}" title="The orchestrator folds it into the existing rules within the size budget. You see the result before it is written." onclick="ruleAction(${p.id}, 'trim')">Trim and approve</button> `)
+    + `<button class="b" onclick="decideProposal(${p.id}, false)">Reject</button>`;
+}
+async function ruleAction(id, action, trim) {
+  await post("/api/records/proposal", {id, action, trim});
+  if (action === "trim") toast("The orchestrator is folding it in. The result waits in Needs you.");
+  if (curTab === "records") loadRecords();
+}
 async function decideProposal(id, approve) { await post("/api/records/proposal", {id, approve}); if (curTab === "records") loadRecords(); }
 async function loadRecords() {
   let r;
@@ -3925,9 +3950,7 @@ async function loadRecords() {
     + r.chapters.map(c => `<tr><td>${c.id}</td><td>${esc(c.title)}</td><td class="mono">${esc(c.model || "")}</td><td class="mono muted">${when(c.started)}</td><td class="mono muted">${c.ended ? when(c.ended) : "<b>open</b>"}</td><td>${esc(c.end_reason || "")}${c.ended ? ` <button class="b shrink" onclick="showRecord('chapters/${c.id}.md')">Summary</button>` : ""}</td></tr>`).join("") + "</tbody></table>"
     : `<div class="empty">No orchestrator has run yet.</div>`;
   $("#recProposals").innerHTML = r.proposals.length ? r.proposals.map(p => `<div class="need" style="margin-bottom:8px"><b>${esc(p.why || "A change to the rules")}</b>`
-      + (p.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(p.old)}</pre>` : "")
-      + `<div class="muted" style="margin-top:4px">${p.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(p.text)}</pre>`
-      + `<button class="b primary" onclick="decideProposal(${p.id}, true)">Approve</button> <button class="b" onclick="decideProposal(${p.id}, false)">Reject</button></div>`).join("")
+      + ruleBody(p) + `<div style="margin-top:6px">${ruleBtns(p)}</div></div>`).join("")
     : `<div class="empty">None.</div>`;
   $("#recRoot").textContent = `In ${r.root}` + (r.enabled ? "" : " (record keeping is off in Settings)") + (r.fold.length ? `. ${r.fold.length} finished item(s) wait to be folded in.` : ".");
   $("#recFiles").innerHTML = `<table><thead><tr><th>File</th><th class="num">Size</th><th class="num">Budget</th><th></th></tr></thead><tbody>`
