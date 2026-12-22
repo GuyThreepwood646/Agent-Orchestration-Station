@@ -26,6 +26,8 @@ CONVENTIONS_LIMIT = 1200
 GUIDANCE_LIMIT = 8
 MAX_MISSING = 2                  # a survey missing more sections than this is sent back
 STATUS_TTL = 60.0
+BUILD_LINE_RE = re.compile(r"^\s*[-*]\s*Build\s*:\s*`([^`\n]+)`", re.M)   # "- Build: `cmd` (defined in ...)"
+BUILD_WORD_RE = re.compile(r"\bbuild\b", re.I)
 
 
 def _clean_report(text, title="Project survey"):
@@ -257,12 +259,25 @@ class SurveyMixin:
         if checks and checks != now_checks:
             out.append({"key": "pre_review_checks", "label": "Checks before review", "now": ", ".join(now_checks) or "(none)",
                         "suggested": ", ".join(checks), "set": checks})
+        build = self.survey_build_command(self.survey_parsed())
+        have_batch = [c.strip() for c in self.cfg["batch_checks"] or [] if (c or "").strip()]
+        if build and not any(c == build or BUILD_WORD_RE.search(c) for c in have_batch):
+            out.append({"key": "batch_checks", "label": "Batch check: production build",
+                        "now": ", ".join(have_batch) or "(none)", "suggested": "add " + build,
+                        "set": have_batch + [build]})
         docs = self.project_docs_new(sug.get("project_docs"))
         if docs:
             now_docs = [d["path"] for d in self.project_docs_loaded()[0]]
             out.append({"key": "project_docs", "label": "Project documents", "now": ", ".join(now_docs) or "(none)",
                         "suggested": "add " + ", ".join(f"{d['path']} ({d['kind']})" for d in docs), "set": docs})
         return out
+
+    def survey_build_command(self, parsed):
+        """The production build the survey found (its '- Build: `cmd`' line in Build, run and test), or ''."""
+        text = ((parsed or {}).get("sections") or {}).get("Build, run and test") or ""
+        m = BUILD_LINE_RE.search(text)
+        cmd = m.group(1).strip() if m else ""
+        return "" if cmd == "command" else cmd           # the template's placeholder, not a command
 
     def _settings_digest(self, diff):
         return hashlib.sha1(json.dumps([(d["key"], d["set"]) for d in diff], sort_keys=True).encode()).hexdigest()[:10]
@@ -284,6 +299,8 @@ class SurveyMixin:
                 data["worktree_setup"] = dict(ws if isinstance(ws, dict) else {}, copy_files=d["set"])
             elif d["key"] == "pre_review_checks":
                 data["pre_review_checks"] = d["set"]
+            elif d["key"] == "batch_checks":
+                data["batch_checks"] = d["set"]
             elif d["key"] == "project_docs":            # its own file, beside the config
                 self._project_docs_save(self.project_docs_loaded()[0] + d["set"])
         self.cfg.update(data)
