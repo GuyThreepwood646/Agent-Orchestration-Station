@@ -251,6 +251,8 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.idle_plan_limit` | `2` | Plans for the next work in a row that queue nothing before AOS stops asking and tells you in Needs you |
 | `goal_runs.game_gates` | `true` | Game projects: after a wave that merged work, check the game (integration-check, playtest, triage) before the next wave ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)) |
 | `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
+| `goal_runs.routes_gate` | `false` | Game projects: a wave whose integration check reaches fewer features than it lists (ROUTES below listed) is short for the goal check; off means the route count does not gate a run |
+| `goal_runs.scene_fail_limit` | `0` | Game projects: a wave whose latest scene check says `SCENE: FAIL <n>` with more than this many problems is short for the goal check; `0` means the scene check does not gate a run |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
 | `art_bible` | `docs/art-bible.md` | Game projects: the one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references); when missing, a plan's first art item writes it |
 | `vision.judge_model` | `claude-sonnet-5-6` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |

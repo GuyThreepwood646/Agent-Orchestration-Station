@@ -126,6 +126,14 @@ def _verdicts(report):
         elif key == "basis":
             code, played = "code only" in val.lower(), "played" in val.lower()
             out[key] = "code only" if code and not played else val[:20].lower()
+        elif key == "scene":             # SCENE: PASS | FAIL <n>; an older free form is a FAIL of unknown count
+            m = re.match(r"(pass|fail)\b\s*(\d+)?", val, re.I)
+            if m and m.group(1).lower() == "pass":
+                out[key] = "pass"
+            elif m and m.group(2):
+                out[key] = f"fail {int(m.group(2))}"
+            else:
+                out[key] = "fail, count unknown"
         else:
             out[key] = val[:20]
     if out.get("basis") == "code only":
@@ -1029,6 +1037,14 @@ class GoalRunMixin:
             short.append("The playtest says LOOP: broken; the core loop must work.")
         if isinstance(got.get("fun"), float) and got["fun"] < bar:
             short.append(f"The playtest says FUN {got['fun']:g}; the design brief's bar is {bar:g}.")
+        routes = re.match(r"(\d+)\s*/\s*(\d+)", str(got.get("routes") or "")) \
+            if self.goal_runs_cfg().get("routes_gate") else None     # off by default (A17)
+        if routes and int(routes.group(1)) < int(routes.group(2)):
+            short.append(f"The integration check reaches {routes.group(1)} of {routes.group(2)} listed features.")
+        limit = int(self.goal_runs_cfg().get("scene_fail_limit") or 0)   # 0: the scene check does not gate
+        scene = re.match(r"fail (\d+)$", str(got.get("scene") or "")) if limit > 0 else None
+        if scene and int(scene.group(1)) > limit:
+            short.append(f"The scene check says {scene.group(1)} problems a player would notice; the limit is {limit}.")
         note = ""
         if got.get("basis") == "code only":
             note = CODE_ONLY
