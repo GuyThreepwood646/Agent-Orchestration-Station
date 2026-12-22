@@ -11,6 +11,7 @@ Surveyed: YYYY-MM-DD at commit SHA
 
 - Run: `command` (defined in `path:line`)
 - Test: `command` (defined in `path:line`)
+- Build: `command` (defined in `path:line`), only when the project defines a production build
 
 ## Conventions
 
