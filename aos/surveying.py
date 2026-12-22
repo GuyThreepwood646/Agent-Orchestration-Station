@@ -156,17 +156,17 @@ class SurveyMixin:
             return ""
 
     def survey_stale_note(self):
-        """'' when the survey is fresh or there is none, else the one-line note survey.stale gives. Cached 60 s."""
+        """'' when the survey is fresh or there is none, else the one-line note survey.stale gives. Cached 60 s,
+        with no git call while it is: every dashboard poll asks twice."""
         meta = self.survey_meta()
         if not meta.get("commit") or self.survey_parsed() is None:
             return ""
-        head = self._survey_head()
         hit = self.__dict__.get("_survey_stale")
-        if hit and hit[0] == (meta["commit"], head) and time.time() - hit[1] < STATUS_TTL:
+        if hit and hit[0] == meta["commit"] and time.time() - hit[1] < STATUS_TTL:
             return hit[2]
         age = int((time.time() - float(meta.get("at") or 0)) // 86400) if meta.get("at") else None
         note = survey.stale(meta["commit"], self._survey_git_count(meta["commit"]), age)
-        self.__dict__["_survey_stale"] = ((meta["commit"], head), time.time(), note)
+        self.__dict__["_survey_stale"] = (meta["commit"], time.time(), note)
         return note
 
     # ---------------------------------------------------------------- running a survey

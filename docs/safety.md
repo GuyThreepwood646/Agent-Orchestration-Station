@@ -164,7 +164,8 @@ ask for a restore anyway, the orchestrator's consult can answer `restore` with t
 and commits them in the item's worktree and sends the item on to review, without asking you.
 
 Each brief opens with a short role card (`providers.ROLE_CARDS`); add project rules for a role in
-`.aos/roles/<role>.md`. The project's own committed Claude hooks (`.claude/settings.json`) still
+`.aos/roles/<role>.md`. Claude Code refuses writes under `.claude/` in unattended sessions, so a plan that puts
+such a file in an item is sent back once to be corrected. The project's own committed Claude hooks (`.claude/settings.json`) still
 run in worktrees as well. Turn the guard off with `"guard": {"enabled": false}`.
 
 ## Running commands
@@ -179,6 +180,11 @@ itself. Claude Code sessions get Bash and PowerShell in their allowed tools; Ant
 whole command exactly. With `guard.shell` off, only `guard.allow_commands` run. When a CLI refuses a
 command anyway, Needs you (or Telegram) offers "Allow ... and continue" or "Don't allow", and the
 session carries on where it stopped.
+
+Claude Code sessions may also open AOS's `reports`, `records`, `evidence`, `answers` and `briefs` folders under
+`.aos` with their file tools, for reading only, because a brief may name a file there. The rest of `.aos` (the
+settings and the guard's files) gets no such rule. Antigravity sessions get none, so the planner copies the
+findings an item needs into its description.
 
 A session that needs a local service (ComfyUI, a model server) or GPU memory ends with
 `NEEDS_SERVICE: <address>` or `NEEDS_GPU: <GB>`. The orchestrator or you grant it, for every attempt at

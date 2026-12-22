@@ -95,8 +95,10 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 4. Do not edit {brief}.
 5. Errors are yours to work through: a failing test or build, a broken script, a wrong path, a
    tool that errors. Read the message, find the cause and fix it or take another way, as many times
-   as it takes. Only a refusal is a stop: if a tool or permission check refuses something, say so in
-   your report and stop that line of work. Do not find a way around it. If what you need is a file put back as it is on the base
+   as it takes. Never change a test, journey or check to get past a defect it caught: fix the defect, or if
+   it is outside your files, name it on a FINDING: line and report the condition as not met.
+   Only a refusal is a stop: if a tool or permission check refuses something, say so in your report
+   and stop that line of work. Do not find a way around it. If what you need is a file put back as it is on the base
    branch (a tool changed it, or you cannot edit it back), add one line to your report:
    RESTORE: <path>. The coordinator restores it before it commits; do not ask the user. If what
    you need is a GPU or a service running on this PC (ComfyUI, a local model server), end your
@@ -241,6 +243,9 @@ Guidance:
      so the implementer starts working instead of searching. Do not ask it to "investigate" what you
      can state.
    - Prefer items with disjoint files, so they run in parallel.
+   - Report types run no scripts beyond their type's own commands: give a script run to an item that may
+     change files, and have it save the output in the repository.
+   - Never queue again unchanged an item that failed twice on a cause outside its files: add the cause's files.
 2. files: every file the item may change, repo-relative. Globs like src/api/*.py are allowed.
 3. pass_mark: what done looks like, written before any work: 2 to 6 short numbered yes-or-no conditions
    naming the behaviour, the inputs and the expected result, at least one of them a failure or refusal
@@ -254,7 +259,8 @@ Guidance:
    "complex" or "debugging" is not a reason.
 6. depends_on: titles of other items in your list, or #ids of items already in flight, that must be
    done first. Every item gives either depends_on or "independent": true with a short
-   "independent_reason". An item that uses, imports, places or tests something another item
+   "independent_reason". An item that waits for a report starts even when the check
+   failed: say what it does then. An item that uses, imports, places or tests something another item
    produces depends on that item.
    replaces: the #ids of existing unfinished items (queued, proposed, failed or running) that this item takes
    the place of, when you redo, split or re-wire them. AOS cancels each one and moves what waited on it onto
@@ -308,8 +314,8 @@ List and search the files yourself (Glob, Grep, Read) for the parts the goal con
 
 ## Reports from earlier work items
 Read-only reports (audits, reviews, research) are saved as files. Read the ones the goal concerns
-with your file tools before planning. An implementer can read a file its item names, so give the report's
-path in that item's description and copy in only the findings it must act on (file, line, what to change).
+with your file tools before planning. Copy the findings an item must act on into its description (file, what to
+change, the line as it is now) and give the report's path for the rest: some agents cannot open it.
 {reports}
 
 ## Work already in flight or queued (do not duplicate it, and keep new items off its files)
@@ -650,7 +656,7 @@ Reply with ONLY a JSON object, no code fence, in this shape:
   {{"title": "Short plain imperative, shown as a bullet at the top of the page, e.g. 'Start ui items on mid instead of cheap'",
    "target": "task_type" | "review" | "orchestrator" | "plan_notes",
    "task_type": "ui", "tier": "cheap" | "mid" | "top",
-   "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
+   "change": {{"provider": "claude", "model": "claude-sonnet-5-6", "effort": "medium"}}
             or {{"default_tier": "mid"}} or, for plan_notes, {{"add": "one or two sentences"}},
    "why": "The reasoning, with the numbers it rests on.",
    "expected": "A few words on what should happen, shown beside the title, e.g. 'about 30% less per merge' or 'fewer escalations'.",

@@ -208,6 +208,9 @@ def case_e_stale(s):
     assert len(cards) == 1 and "stale" in cards[0]["text"], e.needs_you()
     assert cards[0]["act"] == "survey_run" and cards[0]["decline"] == "survey_dismiss"
     assert "stale" in e.survey_plan_text(), "the planner is told the survey is stale"
+    e._survey_head = e._survey_git_count = lambda *a: 1 / 0
+    assert "stale" in e.survey_stale_note(), "a dashboard poll asks git nothing while the note is cached"
+    del e._survey_head, e._survey_git_count
     e.survey_dismiss()
     assert not s.cards("survey_stale"), "Not now hides it until 50 more commits"
     iid = e.survey_run("test")

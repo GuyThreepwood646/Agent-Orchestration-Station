@@ -187,6 +187,9 @@ generator and the audit and commits what they make.
   Mode to capture, say) runs with `--no-quit`: Unity stays up until the method exits it, at most 30
   minutes (`--timeout-min N` changes that, never past the task type's own limit). Past the limit the
   wrapper kills Unity and its helper processes and returns 124, so a hung method cannot hold the lane.
+  A repeat of the session's own last run is answered from its saved result without starting Unity when nothing in
+  Assets, Packages or ProjectSettings changed and the last two runs (the first repeat always runs) ended with the same
+  code. The answer says Unity was not started; `--force` runs it. Another session, an edit, a crash or timeout always runs.
   Unity starts with a graphics device (still batch mode, no window), so Editor code can render
   pictures to check with the look command; set the task type's `graphics` to false for `-nographics`.
 - It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.
@@ -222,9 +225,12 @@ itself.
   simulated input, one of which reads its input script from a file; the journeys also write a telemetry file
   (time to first input, deaths, idle seconds, frames from input to response). A capture method takes the
   finished frame (`ScreenCapture.CaptureScreenshotAsTexture()` after `WaitForEndOfFrame`, in a graphics session;
-  rendering the camera leaves out overlay UI, and a kit that does so is a finding) at named points, as single pictures and as burst captures of moving moments (numbered frames,
+  where that never resumes in batch mode, a camera render with the overlay UI drawn over it; a kit that leaves
+  the overlay UI out is a finding) at named points, as single pictures and as burst captures of moving moments (numbered frames,
   for `look sheet --frames`). Pictures, bursts and telemetry go into the evidence folder. The playtest reads the
   telemetry and the sheets; a kit without them is a finding, not a guess.
+  A burst waits for the game's ready signals only, never for a settled picture. When the world is random, every
+  journey and capture starts from one fixed seed.
   Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
   batch that breaks the loop fails.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project

@@ -134,6 +134,9 @@ class Store:
         # which is safe enough for this state and avoids an fsync on every write.
         self.db.execute("PRAGMA journal_mode=WAL").fetchone()
         self.db.execute("PRAGMA synchronous=NORMAL")
+        # The default cache is 2 MB: with a database of tens of MB every dashboard poll read most of it again
+        # (over 100 MB a request). Negative is KiB, a ceiling: memory is used only for pages that are read.
+        self.db.execute("PRAGMA cache_size=-131072")
         self.db.executescript(SCHEMA)
         self._migrate()
         # Indexes come after the migrations: some columns they name are added there on old databases.
@@ -189,6 +192,9 @@ class Store:
                      # When the process (pid) was really created, from the OS: a reload recognises its own
                      # process by it. `started` is when the row was made, before the worktree was prepared.
                      ("proc_created", "REAL"),
+                     # Seconds from taking the item to starting its process: the checkout and its wait for a turn,
+                     # the install and the dev server.
+                     ("prep_s", "REAL"),
                      # Model check (aos/modelcheck.py): the wrong model a reply came from, and how often the
                      # session was put back on the asked-for one.
                      ("served_model", "TEXT"), ("model_mismatches", "INTEGER NOT NULL DEFAULT 0"),

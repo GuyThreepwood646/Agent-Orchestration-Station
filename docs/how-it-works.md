@@ -34,11 +34,12 @@ Back to the [README](../README.md).
    the worktree on its port, waits for its address to answer, and tells the session where the app runs; it
    stops when the session ends. A server that does not start is retried like a failed install
    ([The dev server](web-and-software.md#the-dev-server)).
-   Preparing can take minutes, so an item whose worktree needs an install or a dev server is started on its
-   own thread: its session shows "starting" (holding its slot, CPU, RAM and GPU) and the item is already
+   Preparing can take minutes (the checkout of a large project alone can), so every item that needs a new
+   worktree, an install or a dev server is started on its own thread: its session shows "starting" (holding its slot, CPU, RAM and GPU) and the item is already
    "running", so nothing else takes it or its files, while the scheduler goes on with every other item.
-   Only one worktree install runs at a time (a dev server's wait does not hold that turn). Cancel or Stop
-   during it kills the install, starts no session and gives the slot and worktree back; AOS shutting down
+   At most two new worktrees are made at once over all open repositories, and only one worktree install runs at a
+   time (a dev server's wait does not hold that turn). Cancel or Stop during it kills the install (a checkout
+   under way is finished first), starts no session and gives the slot and worktree back; AOS shutting down
    or restarting does the same, and the item is retried by the next process. Pause does not cut a start
    already under way. A failed install or dev server is retried as above.
    Its brief follows the skill's standard:
@@ -467,7 +468,7 @@ consults and the chat all go on in it, so it remembers what it planned and decid
 it is the records in `.aos/records`, which git ignores and agents only read:
 
 - `RULES.md`: the project's rules (the training document moves here). The orchestrator only proposes
-  changes; each waits in Needs you for your approval.
+  changes; each waits in Needs you for your approval (see [Keeping the rules short](#keeping-the-rules-short)).
 - `LESSONS.md`: dated lessons, each with a review date.
 - `knowledge/<chapter or epic>.md`: done-when, facts with their evidence, tried and dropped, open items.
 - `chapters/<n>.md`: each chapter's summary and up to ten lines of notes for the next orchestrator.
@@ -507,6 +508,25 @@ beyond the first few are in `.aos/findings.md`, and the starting request of a go
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its
 last plan, because it already holds the rest. A fresh conversation starts before a plan would pass
 `chapters.cost_limit`, not after, so the first plan of a chapter never pays for a long history twice.
+
+### Keeping the rules short
+
+Each proposed rule change says how large `RULES.md` would be after it, against its budget
+(`records.budgets.rules`), in Needs you, on the Records tab and on the phone. Beside **Approve** and
+**Reject**, **Trim and approve** asks the orchestrator to fold the change into the existing rules within the
+budget. Nothing is written yet: the card then shows what was merged, shortened or dropped and what would
+change in the file, with **Write this version** and **Discard it**. If the file changed in the meantime, AOS
+asks for a new trim. A version still over the budget is asked for once more, then the card says it failed.
+A proposal whose text is no longer in the file cannot be approved as it is, but it can be trimmed in.
+
+Before it proposes a rule, the orchestrator is told to look for a setting or built-in guidance that does it
+already (AOS writes both to `.aos/guidance.md` for it to search) and for an existing rule or waiting proposal
+that says the same. AOS leaves out a proposal that repeats one word for word.
+
+When AOS's built-in guidance changes, Needs you offers a review of the rules once, with **Review the rules**
+and **Not now**, in a project whose rules are over 1,000 characters. The review is one orchestrator call. It
+looks for rules AOS now covers, rules a setting could replace, and duplicates; each finding (at most 12)
+is an ordinary proposal, and a summary goes to the chat. Nothing changes without your approval.
 
 ## Task types and packs
 
@@ -645,6 +665,14 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   log's creation, and gets the value written when it is taken over, so the next restart works the same way.
   A session that cannot be taken over (a reviewer or orchestrator session, or no log) is marked lost, and its
   process is stopped only if proven its own; with any doubt the process is left running and the event log says so.
+- Leftover processes: every session's process gets `AOS_SESSION_TAG` in its environment (a hash of the
+  project database path, the session id and its start time), which its children and grandchildren inherit and
+  keep after their parent is gone. When the session's process ends, however it ends (normal, stopped, timed
+  out, signed out, model correction), the wait thread stops every process still carrying the tag and logs their
+  names. The tag is read from the live process, so a reused pid cannot match, and it is rebuilt from the session
+  row, so a session adopted after a restart is swept the same way. Shared services a tool starts (Unity's
+  licensing client and shader compiler, build and compiler servers, git's file-watch daemon, adb, Ollama) are
+  skipped. A job object was rejected: one that kills on close would end every live session at each restart.
 - A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
   saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
   `review.max_rounds_per_tier` tries, then the next tier up.
@@ -743,7 +771,7 @@ phone: reply commit or stash).
 
 ## Model and effort check
 
-Every Claude session (implementer, report, reviewer, orchestrator, optimizer, consult) is checked against the `--model` it was started with. Each assistant record in the stream-json log carries `message.model`; a json-mode run lists its models in the result's `modelUsage`. `<synthetic>` records and sub-agent records are skipped, and the version must be exact: a `[1m]` suffix, a date suffix or an entry in the provider's `model_aliases` count as the same model, another version (`claude-opus-5-1` for `claude-opus-5-5`) does not. A bare family word (`opus`) names no version, so the first model served is held and any later change is a mismatch. On a mismatch AOS writes a `session` event naming both models, records the served model and the count on the session row (`served_model`, `model_mismatches`, `model_fixes`), stops the process and resumes the same conversation (`--resume`) with the asked-for `--model`, the same `--effort` and the note "AOS: you were served X instead of Y; you are back on Y at E effort. Carry on where you left off." This runs inside the same session: no attempt is used and nothing escalates. Resuming is used because the CLI reads its prompt from a stdin that is closed once the prompt is delivered, so a model switch cannot be sent to the live process. After 2 corrections an implementer or report session is stopped and ends as an infrastructure fault (retried like a restart, no round used); a second fault on the same item leaves it failed in Needs you (Retry, Start clean, Cancel), and Work without me does not retry it. A read-only role is let finish its answer after its 2 corrections. The stopped run writes no result event, so its tokens are read from its assistant records and added to the session's totals (and its cost too when the provider has a `prices` entry); the CLI's own total for the resumed run may or may not include it. Reports shows the counts per model and role. Only the model is checked: nothing in the stream-json output records the reasoning effort, so AOS sets it with `--effort`, restores it on every correction, and cannot confirm it from the output. It never asks the model what its effort is. A Claude model configured with no effort runs at the CLI's default, which AOS cannot read: Settings labels such a choice "Effort not set (CLI default)" and one Needs you card lists the places (Open Settings, or Not now to hide it until the list changes); AOS never picks an effort for you. Each session's row records the effort that was sent, empty when none was. Other providers are not checked. The code is `aos/modelcheck.py`.
+Every Claude session (implementer, report, reviewer, orchestrator, optimizer, consult) is checked against the `--model` it was started with. Each assistant record in the stream-json log carries `message.model`; a json-mode run lists its models in the result's `modelUsage`. `<synthetic>` records and sub-agent records are skipped, and the version must be exact: a `[1m]` suffix, a date suffix or an entry in the provider's `model_aliases` count as the same model, another version (`claude-opus-5-1` for `claude-opus-5-6`) does not. A bare family word (`opus`) names no version, so the first model served is held and any later change is a mismatch. On a mismatch AOS writes a `session` event naming both models, records the served model and the count on the session row (`served_model`, `model_mismatches`, `model_fixes`), stops the process and resumes the same conversation (`--resume`) with the asked-for `--model`, the same `--effort` and the note "AOS: you were served X instead of Y; you are back on Y at E effort. Carry on where you left off." This runs inside the same session: no attempt is used and nothing escalates. Resuming is used because the CLI reads its prompt from a stdin that is closed once the prompt is delivered, so a model switch cannot be sent to the live process. After 2 corrections an implementer or report session is stopped and ends as an infrastructure fault (retried like a restart, no round used); a second fault on the same item leaves it failed in Needs you (Retry, Start clean, Cancel), and Work without me does not retry it. A read-only role is let finish its answer after its 2 corrections. The stopped run writes no result event, so its tokens are read from its assistant records and added to the session's totals (and its cost too when the provider has a `prices` entry); the CLI's own total for the resumed run may or may not include it. Reports shows the counts per model and role. Only the model is checked: nothing in the stream-json output records the reasoning effort, so AOS sets it with `--effort`, restores it on every correction, and cannot confirm it from the output. It never asks the model what its effort is. A Claude model configured with no effort runs at the CLI's default, which AOS cannot read: Settings labels such a choice "Effort not set (CLI default)" and one Needs you card lists the places (Open Settings, or Not now to hide it until the list changes); AOS never picks an effort for you. Each session's row records the effort that was sent, empty when none was. Other providers are not checked. The code is `aos/modelcheck.py`.
 
 ## Reading a session's log
 

@@ -18,6 +18,7 @@ from . import providers
 from .policy import cut_section
 from .records import (LESSONS, RULES, WORKSPACE, WORKSPACE_SECTION, Records, slug, split_by_member, today,
                       workspace_records)
+from .rulekeep import RulesMixin
 
 MODES = ("epics", "goals", "auto")
 
@@ -38,14 +39,20 @@ Your JSON reply may also carry:
   Every fact cites its evidence (a report path, an item id); every lesson carries a date and a review date.
   A new ruling names the one it replaces. Keep each file within its budget: move closed parts to archive/.
 - "proposals": changes to {rules} for the user to approve, each {{"text": "...", "old": "...", "why": "..."}}
-  (without "old", the text is added at the end). To rewrite the whole file, send {{"text": "<the whole new
+  (without "old", the text is added at the end; "text": "" removes "old"). To rewrite the whole file, send {{"text": "<the whole new
   file>", "whole": true, "why": "..."}}. Keep each proposal within twice the rules budget. Never write the
-  rules yourself.
+  rules yourself. {check}
 """
+
+# Before a rule is proposed: what may do or say it already.
+CHECK_FIRST = ("Before you propose a rule, search {guidance} for a setting or built-in guidance that does it already "
+               "(then tell the user which setting instead), and RULES.md and the proposals waiting in STATE.md for "
+               "one that says the same (then change that rule, or leave it).")
 
 RECORDS_AGAIN = """
 ## Project records
-As before: {root}; your reply may carry "records" and "proposals".
+As before: {root}; your reply may carry "records" and "proposals". Before proposing a rule,
+check ../guidance.md, RULES.md and STATE.md there for what does or says it already.
 """
 
 FOLD_BRIEF = """
@@ -130,7 +137,11 @@ STATE_TEMPLATE = """# State ({now})
 """
 
 
-class ChapterMixin:
+# Requests sent without the accepted work to fold in (the first two place it themselves).
+NO_FOLD = ("curate", "close", "trim", "rules_review")
+
+
+class ChapterMixin(RulesMixin):
     # ------------------------------------------------------------------ settings and records
     def chapter_cfg(self):
         c = dict(self.cfg.data.get("chapters") or {})
@@ -212,7 +223,7 @@ class ChapterMixin:
             items += ("\n\nA dependency counts once the item or a retry of it merges: AOS follows retries itself. "
                       f"Every item's full brief, cancelled ones included, is in {self.briefs_dir}{os.sep}<id>.md.")
         try:
-            needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}" for n in self.needs_you()) or "(nothing)"
+            needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}{self._waiting_rule(n)}" for n in self.needs_you()) or "(nothing)"
         except Exception:
             needs = "(not available)"
         ev = self.store.query("SELECT ts, kind, message FROM events ORDER BY id DESC LIMIT 20")
@@ -223,11 +234,18 @@ class ChapterMixin:
         self.records.write_state(text)
         return text
 
+    @staticmethod
+    def _waiting_rule(n):
+        """A waiting rule proposal's own text, so the orchestrator can see that it is proposed already."""
+        if n["kind"] != "records_proposal":
+            return ""
+        return f" | {'replaces a rule with' if n['old'] else 'adds'}: {' '.join(n['new'].split())[:300] or '(nothing)'}"
+
     def records_section(self, resumed, kind, about=None):
         """The records part of an orchestrator request (empty with records off). about: the workspace member
         the request concerns, when this engine holds the workspace's conversation."""
         about = about or self
-        if not about.records_on() or kind in ("readback",):
+        if not about.records_on() or kind == "readback" or (kind == "trim" and resumed):
             return ""
         if self.workspace_role() and about.workspace_role():
             return self._workspace_records_section(resumed, kind, about)
@@ -235,16 +253,20 @@ class ChapterMixin:
         self.write_state_view()
         know = r.path(self.knowledge_file())
         if resumed:
+            self.guidance_file()                   # written again when AOS or the settings changed
             text = RECORDS_AGAIN.format(root=r.root)
         else:
             # The short list the read-back uses, cut to the same size: a first plan does not need every file.
             index = cut_section(r.readback_index(self.knowledge_file()), READBACK_RECORDS_CAP, r.root)
             text = RECORDS_BRIEF.format(root=r.root, index=index, state=r.path("STATE.md"), knowledge=know,
-                                        rules=r.path(RULES))
+                                        rules=r.path(RULES), check=self._check_first())
         fold = self._fold_list()
-        if fold and kind != "curate" and kind != "close":
+        if fold and kind not in NO_FOLD:
             text += FOLD_BRIEF.format(knowledge=know, over=self._over_text(), items=self._fold_lines(fold))
         return text
+
+    def _check_first(self):
+        return CHECK_FIRST.format(guidance=self.guidance_file())
 
     def _workspace_records_section(self, resumed, kind, about):
         ws = self.workspace
@@ -254,15 +276,16 @@ class ChapterMixin:
         members = "\n".join(f"- {r}: {e.records.root}" for r, e in self.workspace_members() if e.records_on())
         r = about.records
         if resumed:
+            about.guidance_file()
             text = RECORDS_AGAIN.format(root=r.root)
         else:           # the reply format, over the records of the member the request concerns
             index = cut_section(r.readback_index(about.knowledge_file()), READBACK_RECORDS_CAP, r.root)
             text = RECORDS_BRIEF.format(root=r.root, index=index, state=r.path("STATE.md"), knowledge=know,
-                                        rules=r.path(RULES))
+                                        rules=r.path(RULES), check=about._check_first())
         text += WORKSPACE_SECTION.format(members=members, root=workspace_records(ws.folder, self.log).root,
                                          about=role, knowledge=know)
         fold = about._fold_list()
-        if fold and kind not in ("curate", "close"):
+        if fold and kind not in NO_FOLD:
             text += FOLD_BRIEF.format(knowledge=know, over=about._over_text(), items=about._fold_lines(fold))
         return text
 
@@ -349,54 +372,8 @@ class ChapterMixin:
                     f"{r.get('file') or '?'}: {r['why']}" for r in res["refused"][:5]))
             if notes:
                 self.store.kv_set("records_curate", " | ".join(notes))
-        props = [p for p in data.get("proposals") or [] if isinstance(p, dict) and str(p.get("text") or "").strip()]
-        if props:
-            pend = self.records_proposals()
-            n = max([p["id"] for p in pend] or [0])
-            limit = 2 * self.records.budgets["rules"]
-            stored = 0
-            for p in props[:5]:
-                text, old = str(p["text"]), str(p.get("old") or "")
-                if len(text) > limit or len(old) > limit:
-                    # A cut proposal would apply as a partial change: refuse it whole instead.
-                    self.log("records", f"a proposal for {RULES} was refused: {max(len(text), len(old))} characters "
-                                        f"(limit {limit}); propose smaller changes")
-                    continue
-                n += 1
-                stored += 1
-                whole = p.get("whole") is True
-                pend.append({"id": n, "text": text, "old": "" if whole else old, "whole": whole,
-                             "why": str(p.get("why") or "")[:600], "ts": time.time(), "kind": kind})
-            if stored:
-                self.store.kv_set("records_proposals", json.dumps(pend[-30:]))
-                self.log("records", f"{stored} change(s) to {RULES} proposed; they wait for your approval")
+        self._take_proposals(data, kind)
         return res
-
-    def records_proposals(self):
-        return json.loads(self.store.kv_get("records_proposals") or "[]")
-
-    def decide_proposal(self, pid, approve):
-        pend = self.records_proposals()
-        p = next((x for x in pend if x["id"] == int(pid)), None)
-        if not p:
-            raise ValueError("no such proposal")
-        if approve:
-            if p.get("whole"):
-                edit = {"file": RULES, "op": "write", "text": p["text"]}
-            elif p["old"]:
-                edit = {"file": RULES, "op": "replace", "old": p["old"], "text": p["text"]}
-            else:
-                edit = {"file": RULES, "op": "append", "text": p["text"]}
-            if edit["op"] == "append" and not os.path.exists(self.records.path(RULES)):
-                edit["op"] = "write"
-            res = self.records.apply([edit], who="you (approved proposal)", rules_too=True)
-            if res["refused"]:
-                raise ValueError(f"the change could not be applied: {res['refused'][0]['why']} (edit {RULES} "
-                                 "yourself, or reject the proposal)")
-            self.log("records", f"you approved a change to {RULES}: {p['why'][:120]}")
-        else:
-            self.log("records", f"you rejected a change to {RULES}: {p['why'][:120]}")
-        self.store.kv_set("records_proposals", json.dumps([x for x in pend if x["id"] != p["id"]]))
 
     # ------------------------------------------------------------------ when a chapter ends
     def chapter_weight(self, ch=None):
@@ -452,6 +429,7 @@ class ChapterMixin:
 
     def _chapter_tick(self):
         self.fold_scan()
+        self.rules_review_tick()
         home = self.orch_home()
         if getattr(self, "_closing", False) or home.orch_lock.locked():
             return
@@ -827,7 +805,7 @@ class ChapterMixin:
             self.request_new_chapter(a["why"])
 
     def chapter_needs(self):
-        """Needs you entries: the setup question, the read-back, a change of subject, rule proposals."""
+        """Needs you entries: the setup question, the read-back, a change of subject, the rules (aos/rulekeep.py)."""
         out = []
         if not self.chapter_cfg()["mode"]:
             out.append({"who": "orchestrator: setup", "key": "chmode", "kind": "chapter_mode", "ts": 0,
@@ -846,17 +824,13 @@ class ChapterMixin:
             out.append({"who": "orchestrator", "key": f"ca{int(a['ts'])}", "kind": "chapter_ask", "ts": a["ts"],
                         "text": f"This looks like new work ({a['why']}). Start a fresh orchestrator at the next "
                                 "quiet point?"})
-        for pr in self.records_proposals():
-            out.append({"who": "orchestrator: records", "key": f"rp{pr['id']}", "kind": "records_proposal",
-                        "ts": pr["ts"], "proposal": pr["id"], "old": pr["old"], "new": pr["text"],
-                        "text": f"A change to the project rules ({RULES}): {pr['why'] or 'no reason given'}"})
-        return out
+        return out + self.rules_needs()
 
     def records_overview(self):
         """The Records view: the files with their budgets, the history and the proposals waiting."""
         r = self.records
         chs = self.store.query("SELECT id, title, started, ended, end_reason, model FROM chapters ORDER BY id DESC LIMIT 50")
-        return {"root": r.root, "files": r.files(), "history": r.history(), "proposals": self.records_proposals(),
+        return {"root": r.root, "files": r.files(), "history": r.history(), "proposals": self.proposals_view(),
                 "fold": self._fold_list(), "chapters": chs, "enabled": self.records_on()}
 
     def chapter_view(self):

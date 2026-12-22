@@ -91,7 +91,8 @@ FIRST_PASS_HEAD = f"Did not pass first time, last {FIRST_PASS_DAYS} days (plan s
 # A group of RULE_AT items or more asks the orchestrator, which reads the code, for a specific rule.
 RULE_AT, RULE_MARK = 3, ", propose a rule"
 RULE_ASK = (f'For a line marked "{RULE_MARK[2:]}", put one specific rule in your reply\'s "proposals" if you can '
-            "name what prevents it, at most two per plan.")
+            "name what prevents it, at most two per plan. First check that no setting does it already and no rule "
+            "or waiting proposal says the same.")
 
 
 def _clip(line):

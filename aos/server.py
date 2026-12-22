@@ -624,7 +624,20 @@ def make_handler(app, port):
                     eng.decide_chapter_ask(bool(b.get("yes")))
                     return self._send(200, {"ok": True})
                 if p == "/api/records/proposal":
-                    eng.decide_proposal(int(b.get("id", 0)), bool(b.get("approve")))
+                    pid, act = int(b.get("id", 0)), str(b.get("action") or "")
+                    if act == "trim":
+                        eng.trim_proposal(pid)
+                    elif act == "discard":
+                        eng.discard_trim(pid)
+                    elif act == "write":            # the trimmed version the user saw, named by its time
+                        eng.decide_proposal(pid, True, trim_ts=float(b.get("trim") or 0))
+                    elif act:
+                        raise ValueError(f"unknown action {act!r}")
+                    else:
+                        eng.decide_proposal(pid, bool(b.get("approve")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/records/review":
+                    eng.decide_rules_review(bool(b.get("yes")))
                     return self._send(200, {"ok": True})
                 if p == "/api/optimize":
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})

@@ -219,7 +219,7 @@ if have("node", _node):
 
 # Reasoning effort: Claude gets --effort before the prompt; CLIs without it get nothing; bad values are ignored.
 _cl = DEFAULTS["providers"]["claude"]
-_c = providers.build_command(_cl, "claude-opus-5-5", "b.md", effort="high")
+_c = providers.build_command(_cl, "claude-opus-5-6", "b.md", effort="high")
 assert _c[_c.index("--effort") + 1] == "high", _c
 assert "--effort" not in providers.build_command(_cl, "m", "b.md", effort="")
 assert "--effort" not in providers.build_command(_cl, "m", "b.md", effort="huge")

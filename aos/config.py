@@ -63,6 +63,11 @@ adds one after the vgac item reports. All of a game's assets go in its one VGAC 
 game's own art folders: say in the vgac item what each asset is in the game, not where to put files.
 While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
 once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time)."""
+# VGAC_PLAN_NOTES before task_types_version 24, when it did not say what VGAC is bad at.
+VGAC_PLAN_NOTES_V23 = VGAC_PLAN_NOTES
+VGAC_PLAN_NOTES = VGAC_PLAN_NOTES + """
+Thin, folded or finely branching shapes (draped cloth, bonsai, chandeliers) often fail its mesh checks: plan
+those as asset-3d."""
 VGAC_PLAN_NOTES_V9 = """a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
 weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One asset
 list per item; it changes no repo files itself and reports what it made.
@@ -70,9 +75,17 @@ Chain 3D work: a vgac item makes a creature, then a unity-scene or unity-editor 
 into the game (copy the asset names and prefab paths into its description).
 While a mechanic is still changing, use Unity primitives or a Blender blockout; plan vgac work only
 once the design is settled (each VGAC build takes 15 to 30 minutes of GPU time, one at a time)."""
-ASSET_3D_PLAN_NOTES = """Blender: geometry where the numbers are the spec (modular kit pieces on a
+ASSET_3D_PLAN_NOTES_V23 = """Blender: geometry where the numbers are the spec (modular kit pieces on a
 grid, greybox blockouts, collision meshes, simple geometric props) and edits to a mesh that exists
 (pivot, scale, decimate, UVs), plus preview renders and icons."""
+ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES_V23 + """ The pass_mark of a prop the player
+sees asks for a preview render from the distance and eye height it is seen at in the game: a close-up hides
+detail too small to read there."""
+# Before task_types_version 24, debugging and ui had no notes.
+DEBUGGING_PLAN_NOTES = """when the cause is unknown, ask for a logged reason on every silent early return on the
+failing path, and the cause named from that log, before any fix."""
+UI_PLAN_NOTES = """for a text on screen, list every place it comes from and every state it shows in. A key or button
+it names is read from the input bindings, never typed in."""
 UNITY_SCENE_PLAN_NOTES = """Unity work an agent can do by editing text: C# (game code and editor
 scripts), and small edits to scenes or assets in their text form. It cannot run Unity, so its pass_mark
 must not need Unity to have run (no "the generator created X", no "the audit prints 0 problems").
@@ -281,6 +294,15 @@ PLAY_BRIEF = PLAY_BRIEF.replace("a capture method that renders the player camera
   overlay UI" as a finding and go on. The finished frame comes from ScreenCapture.CaptureScreenshotAsTexture()
   after WaitForEndOfFrame (with -nographics that hangs).
 - Judge every picture with AOS's look command""")
+# Before task_types_version 24, when it said every end-of-frame capture works in batch mode.
+PLAY_BRIEF_V23 = PLAY_BRIEF
+PLAY_BRIEF = PLAY_BRIEF.replace(
+    "- A kit that renders the camera to a texture leaves out the overlay UI: report",
+    "- A kit that renders the camera to a texture and does not draw the overlay UI over it: report").replace(
+    "  after WaitForEndOfFrame (with -nographics that hangs).\n",
+    "  after WaitForEndOfFrame. With -nographics that hangs, and in some projects it never resumes in batch mode;\n"
+    "  a camera render with the overlay UI drawn over it is then right, not a finding.\n"
+    "- A burst shows motion, so it waits for the ready signals only, never for a settled picture.\n")
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -374,13 +396,18 @@ idle seconds, frames from input to response); and a capture method that takes th
 points, as single pictures and as burst captures of moving moments (numbered frames, so `look sheet --frames`
 can tile them). Capture with ScreenCapture.CaptureScreenshotAsTexture() after WaitForEndOfFrame, yielded by a
 helper MonoBehaviour (a [UnityTest] cannot in batch mode), with the Game view at the target size; it needs
-graphics, and a camera render would leave out the overlay UI. The pictures, bursts and telemetry go into the
-AOS_EVIDENCE folder. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
+graphics, and a bare camera render would leave out the overlay UI. Give that wait a timeout: in some projects it
+never resumes in batch mode, and the kit then renders the camera and draws the overlay UI over it. The
+pictures, bursts and telemetry go into the AOS_EVIDENCE folder. When the world is random, journeys and captures
+all start from one fixed seed. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
 Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
 it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
 small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
-are at the target resolution, wait for the game's own ready signals and then a settled picture (about
-3 minutes at most, the time logged), and skip the remaining points after the first timeout.
+are at the target resolution, wait for the game's own ready signals and, for single pictures but not bursts,
+then a settled picture (about 3 minutes at most, the time logged), and skip the remaining points after the
+first timeout.
+A visual defect that two code fixes have missed gets one unity-editor item that captures it, looks, fixes the
+code and captures it again.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
 Every item that adds a player action or screen says which sounds it needs; an audio item makes them.
 Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
@@ -497,8 +524,8 @@ DEFAULTS = {
             "hooks": "claude",
             # Claude Code has no command that lists models, so the Settings dropdown uses this list.
             "models_cmd": [],
-            "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2",
-                       "opus", "sonnet", "haiku"],
+            "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2",
+                       "claude-opus-5-5", "claude-sonnet-5-5", "opus", "sonnet", "haiku"],
             # stdin: the brief is piped in. arg: the command line points the CLI at {brief_file}.
             "prompt_via": "stdin",
             "local": False,
@@ -562,7 +589,7 @@ DEFAULTS = {
     # stuck review) and the chat, all in one conversation per chapter. max_turns: the most agent turns one
     # consult or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
     # Plans have no cap.
-    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5", "max_turns": 15},
+    "orchestrator": {"provider": "claude", "model": "claude-opus-5-6", "max_turns": 15},
     # When a new orchestrator takes over (a new chapter). mode: "epics" (a new chapter per epic you name),
     # "goals" (per goal you plan), "auto" (AOS decides), or "" (not asked yet: AOS decides and asks in Needs
     # you). trigger_weight: in auto mode, the merged-item weight that ends a chapter (an item counts 1, or
@@ -597,11 +624,11 @@ DEFAULTS = {
     # types that count as rework (or any item naming the merged item as #id). reference_prices: USD per million
     # tokens {input, cache_read, cache_write, output} by "provider/model", "provider/*" or "*", used only to
     # estimate sessions a provider did not price.
-    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720,
+    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-6", "hours": 720,
                   "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {}},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
-    "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
+    "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-6",
                # Attempts at one tier before the next attempt moves up a tier (skill section 9).
                "max_rounds_per_tier": 3,
                # Only send-backs of these kinds (the reviewer's "kind") count toward that move: a bigger
@@ -631,71 +658,71 @@ DEFAULTS = {
         "feature":  {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "New behaviour across a few files",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         "bugfix":   {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Fix a defect with a known reproduction",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         "tests":    {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Write or extend automated tests",
                      "tiers": {"cheap": {"provider": "antigravity", "model": "gemini-4-neon-low"},
                                "mid": {"provider": "antigravity", "model": "gemini-4-neon-high"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         "refactor": {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Restructure code without changing behaviour",
                      "tiers": {"cheap": {"provider": "antigravity", "model": "gemini-4-carbon-low"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         "design":   {"default_tier": "mid", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Interfaces, designs and test oracles that later work is judged by",
-                     "tiers": {"cheap": {"provider": "claude", "model": "claude-sonnet-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-opus-5-5"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-sonnet-5-6"},
+                               "mid": {"provider": "claude", "model": "claude-opus-5-6"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         "docs":     {"default_tier": "cheap", "cpu": 2, "ram_gb": 2.0, "vram_gb": 0,
                      "about": "Comments, READMEs, small text-only edits",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         "trivial":  {"default_tier": "cheap", "cpu": 2, "ram_gb": 2.0, "vram_gb": 0,
                      "about": "One-file mechanical change",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
         # Report types read and report; they change no files and are never merged.
-        "visual-check":     _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "visual-check":     _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 about="Judge screenshots, renders or images against a written checklist; never by their maker",
                                 report_commands=[LOOK_HELPER, BROWSE_HELPER]),
-        "feature-review":   _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "feature-review":   _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 about="Does a finished feature meet its design and player intent",
                                 report_commands=[LOOK_HELPER, BROWSE_HELPER]),
-        "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
+        "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
                                 about="Audit one small area for defects, with file:line citations"),
-        "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
+        "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-6",
                                 report=True, about="Look things up and report, with sources"),
         # The project survey (aos/survey.py): the agent changes no files; its final report is the PROJECT.md
         # text, which the engine checks and writes into .aos/records/PROJECT.md.
-        "survey":           _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
+        "survey":           _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
                                 about="Maps the project's layout, commands, conventions, guidance files and "
                                       "contracts into PROJECT.md"),
-        "creative-writing": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
+        "creative-writing": _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6",
                                 about="Story, dialogue, lore and other prose, in the project's voice"),
-        "storyboard":       _tt("cheap", "claude-sonnet-5-5", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-5",
+        "storyboard":       _tt("cheap", "claude-sonnet-5-6", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-6",
                                 about="Shot lists and boards; the mid tier can generate frame images"),
         # Music and sound effects. No GPU or service is granted by default: a session asks for one.
-        "audio":            _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", max_running=1,
+        "audio":            _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", max_running=1,
                                 about="Music and sound effects, saved into the project and wired to the event "
                                       "that plays them",
                                 plan_notes=AUDIO_PLAN_NOTES),
-        "asset-3d":         _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=2, ram=4,
+        "asset-3d":         _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", cpu=2, ram=4,
                                 about="Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, "
                                       "collision meshes, mesh fixes, renders), checked by a headless Blender render",
                                 plan_notes=ASSET_3D_PLAN_NOTES, plan_needs=["tool:blender"]),
         # VGAC (Video Game Asset Creator) runs on this PC and imports what it makes into the Unity project
         # its game project is linked to, not into a worktree: so a vgac item changes no files itself and
         # reports what was made, and wiring it into the game is a separate unity-scene item.
-        "vgac":             _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "vgac":             _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 about=VGAC_ABOUT,
                                 # The health URL comes from vgac.url (Settings); a url here overrides it.
                                 needs_service={"name": "VGAC"},
@@ -704,29 +731,30 @@ DEFAULTS = {
                                 brief=VGAC_BRIEF,
                                 # VGAC imports into the Unity project, through the VGAC skill.
                                 plan_notes=VGAC_PLAN_NOTES, plan_needs=["unity_project", "skill:vgac-unity-assets"]),
-        "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
-                                about="Find and fix the cause of a failure that is not yet understood"),
-        "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+        "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+                                about="Find and fix the cause of a failure that is not yet understood",
+                                plan_notes=DEBUGGING_PLAN_NOTES),
+        "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Screens and flows; follow with a visual-check item",
-                                allow_commands=[BROWSE_HELPER]),
+                                allow_commands=[BROWSE_HELPER], plan_notes=UI_PLAN_NOTES),
         # Software and web types. A migration runs alone because numbers and order collide across worktrees.
-        "e2e":              _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+        "e2e":              _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Write or fix end-to-end tests that drive the running app in a browser; "
                                       "one user flow per item",
                                 allow_commands=[BROWSE_HELPER], plan_notes=E2E_PLAN_NOTES),
-        "migration":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+        "migration":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Database schema and data migrations; one migration per item",
                                 max_running=1, plan_notes=MIGRATION_PLAN_NOTES),
-        "dependency":       _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+        "dependency":       _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Add, upgrade or remove a package; the item claims the lockfiles it changes",
                                 allow_commands=list(DEPENDENCY_COMMANDS), plan_notes=DEPENDENCY_PLAN_NOTES),
-        "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
+        "unity-scene":      _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6",
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
                                       "compiled and checked later by the batch's headless Unity",
                                 plan_notes=UNITY_SCENE_PLAN_NOTES, plan_needs=["unity_project"]),
         # Work that only Unity itself can do runs in one persistent copy of the project (the lane), so it
         # does not import the whole project from scratch for every item.
-        "unity-editor":     _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=4, ram=8,
+        "unity-editor":     _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", cpu=4, ram=8,
                                 about="Work that needs Unity to run: editor generators and menus, prefabs and "
                                       "assets Unity must serialize, Addressables, imports, editor audits and tests",
                                 lane=True, max_running=1, needs_tool="unity", allow_commands=[UNITY_HELPER],
@@ -735,15 +763,15 @@ DEFAULTS = {
                                 # Editor code can render a camera to a picture. False: -nographics.
                                 graphics=True,
                                 plan_notes=UNITY_EDITOR_PLAN_NOTES, plan_needs=["unity_project"]),
-        "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+        "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Build scripts, CI, packages and project settings"),
-        "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
+        "balance":          _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6",
                                 about="Numbers, tuning and simulations"),
-        "copy":             _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5",
+        "copy":             _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-sonnet-5-6",
                                 about="UI text, labels and localization strings"),
         # Game checks (game-unity pack). The three that run the game share unity-editor's lane, so the
         # project's Library is imported once; they report and change no files.
-        "integration-check": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "integration-check": _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                  cpu=4, ram=8,
                                  about="Is what was built reachable in the running game: walks each feature's route "
                                        "from the boot scene in PlayMode and scans for code nothing uses",
@@ -752,7 +780,7 @@ DEFAULTS = {
                                  brief=PLAY_BRIEF + INTEGRATION_CHECK_BRIEF, plan_needs=["unity_project"],
                                  plan_notes="proves what a wave built is in the game. List the features to reach in "
                                             "the description."),
-        "playtest":         _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "playtest":         _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 cpu=4, ram=8,
                                 about="Plays timed journeys through the built game and judges fun, pacing and "
                                       "feedback against the design brief",
@@ -761,7 +789,7 @@ DEFAULTS = {
                                 brief=PLAY_BRIEF + PLAYTEST_BRIEF_KIT, plan_needs=["unity_project"],
                                 plan_notes="after gameplay work: depends on the items it plays. Say which loop steps "
                                            "and journeys to play."),
-        "scene-check":      _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "scene-check":      _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 cpu=4, ram=8,
                                 about="Judges scenes as the player sees them: scale against the player, composition, "
                                       "readability and mood",
@@ -770,17 +798,17 @@ DEFAULTS = {
                                 brief=PLAY_BRIEF + SCENE_CHECK_BRIEF, plan_needs=["unity_project"],
                                 plan_notes="after art or level work lands in a scene: name the scenes and places to "
                                            "capture."),
-        "pillar-review":    _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "pillar-review":    _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 about="Checks the game against its pillars and tone from the play reports and changes",
                                 brief=PILLAR_REVIEW_BRIEF,
                                 plan_notes="once per epic, after its playtest and scene-check items."),
-        "triage":           _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
+        "triage":           _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
                                 about="Merges check reports into one ranked fix list for the next wave",
                                 brief=TRIAGE_BRIEF,
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 23,         # 23: captures take the finished frame; the playtest says what it played
+    "task_types_version": 25,         # 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -830,7 +858,7 @@ DEFAULTS = {
     # that runs the model (empty: Claude Code, "claude -p"; a JSON list with {model}, prompt on stdin).
     # judge_model is for `look judge`, which weighs looks, not facts.
     # redirect_temp points each session's TEMP and TMP into its scratch folder, which is deleted after.
-    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True},
+    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-6", "max_edge": 1280, "cmd": [], "redirect_temp": True},
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
@@ -1244,6 +1272,33 @@ def tidy(data):
     return data
 
 
+CLAUDE_MODELS_V24 = {"claude-opus-5-5": "claude-opus-5-6", "claude-sonnet-5-5": "claude-sonnet-5-6"}
+
+
+def _newer_claude_models(data):
+    """Move a config saved before task_types_version 25 to the 5.6 models, in place: every model set for the
+    claude provider and the picture judge. Its Settings list gains 5.6 and keeps 5.5. Other providers' models are left alone."""
+    def walk(o):
+        if isinstance(o, list):
+            for x in o:
+                walk(x)
+        elif isinstance(o, dict):
+            if o.get("provider") == "claude" and isinstance(o.get("model"), str):
+                o["model"] = CLAUDE_MODELS_V24.get(o["model"], o["model"])
+            for x in o.values():
+                walk(x)
+    walk(data)
+    claude = (data.get("providers") or {}).get("claude")
+    if isinstance(claude, dict) and isinstance(claude.get("models"), list):
+        claude["models"] = list(dict.fromkeys(
+            x for m in claude["models"] for x in (CLAUDE_MODELS_V24.get(m, m), m)))
+    vision = data.get("vision")
+    if isinstance(vision, dict):
+        for k in ("model", "judge_model"):
+            if isinstance(vision.get(k), str):
+                vision[k] = CLAUDE_MODELS_V24.get(vision[k], vision[k])
+
+
 class Config:
     def __init__(self, repo):
         self._saves = 0
@@ -1405,6 +1460,20 @@ class Config:
                     # PLAY_BRIEF + rest: what the steps above just wrote.
                     if tt is not None and tt.get("brief") in (PLAY_BRIEF_V22 + rest, PLAY_BRIEF + rest):
                         tt["brief"] = PLAY_BRIEF + new
+            if loaded_version < 24:         # lessons from a long game run; text the owner changed stays
+                for name, new in (("integration-check", INTEGRATION_CHECK_BRIEF), ("playtest", PLAYTEST_BRIEF_KIT),
+                                  ("scene-check", SCENE_CHECK_BRIEF)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("brief") == PLAY_BRIEF_V23 + new:
+                        tt["brief"] = PLAY_BRIEF + new
+                for name, old, new in (("asset-3d", ASSET_3D_PLAN_NOTES_V23, ASSET_3D_PLAN_NOTES),
+                                       ("vgac", VGAC_PLAN_NOTES_V23, VGAC_PLAN_NOTES),
+                                       ("debugging", None, DEBUGGING_PLAN_NOTES), ("ui", None, UI_PLAN_NOTES)):
+                    tt = self.data["task_types"].get(name)
+                    if tt is not None and tt.get("plan_notes") == old:
+                        tt["plan_notes"] = new
+            if loaded_version < 25:         # Opus and Sonnet 5.5 became 5.6; effort levels stay as set
+                _newer_claude_models(self.data)
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
