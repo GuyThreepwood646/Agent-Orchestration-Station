@@ -255,9 +255,12 @@ in the batch log), the accepted items go back to ready, and automatic batches wa
 
 ## Current look
 
-The **Current look** panel on the Work tab shows the newest picture of each screen of the merged app or game, how
-old it is and how many changes have landed since. Click one to see it full size and step back through its last 10
-pictures. **Hide** leaves a screen out. The panel appears once there is a picture or a page to take one of.
+The **Current look** panel on the Work tab shows the newest picture of each screen of the merged app or game, not
+every screenshot. It starts folded, and stays open once you open it. Screens are grouped by the run that pictured
+them, with its date and how many changes have landed since, so one group can be older than another. Click a picture to
+see it full size: the arrows beside it (or the left and right keys) go to the next screen, and its last 10 pictures are in a strip below (up and down).
+**Hide**, shown when you point at a screen, leaves it out. The panel appears once there is a picture or a page to
+take one of.
 
 Pictures come from merged code only, and they are sent to your browser only, so they cost no tokens:
 

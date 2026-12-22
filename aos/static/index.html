@@ -394,27 +394,65 @@
   #modalSteps .res .h { padding: 8px 12px; font-weight: 600; }
   #modalSteps .res .body { padding: 0 12px 12px; white-space: pre-wrap; }
   #modalSteps .note { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
-  /* Pictures sessions kept as evidence: under a log step, in an item's gallery and on Needs you cards. */
-  .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-  .shot { width: 168px; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--ink2); overflow: hidden; cursor: pointer; text-align: left; font: inherit; font-size: 12px; }
-  .shot:hover, .shot:focus-visible { border-color: var(--ink2); }
-  .shot img { display: block; width: 100%; height: 105px; object-fit: cover; object-position: top; background: var(--line); }
-  .shot span { display: block; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .shot.gone img { visibility: hidden; }
-  /* Current look: larger cards, one per screen. */
-  #screens .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 0; }
-  #screens .shot { width: 100%; }
-  #screens .shot img { height: 140px; }
-  #screens .screen { min-width: 0; }
-  #screens .meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--muted); }
-  #screens .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-  #shotBox { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; background: rgba(8,8,10,.92); color: #eee; }
-  #shotBox .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; }
-  #shotBox .top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #shotBox .top > span { display: flex; gap: 8px; flex: none; }
-  #shotBox .view { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 0 16px 16px; }
-  #shotBox img { margin: auto; max-width: 100%; max-height: 100%; }
+  /* Pictures sessions kept as evidence: under a log step, in an item's gallery, on Needs you cards and in Current
+     look. The picture carries the color; its caption is quiet text under it, with no box around the two. */
+  .shots { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
+  .shot { width: 176px; min-width: 0; padding: 0; border: none; background: none; color: var(--ink2); cursor: pointer; text-align: left; font: inherit; font-size: 12px; line-height: 16px; border-radius: var(--r); }
+  .shot img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: top; background: var(--sunk); border-radius: var(--r); box-shadow: 0 0 0 1px var(--line2); transition: box-shadow .15s var(--ease); }
+  .shot:hover img { box-shadow: 0 0 0 1px var(--muted); }
+  .shot:hover { color: var(--ink); }
+  .shot > span { display: block; padding-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shot.gone img { opacity: .4; }
+  .shotSet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .shotSet b { font-weight: 500; color: var(--ink); }
+  /* A check's step in a log: the picture, and beside it what look.py said about it. */
+  #modalSteps .shots { margin-bottom: 16px; }
+  .shotStep { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 16px; }
+  .shotStep .said { flex: 1 1 280px; min-width: 0; margin: 8px 0; font-size: 13px; line-height: 20px; color: var(--ink2); overflow-wrap: anywhere; }
+  .shotStep .said .bad { color: var(--bad); }
+  .shotStep .said .warn { color: var(--warn); }
+  /* Current look: one set per capture run, so its date and age are said once and not under every picture. */
+  #screens .set + .set { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+  #screens .set .lamp { align-self: center; width: 8px; height: 8px; margin-right: -4px; border-radius: 50%; border: 1px solid var(--muted); }
+  #screens .set .lamp.on { background: var(--ok); border-color: var(--ok); }
+  #screens .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(208px, 1fr)); gap: 16px; margin: 12px 0 0; }
+  #screens .screen { position: relative; min-width: 0; }
+  #screens .shot { display: block; width: 100%; font-size: 13px; line-height: 20px; }
+  #screens .screen:is(:hover, :focus-within, .off) .shot > span { padding-right: 48px; }     /* room for Hide */
+  #screens .shot .route { font-family: var(--mono); font-size: 12px; }
+  #screens .hide { position: absolute; right: 0; bottom: 0; height: 20px; padding: 0 4px; border: none; border-radius: 4px; background: none; font: inherit; font-size: 12px; line-height: 20px; color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .15s var(--ease), color .15s var(--ease); }
+  #screens .screen:hover .hide, #screens .hide:focus-visible { opacity: 1; }
+  #screens .hide:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+  #screens .screen.off .shot { opacity: .5; }
+  #screens .screen.off .hide { opacity: 1; }
+  @media (hover: none) { #screens .hide { opacity: 1; } #screens .shot > span { padding-right: 48px; } }
+  #screens .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
+  #screens .foot:empty { display: none; }
+  /* The full-size viewer. */
+  #shotBox { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; background: var(--bg); color: var(--ink); }
+  #shotBox .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #shotBox .name { min-width: 0; flex: 1 1 240px; }
+  #shotBox .name b { display: block; font-size: 15px; line-height: 20px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #shotBox .name span { display: block; font-size: 12px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #shotBox .ctl { display: flex; align-items: center; gap: 8px; flex: none; }
+  #shotBox .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 4px; }
+  #shotBox .stage { position: relative; flex: 1; min-height: 0; display: flex; }
+  #shotBox .view { flex: 1; min-width: 0; overflow: auto; display: flex; padding: 24px 72px; }
+  #shotBox .step { position: absolute; top: 50%; margin-top: -20px; width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line2); border-radius: var(--r); background: var(--panel); color: var(--ink); cursor: pointer; transition: background-color .15s var(--ease); }
+  #shotBox .step:hover { background: var(--raised); }
+  #shotBox .step:disabled { opacity: .35; cursor: default; background: var(--panel); }
+  #shotBox.one .step { display: none; }
+  #shotPrev { left: 16px; }
+  #shotNext { right: 24px; }     /* clear of the scrollbar at actual size */
+  @media (max-width: 700px) { #shotBox .view { padding: 16px; } #shotPrev { left: 8px; } #shotNext { right: 8px; } }
+  #shotBox .view img { margin: auto; max-width: 100%; max-height: 100%; border-radius: 4px; }
   #shotBox .view.actual img { max-width: none; max-height: none; }
+  #shotStrip { display: flex; gap: 12px; padding: 12px 24px; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line); }
+  #shotStrip:empty { display: none; }
+  #shotStrip .shot { width: 112px; flex: none; }
+  #shotStrip .shot > span { padding-top: 4px; font-variant-numeric: tabular-nums; }
+  #shotStrip .shot.on { color: var(--ink); }
+  #shotStrip .shot.on img { box-shadow: 0 0 0 2px var(--accent); }
   #modal pre { margin: 0; padding: 16px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--ink2); }
 
   /* Reports: figures, then one chart drawn with care. */
@@ -631,7 +669,7 @@
     </div>
 
     <section id="screensPanel" style="display:none">
-      <h2 class="fold" data-fold="screens" data-open="1" title="Show or hide"><span class="arrow"></span> Current look <span class="info" tabindex="0" role="img" aria-label="The newest picture of each screen of the merged game or app. Click one to see it full size and step back through its earlier pictures. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them." data-tip="The newest picture of each screen of the merged game or app. Click one to see it full size and step back through its earlier pictures. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them."></span> <span id="screensCount" class="sub"></span></h2>
+      <h2 class="fold" data-fold="screens" data-remember="1" title="Show or hide"><span class="arrow"></span> Current look <span class="info" tabindex="0" role="img" aria-label="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them." data-tip="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them."></span> <span id="screensCount" class="sub"></span></h2>
       <div id="screensBody"><div id="screens"></div></div>
     </section>
 
@@ -1168,7 +1206,7 @@
 </div></div>
 
 <div id="loDlg"><div class="box"><div class="top"><b id="loDlgTitle"></b></div><div class="body" id="loDlgBody"></div><div class="foot"><button class="b" id="loDlgCancel">Close</button> <button class="b primary" id="loDlgOk">OK</button></div></div></div>
-<div id="shotBox" role="dialog" aria-modal="true" aria-label="Screenshot"><div class="top"><b id="shotTitle"></b><span><button class="b" id="shotPrev">Previous</button> <button class="b" id="shotNext">Next</button> <button class="b" id="shotZoom">Actual size</button> <button class="b" id="shotClose">Close</button></span></div><div class="view" id="shotView"><img id="shotImg" alt=""></div></div>
+<div id="shotBox" role="dialog" aria-modal="true" aria-labelledby="shotTitle"><div class="top"><div class="name"><b id="shotTitle"></b><span id="shotMeta"></span></div><div class="ctl"><span class="count" id="shotCount"></span><button class="b" id="shotZoom">Actual size</button><button class="b" id="shotClose" title="Escape">Close</button></div></div><div class="stage"><div class="view" id="shotView"><img id="shotImg" alt=""></div><button class="step" id="shotPrev" title="Previous (left arrow)" aria-label="Previous picture"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><button class="step" id="shotNext" title="Next (right arrow)" aria-label="Next picture"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div><div id="shotStrip" aria-label="Earlier pictures of this screen"></div></div>
 <div id="toast"></div>
 
 <script>
@@ -3852,7 +3890,7 @@ const shotUrl = (r, item, id, thumb) => `/api/shot?item=${item}&id=${encodeURICo
 const shotThumbs = new Map();                  // url -> promise of a blob address, the newest 300
 function shotHtml(s, item) {
   const label = `${s.name}${s.older ? " (earlier)" : ""}`;
-  return `<button type="button" class="shot" data-item="${s.item || item}" data-id="${esc(s.id)}" data-label="${esc(`${label}, ${when(s.at)}`)}" title="${esc(`${label}, ${when(s.at)}`)}"><img alt="${esc(label)}"><span>${esc(label)}</span></button>`;
+  return `<button type="button" class="shot" data-item="${s.item || item}" data-id="${esc(s.id)}" data-label="${esc(label)}" data-meta="${esc(when(s.at))}" title="${esc(`${label}, ${when(s.at)}`)}"><img alt="${esc(label)}"><span>${esc(label)}</span></button>`;
 }
 const shotRow = (shots, item, more) => `<div class="shots">${shots.map(s => shotHtml(s, item)).join("")}</div>${more > 0 ? `<div class="note">${more} more in the item's Screenshots.</div>` : ""}`;
 const needShots = e => e.shots && e.shots.length ? shotRow(e.shots, e.item)
@@ -3871,23 +3909,34 @@ const shotSeen = new IntersectionObserver(es => es.forEach(en => {
   p.then(a => { b.querySelector("img").src = a; }, () => { shotThumbs.delete(url); b.classList.add("gone"); b.title = "This picture is no longer kept."; });
 }), {rootMargin: "200px"});
 const loadShots = root => root.querySelectorAll(".shot").forEach(b => shotSeen.observe(b));
-let shotList = [], shotAt = 0, shotFull = "", shotFrom = null;
-async function openShot(i) {
-  shotAt = i;
-  const s = shotList[i];
-  $("#shotBox").style.display = "flex"; $("#shotView").classList.remove("actual"); $("#shotZoom").textContent = "Actual size";
-  $("#shotTitle").textContent = `${s.label} (${i + 1} of ${shotList.length})`;
+// The viewer. shotList is what Previous and Next step through; a screen of Current look also has its earlier
+// pictures ("past", newest first), shown as a strip under it.
+let shotList = [], shotAt = 0, shotFull = "", shotFrom = null, shotPast = 0;
+async function openShot(i, past = 0) {
+  const moved = i !== shotAt || !$("#shotStrip").innerHTML;
+  shotAt = i; shotPast = past;
+  const entry = shotList[i], s = entry.past ? entry.past[past] : entry;
+  $("#shotBox").style.display = "flex"; $("#shotBox").classList.toggle("one", shotList.length < 2);
+  $("#shotTitle").textContent = entry.name; $("#shotMeta").textContent = s.meta;
+  $("#shotCount").textContent = shotList.length > 1 ? `${i + 1} of ${shotList.length}` : "";
   $("#shotPrev").disabled = i === 0; $("#shotNext").disabled = i === shotList.length - 1;
-  $("#shotImg").removeAttribute("src"); $("#shotImg").alt = s.label;
+  if (moved) {
+    $("#shotStrip").innerHTML = entry.past && entry.past.length > 1 ? entry.past.map((x, n) =>
+      `<button type="button" class="shot" data-item="screen" data-id="${esc(x.id)}" data-past="${n}"><img alt=""><span>${n ? esc(when(x.at)) : "Newest"}</span></button>`).join("") : "";
+    loadShots($("#shotStrip"));
+  }
+  $("#shotStrip").querySelectorAll(".shot").forEach((b, n) => { b.classList.toggle("on", n === past); b.setAttribute("aria-pressed", n === past); });
+  $("#shotImg").alt = entry.name;
   const r = await fetch(s.url).catch(() => null);
   const blob = r && r.ok ? await r.blob() : null;
-  if (shotList[shotAt] !== s) return;                                    // moved on meanwhile
-  if (!blob) { $("#shotTitle").textContent = `${s.label}: this picture is no longer kept.`; return; }
+  if (shotList[shotAt] !== entry || shotPast !== past) return;           // moved on meanwhile
   if (shotFull) URL.revokeObjectURL(shotFull);
+  shotFull = "";
+  if (!blob) { $("#shotImg").removeAttribute("src"); $("#shotMeta").textContent = "This picture is no longer kept"; return; }
   $("#shotImg").src = shotFull = URL.createObjectURL(blob);
 }
 function closeShot() {
-  $("#shotBox").style.display = "none"; shotList = [];
+  $("#shotBox").style.display = "none"; $("#shotStrip").innerHTML = ""; shotList = [];
   $("#shotImg").removeAttribute("src");
   if (shotFull) URL.revokeObjectURL(shotFull);
   shotFull = "";
@@ -3896,30 +3945,53 @@ function closeShot() {
 document.addEventListener("click", e => {
   const b = e.target.closest && e.target.closest(".shot");
   if (!b) return;
-  // Previous and Next go through every picture of the log, gallery or card it was opened from.
-  const all = [...(b.closest("#modalSteps, .need") || b.parentNode).querySelectorAll(".shot")];
-  const scr = b.dataset.screen && screensData.screens.find(s => s.name === b.dataset.screen);
-  if (scr) {                                    // a screen's own history, newest first
-    shotList = scr.shots.map(x => ({url: shotUrl(repo, "screen", x.id), label: `${scr.name}, ${when(x.at)}, ${x.source}${x.commit ? " at " + x.commit.slice(0, 7) : ""}`}));
-    shotFrom = b; openShot(0); $("#shotClose").focus();
-    return;
-  }
-  shotList = all.map(x => ({url: shotUrl(shotRepo(x), x.dataset.item, x.dataset.id), label: x.dataset.label}));
-  shotFrom = b;
+  if (b.closest("#shotStrip")) return openShot(shotAt, +b.dataset.past);
+  // Previous and Next go through every picture of the log, gallery, card or panel it was opened from.
+  const all = [...(b.closest("#modalSteps, .need, #screens") || b.parentNode).querySelectorAll(".shot")];
+  shotList = all.map(x => {
+    const scr = x.dataset.screen && screensData.screens.find(s => s.name === x.dataset.screen);
+    return scr ? {name: screenName(scr.name), past: scr.shots.map(p => ({id: p.id, at: p.at, url: shotUrl(repo, "screen", p.id),
+        meta: `${sourceName(p.source)}, ${when(p.at)}${p.commit ? `, at ${p.commit.slice(0, 7)}` : ""}`}))}
+      : {name: x.dataset.label, meta: x.dataset.meta, url: shotUrl(shotRepo(x), x.dataset.item, x.dataset.id)};
+  });
+  shotFrom = b; shotZoom(false);
   openShot(all.indexOf(b)); $("#shotClose").focus();
 });
 $("#shotPrev").onclick = () => { if (shotAt > 0) openShot(shotAt - 1); };
 $("#shotNext").onclick = () => { if (shotAt < shotList.length - 1) openShot(shotAt + 1); };
-$("#shotZoom").onclick = () => { $("#shotZoom").textContent = $("#shotView").classList.toggle("actual") ? "Fit to window" : "Actual size"; };
+// The size chosen stays while stepping, so the same spot can be compared from picture to picture.
+function shotZoom(actual) {
+  $("#shotView").classList.toggle("actual", actual);
+  $("#shotZoom").textContent = actual ? "Fit to window" : "Actual size";
+}
+$("#shotZoom").onclick = () => shotZoom(!$("#shotView").classList.contains("actual"));
+// On a touch screen a sideways swipe steps too; at actual size a finger scrolls the picture instead.
+let swipe = null;
+$("#shotView").addEventListener("touchstart", e => {
+  swipe = e.touches.length === 1 && !$("#shotView").classList.contains("actual") ? e.touches[0] : null;
+}, {passive: true});
+$("#shotView").addEventListener("touchend", e => {
+  if (!swipe) return;
+  const t = e.changedTouches[0], dx = t.clientX - swipe.clientX, dy = t.clientY - swipe.clientY;
+  swipe = null;
+  if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(dy)) $(dx < 0 ? "#shotNext" : "#shotPrev").click();
+});
 $("#shotClose").onclick = closeShot;
 $("#shotView").onclick = e => { if (e.target === $("#shotView")) closeShot(); };
 document.addEventListener("keydown", e => {
   if (!shotList.length) return;
   if (e.key === "Escape") closeShot(); else if (e.key === "ArrowLeft") $("#shotPrev").click(); else if (e.key === "ArrowRight") $("#shotNext").click();
+  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && shotList[shotAt].past) {
+    const n = shotPast + (e.key === "ArrowDown" ? 1 : -1);
+    if (shotList[shotAt].past[n]) { e.preventDefault(); openShot(shotAt, n); }
+  }
 });
 // Current look: the newest picture of each screen of the merged work. The list is asked for only when it
 // changed or something landed; every poll carries just its size and revision.
 let screensKey = "", screensData = null, screensHidden = false;
+// A capture is named like a file (biome-the-boil); a page by its route, which stays as it is.
+const screenName = n => { if (n.startsWith("/")) return n; const t = n.replace(/[-_]+/g, " ").trim(); return (t.charAt(0).toUpperCase() + t.slice(1)).replace(/\b(hud|ui|npc|vfx|fps)\b/gi, x => x.toUpperCase()); };
+const sourceName = t => t === "AOS" ? "Pages of the merged app" : screenName(t);
 async function renderScreens(force) {
   const st = S.screens || {n: 0};
   $("#screensPanel").style.display = st.n || st.can ? "" : "none";
@@ -3934,18 +4006,26 @@ async function renderScreens(force) {
     screensData = await r.json();
   }
   const all = screensData.screens, hidden = all.filter(s => s.hidden).length, shown = all.filter(s => screensHidden || !s.hidden);
-  $("#screensCount").textContent = all.length ? `${all.length - hidden} screen${all.length - hidden === 1 ? "" : "s"}` : "";
-  const card = s => {
-    const x = s.shots[0], n = s.since;
-    const fresh = n == null ? "" : n === 0 ? "current" : `${n} change${n === 1 ? "" : "s"} merged since`;
-    return `<div class="screen"><button type="button" class="shot" data-item="screen" data-id="${esc(x.id)}" data-screen="${esc(s.name)}" title="${esc(`${s.name}: ${x.source}${x.commit ? ", at " + x.commit.slice(0, 7) : ""}`)}"><img alt="${esc(s.name)}"><span>${esc(s.name)}</span></button>
-      <div class="meta"><span>${esc(when(x.at))}${fresh ? `<br>${fresh}` : ""}${s.shots.length > 1 ? `, ${s.shots.length - 1} earlier` : ""}</span><button class="b" data-hide="${s.hidden ? "show" : "hide"}" data-name="${esc(s.name)}">${s.hidden ? "Show" : "Hide"}</button></div></div>`;
+  // The heading says what is inside while the panel is closed.
+  $("#screensCount").textContent = all.length ? `${all.length - hidden} screen${all.length - hidden === 1 ? "" : "s"}, newest ${when(all[0].shots[0].at)}` : "";
+  const sets = new Map();                                                // one per run: same source, same commit
+  for (const s of shown) {
+    const k = s.shots[0].source + "|" + s.shots[0].commit;
+    if (!sets.has(k)) sets.set(k, []);
+    sets.get(k).push(s);
+  }
+  const card = s => `<div class="screen${s.hidden ? " off" : ""}"><button type="button" class="shot" data-item="screen" data-id="${esc(s.shots[0].id)}" data-screen="${esc(s.name)}" title="${esc(screenName(s.name))}"><img alt=""><span${s.name.startsWith("/") ? ` class="route"` : ""}>${esc(screenName(s.name))}</span></button><button type="button" class="hide" data-hide="${s.hidden ? "show" : "hide"}" data-name="${esc(s.name)}" aria-label="${s.hidden ? "Show" : "Hide"} ${esc(screenName(s.name))}">${s.hidden ? "Show" : "Hide"}</button></div>`;
+  const setHtml = list => {
+    const x = list[0].shots[0], n = list[0].since;
+    const age = n == null ? "" : n === 0 ? "Matches the merged work" : `${n} change${n === 1 ? "" : "s"} merged since`;
+    return `<div class="set"><div class="shotSet">${n == null ? "" : `<span class="lamp${n === 0 ? " on" : ""}"></span>`}<b>${esc(sourceName(x.source))}</b><span>${esc(when(x.at))}</span>${age ? `<span>${age}</span>` : ""}</div>
+      <div class="shots">${list.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true})).map(card).join("")}</div></div>`;
   };
-  setHTML("#screens", (shown.length ? `<div class="shots">${shown.map(card).join("")}</div>`
+  setHTML("#screens", (shown.length ? [...sets.values()].map(setHtml).join("")
       : `<div class="empty">${st.busy ? "Taking the first pictures..." : all.length ? "Every screen is hidden." : "No pictures yet. AOS takes them when the next batch lands, or now if you ask."}</div>`)
     + (screensData.error ? `<div class="warn" style="margin-top:8px;overflow-wrap:anywhere">${esc(screensData.error)}</div>` : "")
-    + `<div class="foot">${st.can ? `<button class="b" id="screensNow"${st.busy ? " disabled" : ""}>${st.busy ? "Taking pictures..." : "Take pictures now"}</button>` : ""}
-       ${hidden ? `<button class="b" id="screensAll">${screensHidden ? "Leave out hidden" : `Show hidden (${hidden})`}</button>` : ""}</div>`);
+    + `<div class="foot">${st.can ? `<button class="b" id="screensNow"${st.busy ? " disabled" : ""}>${st.busy ? "Taking pictures..." : "Take pictures now"}</button>` : ""}${
+      hidden ? `<button class="b" id="screensAll">${screensHidden ? "Leave out hidden" : `Show hidden (${hidden})`}</button>` : ""}</div>`);
   loadShots($("#screens"));
 }
 $("#screens").addEventListener("click", async e => {
@@ -3964,7 +4044,7 @@ async function showShots(id) {
   const box = $("#modalSteps");
   $("#modalBody").style.display = "none"; box.style.display = "block";
   box.dataset.repo = r; box.dataset.html = "";
-  box.innerHTML = d.attempts.map(a => `<div class="st"><b>Item #${a.item}</b> <span class="muted">attempt ${a.round || 1}, ${esc(a.status.replace("_", " "))}</span>${shotRow(a.shots, a.item)}</div>`).join("")
+  box.innerHTML = d.attempts.map(a => `<div class="st"><div class="shotSet"><b>Attempt ${a.round || 1}</b><span>#${a.item}</span><span>${esc(a.status.replace("_", " "))}</span></div>${shotRow(a.shots, a.item)}</div>`).join("")
     || `<div class="empty">No pictures are kept for this item.</div>`;
   box.scrollTop = 0; loadShots(box);
 }
@@ -3978,8 +4058,8 @@ function stepHtml(st, i, item) {
     const {shots, shots_more, ...rest} = st;
     // What look.py said about them: its PASS, FAIL and UNSURE lines.
     const said = (st.output || "").split("\n").filter(l => /^\W*(\d+\.|VERDICT:?)\s*\W*(PASS|FAIL|UNSURE)\b/i.test(l)).slice(0, 12);
-    return stepHtml(rest, i) + shotRow(shots, item, shots_more)
-      + (said.length ? `<div class="st" style="font-size:13px">${said.map(l => `<div class="${/\bFAIL\b/.test(l) ? "bad" : /\bUNSURE\b/.test(l) ? "warn" : ""}">${esc(l)}</div>`).join("")}</div>` : "");
+    return stepHtml(rest, i) + `<div class="shotStep"><div>${shotRow(shots, item, shots_more)}</div>${said.length
+      ? `<div class="said">${said.map(l => `<div class="${/\bFAIL\b/.test(l) ? "bad" : /\bUNSURE\b/.test(l) ? "warn" : ""}">${esc(l)}</div>`).join("")}</div>` : ""}</div>`;
   }
   switch (st.kind) {
     case "say": return `<div class="st msg agent"><div class="who">Agent</div>${md(st.text)}</div>`;
