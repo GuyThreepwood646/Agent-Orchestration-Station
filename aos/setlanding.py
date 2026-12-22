@@ -532,6 +532,8 @@ def _move(eng, items, b, rec, role, log_path, note):
         if not b["local"]:
             eng._drop_ancestor_branches(it)
     eng.store.update("batches", bid, status="done", merged=ids, failed=[], ended=time.time())
+    if not b["local"]:
+        eng.capture_screens_soon()
 
 
 def _block(ws, cs, members, error):

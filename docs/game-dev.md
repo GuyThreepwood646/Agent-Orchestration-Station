@@ -49,7 +49,8 @@ visual pass full of screenshots is the most expensive kind of session. AOS keeps
 - **You can see them.** A session's **Log** shows each picture under the step that made or checked it, with the
   look command's verdicts; pictures no step names (a Unity run's captures, for example) come first. A work item's
   **Screenshots** button shows the pictures of every attempt, and a Needs you card that asks you to judge an
-  item's work shows the newest ones. They are sent to your browser only, so they cost no tokens.
+  item's work shows the newest ones. They are sent to your browser only, so they cost no tokens. The Work tab's
+  [Current look](web-and-software.md#current-look) panel keeps the newest picture of each screen from play checks.
 - **The look command**, `aos\look.py`, which every brief explains. The session never opens the image:
   - `look.py check <image> --check "..." [--check "..."]` sends a shrunk copy to a cheap vision model in a
     separate one-off call and prints one PASS, FAIL or UNSURE line per check (exit 1 if any is not PASS).

@@ -305,6 +305,13 @@
   .shot img { display: block; width: 100%; height: 105px; object-fit: cover; object-position: top; background: var(--line); }
   .shot span { display: block; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .shot.gone img { visibility: hidden; }
+  /* Current look: larger cards, one per screen. */
+  #screens .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 0; }
+  #screens .shot { width: 100%; }
+  #screens .shot img { height: 140px; }
+  #screens .screen { min-width: 0; }
+  #screens .meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+  #screens .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
   #shotBox { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; background: rgba(8,8,10,.92); color: #eee; }
   #shotBox .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; }
   #shotBox .top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -525,6 +532,11 @@
         </div>
       </section>
     </div>
+
+    <section id="screensPanel" style="display:none">
+      <h2 class="fold" data-fold="screens" data-open="1" title="Show or hide"><span class="arrow"></span> Current look <span class="info" tabindex="0" role="img" aria-label="The newest picture of each screen of the merged game or app. Click one to see it full size and step back through its earlier pictures. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them." data-tip="The newest picture of each screen of the merged game or app. Click one to see it full size and step back through its earlier pictures. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them."></span> <span id="screensCount" class="sub"></span></h2>
+      <div id="screensBody"><div id="screens"></div></div>
+    </section>
 
     <section>
       <h2 class="fold" data-fold="items" title="Show or hide"><span class="arrow"></span> Work items <span class="info" tabindex="0" role="img" aria-label="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it." data-tip="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it."></span> <span id="itemsCount" class="sub"></span></h2>
@@ -933,6 +945,10 @@
         <div class="row" data-section="web">
           <label class="shrink muted lblw" title="Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it.">Batch checks</label>
           <label class="shrink"><input type="checkbox" id="dsBatch" style="width:auto"> run it around the batch checks</label>
+        </div>
+        <div class="row" data-section="web">
+          <label class="shrink muted lblw" title="Pages AOS pictures for Current look on the Work tab each time a batch lands: up to 20 routes of your app, comma separated. It starts the app from the merged code for this. Needs Playwright (Requirements). No model is used.">Pictured pages</label>
+          <input id="dsScreens" class="mono" placeholder="e.g. /, /settings, /reports   (empty = none)">
         </div>
         <h2>Test machine <span class="info" tabindex="0" role="img" aria-label="Run the batch's test command on another computer over SSH, such as a Linux laptop, so this one stays free for agents. AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here." data-tip="Run the batch's test command on another computer over SSH, such as a Linux laptop, so this one stays free for agents. AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here."></span></h2>
         <div class="row">
@@ -2794,7 +2810,7 @@ function render(force) {
   $("#approveAllBtn").style.display = S.items.some(i => i.status === "proposed") ? "" : "none";
   $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
   $("#batchBtn").disabled = S.batch_running;
-  $("#batchBtn").textContent = S.batch_running ? "Batch running..." : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
+  $("#batchBtn").textContent = S.batch_running ? (S.screens && S.screens.busy && !S.batches.some(b => b.status === "running") ? "Taking pictures..." : "Batch running...") : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
   renderNeeds();
@@ -2826,6 +2842,7 @@ function renderWork(full, runningS) {
   // every poll (setHTML still skips the write when nothing visible changed).
   if (full || runningS.length) renderSessions();
   renderEvents();
+  renderScreens();
   renderLocal();
   renderRemote();
   renderSurvey();
@@ -3267,7 +3284,7 @@ function loadCfgForms() {
   const dv = c.dev_server || {};
   $("#dsCmd").value = dv.command || ""; $("#dsUrl").value = dv.url || "http://127.0.0.1:{port}/";
   $("#dsTimeout").value = dv.start_timeout_s || 60; $("#dsTypes").value = (dv.for_types || ["ui", "visual-check", "feature-review"]).join(", ");
-  $("#dsBatch").checked = !!dv.for_batch;
+  $("#dsBatch").checked = !!dv.for_batch; $("#dsScreens").value = (dv.screens || []).join(", ");
   const rt = c.remote_tests || {};
   $("#rtOn").checked = !!rt.enabled; $("#rtHost").value = rt.host || ""; $("#rtPort").value = rt.port || 22;
   $("#rtKey").value = rt.identity_file || ""; $("#rtFolder").value = rt.folder || "~/aos-remote";
@@ -3741,6 +3758,12 @@ document.addEventListener("click", e => {
   if (!b) return;
   // Previous and Next go through every picture of the log, gallery or card it was opened from.
   const all = [...(b.closest("#modalSteps, .need") || b.parentNode).querySelectorAll(".shot")];
+  const scr = b.dataset.screen && screensData.screens.find(s => s.name === b.dataset.screen);
+  if (scr) {                                    // a screen's own history, newest first
+    shotList = scr.shots.map(x => ({url: shotUrl(repo, "screen", x.id), label: `${scr.name}, ${when(x.at)}, ${x.source}${x.commit ? " at " + x.commit.slice(0, 7) : ""}`}));
+    shotFrom = b; openShot(0); $("#shotClose").focus();
+    return;
+  }
   shotList = all.map(x => ({url: shotUrl(shotRepo(x), x.dataset.item, x.dataset.id), label: x.dataset.label}));
   shotFrom = b;
   openShot(all.indexOf(b)); $("#shotClose").focus();
@@ -3753,6 +3776,44 @@ $("#shotView").onclick = e => { if (e.target === $("#shotView")) closeShot(); };
 document.addEventListener("keydown", e => {
   if (!shotList.length) return;
   if (e.key === "Escape") closeShot(); else if (e.key === "ArrowLeft") $("#shotPrev").click(); else if (e.key === "ArrowRight") $("#shotNext").click();
+});
+// Current look: the newest picture of each screen of the merged work. The list is asked for only when it
+// changed or something landed; every poll carries just its size and revision.
+let screensKey = "", screensData = null, screensHidden = false;
+async function renderScreens(force) {
+  const st = S.screens || {n: 0};
+  $("#screensPanel").style.display = st.n || st.can ? "" : "none";
+  if (!st.n && !st.can) return;
+  const key = [repo, st.rev, st.busy, st.can, (S.batches.find(b => b.status === "done") || {}).id].join("|");
+  if (key === screensKey && !force) return;
+  screensKey = key;
+  if (!force) {
+    const r = await fetch(q("/api/screens")).catch(() => null);
+    if (screensKey !== key) return;                                      // another repository, or newer already
+    if (!r || !r.ok) { screensKey = ""; return; }
+    screensData = await r.json();
+  }
+  const all = screensData.screens, hidden = all.filter(s => s.hidden).length, shown = all.filter(s => screensHidden || !s.hidden);
+  $("#screensCount").textContent = all.length ? `${all.length - hidden} screen${all.length - hidden === 1 ? "" : "s"}` : "";
+  const card = s => {
+    const x = s.shots[0], n = s.since;
+    const fresh = n == null ? "" : n === 0 ? "current" : `${n} change${n === 1 ? "" : "s"} merged since`;
+    return `<div class="screen"><button type="button" class="shot" data-item="screen" data-id="${esc(x.id)}" data-screen="${esc(s.name)}" title="${esc(`${s.name}: ${x.source}${x.commit ? ", at " + x.commit.slice(0, 7) : ""}`)}"><img alt="${esc(s.name)}"><span>${esc(s.name)}</span></button>
+      <div class="meta"><span>${esc(when(x.at))}${fresh ? `<br>${fresh}` : ""}${s.shots.length > 1 ? `, ${s.shots.length - 1} earlier` : ""}</span><button class="b" data-hide="${s.hidden ? "show" : "hide"}" data-name="${esc(s.name)}">${s.hidden ? "Show" : "Hide"}</button></div></div>`;
+  };
+  setHTML("#screens", (shown.length ? `<div class="shots">${shown.map(card).join("")}</div>`
+      : `<div class="empty">${st.busy ? "Taking the first pictures..." : all.length ? "Every screen is hidden." : "No pictures yet. AOS takes them when the next batch lands, or now if you ask."}</div>`)
+    + (screensData.error ? `<div class="warn" style="margin-top:8px;overflow-wrap:anywhere">${esc(screensData.error)}</div>` : "")
+    + `<div class="foot">${st.can ? `<button class="b" id="screensNow"${st.busy ? " disabled" : ""}>${st.busy ? "Taking pictures..." : "Take pictures now"}</button>` : ""}
+       ${hidden ? `<button class="b" id="screensAll">${screensHidden ? "Leave out hidden" : `Show hidden (${hidden})`}</button>` : ""}</div>`);
+  loadShots($("#screens"));
+}
+$("#screens").addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.id === "screensAll") { screensHidden = !screensHidden; return renderScreens(true); }
+  if (b.id === "screensNow") { await post("/api/screens", {act: "capture"}); toast("Taking pictures of the merged app."); return refresh(); }
+  if (b.dataset.hide) { await post("/api/screens", {act: b.dataset.hide, name: b.dataset.name}); refresh(); }
 });
 // An item's gallery: every attempt's pictures, newest first.
 async function showShots(id) {
@@ -4223,7 +4284,7 @@ $("#saveSimple").onclick = async () => {
     install_cpu: +$("#wsCpu").value || 0, install_ram_gb: +$("#wsRam").value || 0};
   c.dev_server = {...(c.dev_server || {}), command: $("#dsCmd").value.trim(), url: $("#dsUrl").value.trim() || "http://127.0.0.1:{port}/",
     start_timeout_s: Math.max(1, +$("#dsTimeout").value || 60), for_types: $("#dsTypes").value.split(",").map(x => x.trim()).filter(Boolean),
-    for_batch: $("#dsBatch").checked};
+    for_batch: $("#dsBatch").checked, screens: $("#dsScreens").value.split(",").map(x => x.trim()).filter(Boolean)};
   if (c.dev_server.command) c.worktree_setup.ports = {...c.worktree_setup.ports, enabled: true};
   c.remote_tests = {...(c.remote_tests || {}), ...remoteForm()};
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";

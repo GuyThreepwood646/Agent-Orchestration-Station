@@ -329,9 +329,12 @@ def make_handler(app, port):
                                       "text/plain; charset=utf-8")
                 if path == "/api/shots":                    # the pictures kept for an item, all attempts
                     return self._send(200, app.get(q.get("repo")).item_shots(int(q.get("item") or 0)))
+                if path == "/api/screens":                  # Current look: the newest picture of each screen
+                    return self._send(200, app.get(q.get("repo")).screens_view())
                 if path == "/api/shot":                     # one of them: a small copy, or the file itself
-                    got = app.get(q.get("repo")).shot_data(int(q.get("item") or 0), q.get("id", ""),
-                                                           q.get("thumb") == "1")
+                    eng, thumb = app.get(q.get("repo")), q.get("thumb") == "1"
+                    got = (eng.screen_data(q.get("id", ""), thumb) if q.get("item") == "screen"
+                           else eng.shot_data(int(q.get("item") or 0), q.get("id", ""), thumb))
                     if not got:
                         return self._send(404, {"error": "This picture is no longer kept."})
                     return self._send(200, got[0], got[1], headers={"X-Content-Type-Options": "nosniff"})
@@ -512,6 +515,9 @@ def make_handler(app, port):
                     config.tidy(d)
                     ok, msg = remote.check(d["remote_tests"])
                     return self._send(200, {"ok": ok, "message": msg})
+                if p == "/api/screens":
+                    eng.screens_act(b.get("act"), b.get("name", ""))
+                    return self._send(200, {"ok": True})
                 if p == "/api/trust":
                     return self._send(200, eng.trust(str(b.get("sha", "")), bool(b.get("use_defaults"))))
                 if p == "/api/config":

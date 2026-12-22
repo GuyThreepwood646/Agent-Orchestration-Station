@@ -1,12 +1,13 @@
 """The pictures sessions keep as evidence, for the dashboard: listing them, thumbnails, and which step of a
 log each belongs to. They go to the browser only; nothing here is put in a brief or a session's context.
 
-A picture is named to the page by its id, "<mtime_ns>-<size>". The id stays the same when the file moves from
-the session's scratch folder to .aos/evidence/item<id>, and the page never sends a path.
+A picture is named to the page by its id, made of its time, size and name. The id stays the same when the file
+moves from the session's scratch folder to .aos/evidence/item<id>, and the page never sends a path.
 """
 import io
 import os
 import re
+import zlib
 from functools import lru_cache
 
 from .browse import OLDER, keep_older
@@ -43,7 +44,8 @@ def _read(folder, older):
         except OSError:                         # moved or deleted meanwhile
             continue
         name = re.sub(r"\.v\d+(?=\.\w+$)", "", e.name) if older else e.name
-        out.append({"id": f"{st.st_mtime_ns}-{st.st_size}", "name": name, "at": st.st_mtime, "older": older,
+        tag = zlib.crc32(name.lower().removeprefix("scratch-").encode())       # the prefix a move may add
+        out.append({"id": f"{st.st_mtime_ns}-{st.st_size}-{tag:x}", "name": name, "at": st.st_mtime, "older": older,
                     "path": e.path})
     return out
 

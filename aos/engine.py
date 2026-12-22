@@ -42,6 +42,7 @@ from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
+from .screens import ScreensMixin
 from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
@@ -903,7 +904,7 @@ def _hiccup_link(item):
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, OpenChecksMixin, ProjectDocsMixin):
+             ContractMixin, OpenChecksMixin, ProjectDocsMixin, ScreensMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -990,6 +991,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.timed_out = set()     # sid -> stopped by its time limit (a failed attempt, not a Stop)
         self.timeout_ext = {}      # sid -> when its extra time (granted once, at its limit) runs out
         self.batch_lock = threading.Lock()
+        self._screens_init()
         self.planning = False
         self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
         self._action_lock = threading.Lock() # a chat suggestion is carried out once, however often it is pressed
@@ -4873,6 +4875,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     moved = self._close_scratch(sid, summary)
                     if moved and moved != summary:
                         self.store.update("sessions", sid, summary=moved)
+                    self._keep_check_screens(sid)
                 except OSError as e:
                     self.log("error", f"s{sid} scratch folder: {e}")
                 return
@@ -10917,6 +10920,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.batch_lock.release()
         if landed:
             self._after_landing()
+            self.capture_screens_soon()
         if self.workspace_role():
             setlanding.advance(self.workspace)
 
@@ -11037,6 +11041,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def housekeeping(self):
         """Hourly: clear finished work past clear_after_days, delete the files of cleared work past
         delete_files_after_days, and its database rows past delete_after_days."""
+        if not os.path.exists(self.screens.index):
+            threading.Thread(target=self._backfill_screens, daemon=True).start()
         hk = self.cfg["housekeeping"]
         if hk.get("clear_after_days"):
             self.clear_finished(older_than_days=hk["clear_after_days"])
@@ -11333,6 +11339,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "training_path": self.policy.training_path(),
                        "training_found": os.path.isfile(self.policy.training_path())},
             "batch_running": self.batch_lock.locked(),
+            "screens": self.screens_state(),                # Current look (aos/screens.py)
             "local_mode": self.local_mode,
             "local_applied": self.local_applied(),          # also with the setting off: held batches still need you
             "remote": self.remote_status(),                 # push and sync (aos/gitsync.py); no fetch here

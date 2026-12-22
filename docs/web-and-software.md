@@ -229,6 +229,7 @@ while the Web pack is on) holds the fields:
 | `url` | Address | `http://127.0.0.1:{port}/` | AOS waits until this answers. Any HTTP status counts as up. It must be on this machine (`localhost`, `127.0.0.1` or `::1`) |
 | `start_timeout_s` | Start timeout | `60` (1 to 3600 seconds) | How long to wait for the address to answer |
 | `for_types` | Task types | `ui`, `visual-check`, `feature-review`, `e2e` | The task types whose sessions get the dev server |
+| `screens` | Pictured pages | empty (none) | Up to 20 routes, such as `/settings`, that AOS pictures for [Current look](#current-look) each time a batch lands |
 | `for_batch` | Batch checks | off | Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as `npx playwright test` can run against it |
 
 Setting a command turns worktree ports on (`worktree_setup.ports.enabled`), because the server needs a port
@@ -251,6 +252,26 @@ With `for_batch` on, the server is started in the integration worktree before th
 not start, the batch stops with an error ("the dev server did not start", with the end of the server's log
 in the batch log), the accepted items go back to ready, and automatic batches wait 10 minutes or a manual
 **Merge and test**. The server is stopped when the checks end, whatever the result.
+
+## Current look
+
+The **Current look** panel on the Work tab shows the newest picture of each screen of the merged app or game, how
+old it is and how many changes have landed since. Click one to see it full size and step back through its last 10
+pictures. **Hide** leaves a screen out. The panel appears once there is a picture or a page to take one of.
+
+Pictures come from merged code only, and they are sent to your browser only, so they cost no tokens:
+
+- **Web apps.** List pages under **Pictured pages**. After a batch lands, AOS starts the dev server from the merged
+  code in the integration worktree, pictures each page at 1280x800 with `browse.py`, and stops the server. **Take
+  pictures now** does it at once. The next batch waits until this is done. A page that fails is named on the panel
+  and never affects the batch. It needs Playwright (Requirements) and does not run in Local Mode.
+- **Games, and any project.** When a `playtest`, `integration-check`, `scene-check`, `visual-check` or
+  `feature-review` session reports, its pictures become the newest of the screens they are named after, so a
+  playtest kit that names its captures the same way each time builds up a history. AOS never starts Unity just for
+  pictures. Contact sheets, bursts and marked differences are left out.
+
+Small copies are kept in `.aos\screens\` (60 screens), apart from the evidence, so they stay when old items are
+deleted.
 
 ## What a web session is told
 

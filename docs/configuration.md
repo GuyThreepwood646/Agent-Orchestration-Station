@@ -151,6 +151,7 @@ server in each worktree whose task type needs the running app. It is off while `
 | `dev_server.start_timeout_s` | `60` |
 | `dev_server.for_types` | `["ui", "visual-check", "feature-review", "e2e"]` |
 | `dev_server.for_batch` | `false` |
+| `dev_server.screens` | `[]` (pages pictured for [Current look](web-and-software.md#current-look)) |
 
 `{port}` is the worktree's own port, so setting a command turns `worktree_setup.ports.enabled` on. The command
 runs without a shell, and `command` is a trusted setting. What each field does, and what happens when the

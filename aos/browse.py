@@ -3,7 +3,7 @@
 A session runs this instead of any other browser tool. Pictures are saved as files for evidence and are
 not opened in the conversation (use aos/look.py to ask questions about one):
 
-    python -X utf8 <AOS>/aos/browse.py shot /settings [--viewport 1280x800] [--full] [--wait "#app"] [--name settings]
+    python -X utf8 <AOS>/aos/browse.py shot /settings [--viewport 1280x800] [--full] [--wait "#app"] [--settle 1.5] [--name settings]
     python -X utf8 <AOS>/aos/browse.py console /settings
     python -X utf8 <AOS>/aos/browse.py a11y /settings
     python -X utf8 <AOS>/aos/browse.py run flow.json
@@ -379,6 +379,8 @@ def print_lists(s):
 
 def cmd_shot(s, a, url):
     s.goto(url, a.wait)
+    if a.settle:
+        s.page.wait_for_timeout(min(max(a.settle, 0), 10) * 1000)
     name = a.name or re.sub(r"[^A-Za-z0-9]+", "-", urlsplit(url).path).strip("-") or "page"
     path, size = save_shot(s, name, a.full)
     print(f"Saved {path} ({size} bytes)")
@@ -477,6 +479,7 @@ def main(argv=None):
     sh.add_argument("--viewport", default="1280x800")
     sh.add_argument("--full", action="store_true", help="the whole page, not just the viewport")
     sh.add_argument("--wait", help="a CSS selector to wait for first")
+    sh.add_argument("--settle", type=float, default=0, help="seconds to let the page finish drawing (at most 10)")
     sh.add_argument("--name", help="file name without extension")
     co = sub.add_parser("console", parents=[common], help="console errors and failed requests")
     co.add_argument("target")

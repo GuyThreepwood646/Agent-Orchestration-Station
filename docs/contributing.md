@@ -24,6 +24,7 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_optimize.py` checks the optimization analyst: its settings, the data it reads, and applying its suggestions.
 `tests\test_look.py` checks the look command (with a stand-in vision model) and the scratch folder and evidence.
 `tests\test_shots.py` checks the pictures shown on the dashboard: which log step each belongs to, reused names, finding them by id, and that earlier versions stay out of briefs.
+`tests\test_screens.py` checks Current look: what play checks add and leave out, history and hiding, and the pages pictured after a batch lands (with a stand-in for the browser).
 `tests\test_units.py` checks path claims, the check allowlist, file blocks, parsing and the API guard.
 `tests\test_signin.py` checks each CLI's signed-out message, the early stop, the hold and the carry-on after signing in.
 `tests\test_batch_trigger.py` checks when the automatic batch starts and that a Unity `.meta` file goes with its asset's claim.

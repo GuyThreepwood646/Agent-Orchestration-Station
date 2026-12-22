@@ -115,7 +115,7 @@ sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i
 # 1. Pieces: the defaults, the url and port rules, and what is gated.
 dv = config.DEFAULTS["dev_server"]
 assert dv == {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
-              "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False}, dv
+              "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False, "screens": []}, dv
 assert "dev_server" in config.GATED                                         # the trust rule covers the command
 argv = [PY, "x.py"]
 assert devserver.vet(argv, "http://127.0.0.1:41000/", 41000, 8877) == ""
