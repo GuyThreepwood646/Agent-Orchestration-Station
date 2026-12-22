@@ -89,9 +89,9 @@ c["providers"]["fake-claude"] = {"kind": "agent", "cmd": [PY, "x"], "plan_cmd": 
 c["providers"]["fake-codex"] = {"kind": "agent", "cmd": ["codex", "exec"], "plan_cmd": ["codex", "exec"],
                                 "prompt_via": "stdin", "local": False, "max_concurrent": 10, "hooks": ""}
 c["providers"]["fake-nores"] = dict(c["providers"]["fake-agy"], resume_args=[])        # cannot resume a conversation
-c["providers"]["fake-slow-review"] = {"kind": "agent", "cmd": [PY, "-c", "import time; time.sleep(20)"],
-                                      "plan_cmd": [PY, "-c", "import time; time.sleep(20)"], "prompt_via": "stdin",
-                                      "local": False, "max_concurrent": 10}
+grab = os.path.join(HERE, "fake_grab_reviewer.py")
+c["providers"]["fake-grab"] = {"kind": "agent", "cmd": [PY, grab, WORK], "plan_cmd": [PY, grab, WORK],
+                               "prompt_via": "stdin", "local": False, "max_concurrent": 10}
 tiers = {t: {"provider": "fake-agy", "model": f"m-{t}"} for t in ("cheap", "mid", "top")}
 c["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0, "tiers": tiers},
                    "n": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
@@ -154,12 +154,17 @@ assert not e.store.kv_get(f"no_report_resend:{nr}"), "the resend was spent altho
 
 # 3c. A run-only item (no file, a Unity type) with a reviewer goes to review; any other item without a diff, and one with
 # no reviewer, is retried as before (fix 2).
-e.cfg.update(dict(e.cfg.data, review={"enabled": True, "provider": "fake-slow-review", "model": "rev",
-                                       "max_rounds_per_tier": 2}))
-ro = e.create_item("quiet run only", task_type="ux", files=[])
-wait(lambda: e.store.get("work_items", ro)["status"] == "review", "the run-only item in review")
-it = e.store.get("work_items", ro)
-assert "names no file to change" in it["notes"] and len(chain(ro)) == 1, (it["status"], it["notes"])
+e.cfg.update(dict(e.cfg.data, review={"enabled": True, "provider": "fake-grab", "model": "rev", "max_rounds_per_tier": 2}))
+ro = e.create_item("quiet run text", task_type="ux", files=[])
+ra = e.create_item("already run only", task_type="ux", files=[])
+rev = lambda i: os.path.join(WORK, f"rev-{i}.txt")
+wait(lambda: os.path.exists(rev(ro)) and os.path.exists(rev(ra)), "both reviews")
+assert len(chain(ro)) == 1 and len(chain(ra)) == 1, "a run-only item was retried instead of reviewed"
+# Its review is of a run; an ALREADY DONE claim, also on a run-only item, keeps its own text, word for word.
+run_text, claim_text = open(rev(ro), encoding="utf-8").read(), open(rev(ra), encoding="utf-8").read()
+assert "## This review is of a run, not a change" in run_text and "claim, not a change" not in run_text, run_text[-1500:]
+assert "## This review is of a claim, not a change" in claim_text and "of a run, not a change" not in claim_text
+assert providers.REVIEW_CLAIM_SECTION in claim_text and providers.REVIEW_RUN_SECTION in run_text
 nf2 = e.create_item("quiet plain no files", task_type="t", files=[])
 wait(lambda: len(chain(nf2)) >= 2, "a non-Unity item without files is retried")
 assert chain(nf2)[0]["status"] == "retried" and "without changing any file" in chain(nf2)[0]["notes"], chain(nf2)[0]["notes"]

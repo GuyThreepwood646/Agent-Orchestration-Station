@@ -463,6 +463,27 @@ Reply with ONLY the JSON verdict described above.
 
 # The item part of a review when the session changed no file and claimed the work was already done:
 # there is no diff, so the reviewer judges the claim against the repository.
+REVIEW_CLAIM_SECTION = """## This review is of a claim, not a change
+The session changed no file and reported ALREADY DONE. There is no diff, so the checks of a change do not
+apply: judge the claim. Read-only, in this worktree:
+- For each ALREADY DONE claim in the report, open the file at the file:line it cites and check that it does
+  what the claim says. A claim with no file:line, or that does not hold there, is not proven: send_back.
+- Check the pass mark and the ticket (when one is named above) point by point. send_back, kind "spec", if
+  either asks for something the report calls not done, left undone, out of scope or a follow-up, or if
+  part of what they ask for is not covered by any claim.
+- send_back with kind "scope" instead when the claim holds but the item's own scope is wrong (the
+  description or pass mark asks for the wrong thing).
+- accept only when every point of the pass mark (and the ticket) is shown to be done at the cited place.
+Findings are numbered, each naming the claim, what is missing and what to do."""
+
+REVIEW_RUN_SECTION = """## This review is of a run, not a change
+The item names no file to change and the session changed none. There is no diff, so the checks of a change do not apply: judge the run. Read-only, in this worktree:
+- Check the pass mark point by point against the report and the evidence kept for this item: what was run, on which code, and what it showed. A point with no result or evidence is not met: send_back.
+- A failing result with its evidence meets the pass mark of a run item: judge whether the run and the evidence are sound, not the result.
+- send_back too when the item asks for a change to a file and none was made.
+Findings are numbered, each naming the point, what is missing and what to do."""
+
+
 REVIEW_ITEM_DONE = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
 
@@ -475,18 +496,7 @@ Type: {task_type}. Attempt {round} on this tier.
 {files}
 {tickets}
 
-## This review is of a claim, not a change
-The session changed no file and reported ALREADY DONE. There is no diff, so the checks of a change do not
-apply: judge the claim. Read-only, in this worktree:
-- For each ALREADY DONE claim in the report, open the file at the file:line it cites and check that it does
-  what the claim says. A claim with no file:line, or that does not hold there, is not proven: send_back.
-- Check the pass mark and the ticket (when one is named above) point by point. send_back, kind "spec", if
-  either asks for something the report calls not done, left undone, out of scope or a follow-up, or if
-  part of what they ask for is not covered by any claim.
-- send_back with kind "scope" instead when the claim holds but the item's own scope is wrong (the
-  description or pass mark asks for the wrong thing).
-- accept only when every point of the pass mark (and the ticket) is shown to be done at the cited place.
-Findings are numbered, each naming the claim, what is missing and what to do.
+{section}
 
 ## The implementer's report
 {report}

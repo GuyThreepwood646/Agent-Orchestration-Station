@@ -6236,7 +6236,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if not_run:
                 report = providers.NOT_RUN_NOTE.format(what=not_run) + report
             if claim:
+                run_only = self._run_only(item) and not re.search(ALREADY_DONE_RE, impl["summary"] or "")
                 item_text = providers.REVIEW_ITEM_DONE.format(
+                    section=providers.REVIEW_RUN_SECTION if run_only else providers.REVIEW_CLAIM_SECTION,
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
                     context=self._goal_section(item, providers.SIBLINGS_REVIEWER),
