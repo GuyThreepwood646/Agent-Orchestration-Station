@@ -129,8 +129,9 @@ DEPENDENCY_TYPE = "dependency"
 DEPENDENCY_FILES = re.compile(r"^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|"
                               r"requirements[^/]*\.txt|package\.json|pyproject\.toml)$", re.I)
 REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "incomplete", "other")
-# A session's report that opens a line with this says the work was already on the branch.
-ALREADY_DONE_RE = r"(?im)^\W*ALREADY DONE:"
+# A session's report that opens a line with this says the work was already on the branch: "ALREADY DONE:" or
+# "ALREADY DONE by #672" (the item that did it). Nothing wider: the words in a sentence are not a claim.
+ALREADY_DONE_RE = r"(?im)^\W*ALREADY DONE(?::|[ \t]+by\b)"
 # The first line of an implementer's report. Only the three words count: anything else reads as no STATUS
 # line, and "partial" is never guessed from the rest of the report.
 STATUS_RE = (r"(?im)^\W*STATUS:[ \t*_`]*(complete|partial|blocked)(?!\w)[ \t*_`]*"
@@ -1278,6 +1279,12 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             elif s["pid"] and psutil.pid_exists(s["pid"]):
                 self.log("session", f"s{s['id']} marked lost; pid {s['pid']} still exists but could not be proven "
                                     f"to be its process, so it was left running")
+            if s["role"] == "orchestrator" and s["reason"] == "chat with you":
+                # A chat turn the restart cut: say so, instead of leaving the question with no answer. (A workspace
+                # member's turn, "chat with you (name)", lives in that member's chat and is not touched here.)
+                self._save_orch_chat(self._orch_chat() + [{"who": "orchestrator", "ts": time.time(), "sid": s["id"],
+                    "text": "(The app restarted before I answered; ask again.)"}])
+                self.log("orchestrator", f"s{s['id']}: the app restarted before the chat answer; told you in the chat")
             if s["work_item_id"] and s["role"] == "implementer":
                 self._close_scratch(s["id"])
                 it = self.store.get("work_items", s["work_item_id"])
@@ -4188,6 +4195,68 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 "that protection."}
         return None
 
+    def codex_tiers(self):
+        """The (task type, tier) pairs routed to a Codex CLI, which runs with no AOS guard attached (its hooks need
+        trusting in its own UI first), as ["type/tier", ...] in order."""
+        out = []
+        for name, tt in sorted((self.cfg["task_types"] or {}).items()):
+            for tier in TIERS:
+                p = self.cfg["providers"].get(((tt.get("tiers") or {}).get(tier) or {}).get("provider")) or {}
+                if self._is_codex(p) and not hook_kind(p):
+                    out.append(f"{name}/{tier}")
+        return out
+
+    @staticmethod
+    def _is_codex(prov):
+        return os.path.basename(str((prov.get("cmd") or [""])[0])).lower().removesuffix(".exe") == "codex"
+
+    def codex_card(self):
+        """Needs you card: a Codex tier is configured, and a Codex session runs with no AOS guard. "Keep" is
+        remembered for these tiers; the card returns only when the set of Codex tiers changes. Nothing here
+        changes a tier by itself, and work without you never answers it."""
+        tiers = self.codex_tiers()
+        key = hashlib.sha1(",".join(tiers).encode()).hexdigest()[:10]
+        if not tiers or self.store.kv_get("codex_unguarded_kept") == key:
+            return None
+        shown = ", ".join(tiers[:6]) + (f" and {len(tiers) - 6} more" if len(tiers) > 6 else "")
+        return {"who": "Codex", "key": f"cx{key}", "kind": "codex_unguarded", "ts": time.time(), "tiers": tiers,
+                "acts": [{"id": "move", "label": "Move these tiers"}, {"id": "keep", "label": "Keep"}],
+                "act": "codex_move", "decline": "codex_keep",
+                "text": f"Codex sessions run without the AOS guard. Tiers using Codex: {shown}. Move them to a "
+                        "provider the guard covers, or keep them as they are."}
+
+    def codex_keep(self):
+        """Keep: remember these tiers, so the card does not come back for them."""
+        tiers = self.codex_tiers()
+        if tiers:
+            self.store.kv_set("codex_unguarded_kept", hashlib.sha1(",".join(tiers).encode()).hexdigest()[:10])
+        return {"ok": True}
+
+    def codex_move(self):
+        """Move these tiers: each Codex tier takes the same tier of AOS's default for that task type, or else the
+        nearest other tier of the task type, whose provider has the guard. A tier with no such choice stays."""
+        if not self.cfg.trusted:
+            raise ValueError(UNTRUSTED)
+        data = copy.deepcopy(self.cfg.data)
+        guarded = lambda ent: bool(ent) and bool(hook_kind(self.cfg["providers"].get(ent.get("provider")) or {}))
+        moved, left = [], []
+        for ref in self.codex_tiers():
+            name, tier = ref.split("/")
+            tiers = data["task_types"][name]["tiers"]
+            default = (((DEFAULTS["task_types"].get(name) or {}).get("tiers") or {}).get(tier))
+            order = [default] + [tiers.get(t) for t in sorted(TIERS, key=lambda t: abs(TIERS.index(t) - TIERS.index(tier)))
+                                 if t != tier]
+            pick = next((copy.deepcopy(e) for e in order if guarded(e)), None)
+            if pick:
+                tiers[tier] = pick
+                moved.append(ref)
+            else:
+                left.append(ref)
+        if moved:
+            self.cfg.update(data)
+            self.log("settings", "you moved Codex tiers to a guarded provider: " + ", ".join(moved))
+        return {"ok": True, "moved": moved, "left": left}
+
     def guard_decline(self):
         """Run without it: remember the installed version so the card does not come back at every start."""
         for cli, (ver, _) in list(_CLAUDE_VERSION.items()):
@@ -5105,6 +5174,57 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                               notes=(MODEL_FAULT_NOTE + why + ". It was tried again and the same happened; "
                                      "Retry, or Cancel it.")[:500])
 
+    NO_REPORT_RESEND = "End with the report the brief asks for."
+
+    def _session_changes(self, s):
+        """The files this session's worktree holds that differ from where it started (committed or not, untracked
+        included; the brief file is not work). [] when the worktree is gone."""
+        wt = s["worktree"]
+        if not (wt and os.path.isdir(wt) and s["base_commit"]):
+            return []
+        return [f for f in git_ops.dirty_since(wt, s["base_commit"]) if f != providers.BRIEF_NAME]
+
+    def _no_report_fault(self, sid, s, item, out, result, conv):
+        """A session that exited 0 with no report is an infrastructure fault, not a report to review and not a round
+        used. Two kinds: the CLI refused an action headless mode cannot ask about (its result carries denied_actions and
+        an empty answer), and "(no final message from the CLI)" (the run just stopped). The second is sent once into
+        the same conversation, with "End with the report the brief asks for"; a second time it is left to the usual
+        path. The first is retried as an infrastructure retry (limited by infra_retries); it names the action and path."""
+        if _refused_commands(out):
+            return False                                    # a refused command has its own card (a one-click allow)
+        refused = ""
+        if providers.no_final_message(result):
+            root = self._root(item)["id"]
+            if self.store.kv_get(f"no_report_resend:{root}"):
+                return False
+            why = "the CLI ended without a final message"
+        else:
+            return False
+        resend = bool(conv and s["worktree"] and os.path.isdir(s["worktree"]) and not git_ops.is_lane(s["worktree"])
+                      and (self.cfg["providers"].get(s["provider"]) or {}).get("resume_args"))
+        if not resend and self._session_changes(s):
+            return False        # nothing can be resent and the worktree holds this session's work: it goes on to review
+        if not refused:
+            self.store.kv_set(f"no_report_resend:{self._root(item)['id']}", "1")
+        self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=0,
+                          summary=f"Infrastructure fault: {why}."[:3000], conversation_id=conv)
+        self._record_usage(sid, out)
+        self.log("session", f"s{sid} ended as an infrastructure fault: {why}")
+        if resend:
+            self.store.update("work_items", item["id"], resume=json.dumps(
+                {"provider": s["provider"], "model": s["model"], "conv": conv, "worktree": s["worktree"],
+                 "branch": s["branch"], "base_commit": s["base_commit"]}))
+            self.store.update("sessions", sid, worktree=None)
+        else:
+            self._free_worktree(s, keep_branch=True)
+        new = self._failed(item, why, "infra", start_from=item["start_from"])
+        if new and resend:
+            # The resumed session is sent the last "Previous attempt" section of the description.
+            cur = self.store.get("work_items", new)
+            self.store.update("work_items", new, description=(cur["description"] or "")
+                              + f"\n\n## Previous attempt (#{item['id']}, {why})\n{self.NO_REPORT_RESEND}")
+        return True
+
     def _spawn(self, sid, cmd, cwd, log_path, stdin_text, gpu, prov, extra_env=None, prompt=None):
         self._need_trust()
         if self._closed:
@@ -5286,6 +5406,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
             self.log("session", f"s{sid} stopped")
             return
+        if item and s["role"] in ("implementer", "report") and code == 0 and self._no_report_fault(sid, s, item, out, result, conv):
+            return
         if self.is_report(item):
             self._finish_report(item, s, code, result, conv)
             return
@@ -5421,6 +5543,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     # The claim is the session's word, not a check: the reviewer judges it first.
                     self.store.update("work_items", item["id"], status="review", review="",
                                       notes="Claims it is already done. Waiting for review.")
+            elif self._run_only(item) and not self._no_reviewer_why():
+                # A Unity run that names no file to change (a run-only item) ends with a report and no diff: the
+                # reviewer judges the report, as it does an ALREADY DONE claim, instead of a retry. With no
+                # reviewer it is retried as before: nobody would look at it.
+                self.store.update("work_items", item["id"], status="review", review="",
+                                  notes="It names no file to change, and changed none. Waiting for review.")
             else:
                 self._failed(item, "it finished without changing any file", "attempt",
                              extra="The previous session changed no file and did not say the work was already done. "
@@ -5572,11 +5700,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return f"the {rv['provider']} CLI is missing"
         return ""
 
+    def _run_only(self, item):
+        """An item that names no file to change and whose type runs Unity: its work is a run, not a diff."""
+        return not item["files"] and self._runs_unity(self.cfg["task_types"].get(item["task_type"]) or {})
+
+    def _no_diff_report(self, item, s):
+        """Whether session s changed no file and its report is a claim of ALREADY DONE or a run-only report."""
+        return bool(s and not s["touched"] and (re.search(ALREADY_DONE_RE, s["summary"] or "") or self._run_only(item)))
+
     def _claim_summary(self, item):
         """The implementer's report when item's last session changed no file and says ALREADY DONE: (a claim,
         not a change), else None."""
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
-        if s and not s["touched"] and re.search(ALREADY_DONE_RE, s["summary"] or ""):
+        if self._no_diff_report(item, s):
             return s["summary"]
         return None
 
@@ -6079,7 +6215,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             impl = self.store.get("sessions", item["session_id"])
             wt = impl["worktree"]
             # An ALREADY DONE claim: the session changed no file, so there is no diff to judge, only the claim.
-            claim = not impl["touched"] and bool(re.search(ALREADY_DONE_RE, impl["summary"] or ""))
+            claim = self._no_diff_report(item, impl)
             keep_wt = wt                    # what the reviewer's session row records
             if claim and not (wt and os.path.isdir(wt)):
                 # The worktree is gone (cleaned up by hand): the claim is about the repository, so the reviewer
@@ -8975,6 +9111,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         gc = self.guard_claude_card()
         if gc:
             out.append(gc)
+        cc = self.codex_card()
+        if cc:
+            out.append(cc)
         out += self.remote_needs()
         out += self.survey_needs()
         out += self.project_docs_needs()

@@ -1468,6 +1468,7 @@ function needCard(e) {
     }
     if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="openSet('jira')">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
     if (e.kind === "guard_old_claude") btns = `<button class="b primary" onclick="post('/api/guard/update').then(() => toast('Updating Claude Code in the background.'))">Update Claude Code</button> <button class="b" onclick="post('/api/guard/decline').then(() => toast('Running without it.'))">Run without it</button>`;
+    if (e.kind === "codex_unguarded") btns = `<button class="b primary" onclick="post('/api/codex/move').then(j => toast(j.moved && j.moved.length ? 'Moved: ' + j.moved.join(', ') + '.' : 'No guarded provider to move them to.'))">Move these tiers</button> <button class="b" onclick="post('/api/codex/keep').then(() => toast('Kept. The card stays away for these tiers.'))">Keep</button>`;
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="openSet('tools')">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";

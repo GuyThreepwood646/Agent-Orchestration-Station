@@ -1181,10 +1181,18 @@ def parse_output(text):
             pass
     if result is None and saw_json:
         # Agent CLIs such as Antigravity may end without a final message; say what they did instead.
-        result = "(no final message from the CLI)" + (" Tools used: " + ", ".join(tools) if tools else "")
+        result = NO_FINAL_MESSAGE + (" Tools used: " + ", ".join(tools) if tools else "")
     if result is None:
         result = text
     return result, conv
+
+
+NO_FINAL_MESSAGE = "(no final message from the CLI)"
+
+
+def no_final_message(result):
+    """True when a parsed result is only the stand-in parse_output writes for a JSON run that ended with no answer."""
+    return (result or "").startswith(NO_FINAL_MESSAGE)
 
 
 def reports_json(provider):

@@ -641,6 +641,10 @@ def make_handler(app, port):
                     return self._send(200, eng.guard_update())       # Needs you: Update Claude Code
                 if p == "/api/guard/decline":
                     return self._send(200, eng.guard_decline())      # Needs you: Run without it
+                if p == "/api/codex/move":
+                    return self._send(200, eng.codex_move())         # Needs you: Move these tiers
+                if p == "/api/codex/keep":
+                    return self._send(200, eng.codex_keep())         # Needs you: Keep
                 if p == "/api/no_tests":
                     return self._send(200, eng.accept_no_tests())
                 if p == "/api/checkout/dismiss":
