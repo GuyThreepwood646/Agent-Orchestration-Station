@@ -300,7 +300,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
 | [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
-| [Contributing](docs/contributing.md) | Dev mode and the test suite |
+| [Contributing](docs/contributing.md) | Dev mode and the terms for contributions |
 
 ## Licence
 
