@@ -656,7 +656,7 @@ Reply with ONLY a JSON object, no code fence, in this shape:
   {{"title": "Short plain imperative, shown as a bullet at the top of the page, e.g. 'Start ui items on mid instead of cheap'",
    "target": "task_type" | "review" | "orchestrator" | "plan_notes",
    "task_type": "ui", "tier": "cheap" | "mid" | "top",
-   "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
+   "change": {{"provider": "claude", "model": "claude-sonnet-5-6", "effort": "medium"}}
             or {{"default_tier": "mid"}} or, for plan_notes, {{"add": "one or two sentences"}},
    "why": "The reasoning, with the numbers it rests on.",
    "expected": "A few words on what should happen, shown beside the title, e.g. 'about 30% less per merge' or 'fewer escalations'.",
