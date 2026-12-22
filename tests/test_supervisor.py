@@ -198,6 +198,69 @@ assert out.stdout.strip() == f"None {ctl}", (out.stdout, out.stderr[-800:])
 assert sup.worker_env()["AOS_CONTROL_DIR"] == sup.CONTROL
 print("worker env: AOS_CONTROL_DIR removed from the environment after import")
 
+# ---- dev restart: the tree is checked first, and a fast crash is retried
+import argparse  # noqa: E402
+
+
+def scratch_tree(name, app_body, main_body):
+    root = os.path.join(WORK, name)
+    pkg = os.path.join(root, "aos")
+    os.makedirs(pkg)
+    for f, body in (("__init__.py", ""), ("app.py", app_body), ("server.py", ""), ("engine.py", ""),
+                    ("supervisor.py", ""), ("__main__.py", main_body)):
+        with open(os.path.join(pkg, f), "w", encoding="utf-8") as fh:
+            fh.write(body)
+    return root
+
+
+def scratch_dev(root):
+    sup.HERE, sup.PKG, sup.CONTROL = root, os.path.join(root, "aos"), os.path.join(root, ".tmp", "dev")
+    os.makedirs(sup.CONTROL, exist_ok=True)
+    return sup.Dev(argparse.Namespace(repo=None, port=0, no_browser=True))
+
+
+real_paths = (sup.HERE, sup.PKG, sup.CONTROL, sup.RETRY_WAIT)
+logmain = ("import os, sys, time\nlog = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'starts.log')\n"
+           "open(log, 'a').write('x')\nn = len(open(log).read())\n")
+try:
+    # A restart request on a tree that does not import starts no worker.
+    root = scratch_tree("badtree", "raise ImportError('planted')\n", logmain + "sys.exit(0)\n")
+    d = scratch_dev(root)
+    d.retries = 2                               # left over from an earlier crash
+    d.worker = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(3)"])
+    assert wait_for(lambda: d.worker.poll() is not None, 10)
+    d.step()
+    assert d.worker is None, "a worker was started on a tree that does not import"
+    assert d.retries == 0, "a restart request did not reset the retry count"
+    assert not os.path.exists(os.path.join(root, "starts.log")), "the worker ran"
+    err = json.load(open(d.status_path, encoding="utf-8"))["error"]
+    assert err and "planted" in err, err
+    print("restart gate: a tree that fails import starts no worker; the error is in status.json")
+
+    # A worker that crashes fast twice and then runs ends up running.
+    sup.RETRY_WAIT = 0.05
+    root = scratch_tree("crashtree", "", logmain + "sys.exit(1) if n <= 2 else time.sleep(60)\n")
+    d = scratch_dev(root)
+    d.start_worker(after_reload=True)
+    try:
+        end = time.time() + 60
+        while time.time() < end:
+            d.step()
+            if d.worker is not None and d.worker.poll() is None and d.retries == 2:
+                break
+            time.sleep(0.1)
+        assert d.worker is not None and d.worker.poll() is None and d.retries == 2, d.retries
+        log = os.path.join(root, "starts.log")
+        assert wait_for(lambda: os.path.exists(log) and len(open(log).read()) == 3, 20)
+        time.sleep(1)
+        assert d.worker.poll() is None, "the third worker did not stay up"
+        print("fast crash: two crashes retried, third start runs")
+    finally:
+        if d.worker is not None and d.worker.poll() is None:
+            d.worker.kill()
+finally:
+    sup.HERE, sup.PKG, sup.CONTROL, sup.RETRY_WAIT = real_paths
+
 print("OK")
 sys.stdout.flush()
 os._exit(0)
