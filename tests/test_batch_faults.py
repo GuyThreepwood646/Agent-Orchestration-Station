@@ -135,12 +135,12 @@ def test_b_a_red_base_blames_nobody():
     ids = [item(e, repo, "one"), item(e, repo, "two")]
     b = batch(e, ids)
     assert b["status"] == "error" and status(e, ids) == ["ready", "ready"] and not e._next, (b, status(e, ids))
-    assert count(root) == 2, "the batch, then the base alone; no search"
+    assert count(root) == 4, "the batch, the base alone, then each item alone once"
     card = next(n for n in e.needs_you() if n["kind"] == "batch_held")
     assert "fails its own tests" in card["text"] and "the base is red" in card["text"] and not card["dirty"], card
     # The retry asks the base again (its failure may have been the machine's); the card is the same one.
     batch(e, ids)
-    assert count(root) == 4
+    assert count(root) == 6, "no item is tried alone again on the same base"
     assert not e.store.query("SELECT id FROM work_items WHERE title LIKE 'Repair%'"), "you are here: yours to decide"
     assert next(n for n in e.needs_you() if n["kind"] == "batch_held")["key"] == card["key"]
     # Put away, it stays away while the reason stays.
@@ -152,7 +152,7 @@ def test_b_a_red_base_blames_nobody():
     end = time.time() + 60
     while e.batch_lock.locked() and time.time() < end:
         time.sleep(0.2)
-    assert e.store.get("batches", bid)["status"] == "error" and count(root) == 6, count(root)
+    assert e.store.get("batches", bid)["status"] == "error" and count(root) == 8, count(root)
     assert [n for n in e.needs_you() if n["kind"] == "batch_held"]
 
 
@@ -260,6 +260,46 @@ def test_g_away_a_failing_base_gets_one_repair_that_lands_alone():
         time.sleep(0.2)
     assert bid and e.store.get("batches", bid)["merged"] == [fix["id"]], (bid, e.batch_hold)
     assert status(e, ids) == ["ready"] and batch(e, ids)["merged"] == ids
+
+
+def test_k_a_red_base_still_lets_an_item_that_passes_alone_land():
+    e, repo, root = make("rescue", red="x\n")
+    broken = item(e, repo, "bad_x")
+    git(repo, "checkout", "-q", "-b", "fix", "main")
+    git(repo, "rm", "-q", "red.txt")
+    git(repo, "commit", "-qm", "fix")
+    git(repo, "checkout", "-q", "main")
+    sid = e.store.insert("sessions", role="implementer", provider="fake", model="m", status="done", branch="fix",
+                         started=time.time())
+    now = time.time()
+    fix = e.store.insert("work_items", title="fix", task_type="feature", status="ready", files=[], depends_on=[],
+                         created=now, updated=now, ready_at=now, session_id=sid)
+    e.away = True
+    b = batch(e, [broken, fix])
+    assert not e._base_red and not e.store.query("SELECT id FROM work_items WHERE title LIKE 'Repair%'"), "repaired"
+    assert b["status"] == "done" and b["merged"] == [fix] and status(e, [broken]) == ["ready"] and not e._next, b
+    assert not git(repo, "ls-files", "red.txt").strip() and not e.batch_hold
+
+
+def test_b_a_conflict_with_work_that_did_not_land_is_not_redone():
+    e, repo, root = make("dropped")
+    for name, text in (("bad_x", "x\n"), ("y", "y\n")):         # both rewrite a.py; bad_x fails its tests
+        git(repo, "checkout", "-q", "-b", name, "main")
+        open(os.path.join(repo, "a.py"), "w").write(text)
+        open(os.path.join(repo, name + ".txt"), "w").write(name)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", name)
+        git(repo, "checkout", "-q", "main")
+    ids = []
+    for name in ("bad_x", "y"):
+        now = time.time()
+        sid = e.store.insert("sessions", role="implementer", provider="fake", model="m", status="done", branch=name,
+                             started=now)
+        ids.append(e.store.insert("work_items", title=name, task_type="feature", status="ready", files=[],
+                                  depends_on=[], created=now, updated=now, ready_at=now, session_id=sid))
+    b = batch(e, ids)
+    assert [i for i, _ in e._next] == [ids[0]], (b, e._next)
+    assert status(e, [ids[1]]) == ["ready"] and not e.store.kv_get(f"conflict_rounds:{ids[1]}")
 
 
 def test_h_a_repair_that_does_not_work_is_blamed_not_held():
