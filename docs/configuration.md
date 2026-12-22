@@ -233,7 +233,7 @@ Records and plan prompts. The records folder has a size budget per file, in char
 
 | Setting | Default | What it does |
 |---|---|---|
-| `records.budgets.rules` | `8000` | Characters for `RULES.md`. Over budget, the orchestrator is asked to trim it in the same reply |
+| `records.budgets.rules` | `8000` | Characters for `RULES.md`. Each proposed change shows the size against it, and "Trim and approve" folds a change in within it (see [Keeping the rules short](how-it-works.md#keeping-the-rules-short)) |
 | `records.budgets.knowledge` | `8000` | Characters for each `knowledge/` file |
 | `records.budgets.lessons` | `4000` | Characters for `LESSONS.md` |
 | `records.budgets.chapter` | `3000` | Characters for each `chapters/<n>.md` |
