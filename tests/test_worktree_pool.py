@@ -193,5 +193,41 @@ assert not git_ops.park_worktree(repo, os.path.join(root, "s13-item13"), root, 2
 sh(repo, "branch", "agent/dup", "other")
 assert git_ops.take_parked(repo, root, os.path.join(root, "s14-item14"), "agent/dup", "main")[0] is False
 assert sh(repo, "rev-parse", "agent/dup").strip() == sh(repo, "rev-parse", "other").strip()
+
+# a lane checkout that meets a file still held succeeds on a later try; one that always fails raises after three
+# tries with the last git error unchanged; a Local Mode refusal is raised at once (the wait is cut short here)
+lane = os.path.join(root, "_lane-test")
+sh(repo, "worktree", "add", "-q", "--detach", lane, "main")
+real_git2 = git_ops.git
+def held_checkouts(n_fail, refusal=False):
+    calls = []
+    def g(cwd, *a, **k):
+        if a[:4] == ("checkout", "-q", "-f", "-B"):
+            calls.append(a)
+            if len(calls) <= n_fail:
+                if refusal:
+                    raise git_ops.LocalModeRefused("Local Mode: refused")
+                raise git_ops.GitError(f"git checkout failed: file held, try {len(calls)}")
+        return real_git2(cwd, *a, **k)
+    return g, calls
+git_ops.LANE_WAIT_S = 0.01
+try:
+    git_ops.git, calls = held_checkouts(2)
+    git_ops.add_worktree(repo, lane, "agent/lane-a", "main")
+    assert len(calls) == 3 and sh(lane, "branch", "--show-current").strip() == "agent/lane-a", calls
+    git_ops.git, calls = held_checkouts(99)
+    try:
+        git_ops.add_worktree(repo, lane, "agent/lane-b", "main")
+        raise AssertionError("a lane that always fails did not raise")
+    except git_ops.GitError as e:
+        assert len(calls) == 3 and str(e) == "git checkout failed: file held, try 3", (len(calls), str(e))
+    git_ops.git, calls = held_checkouts(99, refusal=True)
+    try:
+        git_ops.add_worktree(repo, lane, "agent/lane-c", "main")
+        raise AssertionError("a Local Mode refusal did not raise")
+    except git_ops.LocalModeRefused:
+        assert len(calls) == 1, calls
+finally:
+    git_ops.git, git_ops.LANE_WAIT_S = real_git2, 1.0
 shutil.rmtree(WORK, ignore_errors=True, onerror=force)
 print("ok")
