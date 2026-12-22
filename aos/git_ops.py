@@ -132,9 +132,29 @@ def is_lane(path):
     return bool(path) and os.path.basename(os.path.normpath(path)).startswith("_lane-")
 
 
+LANE_TRIES = 3       # a lane checkout that meets a file still held for a moment (a Unity process) is tried again
+LANE_WAIT_S = 1.0
+
+
+def lane_checkout(path, branch, base):
+    """Check the lane out on branch at base. Only the checkout is retried, LANE_TRIES times in all with LANE_WAIT_S
+    between tries; the lane is left as it was found. A Local Mode refusal is raised at once; the last git error
+    is raised unchanged."""
+    for n in range(1, LANE_TRIES + 1):
+        try:
+            git(path, "checkout", "-q", "-f", "-B", branch, base)
+            return
+        except LocalModeRefused:
+            raise
+        except GitError:
+            if n == LANE_TRIES:
+                raise
+            time.sleep(LANE_WAIT_S)
+
+
 def add_worktree(repo, path, branch, base):
     if is_lane(path) and os.path.exists(os.path.join(path, ".git")):
-        git(path, "checkout", "-q", "-f", "-B", branch, base)
+        lane_checkout(path, branch, base)
         git(path, "clean", "-q", "-fd", *LANE_KEEP)   # untracked files go; ignored ones and the Library stay
         return
     git(repo, "worktree", "add", "-b", branch, path, base)
@@ -296,7 +316,7 @@ def _pristine(path):
             return False
     if os.path.exists(os.path.join(path, ".gitmodules")) and git(path, "submodule", "status").strip():
         return False
-    if git(path, "status", "--porcelain", "--ignored", "-uall", "--ignore-submodules=none"):
+    if git(path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-uall", "--ignore-submodules=none"):
         return False
     return not any(x[:1] != "H" for x in git(path, "ls-files", "-v").splitlines())
 
@@ -469,7 +489,7 @@ def sweep_pool(repo, root, older_than=600):
 
 def status_files(wt):
     """Files changed but not yet committed in a worktree (live view of what an agent is touching)."""
-    out = git(wt, "status", "--porcelain", "-uall", check=False).stdout
+    out = git(wt, "--no-optional-locks", "status", "--porcelain", "-uall", check=False).stdout
     files = []
     for line in out.splitlines():
         path = line[3:]
