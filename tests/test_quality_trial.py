@@ -11,6 +11,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+from aos import config as C  # noqa: E402
+from aos import policy, providers  # noqa: E402
 from aos import quality_trial as qt  # noqa: E402
 from aos.engine import Engine  # noqa: E402
 from aos.store import Store  # noqa: E402
@@ -28,11 +30,11 @@ item = st.insert("work_items", title="fix the bar", task_type="bugfix", status="
 
 # A "no" is stored with the list's version, and the verdict and status are untouched.
 data = {"verdict": "accept", "summary": "ok", "findings": [],
-        "quality": {"C2": "no: Audit.cs:12", "C4": "yes", "F3": "bogus"}}
+        "quality": {"F3": "no: Audit.cs:12", "C4": "yes", "U3": "bogus"}}
 qt.record(st, item, "bugfix", data)
 row = st.get("work_items", item)
 stored = json.loads(row["quality"])
-assert stored == {"v": qt.VERSION, "answers": {"C2": "no: Audit.cs:12", "C4": "yes"}}, stored
+assert stored == {"v": qt.VERSION, "answers": {"F3": "no: Audit.cs:12"}}, stored
 assert row["status"] == "review" and row["review"] == "", dict(row)
 
 # A broken field (not an object, or only unknown answers) is ignored and stores nothing.
@@ -42,6 +44,12 @@ assert st.get("work_items", other)["quality"] == ""
 
 # Types without a list, and a switched-off or finished trial, send no questions.
 assert not qt.active(st, "feature", True)
+# The limit and traced-cause rules are review rules for every reviewer now; no trial question repeats them.
+assert {cid for lst in qt.LISTS.values() for cid, _ in lst} == {"U3", "U4", "F3"}, qt.LISTS
+prompt = providers.REVIEW_BRIEF.format(rules=policy.REVIEW_RULES)
+assert "A limit, tolerance, audit rule or assertion made easier to pass is a defect" in prompt, prompt
+assert "For bugfix and debugging: the report either traces the fault" in prompt and "CAUSE: not proven" in prompt
+assert "apart from check 4 and the fix rule in the review rules" in prompt
 assert not qt.active(st, "bugfix", False)
 st.kv_set("quality_trial:bugfix", str(qt.LIMIT))
 assert not qt.active(st, "bugfix", True)
@@ -51,9 +59,11 @@ assert len(qt.brief("ui")) < 950 and len(qt.brief("bugfix")) < 950
 # Engine run: a bugfix item whose reviewer answers "no" to one question lands as ready with the answer stored;
 # a type without a list gets no questions in its review brief and stores nothing.
 IMPL = r'''
-import re, sys, time
+import os, re, sys, time
 brief = sys.stdin.read()
 name = re.search(r"## Work item #\d+: (\w+)", brief).group(1)
+with open(os.path.join(os.environ["QT_DIR"], name + ".impl"), "w", encoding="utf-8") as f:
+    f.write(brief)
 print("=== FILE: %s.py ===\nv = %d\n=== END FILE ===\nSTATUS: complete\nDone." % (name, time.time_ns()))
 '''
 REVIEWER = r'''
@@ -63,7 +73,7 @@ name = re.search(r"## Work item #\d+: (\w+)", brief).group(1)
 with open(os.path.join(os.environ["QT_DIR"], name + ".brief"), "w", encoding="utf-8") as f:
     f.write(brief)
 print(json.dumps({"verdict": "accept", "summary": "Fine.", "findings": [],
-                  "quality": {"C2": "no: a.py:3", "C4": "yes"}}))
+                  "quality": {"F3": "no: a.py:3", "C4": "yes"}}))
 '''
 
 
@@ -106,21 +116,27 @@ c["providers"]["fake-review"] = {"kind": "agent", "cmd": rev, "plan_cmd": rev, "
                                  "local": False, "max_concurrent": 4}
 t = {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vram_gb": 0,
      "tiers": {x: {"provider": "fake-impl", "model": f"m-{x}"} for x in ("cheap", "mid", "top")}}
-c["task_types"] = {"bugfix": t, "feature": dict(t)}
+c["task_types"] = {"bugfix": t, "feature": dict(t), "debugging": dict(t, brief=C.DEBUGGING_BRIEF)}
 c["review"] = {"enabled": True, "provider": "fake-review", "model": "rev", "max_rounds_per_tier": 2}
 c["batch"]["auto"] = False
 e.cfg.update(c)
 
 fix = e.create_item("fix", task_type="bugfix", files=["fix.py"], pass_mark="done, with docs")
 feat = e.create_item("feature", task_type="feature", files=["feature.py"], pass_mark="done, with docs")
+dbg = e.create_item("debug", task_type="debugging", files=["debug.py"], pass_mark="cause named, with docs")
 wait(lambda: e.store.get("work_items", fix)["status"] == "ready"
-     and e.store.get("work_items", feat)["status"] == "ready", "both items are ready")
+     and e.store.get("work_items", feat)["status"] == "ready"
+     and e.store.get("work_items", dbg)["status"] == "ready", "all three items are ready")
 fix_row, feat_row = e.store.get("work_items", fix), e.store.get("work_items", feat)
-assert fix_row["status"] == "ready" and json.loads(fix_row["quality"])["answers"] == {"C2": "no: a.py:3", "C4": "yes"}, dict(fix_row)
+assert fix_row["status"] == "ready" and json.loads(fix_row["quality"])["answers"] == {"F3": "no: a.py:3"}, dict(fix_row)
 assert feat_row["quality"] == "", dict(feat_row)
 fix_brief = open(os.path.join(AD, "fix.brief"), encoding="utf-8").read()
 feat_brief = open(os.path.join(AD, "feature.brief"), encoding="utf-8").read()
-assert "## Quality questions (trial)" in fix_brief and "- C2: " in fix_brief
+assert "## Quality questions (trial)" in fix_brief and "- F3: " in fix_brief
 assert "## Quality questions" not in feat_brief
+# A debugging session's prompt carries the debugging brief, and its review asks the fix questions.
+dbg_impl = open(os.path.join(AD, "debug.impl"), encoding="utf-8").read()
+assert "## How debugging work runs here" in dbg_impl and "CAUSE: not proven" in dbg_impl
+assert "- F3: " in open(os.path.join(AD, "debug.brief"), encoding="utf-8").read()
 e.stop()
 print("ok")

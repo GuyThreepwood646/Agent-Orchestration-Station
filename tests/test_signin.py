@@ -70,6 +70,12 @@ def check_faults(e):
     ssl = ('{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":null,'
            '"result":"API Error: Unable to connect to API: SSL certificate hostname mismatch"}')
     assert providers.fault(claude, ssl)["kind"] == "connection"
+    # A Claude 5xx is the service's fault (a connection, held briefly); a 400 is the agent's own.
+    over = ('{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":529,'
+            '"result":"API Error: 529 Overloaded"}')
+    assert providers.fault(claude, over)["kind"] == "connection", "a 529 is the provider's fault"
+    bad = over.replace("529", "400")
+    assert providers.fault(claude, bad) is None, "a 400 is the agent's, not a provider fault"
 
     # A session stopped by a usage limit: queued again with no round used, its provider held until Resume now.
     e.set_paused(True)

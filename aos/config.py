@@ -81,9 +81,20 @@ grid, greybox blockouts, collision meshes, simple geometric props) and edits to 
 ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES_V23 + """ The pass_mark of a prop the player
 sees asks for a preview render from the distance and eye height it is seen at in the game: a close-up hides
 detail too small to read there."""
-# Before task_types_version 24, debugging and ui had no notes.
-DEBUGGING_PLAN_NOTES = """when the cause is unknown, ask for a logged reason on every silent early return on the
+# Before task_types_version 24, debugging and ui had no notes. Before task_types_version 28, debugging had only
+# the first sentence below: DEBUGGING_PLAN_NOTES_V27 is that text, and a stored copy of it is renewed by the 28 step.
+DEBUGGING_PLAN_NOTES_V27 = """when the cause is unknown, ask for a logged reason on every silent early return on the
 failing path, and the cause named from that log, before any fix."""
+DEBUGGING_PLAN_NOTES = DEBUGGING_PLAN_NOTES_V27 + (
+    " When the failing path needs Unity or the running app, plan two items: this one adds the reading, a run item "
+    "(depends_on it) produces it, and only then a bugfix.")
+# The debugging brief (task_types_version 28): the cause is the deliverable, and a fix without a proven cause is
+# not done. A brief the owner wrote stays; an empty one gets this.
+DEBUGGING_BRIEF = """## How debugging work runs here
+- The deliverable is the cause, proven, then the fix. A fix without a proven cause is not done.
+- Proof is a reading: a log line, a failing test or a picture that shows the fault, and the same reading showing it gone or, when you cannot run it here, the exact reading the next run must show.
+- If you cannot run the failing path here, do not guess a fix. Add the logging or the failing test that will name the cause on the next run, and report STATUS: complete with 'CAUSE: not proven; the next run of <what> will show <which line>'. That is a finished item of this type.
+- Report: CAUSE: <one sentence> at file:line, the reading that proves it, why earlier fixes of this fault missed it (or 'none tried'), then the usual lines."""
 UI_PLAN_NOTES = """for a text on screen, list every place it comes from and every state it shows in. A key or button
 it names is read from the input bindings, never typed in."""
 UNITY_SCENE_PLAN_NOTES = """Unity work an agent can do by editing text: C# (game code and editor
@@ -772,7 +783,7 @@ DEFAULTS = {
                                 plan_notes=VGAC_PLAN_NOTES, plan_needs=["unity_project", "skill:vgac-unity-assets"]),
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Find and fix the cause of a failure that is not yet understood",
-                                plan_notes=DEBUGGING_PLAN_NOTES),
+                                brief=DEBUGGING_BRIEF, plan_notes=DEBUGGING_PLAN_NOTES),
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Screens and flows; follow with a visual-check item",
                                 allow_commands=[BROWSE_HELPER], plan_notes=UI_PLAN_NOTES),
@@ -847,7 +858,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 27,         # 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 28,         # 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1545,6 +1556,13 @@ class Config:
                     br = tt.get("brief") if isinstance(tt, dict) else None
                     if isinstance(br, str) and "--then" not in br and br.count(UNITY_NO_QUIT) == 1:
                         tt["brief"] = br.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
+            if loaded_version < 28:         # debugging: the cause first (an empty brief only; the owner's stays)
+                tt = self.data["task_types"].get("debugging")
+                if isinstance(tt, dict):
+                    if not tt.get("brief"):
+                        tt["brief"] = DEBUGGING_BRIEF
+                    if tt.get("plan_notes") == DEBUGGING_PLAN_NOTES_V27:
+                        tt["plan_notes"] = DEBUGGING_PLAN_NOTES
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

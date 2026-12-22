@@ -595,7 +595,7 @@ def test_audio_type_and_game_foundations_are_planned():
     pb = DEFAULTS["task_types"]["playtest"]["brief"]
     assert "time to first input" in pb and pb.index("guess the numbers") < pb.index("End the report with exactly")
     assert "guess the numbers" in C.PLAYTEST_KIT_BRIEF
-    assert DEFAULTS["task_types_version"] == 27
+    assert DEFAULTS["task_types_version"] == 28
 
 
 def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
@@ -687,6 +687,25 @@ def test_migration_to_27_renews_the_scene_and_kit_blocks_and_keeps_the_owners_li
     t = engine(repo).cfg["task_types"]
     assert t["scene-check"]["brief"] == C.PLAY_BRIEF + C.SCENE_CHECK_BRIEF + "My own line.\n", t["scene-check"]["brief"]
     assert t["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF_KIT + "My own line.\n", t["playtest"]["brief"]
+
+
+def test_migration_to_28_adds_the_debugging_brief_and_keeps_the_owners():
+    from aos import config as C
+    repo = make_repo("mig28", UNITY)
+    e = engine(repo)
+    tt = e.cfg.data["task_types"]
+    tt["debugging"]["brief"] = ""                  # a stored type from before the brief existed
+    tt["debugging"]["plan_notes"] = C.DEBUGGING_PLAN_NOTES_V27
+    e.cfg.data["task_types_version"] = 27
+    e.cfg.save()
+    t = engine(repo).cfg["task_types"]
+    assert t["debugging"]["brief"] == C.DEBUGGING_BRIEF, t["debugging"]["brief"]
+    assert t["debugging"]["plan_notes"] == C.DEBUGGING_PLAN_NOTES
+    e2 = engine(repo)
+    e2.cfg.data["task_types"]["debugging"]["brief"] = "My own debugging rules.\n"
+    e2.cfg.data["task_types_version"] = 27
+    e2.cfg.save()
+    assert engine(repo).cfg["task_types"]["debugging"]["brief"] == "My own debugging rules.\n"
 
 
 if __name__ == "__main__":
