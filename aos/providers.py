@@ -1199,9 +1199,14 @@ def parse_usage(text):
     Antigravity ends with a result carrying usage (no cost). Text-mode CLIs (Ollama) report nothing.
     Also "turns" (the model turns Claude's result event counts; the key is absent for other CLIs) and
     "rate_limits" (how many rate_limit_event lines reported a status other than "allowed"; the key is absent
-    when there were none). Callers read both with .get()."""
+    when there were none). Callers read both with .get().
+    Plan limit use (Claude on a subscription): "util_5h_first", "util_5h_last", "util_7d_first", "util_7d_last"
+    (fractions 0 to 1, the first and last the rate_limit_event lines gave for the five-hour and seven-day windows)
+    and "limit_worst" (the worst status seen); each key is absent when the log has no such figure.
+    Antigravity's output_tokens already include its thinking, so it is stored as it is."""
     best, codex = None, None
     rate_limits = 0
+    util, worst = {}, None
     for line in strip_terminal_codes(text).splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -1215,6 +1220,16 @@ def parse_usage(text):
             status = info.get("status") if isinstance(info, dict) else None
             if isinstance(status, str) and status and status != "allowed":
                 rate_limits += 1
+            if isinstance(info, dict):
+                wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {}
+                for key, name in (("5h", "five_hour"), ("7d", "seven_day")):
+                    w = wins.get(name)
+                    v = w.get("utilization") if isinstance(w, dict) else None
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        util.setdefault(key, [v, v])[1] = v
+                    for st in (w.get("status") if isinstance(w, dict) else None, status):
+                        if isinstance(st, str) and st and LIMIT_RANK.get(st, 2) > LIMIT_RANK.get(worst, -1):
+                            worst = st
             continue
         if obj.get("type") == "turn.completed" and isinstance(obj.get("usage"), dict):
             # Codex: one per turn; cached_input_tokens is part of input_tokens. No cost is reported.
@@ -1234,7 +1249,7 @@ def parse_usage(text):
             best = {"input": int(u.get("input_tokens") or 0),
                     "cache_read": int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens") or 0),
                     "cache_write": int(u.get("cache_creation_input_tokens") or 0),
-                    "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
+                    "output": int(u.get("output_tokens") or 0),
                     "cost_usd": obj.get("total_cost_usd", res.get("total_cost_usd"))}
             turns = obj.get("num_turns", res.get("num_turns"))
             if isinstance(turns, int) and not isinstance(turns, bool):
@@ -1242,7 +1257,47 @@ def parse_usage(text):
     found = best or codex
     if found and rate_limits:
         found["rate_limits"] = rate_limits
+    if found:
+        for key, (first, last) in util.items():
+            found[f"util_{key}_first"], found[f"util_{key}_last"] = first, last
+        if worst:
+            found["limit_worst"] = worst
     return found
+
+
+# How bad a rate-limit status is, for the worst one a session saw; a status not listed ranks as 2.
+LIMIT_RANK = {"allowed": 0, "allowed_warning": 1, "rejected": 3}
+
+
+def effort_of(provider, cmd):
+    """The effort level a built command asked for, or "" when it carries none: found by the provider's own
+    effort_args template (Claude: --effort X; Codex: -c model_reasoning_effort=X)."""
+    args = effort_args(provider)
+    cmd = [str(a) for a in cmd]
+    for i, a in enumerate(args):
+        if "{effort}" not in a:
+            continue
+        if a == "{effort}" and i:
+            flag = args[i - 1]
+            for j, c in enumerate(cmd[:-1]):
+                if c == flag:
+                    return cmd[j + 1]
+        else:
+            pre = a.split("{effort}")[0]
+            for c in cmd:
+                if c.startswith(pre) and len(c) > len(pre):
+                    return c[len(pre):]
+    return ""
+
+
+def effort_record(provider, cmd):
+    """What to store as a session's effort: the level the command asked for; else the CLI's default by name
+    with " (default)" when the provider entry documents one ("default_effort"); else "default"."""
+    asked = effort_of(provider, cmd)
+    if asked:
+        return asked
+    named = str(provider.get("default_effort") or "").strip()
+    return f"{named} (default)" if named else "default"
 
 
 def api_error(out):

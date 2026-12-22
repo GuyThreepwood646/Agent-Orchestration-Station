@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS request_changes (
 );
 -- One row per goal run (aos/goalrun.py writes it at each wave and when the run ends), keyed by when it started.
 -- Spend counts the run's own sessions (see goalrun.run_totals); unpriced sessions are counted in unpriced, not in
--- cost_usd. cost_est stays empty until sessions carry an estimate. est is 1 for a row rebuilt from the events:
+-- cost_usd. cost_est is the sum of the sessions' list-price estimates (empty when none has one). est is 1 for a row rebuilt from the events:
 -- its numbers are an estimate by time, not by plan.
 CREATE TABLE IF NOT EXISTS goal_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL NOT NULL UNIQUE, ended REAL, goal TEXT NOT NULL DEFAULT '',
@@ -214,7 +214,14 @@ class Store:
                      ("model_fixes", "INTEGER NOT NULL DEFAULT 0"),
                      # Assistant replies in the log and the output tokens they hold, for the effort watch
                      # in Reports (a Claude stream-json log; 0 when it has no assistant records).
-                     ("replies", "INTEGER NOT NULL DEFAULT 0"), ("reply_out", "INTEGER NOT NULL DEFAULT 0")],
+                     ("replies", "INTEGER NOT NULL DEFAULT 0"), ("reply_out", "INTEGER NOT NULL DEFAULT 0"),
+                     # Plan limit use a Claude subscription log gave (fractions 0 to 1): the five-hour and
+                     # seven-day windows at the first and the last rate_limit_event, and the worst status seen.
+                     ("util_5h_first", "REAL"), ("util_5h_last", "REAL"), ("util_7d_first", "REAL"),
+                     ("util_7d_last", "REAL"), ("limit_worst", "TEXT"),
+                     # What the session would cost at the provider's dated list prices (providers.<name>.prices
+                     # with "est": true), for a CLI that reports no cost. An estimate: never in cost_usd.
+                     ("cost_est", "REAL")],
     }
 
     def _migrate(self):

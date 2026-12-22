@@ -541,6 +541,14 @@ DEFAULTS = {
                          "-p=Read the request in {brief_file} and answer it exactly as it asks."],
             "resume_args": ["--conversation", "{conv}"],
             "hooks": "agy",
+            # Dated list prices, USD per million tokens, used only to ESTIMATE a session's cost (the CLI reports
+            # none): the estimate goes to sessions.cost_est, never to cost_usd, and "est" marks these rows as
+            # shipped. A price you set here without "est" is treated as a real price and wins. Gemini cache-write
+            # prices change on 2027-01-12, so the input price stands in for them.
+            "prices_date": "2026-12-21",
+            "prices": {"gemini-4-neon": {"input": 3.0, "output": 15.0, "cache_read": 0.15, "est": True},
+                       "gemini-4-carbon": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "est": True},
+                       "gemini-4-hydrogen": {"input": 1.5, "output": 7.5, "cache_read": 0.075, "est": True}},
             "models_cmd": ["agy", "models"],
             "models": [],
             "prompt_via": "arg",
@@ -559,6 +567,14 @@ DEFAULTS = {
             # Codex resumes with a subcommand (`codex exec resume <id>`), not a flag: each run starts fresh.
             "resume_args": [],
             "effort_args": ["-c", "model_reasoning_effort={effort}"],
+            # The level Codex runs at when none is passed (stored as "medium (default)").
+            "default_effort": "medium",
+            # Dated list prices (see antigravity); an estimate only, for sessions.cost_est.
+            "prices_date": "2026-12-21",
+            "prices": {"gpt-6.3-astra": {"input": 8.0, "cache_read": 0.40, "output": 40.0, "est": True},
+                       "gpt-6.2-sol": {"input": 2.0, "cache_read": 0.10, "output": 10.0, "est": True},
+                       "gpt-6.1-terra": {"input": 1.0, "cache_read": 0.05, "output": 5.0, "est": True},
+                       "gpt-6-luna": {"input": 0.10, "cache_read": 0.01, "output": 0.50, "est": True}},
             # Levels AOS offers; each model's own list (from `codex debug models`) narrows it. "ultra" is left
             # out: it hands work to sub-agents of its own, outside AOS's scheduling.
             "efforts": ["low", "medium", "high", "xhigh", "max"],

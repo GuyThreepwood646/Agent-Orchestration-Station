@@ -183,7 +183,7 @@ def run_totals(stores, run, check_items=(), now=None):
         end, that is about no item (the run's own plans and chat) - the only part counted by time.
     A run that is a goal check's extra wave reuses its plans' ids: only sessions that started after it count,
     so the earlier run's work is not counted twice. Unpriced sessions (cost_usd NULL) are left out of
-    cost_usd and counted in unpriced. cost_est stays None until sessions carry an estimate."""
+    cost_usd and counted in unpriced. cost_est is the sessions' list-price estimates (None when none has one)."""
     start = float(run.get("started") or 0)
     end = float(run.get("ended") or now or time.time())
     plans, marks = _plan_marks(run)
@@ -206,7 +206,7 @@ def run_totals(stores, run, check_items=(), now=None):
             args += sorted(ids)
         mine = f"(SELECT id FROM work_items WHERE {' OR '.join(conds)})" if conds else "(SELECT -1)"
         r = st.query(
-            "SELECT COUNT(*) n, COALESCE(SUM(cost_usd), 0) c, COALESCE(SUM(cost_usd IS NULL), 0) u, "
+            "SELECT COUNT(*) n, COALESCE(SUM(cost_usd), 0) c, COALESCE(SUM(cost_usd IS NULL), 0) u, SUM(cost_est) e, "
             "COALESCE(SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)"
             "+COALESCE(tok_out,0)), 0) t FROM sessions WHERE "
             f"((work_item_id IN {mine} OR about_item IN {mine}) AND started >= ?) "
@@ -218,6 +218,8 @@ def run_totals(stores, run, check_items=(), now=None):
         out["tokens"] += r["t"] or 0
         out["cost_usd"] += float(r["c"] or 0)
         out["unpriced"] += r["u"] or 0
+        if r["e"] is not None:
+            out["cost_est"] = (out["cost_est"] or 0.0) + float(r["e"])
     return out
 
 
@@ -304,6 +306,7 @@ class GoalRunMixin:
                 "waves": run.get("wave") or 0, "plan_ids": json.dumps(plans), "items_planned": items["planned"],
                 "items_merged": items["merged"], "items_cancelled": items["cancelled"], "came_back": items["back"],
                 "sessions": tot["sessions"], "tokens": tot["tokens"], "cost_usd": round(tot["cost_usd"], 5),
+                "cost_est": None if tot["cost_est"] is None else round(tot["cost_est"], 5),
                 "unpriced": tot["unpriced"], "hours_elapsed": (end - float(run["started"])) / 3600,
                 "hours_owner": owner / 3600, "goal_check": verdict, "last_loop": str(gate.get("loop") or ""),
                 "last_fun": gate.get("fun") if isinstance(gate.get("fun"), float) else None,
