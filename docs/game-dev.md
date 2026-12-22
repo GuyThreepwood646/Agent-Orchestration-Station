@@ -196,6 +196,19 @@ generator and the audit and commits what they make.
   A repeat of the session's own last run is answered from its saved result without starting Unity when nothing in
   Assets, Packages or ProjectSettings changed and the last two runs (the first repeat always runs) ended with the same
   code. The answer says Unity was not started; `--force` runs it. Another session, an edit, a crash or timeout always runs.
+  **Several methods in one start.** Every call starts the editor again (about 40 seconds before the method
+  runs), so the sessions are told to combine the runs they need: `-executeMethod A.B.Check --then A.B.Capture
+  --then A.B.Run` runs the methods in order in one start and stops at the first failure; the exit code is
+  that failure's and the output lists each method as ok, FAILED or not run. Unity runs one `-executeMethod`
+  per start, so for such a call the wrapper puts a small Editor script, `AosThenRunner`, in `Assets/_AosThen`
+  for the length of the run; it calls each method by name and is removed, with its `.meta` files, when the
+  run ends (a leftover from a killed wrapper goes at the next run). The folder is also listed in the
+  project's `.git/info/exclude`, so it never reaches a commit. Each method must finish inside its own call;
+  one that works over several frames, or calls `EditorApplication.Exit` (which ends Unity, so it goes last
+  or alone), goes in its own call. If Unity exits with code 0 before every method is ok, the wrapper returns 3
+  and names the method that ended Unity and those that did not run; that code is also the saved result.
+  `--no-quit` and `-runTests` are refused with `--then`. A combined call has its own saved result, as above. Sessions are told to wait on the wrapper and
+  not to start Unity in the background and poll.
   Unity starts with a graphics device (still batch mode, no window), so Editor code can render
   pictures to check with the look command; set the task type's `graphics` to false for `-nographics`.
 - It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.
