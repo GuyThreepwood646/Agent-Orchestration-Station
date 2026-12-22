@@ -340,20 +340,33 @@ assert PLAYTEST_BRIEF.count(PLAYTEST_END_LINES) == 1
 # The playtest brief from task_types_version 23 on: the kit text, then three last lines that say what the
 # verdicts rest on (goalrun reads them). Stored briefs from before (PLAYTEST_BRIEF) move to it only when
 # they were not edited.
-PLAYTEST_BRIEF_KIT = PLAYTEST_BRIEF[:PLAYTEST_BRIEF.index(PLAYTEST_END_LINES)] + PLAYTEST_KIT_BRIEF + \
-    """End the report with exactly these three lines:
+PLAYTEST_KIT_TAIL = """End the report with exactly these three lines:
 BASIS: played | partly played | code only  (code only: you ran no journey)
 LOOP: works | broken  (works: a player can go round the core loop from the boot scene unaided)
 FUN: <0 to 10>/10  (against the design brief's fun bar; name the evidence in the report)
 Score FUN, always out of 10, only when BASIS is played or partly played; otherwise write FUN: not scored.
 """
-SCENE_CHECK_BRIEF = """## What this check proves
+_PLAYTEST_HEAD = PLAYTEST_BRIEF[:PLAYTEST_BRIEF.index(PLAYTEST_END_LINES)] + PLAYTEST_KIT_BRIEF
+# Before task_types_version 27 (renewed by _renew_briefs, as SCENE_CHECK_BRIEF_V26 is).
+PLAYTEST_BRIEF_KIT_V26 = _PLAYTEST_HEAD + PLAYTEST_KIT_TAIL
+PLAYTEST_BRIEF_KIT = _PLAYTEST_HEAD + ("Score against the design brief's fun bar only. If you also use the kit's "
+                                       "own checklist, report it in the body, never on the FUN line.\n") + PLAYTEST_KIT_TAIL
+# The scene-check brief before task_types_version 27, when its last line was a free form. Stored briefs
+# that still hold it are renewed first (_renew_briefs), so the migrations below match the current text.
+SCENE_CHECK_BRIEF_V26 = """## What this check proves
 Does the game look right where the player sees it? Capture the scenes the item lists from the player
 camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
 Judge scale against the player, composition, readability of what matters, lighting and mood against the
 art bible and the design brief's tone, with the art-director skill. Single-asset sheets do not count.
 End the report with exactly this line:
 SCENE: <problems a player would notice>
+"""
+SCENE_CHECK_BRIEF = """## What this check proves
+Does the game look right where the player sees it? Capture the scenes the item lists from the player
+camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
+Judge scale against the player, composition, readability of what matters, lighting and mood against the
+art bible and the design brief's tone, with the art-director skill. Single-asset sheets do not count.
+End the report with exactly this line: `SCENE: PASS` or `SCENE: FAIL <n>` where n is the number of problems a player would notice; list them above it, numbered.
 """
 PILLAR_REVIEW_BRIEF = """## What this check proves
 Does the game still say what the design means it to say? Read the design brief, the GDD's pillars and
@@ -630,7 +643,8 @@ DEFAULTS = {
     # row that queue nothing before AOS stops asking and tells you. goal_check: one read-only review compares
     # the goal with what was merged before it counts as done.
     "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
-                  "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True},
+                  "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True, "scene_fail_limit": 0,
+                  "routes_gate": False},
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
@@ -833,7 +847,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 26,         # 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 27,         # 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1251,6 +1265,8 @@ def tidy(data):
         gr["max_spend_usd"] = _number(gr.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)
         gr["idle_plan_minutes"] = _number(gr.get("idle_plan_minutes"), base["idle_plan_minutes"], 0, 1440, float)
         gr["idle_plan_limit"] = _number(gr.get("idle_plan_limit"), base["idle_plan_limit"], 1, 100, int)
+        gr["scene_fail_limit"] = _number(gr.get("scene_fail_limit"), base["scene_fail_limit"], 0, 100, int)
+        gr["routes_gate"] = bool(gr.get("routes_gate", base["routes_gate"]))
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:
@@ -1335,6 +1351,18 @@ def _newer_claude_models(data):
                 vision[k] = CLAUDE_MODELS_V24.get(vision[k], vision[k])
 
 
+def _renew_briefs(data):
+    """task_types_version 27: the scene check and the playtest kit give fixed verdict lines. Each old block that
+    a stored brief holds is swapped for the new one, and text the owner added around it stays. Done first, so the
+    migrations below match the briefs as they match the current text."""
+    for tt in (data.get("task_types") or {}).values():
+        br = tt.get("brief") if isinstance(tt, dict) else None
+        if isinstance(br, str):
+            for old, new in ((SCENE_CHECK_BRIEF_V26, SCENE_CHECK_BRIEF), (PLAYTEST_BRIEF_KIT_V26, PLAYTEST_BRIEF_KIT)):
+                br = br.replace(old, new)
+            tt["brief"] = br
+
+
 class Config:
     def __init__(self, repo):
         self._saves = 0
@@ -1373,6 +1401,8 @@ class Config:
         if loaded_version < DEFAULTS["task_types_version"]:
             from . import skills
             installed = skills.discover(self.repo)
+            if loaded_version < 27:         # the scene check and playtest kit say fixed verdict lines
+                _renew_briefs(self.data)
             moved = self._migrated_packs() if loaded_version < 11 and self.data.get("packs") is None else None
             for name, tt in DEFAULTS["task_types"].items():
                 if name not in self.data["task_types"]:
