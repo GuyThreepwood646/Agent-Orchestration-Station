@@ -121,6 +121,18 @@ os.remove(os.path.join(git_ops.pool_dirs(root)[0], ".git"))
 assert git_ops.take_parked(repo, root, os.path.join(root, "s12-item12"), "agent/12", "main") == (True, "")
 assert git_ops.sweep_pool(repo, root, 0) == 1
 
+# a failure after the switch removes the branch this call made, so the full checkout can use the name
+git_ops.add_worktree(repo, os.path.join(root, "s15-item15"), "agent/15", "main")
+assert not git_ops.park_worktree(repo, os.path.join(root, "s15-item15"), root, 2)
+real = git_ops._pristine
+git_ops._pristine = lambda p: False
+try:
+    assert git_ops.take_parked(repo, root, os.path.join(root, "s16-item16"), "agent/16", "main")[0] is False
+finally:
+    git_ops._pristine = real
+git_ops.add_worktree(repo, os.path.join(root, "s16-item16"), "agent/16", "main")
+git_ops.sweep_pool(repo, root, 0)
+
 # a branch that already exists is refused, not reset, and is not deleted
 git_ops.add_worktree(repo, os.path.join(root, "s13-item13"), "agent/13", "main")
 assert not git_ops.park_worktree(repo, os.path.join(root, "s13-item13"), root, 2)

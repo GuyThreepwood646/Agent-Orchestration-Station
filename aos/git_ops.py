@@ -334,7 +334,7 @@ def take_parked(repo, root, path, branch, base):
     mine = _common(repo)
     why = "no parked folder"
     for pool in pool_dirs(root):
-        where = pool
+        where, made = pool, False
         try:
             gd = _gitdir(pool)
             if _common(pool) != mine:
@@ -347,6 +347,7 @@ def take_parked(repo, root, path, branch, base):
                 git(repo, "worktree", "move", pool, path)
             where = path
             git(path, "checkout", "-q", "-f", "-b", branch, base)
+            made = True                                   # this call made the branch: it removes it on failure
             git(path, "clean", "-q", "-ffdx")
             if uses_lfs(path):
                 git(path, "lfs", "checkout", check=False)
@@ -355,9 +356,11 @@ def take_parked(repo, root, path, branch, base):
             return True, ""
         except (GitError, OSError) as e:
             why = f"{os.path.basename(pool)}: {str(e).strip()[:200]}"
-            remove_worktree(repo, where)
+            remove_worktree(repo, where, branch if made else None)
             shutil.rmtree(where, ignore_errors=True)
             prune(repo)
+            if made:
+                git(repo, "branch", "-D", branch, check=False)
             if os.path.exists(where):
                 return False, why + " (could not remove it)"
     return False, why

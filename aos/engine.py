@@ -10909,7 +10909,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             lim = int(self.cfg["limits"].get("max_sessions") or 0)
             if not self.local_mode and path:
                 why = git_ops.release_worktree(self.repo, path, self.cfg.worktree_root, lim, branch, owner)
-                if why:
+                if why and not git_ops.is_lane(path):
                     self.log("engine", f"{os.path.basename(path)} removed, not parked: {why}")
                 return not why
         except Exception as e:
