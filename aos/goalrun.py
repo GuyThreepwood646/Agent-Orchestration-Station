@@ -19,7 +19,7 @@ import threading
 import time
 
 from .deadlock import DEP_DONE
-from .status import PROGRESSING
+from .status import MERGED, PROGRESSING, WAITS_ON_YOU
 
 KV = "goal_run"
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
@@ -167,6 +167,60 @@ def fun_bar(brief):
 CODE_ONLY = "the playtest only read code, so its LOOP and FUN do not count"
 
 
+def _plan_marks(run):
+    plans = [p for p in (run.get("plans") or []) if p]
+    return plans, ",".join("?" * len(plans))
+
+
+def run_totals(stores, run, check_items=(), now=None):
+    """What a goal run's own work cost, summed over the stores of its workspace members: the one sum behind
+    both the spend limit and the ledger. A session is the run's when
+      - its work item belongs to one of the run's plan ids (work_items.plan_id). Retries, split parts and
+        later attempts keep their item's plan id, so they count; so does the goal check's item (check_items,
+        which has no plan id, and its retries);
+      - or it is a consult about such an item (sessions.about_item), whatever plan id the consult carries;
+      - or it is an orchestrator session of a chapter open during the run, started between the run's start and
+        end, that is about no item (the run's own plans and chat) - the only part counted by time.
+    A run that is a goal check's extra wave reuses its plans' ids: only sessions that started after it count,
+    so the earlier run's work is not counted twice. Unpriced sessions (cost_usd NULL) are left out of
+    cost_usd and counted in unpriced. cost_est stays None until sessions carry an estimate."""
+    start = float(run.get("started") or 0)
+    end = float(run.get("ended") or now or time.time())
+    plans, marks = _plan_marks(run)
+    out = {"sessions": 0, "tokens": 0, "cost_usd": 0.0, "unpriced": 0, "cost_est": None}
+    low = start if run.get("single") else 0
+    for st in stores:
+        ids = {int(i) for i in check_items}
+        for _ in range(4):              # the check item's retries, each a child of the attempt before
+            more = {r["id"] for r in st.query(f"SELECT id FROM work_items WHERE parent_id IN "
+                                              f"({','.join('?' * len(ids))})", tuple(ids))} - ids if ids else set()
+            if not more:
+                break
+            ids |= more
+        conds, args = [], []
+        if plans:
+            conds.append(f"plan_id IN ({marks})")
+            args += plans
+        if ids:
+            conds.append(f"id IN ({','.join('?' * len(ids))})")
+            args += sorted(ids)
+        mine = f"(SELECT id FROM work_items WHERE {' OR '.join(conds)})" if conds else "(SELECT -1)"
+        r = st.query(
+            "SELECT COUNT(*) n, COALESCE(SUM(cost_usd), 0) c, COALESCE(SUM(cost_usd IS NULL), 0) u, "
+            "COALESCE(SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)"
+            "+COALESCE(tok_out,0)), 0) t FROM sessions WHERE "
+            f"((work_item_id IN {mine} OR about_item IN {mine}) AND started >= ?) "
+            "OR (role='orchestrator' AND work_item_id IS NULL AND about_item IS NULL AND chapter_id IN "
+            "(SELECT id FROM chapters WHERE started <= ? AND (ended IS NULL OR ended >= ?)) "
+            "AND started >= ? AND started <= ?)",
+            (*args, *args, low, end, start, start, end))[0]
+        out["sessions"] += r["n"]
+        out["tokens"] += r["t"] or 0
+        out["cost_usd"] += float(r["c"] or 0)
+        out["unpriced"] += r["u"] or 0
+    return out
+
+
 class GoalRunMixin:
     _check_lock = threading.RLock()     # the records are written by the scheduler, a plan and your answer
 
@@ -176,6 +230,84 @@ class GoalRunMixin:
     def _save_run(self, run):
         run["ts"] = time.time()
         self.store.kv_set(KV, json.dumps(run))
+        self._ledger(run)
+
+    def _check_item_ids(self, run):
+        """The goal check's item (and its report) for this run, which carry no plan id."""
+        try:
+            recs = json.loads(self.store.kv_get(CHECKS_KV) or "{}")
+        except ValueError:
+            return []
+        return [i for r in recs.values() if r.get("run") == run.get("started") for i in (r.get("item"), r.get("report"))
+                if i]
+
+    def _ledger(self, run):
+        """Write the run's goal_runs row. Only when something the row shows changed, or a minute has passed;
+        never raises: a ledger failure must not stop a run."""
+        try:
+            key = (run.get("state"), run.get("wave"), tuple(run.get("plans") or ()), run.get("ended"),
+                   run.get("checked"), len(run.get("gates") or ()))
+            seen = self.__dict__.setdefault("_ledger_seen", {})
+            last = seen.get(run.get("started"))
+            if last and last[0] == key and time.time() - last[1] < 60:
+                return
+            seen[run.get("started")] = (key, time.time())
+            self.store.goal_run_save(self._ledger_row(run))
+        except Exception as ex:
+            try:
+                if run.get("started") not in self.__dict__.setdefault("_ledger_failed", set()):
+                    self._ledger_failed.add(run.get("started"))
+                    self.log("orchestrator", f"goal run ledger: the row could not be written ({ex!r})")
+            except Exception:
+                pass
+
+    def _ledger_row(self, run):
+        now = time.time()
+        end = float(run.get("ended") or now)
+        stores = [e.store for _, e in self.workspace_members()]
+        tot = run_totals(stores, run, self._check_item_ids(run), now)
+        plans, marks = _plan_marks(run)
+        items = {"planned": 0, "merged": 0, "cancelled": 0, "back": 0}
+        waits = []
+        for st in stores:
+            if not plans:
+                break
+            for r in st.query(f"SELECT status, parent_id FROM work_items WHERE plan_id IN ({marks})", tuple(plans)):
+                if not r["parent_id"]:
+                    items["planned"] += 1
+                items["merged"] += r["status"] in MERGED
+                items["cancelled"] += r["status"] == "cancelled"
+                items["back"] += r["status"] == "sent_back"
+            rows = st.query(f"SELECT item_id, ts, status FROM item_status WHERE item_id IN (SELECT id FROM work_items "
+                            f"WHERE plan_id IN ({marks})) ORDER BY item_id, ts", tuple(plans))
+            for i, r in enumerate(rows):
+                nxt = rows[i + 1] if i + 1 < len(rows) and rows[i + 1]["item_id"] == r["item_id"] else None
+                if r["status"] in WAITS_ON_YOU:
+                    waits.append((max(r["ts"], run["started"]), min(nxt["ts"] if nxt else end, end)))
+        owner, edge = 0.0, 0.0                  # the union of the waiting spans, so two items waiting count once
+        for a, b in sorted(w for w in waits if w[1] > w[0]):
+            a = max(a, edge)
+            if b > a:
+                owner, edge = owner + b - a, b
+        gate = (run.get("gates") or [{}])[-1]
+        why = run.get("why") or ""
+        verdict = "not met" if run.get("state") == "unmet" else "met" if "goal is met" in why else \
+            "no answer" if run.get("checked") else ""
+        findings = None
+        if run.get("ended"):
+            try:
+                findings = len(self.open_findings())
+            except Exception:
+                pass
+        return {"started": run["started"], "ended": run.get("ended"), "goal": run.get("goal") or "",
+                "epic": run.get("epic") or "", "state": run.get("state") or "", "why": why,
+                "waves": run.get("wave") or 0, "plan_ids": json.dumps(plans), "items_planned": items["planned"],
+                "items_merged": items["merged"], "items_cancelled": items["cancelled"], "came_back": items["back"],
+                "sessions": tot["sessions"], "tokens": tot["tokens"], "cost_usd": round(tot["cost_usd"], 5),
+                "unpriced": tot["unpriced"], "hours_elapsed": (end - float(run["started"])) / 3600,
+                "hours_owner": owner / 3600, "goal_check": verdict, "last_loop": str(gate.get("loop") or ""),
+                "last_fun": gate.get("fun") if isinstance(gate.get("fun"), float) else None,
+                "open_findings": findings, "est": 0, "updated": now}
 
     def goal_runs_cfg(self):
         g = dict(self.cfg.data.get("goal_runs") or {})
@@ -655,6 +787,8 @@ class GoalRunMixin:
         return time.time() - run["starved_since"] >= STARVED_SECONDS
 
     def goal_run_spend(self, run):
+        # Every session since the run started, other work included: the limit's own count. The ledger's cost_usd
+        # counts only the run's own sessions (run_totals); the limit moves to that sum only once approved.
         return sum(float(e.store.query("SELECT COALESCE(SUM(cost_usd), 0) s FROM sessions WHERE started >= ?",
                                        (float(run.get("started") or 0),))[0]["s"] or 0)
                    for _, e in self.workspace_members())

@@ -131,10 +131,56 @@ tick()
 wait(e, lambda: not e.planning)
 r = e.goal_run()
 assert r["wave"] == 3 and r["done"] and r["state"] == "running", r
+# The ledger: sessions of the run's own items count (a retry too), a consult about one counts, unrelated work
+# started during the run does not, unpriced sessions (and the run's two later planning calls) are counted apart.
+mine = wave_items(r)[0]["id"]
+retry = e.create_item("retry", "", "t", ["r.py"], status="queued", parent_id=mine)
+other = e.create_item("unrelated", "", "t", ["o.py"], status="queued")
+assert e.store.get("work_items", retry)["plan_id"] == e.store.get("work_items", mine)["plan_id"] != ""
+assert e.store.get("work_items", other)["plan_id"] == ""
+now = time.time()
+ses = lambda cost, **kw: e.store.insert("sessions", role=kw.pop("role", "implementer"), provider="rec", model="m",
+                                        status="done", started=now + 1, cost_usd=cost, tok_out=10, **kw)
+ses(1.25, work_item_id=mine)
+ses(0.5, work_item_id=retry)
+ses(0.25, role="orchestrator", about_item=mine)
+ses(None, work_item_id=mine)
+ses(9.0, work_item_id=other)
+ses(7.0)
 merge(wave_items(r))
 tick()
 r = e.goal_run()
 assert r["state"] == "done", r
+rows = e.store.query("SELECT * FROM goal_runs")
+assert len(rows) == 1 and rows[0]["started"] == r["started"] and rows[0]["state"] == "done", rows
+g = rows[0]
+hand = e.store.query("SELECT SUM(s.cost_usd) c, COUNT(*) n FROM sessions s JOIN work_items w ON s.work_item_id = w.id "
+                     "WHERE w.plan_id IN (%s)" % ",".join("?" * len(r["plans"])), tuple(r["plans"]))[0]
+assert abs(g["cost_usd"] - (hand["c"] + 0.25)) < 1e-6 and abs(g["cost_usd"] - 2.0) < 1e-6, (g, hand)
+assert g["unpriced"] == 3 and g["sessions"] == 6 and g["waves"] == 3 and g["cost_est"] is None and not g["est"], g
+assert g["items_merged"] >= 3 and g["items_planned"] == 3, g
+# An old database without the table opens and upgrades; its runs come back from the events, as estimates.
+import sqlite3  # noqa: E402
+from aos.store import Store  # noqa: E402
+old = os.path.join(WORK, "old.db")
+st = Store(old)
+st.event("orchestrator", "goal run started: wave 1 planned with 4 item(s); left after it: x")
+t0 = st.db.execute("SELECT MAX(ts) FROM events").fetchone()[0]
+st.insert("sessions", role="implementer", provider="p", model="m", status="done", started=t0 + 1, cost_usd=2.5)
+st.db.execute("INSERT INTO events (ts, kind, message) VALUES (?, 'orchestrator', 'goal run done: Epic 1, 2 wave(s)')",
+              (t0 + 5,))
+st.db.execute("DROP TABLE goal_runs")
+st.db.execute("DELETE FROM kv WHERE k='goal_runs_backfilled'")
+st.db.commit()
+st.db.close()
+st = Store(old)
+b = st.query("SELECT * FROM goal_runs")
+assert len(b) == 1 and b[0]["est"] == 1 and b[0]["state"] == "done" and b[0]["waves"] == 2 and b[0]["cost_usd"] == 2.5 \
+    and b[0]["items_planned"] == 4, b
+st.db.close()
+st = Store(old)
+assert len(st.query("SELECT * FROM goal_runs")) == 1, "the backfill runs once"
+st.db.close()
 ns = [x for x in e.needs_you() if x["kind"] == "goal_run"]
 assert len(ns) == 1 and "Goal run done: Epic 6" in ns[0]["text"], ns
 n = len(calls())
