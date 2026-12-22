@@ -42,7 +42,7 @@ adding the bot to groups, send /setjoingroups to @BotFather and choose Disable.
 
 ### Workspaces
 
-With a workspace open (several repositories, see the plan in docs/plan-multi-repo-workspaces.md), each card names its member, as "[web in Deck]",
+With a workspace open (several repositories, see [workspaces](workspaces.md)), each card names its member, as "[web in Deck]",
 and a workspace's own cards name the workspace, as "[workspace Deck]". Those cards are the held change set
 cards (Retry, Revert all in Local Mode, Hold) and the push cards (Push or Retry, Dismiss). A tap or a reply
 does what the dashboard's button does. /status first lists the workspace and each member: working, idle,

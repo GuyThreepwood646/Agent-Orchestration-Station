@@ -1,7 +1,7 @@
 """Contracts: the things other work relies on staying as they are, kept in contracts.json.
 
 A contract is one entry of a JSON list: name, kind, owner, used_by, files, doc, change, evidence. The
-design is in docs/plan-multi-repo-workspaces.md, section "Contracts". This module reads and writes that
+user guide is docs/workspaces.md. This module reads and writes that
 file, and answers the questions the planner, the briefs, the reviewers and the drift check ask: which
 contracts a set of files touches, which plan items cover a contract's users, and what each role is told.
 

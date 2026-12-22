@@ -435,7 +435,7 @@ art item depends on it."""
 DEFAULTS = {
     "base_branch": "main",
     # Local Mode: AOS never commits, merges, stashes or pushes in this repository. Accepted work lands as
-    # unstaged changes in the checkout (see docs/plan-multi-repo-workspaces.md).
+    # unstaged changes in the checkout (see docs/workspaces.md).
     "local_mode": False,
     # Pushing the base branch and keeping it in step with a git remote (aos/gitsync.py). Off by default.
     #   name: the git remote to use (a name from `git remote`, never a URL)
