@@ -3661,7 +3661,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         card = static_card + "\n\n" + session          # the guard restates both parts
         lean = self._lean_on(prov)
         use = skills.brief_section(tt.get("skills") or [], self.repo, wt,
-                                   hook_kind(prov), prov.get("kind") == "text", inline=lean)
+                                   hook_kind(prov), prov.get("kind") == "text", inline=lean,
+                                   workflow="haiku" in (model or "").lower())
         if lean and conv:
             use = ""                     # the resumed conversation already holds the skills in its first brief
         tail = ""
@@ -3681,7 +3682,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if prov["kind"] == "text":
                 rules += "\n\n" + providers.TEXT_MODE_HOW
                 tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
-        shared = [static_card, use, rules]
+        shared = [static_card, rules, use]
         shared.append(self._design_brief_part(item["task_type"], tt))
         shared.append(self._art_bible_part(item["task_type"], tt))
         docs_shared, docs_own = self.docs_parts(item, "report" if report else "build")
@@ -5242,10 +5243,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             pass
         # Provider-neutral checks: still on the branch AOS made, still built on its start.
         broke = []
+        broke_kind = "attempt"
         local = self.local_mode
         if local:
             pass                                     # detached by design: the patch is made from the files
         elif git_ops.current_branch(wt) != s["branch"]:
+            # A lane is shared and switched between items: being on another branch there is not the agent's fault.
+            broke_kind = "infra" if git_ops.is_lane(wt) else "attempt"
             broke.append(f"the worktree is on {git_ops.current_branch(wt)}, not {s['branch']}")
         elif s["base_commit"] and git_ops.git(wt, "merge-base", "--is-ancestor", s["base_commit"], "HEAD",
                                               check=False).returncode != 0:
@@ -5254,7 +5258,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
                               summary="Guard: " + "; ".join(broke))
             self.log("guard", f"s{sid}: " + "; ".join(broke))
-            self._failed(item, "guard: " + "; ".join(broke), "attempt")
+            self._failed(item, "guard: " + "; ".join(broke), broke_kind)
             return
         restored = self._restore_for(item, wt, s, result)
         if restored:
@@ -6694,10 +6698,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """(resume record, "") when the next attempt at item should resume s's conversation in its
         worktree, else (None, why it starts fresh; "" when resuming was never possible). merge: the
         attempt is to merge the base in first (after a conflict): a round that changed nothing is no reason
-        to start fresh then, but a lane's shared worktree or Local Mode cannot hold the open merge."""
+        to start fresh then, but Local Mode cannot hold the open merge. A lane's worktree is shared and is
+        switched and detached between items, so it never keeps the branch a resume would need."""
         if not (s and self.cfg["review"].get("resume_retries", True)):
             return None, ""
-        if merge and (self.local_mode or git_ops.is_lane(s["worktree"])):
+        if git_ops.is_lane(s["worktree"]):
+            return None, "a lane's worktree does not keep the branch"
+        if merge and self.local_mode:
             return None, ""
         prov = self.cfg["providers"].get(s["provider"]) or {}
         if not (prov.get("resume_args") and s["conversation_id"] and s["worktree"] and os.path.isdir(s["worktree"])):
@@ -9763,7 +9770,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         active = self.packs_active()
         for p in packs.ORDER:
             if p in active and packs.PACKS[p].get("plan_notes"):
-                body = packs.PACKS[p]["plan_notes"].strip()
+                body = packs.plan_notes_text(p, self.cfg["task_types"])
                 type_notes += (f"\n## Notes on {packs.PACKS[p]['label'].split(' (')[0].lower()} work\n"
                                + f"- {body}".replace("\n", "\n  ") + "\n")
         game = self.design_brief_text()

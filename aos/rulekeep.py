@@ -284,7 +284,7 @@ class RulesMixin:
         active = self.packs_active()
         for name in packs.ORDER:
             if name in active and packs.PACKS[name].get("plan_notes"):
-                parts.append(f"## Planning notes: {packs.PACKS[name]['label']}\n{packs.PACKS[name]['plan_notes'].strip()}")
+                parts.append(f"## Planning notes: {packs.PACKS[name]['label']}\n{packs.plan_notes_text(name, self.cfg['task_types'])}")
         for name, use in self.plan_types().items():
             tt = self.cfg["task_types"].get(name) or {}
             body = "\n".join(str(tt[k]).strip() for k in ("about", "plan_notes", "brief") if tt.get(k))
