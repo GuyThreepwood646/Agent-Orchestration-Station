@@ -101,6 +101,49 @@ assert sorted(got) == [False, True, True], (got, whys)
 assert len({os.path.realpath(os.path.join(root, f"s{n}-item{n}")) for n in (5, 6, 7) if os.path.isdir(
     os.path.join(root, f"s{n}-item{n}"))}) == 2
 
+# two starts in the same second both reuse a parked folder (a git probe inside a pool folder used to block the
+# other start's move); each leaves its seconds per step
+kept_infos = []
+for rnd in range(int(os.environ.get("AOS_POOL_ROUNDS", "4"))):
+    for n in (20, 21):
+        git_ops.add_worktree(repo, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}-{rnd}", "main")
+        assert not git_ops.park_worktree(repo, os.path.join(root, f"s{n}-item{n}"), root, 2)
+    res, infos, gate = {}, {}, threading.Barrier(2)
+    def both(n):
+        infos[n] = {}
+        gate.wait()
+        res[n] = git_ops.take_parked(repo, root, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}-r{rnd}", "main",
+                                     info=infos[n])
+    ts = [threading.Thread(target=both, args=(n,)) for n in (22, 23)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert res == {22: (True, ""), 23: (True, "")}, (rnd, res)
+    for n in (22, 23):
+        kept_infos.append(infos[n])
+        git_ops.remove_worktree(repo, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}-r{rnd}")
+    assert not git_ops.pool_dirs(root)
+
+assert all(i["pool"].startswith("_pool-") and all(
+    k in i for k in ("move_s", "switch_s", "clean_s", "lfs_s", "pristine_s")) for i in kept_infos), kept_infos
+
+# a move that fails leaves a sound pool folder in the pool, ready for the next start; the whole error is kept
+git_ops.add_worktree(repo, os.path.join(root, "s24-item24"), "agent/24", "main")
+assert not git_ops.park_worktree(repo, os.path.join(root, "s24-item24"), root, 2)
+real_git = git_ops.git
+def refuse_move(cwd, *a, **k):
+    if a[:2] == ("worktree", "move"):
+        raise git_ops.GitError("git worktree move failed:\n" + "x" * 400)
+    return real_git(cwd, *a, **k)
+git_ops.git = refuse_move
+try:
+    info = {}
+    ok, why = git_ops.take_parked(repo, root, os.path.join(root, "s25-item25"), "agent/25", "main", info=info)
+finally:
+    git_ops.git = real_git
+assert not ok and "x" * 400 in why and len(git_ops.pool_dirs(root)) == 1 and "move_s" in info, (ok, why, info)
+assert git_ops.take_parked(repo, root, os.path.join(root, "s25-item25"), "agent/25", "main") == (True, "")
+git_ops.remove_worktree(repo, os.path.join(root, "s25-item25"), "agent/25")
+
 # a broken pool folder: no checkout from it, the caller falls back to a full one
 git_ops.add_worktree(repo, os.path.join(root, "s8-item8"), "agent/8", "main")
 assert not git_ops.park_worktree(repo, os.path.join(root, "s8-item8"), root, 2)

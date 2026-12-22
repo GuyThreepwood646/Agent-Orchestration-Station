@@ -3439,6 +3439,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         provider_name, model, tier = route
         prov = self.cfg["providers"][provider_name]
         local = self.local_mode
+        wt_start = None        # how the worktree came about: reused or copied, seconds per step (kept in the prep record)
         if res:                                      # an answered question: carry on where it stopped
             branch, wt = res["branch"], res["worktree"]
             self.store.update("work_items", item["id"], resume=None)
@@ -3468,14 +3469,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self._carry_attempt(item, wt)
             else:
                 reused = False
+                wt_start = {"how": "lane"} if lane else {}
                 if not lane:
                     with self._checkout_turn(item, sid, wt, light=True):
-                        reused, why = git_ops.take_parked(self.repo, self.cfg.worktree_root, wt, branch, base_commit)
+                        reused, why = git_ops.take_parked(self.repo, self.cfg.worktree_root, wt, branch, base_commit,
+                                                          info=wt_start)
                     if why and why != "no parked folder":
                         self.log("engine", f"s{sid}: a parked worktree was not reused ({why}); making a full checkout")
+                    wt_start["how"] = "reused" if reused else "copied"
+                    wt_start.setdefault("pool", "no parked folder")
                 if not reused:
                     with self._checkout_turn(item, sid, wt):
+                        t_copy = time.perf_counter()
                         git_ops.add_worktree(self.repo, wt, branch, base_commit)
+                        wt_start["copy_s"] = round(time.perf_counter() - t_copy, 2)
+                if not lane:
+                    self.log("engine", f"s{sid}: worktree {wt_start['how']} (pool folder: {wt_start['pool']}"
+                             + "".join(f", {k[:-2]} {wt_start[k]} s" for k in
+                                       ("move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s")
+                                       if k in wt_start) + ")")
                 if held:
                     for h in held:
                         br = self.store.get("sessions", h["session_id"])["branch"]
@@ -3498,9 +3510,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except wtsetup.SetupError as e:
                 # Not the agent's fault: the session never starts, the worktree goes (_abort_start), and the
                 # item is retried as an infrastructure failure (the caller does that from this error).
-                self.store.update("sessions", sid, prep=json.dumps(dict(e.info, ok=False, error=str(e))))
+                self.store.update("sessions", sid, prep=json.dumps(dict(e.info, ok=False, error=str(e),
+                                                                        **({"wt_start": wt_start} if wt_start else {}))))
                 raise RuntimeError(str(e)) from e
             prep_env, prep_line = prep["env"], prep["line"]
+            if wt_start:
+                prep["info"]["wt_start"] = wt_start
             if self._dev_wanted(item["task_type"]):
                 try:
                     dev_line = self._start_dev_server(sid, wt, prep, os.path.join(self.logs, f"dev-s{sid}.log"),
@@ -3514,6 +3529,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 prep_line += ("\n" if prep_line else "") + dev_line
                 prep["info"]["dev"] = {"url": self._dev_url(prep["info"]["ports"]), "log": True}
             self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
+        elif wt_start:
+            self.store.update("sessions", sid, prep=json.dumps({"at": time.time(), "ok": True, "wt_start": wt_start}))
         if stack is not None:
             stack.enter_context(self._critical())
         self._check_start(item, sid)

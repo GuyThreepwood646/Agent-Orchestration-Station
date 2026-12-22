@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IDENT = ["-c", "user.name=aos", "-c", "user.email=aos@localhost"]
@@ -222,6 +223,35 @@ def _gitdir(path):
     return os.path.normpath(git(path, "rev-parse", "--absolute-git-dir"))
 
 
+def _read_gitdir(path):
+    """A linked worktree's git dir, read from the "gitdir:" line of its .git file. No child process: a git
+    process whose working directory is a pool folder blocks the rename of that folder on Windows."""
+    with open(os.path.join(path, ".git"), encoding="utf-8", errors="replace") as f:
+        line = f.readline().strip()
+    if not line.startswith("gitdir:"):
+        raise ValueError(f"{path}: .git is not a worktree pointer")
+    gd = line[len("gitdir:"):].strip()
+    return os.path.normpath(gd if os.path.isabs(gd) else os.path.join(path, gd))
+
+
+def _read_common(gd):
+    """The repository's common git dir (normalised), read from the worktree git dir's commondir file."""
+    with open(os.path.join(gd, "commondir"), encoding="utf-8", errors="replace") as f:
+        c = f.readline().strip()
+    return os.path.normcase(os.path.realpath(c if os.path.isabs(c) else os.path.join(gd, c)))
+
+
+def _sound(pool, gd):
+    """A pool folder that a failed move left as it was: still there, and its git dir still points at it."""
+    try:
+        with open(os.path.join(gd, "gitdir"), encoding="utf-8", errors="replace") as f:
+            back = f.readline().strip()
+        return (os.path.isfile(os.path.join(pool, ".git")) and os.path.isdir(gd)
+                and os.path.normcase(os.path.normpath(back)) == os.path.normcase(os.path.join(pool, ".git")))
+    except OSError:
+        return False
+
+
 def pool_dirs(root):
     try:
         return sorted(os.path.join(root, n) for n in os.listdir(root) if n.startswith(POOL_PREFIX)
@@ -321,11 +351,17 @@ def park_worktree(repo, path, root, limit):
         return f"{type(e).__name__}: {str(e).strip()[:200]}"
 
 
-def take_parked(repo, root, path, branch, base):
+def take_parked(repo, root, path, branch, base, info=None):
     """Make the worktree for a new item at path from a pool folder: claim one, move it, create branch at base
     (refused if it exists, as worktree add -b is), clean again. Returns (True, "") when path is ready. Otherwise
     (False, reason) with nothing left at path: a broken pool folder is removed and the next one tried; the caller
-    makes a full checkout. A branch is never deleted here."""
+    makes a full checkout. A branch is never deleted here.
+    The probe, the claim and the move run under WT_ADMIN_LOCK and read the pool folder's files directly, so no
+    git process has a pool folder as its working directory while another start moves it. A move that fails
+    leaves a folder that is still sound in the pool (its marker is put back); a failure after the switch
+    removes the folder, as before. info, if given, is filled with how the start went: pool (the folder used
+    or tried), move_s, switch_s, clean_s, lfs_s, pristine_s (seconds per step), and why on a failure."""
+    info = info if info is not None else {}
     path = os.path.normpath(path)
     if in_local_mode(repo):
         return False, "Local Mode"
@@ -334,28 +370,62 @@ def take_parked(repo, root, path, branch, base):
     mine = _common(repo)
     why = "no parked folder"
     for pool in pool_dirs(root):
-        where, made = pool, False
-        try:
-            gd = _gitdir(pool)
-            if _common(pool) != mine:
-                continue                                  # another repository's folder
-            os.remove(os.path.join(gd, POOL_MARK))        # the claim: only one caller gets past this
-        except (GitError, OSError):
+        where, made, kept = pool, False, False
+        moved = None
+        with WT_ADMIN_LOCK:
+            try:
+                gd = _read_gitdir(pool)
+                if _read_common(gd) != mine:
+                    continue                                  # another repository's folder
+                os.remove(os.path.join(gd, POOL_MARK))        # the claim: only one caller gets past this
+            except (OSError, ValueError):
+                continue
+            info["pool"] = os.path.basename(pool)
+            t = time.perf_counter()
+            try:
+                git(repo, "worktree", "move", pool, path)
+                moved = True
+            except (GitError, OSError) as e:
+                moved, why = False, f"{os.path.basename(pool)}: {str(e).strip()}"
+                if os.path.exists(path):
+                    where = path                              # git renamed it but did not finish
+                elif _sound(pool, gd):
+                    try:
+                        with open(os.path.join(gd, POOL_MARK), "w") as f:
+                            f.write("ready")
+                        kept = True
+                    except OSError:
+                        pass
+            info["move_s"] = round(time.perf_counter() - t, 2)
+        if moved:
+            where = path
+        elif kept:
+            why += " (the folder is sound and stays in the pool)"
+            info["why"] = why
             continue
         try:
-            with WT_ADMIN_LOCK:
-                git(repo, "worktree", "move", pool, path)
-            where = path
+            if not moved:
+                raise GitError(why)
+            t = time.perf_counter()
             git(path, "checkout", "-q", "-f", "-b", branch, base)
             made = True                                   # this call made the branch: it removes it on failure
+            info["switch_s"] = round(time.perf_counter() - t, 2)
+            t = time.perf_counter()
             git(path, "clean", "-q", "-ffdx")
+            info["clean_s"] = round(time.perf_counter() - t, 2)
+            t = time.perf_counter()
             if uses_lfs(path):
                 git(path, "lfs", "checkout", check=False)
+            info["lfs_s"] = round(time.perf_counter() - t, 2)
+            t = time.perf_counter()
             if not _pristine(path):
                 raise GitError("not clean after the switch")
+            info["pristine_s"] = round(time.perf_counter() - t, 2)
             return True, ""
         except (GitError, OSError) as e:
-            why = f"{os.path.basename(pool)}: {str(e).strip()[:200]}"
+            if moved:
+                why = f"{os.path.basename(pool)}: {str(e).strip()}"
+            info["why"] = why
             remove_worktree(repo, where, branch if made else None)
             shutil.rmtree(where, ignore_errors=True)
             prune(repo)
@@ -363,6 +433,8 @@ def take_parked(repo, root, path, branch, base):
                 git(repo, "branch", "-D", branch, check=False)
             if os.path.exists(where):
                 return False, why + " (could not remove it)"
+    if why == "no parked folder":
+        info.setdefault("why", why)
     return False, why
 
 
@@ -381,13 +453,13 @@ def release_worktree(repo, path, root, limit, branch=None, owner=None):
 def sweep_pool(repo, root, older_than=600):
     """Remove pool folders that are not ready (half parked or half taken) and were last touched more than
     older_than seconds ago; a folder being parked right now is younger than that."""
-    import time
     n = 0
     for d in pool_dirs(root):
         try:
-            if os.path.exists(os.path.join(_gitdir(d), POOL_MARK)) or time.time() - os.path.getmtime(d) < older_than:
-                continue
-        except (GitError, OSError):
+            with WT_ADMIN_LOCK:                     # files only, no child process: see take_parked
+                if os.path.exists(os.path.join(_read_gitdir(d), POOL_MARK)) or time.time() - os.path.getmtime(d) < older_than:
+                    continue
+        except (OSError, ValueError):
             pass
         remove_worktree(repo, d)
         shutil.rmtree(d, ignore_errors=True)
