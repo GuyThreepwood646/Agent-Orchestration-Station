@@ -403,7 +403,7 @@ Decide:
 Do not send back for style preferences.
 Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
 implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
-back as its own item. So apart from check 4, never send back only because something is unproven or untested. If reading
+back as its own item. So apart from check 4 and the fix rule in the review rules (a fix with no traced cause and no `CAUSE: not proven` line), never send back only because something is unproven or untested. If reading
 finds no defect, accept, and say in the summary what the batch's test run should confirm.
 
 Reply with ONLY a JSON object, no prose and no code fence:
@@ -863,7 +863,10 @@ def fault(provider, text):
         said = str(end.get("result") or end.get("api_error") or "")[:300]
         if end.get("api_error_status") == 429 or end.get("api_error") == "usage_limit_reached":
             return {"kind": "limit", "until": resets if isinstance(resets, (int, float)) else None, "line": said}
-        if end.get("api_error_status") is None and any(
+        status = end.get("api_error_status")
+        if isinstance(status, int) and 500 <= status <= 599:      # the service is down: a connection, held briefly
+            return {"kind": "connection", "until": None, "line": said}
+        if status is None and any(
                 w in f"{end.get('api_error')} {said}"
                 for w in ("Unable to connect", "Can't reach", "connection_failed", "Request timed out")):
             return {"kind": "connection", "until": None, "line": said}

@@ -4,43 +4,36 @@ The reviewer of such an item answers a short list of yes-or-no questions in the 
 returns, in one field, "quality". AOS stores the answers with the list's version on the item and does
 nothing else with them: a "no" never sends work back, changes a verdict or makes a card, and a missing or
 broken field is ignored. Implementers never see the list. The trial stops by itself after LIMIT reviewed
-items of a type. Lists are kept to 6 conditions with the core one; left out: C1 (the review rules already
+items of a type. Lists are kept short; left out: C1 (the review rules already
 ask for the proof of each claim), C3 (what was not run: the open-points rule), ui 1 and 2 (the review rules
 ask for each state and for cut-off or overlapping text), bugfix and debugging 1 and 2 (the review rules ask
-for a test that fails without the fix, and for the other places with the same pattern)."""
+for a test that fails without the fix, and for the other places with the same pattern).
+Version 2 (A18): the limit rule (was C2) and the traced-cause rule (was C4) are review rules now, in
+aos/policy.py, for every reviewer; F4, U5 and U6 had no signal and were dropped. Answers stored with
+version 1 keep their ids and stay as they are."""
 import json
 import re
 
-VERSION = 1
+VERSION = 2                     # the list's version, stored with each answer: 1 had C2, C4, F4, U5 and U6
 LIMIT = 50                      # reviewed items per task type before the trial stops
 ANSWER_RE = re.compile(r"\s*(yes|no|run|n/a)\b", re.I)
 
-CORE = [("C2", "No limit, tolerance, audit rule or assertion was made easier to pass, unless the item asks for "
-               "it. Name file:line for each change.")]
 LISTS = {
-    "screen": CORE + [
+    "screen": [
         ("U3", "The layout follows a value or setting that changes while the screen is open, and goes back when it "
                "changes back. Name file:line."),
         ("U4", "Text contrast is at least 4.5 to 1 (3 to 1 for large text). Give the numbers."),
-        ("U5", "Each control works, and the screen opens and closes, with each input the app supports. Name the "
-               "bindings."),
-        ("U6", "Every new text shown is a real label: no raw id, code name or unfilled placeholder. Name the source "
-               "of each."),
     ],
-    "fix": CORE + [
-        ("C4", "The fault is traced from the reading that showed it (log line, picture, failing test) to the changed "
-               "line, with file:line at each step."),
+    "fix": [
         ("F3", "Where an earlier item tried to fix this fault, the report says why that fix did not work. n/a if none "
                "did."),
-        ("F4", "New error or warning logs are only on real failure paths, and no error is hidden. Name each new log or "
-               "empty catch."),
     ],
 }
 TYPE_LIST = {"ui": "screen", "bugfix": "fix", "debugging": "fix"}
 
 INTRO = ("## Quality questions (trial)\n"
          "Each statement holds when the change is sound. Answer in the JSON field \"quality\", an object keyed by id, "
-         "for example {\"C2\": \"yes\", \"C4\": \"no: Hud.cs:88\"}: yes = holds, no = fault, "
+         "for example {\"U3\": \"yes\", \"U4\": \"no: Hud.cs:88\"}: yes = holds, no = fault, "
          "run = only a run can show it, n/a = does not apply. Give the place or reason. A no is only recorded: it does "
          "not send the work back or change the verdict.\n")
 

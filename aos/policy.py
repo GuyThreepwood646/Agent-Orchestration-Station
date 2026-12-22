@@ -30,6 +30,8 @@ REVIEW_RULES = """\
 - A test counts when it would fail without the change. One that only restates the code, or takes its
   expected values from the code's own output, proves nothing.
 - A new check, gate or setting must be able to fail, and must change what it says it changes.
+- A limit, tolerance, audit rule or assertion made easier to pass is a defect unless the item asks for it, because a loosened check hides the defect it was written to catch: send back, kind `bug`, naming file:line.
+- For bugfix and debugging: the report either traces the fault from the reading that showed it to the changed line, or says `CAUSE: not proven` and names the reading the next run must show, having changed only logging or tests. A fix with neither is a guess: send back, kind `incomplete`, because guessed fixes of this kind were fixed again a third of the time.
 - UI and pictures: open the evidence. The right screen, size and state (empty, loading, error, long text),
   nothing hidden, cut off or overlapping, labels as asked."""
 
