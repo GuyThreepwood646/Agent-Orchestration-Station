@@ -16,11 +16,56 @@ import time
 
 from . import providers
 from .policy import cut_section
-from .records import (LESSONS, RULES, WORKSPACE, WORKSPACE_SECTION, Records, slug, split_by_member, today,
-                      workspace_records)
+from .records import (HARD_FACTOR, LESSONS, RULES, WORKSPACE, WORKSPACE_SECTION, Records, slug, split_by_member,
+                      today, workspace_records)
 from .rulekeep import RulesMixin
 
 MODES = ("epics", "goals", "auto")
+
+# Room kept under the refusal limit for the count line that closes a close-out file.
+CLOSE_MARGIN = 100
+SUMMARY_CUT = "\n(the summary is cut here to fit the file)"
+NOTES_CUT = "\n... (the rest of the notes did not fit this file)"
+
+
+def cut_at_sentence(text, limit):
+    """The text up to its last sentence end within `limit` characters; empty when there is none."""
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", text[:limit])]
+    return text[:ends[-1]] if ends else ""
+
+
+def chapter_text(head, summary, notes, merged, budget, cap):
+    """A chapter's close-out file. The header, the summary and the notes come first: the summary is cut at a
+    sentence end when they are over the budget, and the notes are cut at a line only when they alone pass the
+    cap (the records refusal limit). Then merged lines while the file stays within the budget, then a count line
+    for the rest. `merged` holds the lines, one per merged item."""
+    summary = summary or "(the outgoing orchestrator wrote none)"
+    notes_text = "\n".join(f"{i + 1}. {n}" for i, n in enumerate(notes)) or "(none)"
+
+    def frame(s, n):
+        return head + f"## Summary\n{s}\n\n## Notes for the next orchestrator\n{n}\n\n## Merged in this chapter\n"
+
+    room = budget - len(frame("", notes_text)) - len(SUMMARY_CUT)
+    if len(summary) > room:
+        summary = cut_at_sentence(summary, max(room, 0)) + SUMMARY_CUT
+    limit = cap - CLOSE_MARGIN
+    room = limit - len(frame(summary, ""))
+    if len(notes_text) > room:
+        keep = notes_text[:max(room - len(NOTES_CUT), 0)]
+        cut = keep.rfind("\n")
+        notes_text = (keep[:cut] if cut > 0 else keep) + NOTES_CUT
+
+    def body(k):
+        rows = "".join(f"{line}\n" for line in merged[:k]) or ("(none)\n" if not merged else "")
+        more = f"and {len(merged) - k} more: see STATE.md\n" if k < len(merged) else ""
+        return frame(summary, notes_text) + rows + more
+
+    k = 0
+    while k < len(merged) and len(body(k + 1)) <= budget:
+        k += 1
+    return body(k)
 
 # The records part of every orchestrator request: in full at the start of a conversation, after that
 # only what is new (work to fold in) and a reminder of the format.
@@ -561,16 +606,14 @@ class ChapterMixin(RulesMixin):
             return
         merged = self.store.query("SELECT id, title FROM work_items WHERE status='merged' AND ended >= ? ORDER BY id",
                                   (ch["started"],))
-        text = (f"# {ch['title']} (chapter {ch['id']})\n\n"
+        head = (f"# {ch['title']} (chapter {ch['id']})\n\n"
                 f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(ch['started']))} to "
-                f"{time.strftime('%Y-%m-%d %H:%M')}. Ended: {reason}.\n\n"
-                f"## Summary\n{summary or '(the outgoing orchestrator wrote none)'}\n\n"
-                "## Notes for the next orchestrator\n" + ("\n".join(f"{i + 1}. {n}" for i, n in enumerate(notes))
-                                                          or "(none)") + "\n\n"
-                f"## Merged in this chapter\n" + ("\n".join(f"- #{m['id']} {m['title']}" for m in merged) or "(none)")
-                + "\n")
-        res = self.records.apply([{"file": f"chapters/{ch['id']}.md", "op": "write", "text": text}],
-                                 who=f"{ch['title']} close-out")
+                f"{time.strftime('%Y-%m-%d %H:%M')}. Ended: {reason}.\n\n")
+        rel = f"chapters/{ch['id']}.md"
+        budget = self.records.budget_of(rel)
+        text = chapter_text(head, summary, notes, [f"- #{m['id']} {m['title']}" for m in merged], budget,
+                            int(budget * HARD_FACTOR))
+        res = self.records.apply([{"file": rel, "op": "write", "text": text}], who=f"{ch['title']} close-out")
         if res["refused"]:
             self.log("records", f"the chapter summary was not written: {res['refused'][0]['why']}")
 

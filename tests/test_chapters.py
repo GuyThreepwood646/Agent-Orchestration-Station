@@ -4,6 +4,7 @@ work (auto triggers, goals, epics, a change of subject, the cost limit). Fake ag
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -404,6 +405,27 @@ wait(e, lambda: not e._closing and not (e.readback_pending() or {}).get("retry")
 rbp = e.readback_pending()
 assert rb_calls() == n_rb + 1 and rbp and "Quiet. #999 is next." in rbp["text"], rbp
 assert not e.store.kv_get("plan_after_readback"), "a held plan is released once, and only when the wait ends"
+
+# 7. A close-out with 60 merged items (long titles) is still written: under the budget, with the whole summary
+# and notes, the merged lines that fit, and a count line for the rest.
+big = {"id": 9001, "title": "Big chapter", "started": time.time() - 3600}
+for n in range(60):
+    merged_item(f"item {n:02d} " + "work done in this chapter, " * 3)
+total = len(e.store.query("SELECT id FROM work_items WHERE status='merged' AND ended >= ?", (big["started"],)))
+summ = " ".join(f"Sentence {k} is here." for k in range(40))
+e._write_chapter_summary(big, "test", summ, ["Keep the first note.", "Keep the second note."])
+assert rec.path("chapters/9001.md") and os.path.isfile(rec.path("chapters/9001.md")), "the close-out file must be written"
+text = rec.read("chapters/9001.md")
+assert len(text) <= 3000 and summ in text and "Keep the second note." in text, len(text)
+shown = text.count("\n- #")
+assert 0 < shown < 60 and re.search(rf"\nand {total - shown} more: see STATE\.md\n$", text), text[-200:]
+
+# 7b. A summary too long for the file is cut at a sentence end; the notes stay whole and the file is written.
+long = " ".join(f"Sentence {k} about the work." for k in range(400))
+e._write_chapter_summary({"id": 9002, "title": "Long summary", "started": time.time()}, "test", long, ["Keep this note."])
+text = rec.read("chapters/9002.md")
+assert len(text) <= 3000 and "Sentence 0 about the work." in text and "Sentence 399" not in text, len(text)
+assert re.search(r"about the work\.\n\(the summary is cut", text) and "Keep this note." in text, text[-400:]
 
 print("OK")
 sys.stdout.flush()
