@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from aos import engine, providers  # noqa: E402
 from aos.engine import Engine  # noqa: E402
+from aos.hardware import Hardware  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "start_hardening")
 
@@ -184,6 +185,56 @@ def test_c4_an_adopted_json_session_with_no_result_is_not_a_success():
     e._finish_guarded = lambda s, code: got.append(code)
     e._wait_session(sid, engine._Adopted(999999, False))
     assert got == [1], got
+
+
+def test_leftover_grandchild_of_an_ended_adopted_session_is_stopped_and_a_stranger_is_not():
+    e = make("leftover")
+    log = os.path.join(WORK, "leftover.log")
+    with open(log, "w") as f:
+        f.write(HEADER + "x\n")
+    sid = e.store.insert("sessions", role="implementer", provider="fake", model="m", status="running",
+                         log_path=log, started=time.time() - 1)
+    env = dict(os.environ, AOS_SESSION_TAG=e._session_tag(sid))
+    sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+    # The session's process starts a grandchild and exits: the grandchild's parent is gone, as after a long `find /`.
+    parent = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; subprocess.Popen(sys.argv[1:])"] + sleeper,
+                              env=env)
+    parent.wait()
+    stranger = subprocess.Popen(sleeper)           # no tag: not this session's
+    other = subprocess.Popen(sleeper, env=dict(os.environ, AOS_SESSION_TAG="another"))
+    try:
+        mine = []
+        wait(lambda: mine.extend(p for p in psutil.process_iter() if p.pid not in (stranger.pid, other.pid)
+                                 and _tag(p) == env["AOS_SESSION_TAG"]) or mine)
+        assert mine, "the orphaned grandchild never appeared"
+        e._finish_guarded = lambda s, code: None
+        # One of the tagged processes owns a visible window (the user's browser, say): it and its tagged kin stay.
+        shown = mine[0]
+        real = Hardware._window_pids
+        Hardware._window_pids = staticmethod(lambda: {shown.pid})
+        try:
+            e._wait_session(sid, engine._Adopted(999999, False))
+            assert shown.is_running(), "a process with a visible window was stopped"
+            Hardware._window_pids = staticmethod(lambda: None)   # windows cannot be listed: sweep nothing
+            e._sweep_leftovers(sid)
+            assert shown.is_running()
+            Hardware._window_pids = staticmethod(lambda: set())
+            e._wait_session(sid, engine._Adopted(999999, False))     # an adopted session whose process has ended
+        finally:
+            Hardware._window_pids = real
+        wait(lambda: not any(p.is_running() for p in mine), 10)
+        assert not any(p.is_running() for p in mine)
+        assert stranger.poll() is None and other.poll() is None
+    finally:
+        stranger.kill()
+        other.kill()
+
+
+def _tag(p):
+    try:
+        return p.environ().get("AOS_SESSION_TAG")
+    except psutil.Error:
+        return None
 
 
 def test_d_a_session_that_never_got_its_prompt_is_retried_without_a_round():

@@ -618,6 +618,14 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   log's creation, and gets the value written when it is taken over, so the next restart works the same way.
   A session that cannot be taken over (a reviewer or orchestrator session, or no log) is marked lost, and its
   process is stopped only if proven its own; with any doubt the process is left running and the event log says so.
+- Leftover processes: every session's process gets `AOS_SESSION_TAG` in its environment (a hash of the
+  project database path, the session id and its start time), which its children and grandchildren inherit and
+  keep after their parent is gone. When the session's process ends, however it ends (normal, stopped, timed
+  out, signed out, model correction), the wait thread stops every process still carrying the tag and logs their
+  names. The tag is read from the live process, so a reused pid cannot match, and it is rebuilt from the session
+  row, so a session adopted after a restart is swept the same way. Shared services a tool starts (Unity's
+  licensing client and shader compiler, build and compiler servers, git's file-watch daemon, adb, Ollama) are
+  skipped. A job object was rejected: one that kills on close would end every live session at each restart.
 - A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
   saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
   `review.max_rounds_per_tier` tries, then the next tier up.

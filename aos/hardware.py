@@ -1,4 +1,5 @@
 """Live CPU, RAM and GPU readings, per-process usage, and Ollama model sizes."""
+import os
 import re
 import shutil
 import subprocess
@@ -147,6 +148,103 @@ class Hardware:
             p.kill()
         except psutil.Error:
             pass
+
+    # Services a tool starts for everyone (Unity's licensing client and shader compiler, build and compiler
+    # servers, git's file-watch daemon, adb, Ollama): they inherit a session's tag but outlive it on purpose.
+    _SHARED_NAMES = {"unity.licensing.client.exe", "unityshadercompiler.exe", "unitypackagemanager.exe",
+                     "bee_backend.exe", "vbcscompiler.exe", "msbuild.exe", "adb.exe", "ollama.exe",
+                     "ollama app.exe", "ollama_llama_server.exe", "gradle.exe"}
+    _SHARED_CMD = ("fsmonitor--daemon", "build-server", "gradledaemon", "kotlin-compile-daemon", "--nodereuse:true")
+
+    @staticmethod
+    def session_tag(db_path, sid, started):
+        """A name for one session that every process it starts carries in its environment (AOS_SESSION_TAG).
+        The environment is inherited by grandchildren and stays after their parent is gone, and it is
+        read back from the live process, so a reused pid cannot match. It is built from what the session row
+        holds, so an AOS process that adopts the session after a restart computes the same tag."""
+        import hashlib
+        key = f"{os.path.abspath(db_path or '')}|{sid}|{started or 0:.3f}"
+        return hashlib.sha1(key.encode()).hexdigest()[:20]
+
+    @staticmethod
+    def _window_pids():
+        """Process ids that own a visible top-level window, or None when the windows cannot be listed
+        (then nothing is swept). A headless program has no such window."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            pids = set()
+            cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def cb(hwnd, _):
+                if user32.IsWindowVisible(hwnd):
+                    pid = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    pids.add(pid.value)
+                return True
+            if not user32.EnumWindows(cb_type(cb), 0):
+                return None
+            return pids
+        except Exception:
+            return None
+
+    @staticmethod
+    def kill_tagged(tag, started=0, keep_pids=(), window_pids=None):
+        """End every process whose environment carries this session tag, however far it has drifted from
+        the session's process tree, except shared services (see _SHARED_NAMES), keep_pids (AOS itself) and
+        anything the user may be looking at: a tagged process with a visible window (a browser, an editor,
+        Unity Hub), and every tagged process above or below one. A process older than the session's start
+        is left alone. Returns [(pid, name)] of what was stopped; nothing when the windows cannot be listed."""
+        if not tag:
+            return []
+        windows = (window_pids or Hardware._window_pids)()
+        if windows is None:
+            return []
+        me = os.getpid()
+        found = {}
+        for p in psutil.process_iter():
+            try:
+                if p.pid in (me, 0) or p.pid in keep_pids:
+                    continue
+                if (p.environ() or {}).get("AOS_SESSION_TAG") != tag:
+                    continue
+                if started and p.create_time() < started - 5:
+                    continue                    # (create_time first was slower: 3 s cold against 0.16 s here)
+                name = (p.name() or "").lower()
+                cmd = " ".join(p.cmdline()).lower()
+                if name in Hardware._SHARED_NAMES or any(k in cmd for k in Hardware._SHARED_CMD):
+                    continue
+                found[p.pid] = (p, p.ppid())
+            except (psutil.Error, OSError):
+                continue
+        shown = set()
+        for pid in found:                       # mark each windowed process and its tagged ancestors
+            if pid in windows:
+                cur, seen = pid, set()
+                while cur in found and cur not in seen:
+                    seen.add(cur)
+                    shown.add(cur)
+                    cur = found[cur][1]
+        for pid in found:                       # and its tagged descendants
+            cur, seen = pid, set()
+            while cur in found and cur not in seen:
+                seen.add(cur)
+                if cur in windows:
+                    shown.add(pid)
+                    break
+                cur = found[cur][1]
+        done = []
+        for pid, (p, _) in found.items():
+            if pid in shown:
+                continue
+            try:
+                n = p.name()
+                p.kill()
+                done.append((pid, n))
+            except psutil.Error:
+                pass
+        return done
 
     def ollama_model_gb(self, model):
         """Model size on disk from `ollama list`, cached for a minute. Used to estimate VRAM."""

@@ -4699,6 +4699,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         cmd = self._guard_hooks(sid, cmd, cwd, prov)
         env = dict(os.environ)
         env.update(extra_env or {})
+        env["AOS_SESSION_TAG"] = self._session_tag(sid)   # lets the end of the session find leftovers (_sweep_leftovers)
         if gpu is not None and prov.get("local"):
             env["CUDA_VISIBLE_DEVICES"] = str(gpu)   # honoured by CLIs that load models in-process
         proc = self._popen(sid, cmd, cwd, env, log_path, stdin_text)
@@ -4713,9 +4714,27 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             threading.Thread(target=self._watch_signin, args=(sid, proc, log_path, prov), daemon=True).start()
         return proc
 
+    def _session_tag(self, sid):
+        row = self.store.get("sessions", sid) or {}
+        return Hardware.session_tag(os.path.join(self.cfg.dir, "state.db"), sid, row.get("started"))
+
+    def _sweep_leftovers(self, sid):
+        """The session's process has ended: stop what it left running (a `find /` whose parent is long gone).
+        They are found by the tag in their environment, so this also works for a session adopted after a
+        restart, and never touches another session's or AOS's own processes."""
+        try:
+            row = self.store.get("sessions", sid) or {}
+            gone = Hardware.kill_tagged(self._session_tag(sid), row.get("started") or 0)
+            if gone:
+                self.log("session", f"s{sid} ended; stopped what it left running: "
+                                    + ", ".join(f"{n} (pid {p})" for p, n in gone[:8]) + (" ..." if len(gone) > 8 else ""))
+        except Exception as e:
+            self.log("error", f"s{sid} leftover sweep: {e}")
+
     def _wait_session(self, sid, proc):
         """proc is a Popen, or an _Adopted for a session an earlier process started."""
         code = proc.wait()
+        self._sweep_leftovers(sid)
         self._stop_dev_server(sid)             # whatever ended the session: the dev server goes with it
         if code is None:                       # an adopted process whose code nobody saw
             try:
@@ -5723,6 +5742,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                                  skills_off=True), wt, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
             code = proc.wait()
+            self._sweep_leftovers(sid)
             self.procs.pop(sid, None)
             try:
                 os.remove(brief)
@@ -6822,6 +6842,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             proc = self._spawn(sid, self._lean(cmd, prov, sid, READ_TOOLS, skills_off=True), self.repo, log_path,
                                text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
             code = self._wait_watching(proc, log_path, on_text) if on_text else proc.wait()
+            self._sweep_leftovers(sid)
             self.procs.pop(sid, None)
             self._guard_cleanup(sid, self.repo)
             self._check_checkout(before, sid)
@@ -7270,6 +7291,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             proc = self._spawn(sid, cmd, self.repo, log_path, text if prov.get("prompt_via") == "stdin" else None,
                                None, prov, prompt=text)
             code = proc.wait()
+            self._sweep_leftovers(sid)
             self.procs.pop(sid, None)
             self._guard_cleanup(sid, self.repo)
             self._check_checkout(before, sid)
