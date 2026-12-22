@@ -168,5 +168,114 @@ assert cfgd["optimizer"]["rework_days"] == 7
 assert cfgd["optimizer"]["rework_types"] == config.DEFAULTS["optimizer"]["rework_types"]
 assert list(cfgd["optimizer"]["reference_prices"]) == ["a/b"]
 
+# ---- Reports measures (optdata.measures): a second database with known rows, worked out in the comments.
+import json as _json
+import subprocess
+from tool_skip import have
+
+st2 = Store(os.path.join(WORK, "measures.db"))
+N2 = 1_800_000_000.0
+cfg2 = {"providers": {"g": {"prices_date": "2026-12-21", "prices": {
+    "gm": {"input": 3.0, "output": 15.0, "cache_read": 0.15, "est": True}}}}}
+
+
+def w2(id_, task, status, created, parent=None, reason=""):
+    st2.insert("work_items", id=id_, title=f"w{id_}", description="", task_type=task, status=status, tier="cheap",
+               provider="p", model="m", parent_id=parent, created=created, updated=created + 100, tier_reason=reason)
+
+
+def s2(wid, role="implementer", model="m", effort=None, cost=1.0, est=None, u5=(None, None), u7=(None, None),
+       prep=None, provider="p", started=N2 - 100):
+    st2.insert("sessions", role=role, work_item_id=wid, provider=provider, model=model, status="done", cost_usd=cost,
+               cost_est=est, effort=effort, util_5h_first=u5[0], util_5h_last=u5[1], util_7d_first=u7[0],
+               util_7d_last=u7[1], prep=_json.dumps({"wt_start": prep}) if prep else "", started=started, ended=started + 50)
+
+
+# Items: 1 is a planner raise that merged first try; 2 a default start that was sent back (3) then merged;
+# 4 a planner raise that was cancelled.
+w2(1, "build", "merged", N2 - 1000, reason="needs the stronger tier here")
+w2(2, "build", "sent_back", N2 - 900)
+w2(3, "build", "merged", N2 - 800, parent=2)
+w2(4, "build", "cancelled", N2 - 700, reason="the planner asked for mid tier")
+w2(5, "build", "queued", N2 - 600)                                  # a default start still open: not in any rate
+w2(8, "build", "sent_back", N2 - 500)                               # a default start sent back: finished, not first try
+w2(6, "build", "sent_back", N2 - 100000, reason="the planner asked for mid tier")   # a start from before the range
+w2(9, "build", "merged", N2 - 300, reason="user override")           # a tier the owner chose: in neither group
+w2(7, "build", "merged", N2 - 400, parent=6, reason="escalated to top: the mid tier failed")   # its retry, in range
+# Sessions. 5h use: item 1 used 0.10 to 0.30 = 20 points; item 3 used 0.5 then 0.2 (window reset): 20 points.
+s2(1, effort="medium (default)", cost=2.0, u5=(0.10, 0.30), u7=(0.5, 0.6),
+   prep={"how": "reused", "pool": 1, "move_s": 2.0, "switch_s": 4.0})
+s2(2, effort="", cost=1.0, prep={"how": "copied", "pool": 1, "copy_s": 30.0, "move_s": 4.0})
+s2(3, effort="default", cost=3.0, u5=(0.5, 0.2), prep={"how": "reused", "why": "index.lock", "move_s": 6.0})
+s2(4, cost=0.5)
+s2(5, effort="", cost=0.1, u5=(None, 0.9))                           # a last reading and no first: left out
+s2(8, effort="default", cost=0.2)
+s2(None, role="reviewer", cost=None, est=0.7, provider="g", model="gm-high", u5=(None, None))
+for iid, ts, code in ((1, N2 - 1000, "lane"), (1, N2 - 1000 + 1800, "started"), (4, N2 - 700, "cpu")):
+    st2.db.execute("INSERT INTO item_waits (item_id, ts, reason_code) VALUES (?,?,?)", (iid, ts, code))
+st2.db.execute("UPDATE work_items SET updated=? WHERE id=1", (N2 + 3600,))   # merged long after its wait ended
+st2.db.execute("INSERT INTO goal_runs (started, ended, goal, state, waves, items_planned, items_merged, cost_usd, cost_est, "
+               "unpriced, est) VALUES (?,?,?,?,?,?,?,?,?,?,0)", (N2 - 500, N2 - 100, "g1", "done", 2, 4, 2, 6.5, 0.7, 1))
+st2.db.commit()
+m2 = optdata.measures(st2, cfg2, 24, now=N2)
+f5 = {r["task_type"]: r for r in m2["five_hour"]}
+assert f5["build"]["with_data"] == 2 and f5["build"]["mean_pct"] == 20.0 and f5["build"]["sessions"] == 6, f5["build"]
+assert m2["limits"]["five_hour"] == 0.9 and m2["limits"]["seven_day"] == 0.6, m2["limits"]
+ef = {r["effort"]: r for r in m2["effort"]}
+assert set(ef) == {"medium (default)", "default"}, ef
+d = ef["default"]                           # sessions of items 2, 3, 4, 5 and 8 (empty, "default" and none)
+# Starts 2 (sent back, then merged by 3), 4 (cancelled) and 8 (sent back) are finished and not first try; 5 is open.
+assert d["items"] == 5 and d["merged"] == 1 and abs(d["cost"] - 4.8) < 1e-9, d
+assert d["finished_starts"] == 3 and d["first_try"] == 0 and d["first_try_rate"] == 0.0, d
+assert ef["medium (default)"]["first_try_rate"] == 1.0 and ef["medium (default)"]["cost_per_landed"] == 2.0
+es = m2["estimates"]
+assert len(es) == 1 and es[0]["cost_est"] == 0.7 and es[0]["prices_date"] == "2026-12-21", es   # gm-high -> gm
+assert m2["prep"]["how"] == {"reused": 2, "copied": 1} and m2["prep"]["reuse_failed"] == 1, m2["prep"]
+assert m2["prep"]["median_s"]["move_s"] == 4.0 and m2["prep"]["steps_run"]["copy_s"] == 1, m2["prep"]
+wt = {(r["reason"], r["task_type"]): r["hours"] for r in m2["waits"]}
+assert abs(wt[("lane", "build")] - 0.5) < 1e-6 and ("started", "build") not in wt, wt   # lane 0.5 h until its "started" row
+assert abs(wt[("cpu", "build")] - (100 / 3600)) < 1e-3, wt         # cancelled while waiting: ends at its updated time
+assert [g["goal"] for g in m2["goals"]] == ["g1"] and m2["goals"][0]["cost_est"] == 0.7
+rz = m2["raises"]
+assert rz["raised"]["starts"] == 2 and rz["raised"]["merged"] == 1 and rz["raised"]["first_try"] == 1, rz
+assert rz["raised"]["dropped"] == 1 and rz["raised"]["first_try_rate"] == 0.5, rz
+# Item 6 is a start from before the range and 7 its retry: neither is a start here, and 7's reason is no raise.
+assert rz["default"]["starts"] == 3 and rz["default"]["merged"] == 1 and rz["default"]["dropped"] == 1, rz
+assert rz["default"]["first_try"] == 0 and rz["default"]["first_try_rate"] == 0.0, rz
+assert abs(rz["default"]["cost"] - 4.3) < 1e-9, rz                 # items 2, 3, 5 and 8
+empty = optdata.measures(Store(os.path.join(WORK, "empty.db")), cfg2, 24, now=N2)
+assert empty["limits"] is None and empty["five_hour"] == [] and empty["prep"] is None and empty["waits"] == [], empty
+# The price label: a shipped row is an estimate with its date, matched by the longest listed prefix.
+price, src = optdata._price(cfg2, "g", "gm-high")
+assert price["input"] == 3.0 and src == "estimate (list price of 2026-12-21)", src
+assert data["goal_runs"] == [], data["goal_runs"]            # enrich adds the goal rows (none in this database)
+print("OK measures")
+
+# The page draws each view (one check per view) from those figures.
+page = open(os.path.join(os.path.dirname(HERE), "aos", "static", "index.html"), encoding="utf-8").read()
+node = shutil.which("node")
+if have("node", node):
+    lines = {p_: next(l for l in page.splitlines() if l.startswith(p_)) for p_ in
+             ("const esc = ", "const ktok = ", "const usd = ", "const when = ", "const rate = ")}
+    block = page[page.index("const pct1 = "):page.index("async function loadMeasures()")]
+    js = "\n".join(list(lines.values()) + [block, f"process.stdout.write(measuresHtml({_json.dumps(m2)}));"])
+    path = os.path.join(WORK, "measures.js")
+    open(path, "w", encoding="utf-8").write(js)
+    res = subprocess.run([node, path], capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    html = res.stdout
+    for sec_id, needles in (("measFive", ["20%", "Latest reading: five-hour 90%, seven-day 60%"]),
+                            ("measEffort", ["medium (default)", "100%"]),
+                            ("measEst", ["~$0.700 (estimate)", "2026-12-21"]),
+                            ("measPrep", ["reused: <b>2</b>", "1 failed to reuse", "4 s (3)"]),
+                            ("measWaits", ["lane", "0.5 h"]),
+                            ("measGoals", ["g1", "~$0.700 (estimate)", "$6.50 <span"]),
+                            ("measRaises", ["Raised by the planner", "50%"])):
+        part = html[html.index(f'id="{sec_id}"'):]
+        part = part[:part.index("</section>")]
+        for n in needles:
+            assert n in part, (sec_id, n, part)
+    print("OK the page draws each view")
+
 print("OK", flush=True)
 os._exit(0)

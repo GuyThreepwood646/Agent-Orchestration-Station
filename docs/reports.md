@@ -27,6 +27,33 @@ The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 
   failed. Each hiccup retry is recognised by its tier reason ("infra retry"), so a user tier override made
   after a hiccup makes that chain count as not first try.
 
+Under the effort watch, seven more views read the same range (they load only while Reports is open, and
+a figure with no data says so instead of showing a zero):
+
+- **Plan limit use:** per task type and model, how far the account's five-hour window rose while a session
+  ran (its last reading less its first; a reading that fell means the window reset). The reading is the whole
+  account's, so sessions running side by side each show the others' use too: it is the window's rise during a
+  session, not what the session used, and it is not summed. Only Claude subscription logs carry readings;
+  a session without both a first and a last reading is counted but left out of the figures. The Machine panel shows the latest five-hour
+  and seven-day readings with their time.
+- **Effort by task type and model:** items, merges, first-try rate and cost per landed item, grouped by the
+  effort the session was launched with. The first-try rate is the one under "First try by starting tier" (over
+  finished chains, counted under the model and effort of their first attempt). An empty effort and "default" are one group.
+- **Estimated cost:** for CLIs that report no cost, the session's list-price estimate in its own column,
+  marked "(estimate)" with the date of the price list it used (`providers.<name>.prices_date`). It is never
+  added to the list price above.
+- **Worktree preparation:** how many starts reused a worktree, copied one or took a lane, how many failed to
+  reuse, and the median seconds of each step (a step that did not run is left out).
+- **Queued hours by reason:** hours items waited, by the reason recorded for each stretch of the wait and by
+  task type. An item cancelled while waiting is counted up to its last update.
+- **Goal runs:** one line per run: waves, items planned and merged, came back, sessions, list price,
+  estimated cost and hours. A row marked "rebuilt" was made from the events and is an estimate by time.
+- **Planner-raised starts:** chains the planner started above the default tier against chains that started on
+  it: count, first-try rate and list price. It is evidence only; nothing is advised or blocked from it.
+
+The optimizer's data also carries the goal runs (`goal_runs`) and each priced-by-estimate session's
+`cost_est`; prices from a shipped list are labelled "estimate (list price of <date>)", not as your own.
+
 `browse.py` calls are not counted in Reports yet. Unlike look calls (which are read from `look.log` and counted as vision spend on their item), `browse.py` only writes its own `browse.log` and uses no model, so its time and calls do not appear in any table or on the item.
 
 Sessions whose CLI reports tokens but no cost (Antigravity) show "no price"; their tokens still count.

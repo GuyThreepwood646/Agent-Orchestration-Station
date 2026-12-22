@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import drift
+from . import optdata
 from . import wizardapi
 from . import wsreports
 from .app import browse_file, browse_folder
@@ -336,6 +337,15 @@ def make_handler(app, port):
                     except ValueError:
                         hours = 24
                     return self._send(200, app.get(q.get("repo")).metrics(hours))
+                if path == "/api/measures":              # long queries: only when Reports is open
+                    try:
+                        hours = int(q.get("hours") or 168)
+                    except ValueError:
+                        hours = 168
+                    eng = app.get(q.get("repo"))
+                    return self._send(200, optdata.measures(eng.store, eng.cfg, hours))
+                if path == "/api/limits":                # one short lookup for the Machine panel
+                    return self._send(200, optdata.limits(app.get(q.get("repo")).store))
                 if path == "/api/diff":
                     return self._send(200, app.get(q.get("repo")).diff(int(q.get("id", 0))).encode("utf-8"),
                                       "text/plain; charset=utf-8")
