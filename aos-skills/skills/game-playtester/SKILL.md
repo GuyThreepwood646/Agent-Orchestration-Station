@@ -6,7 +6,14 @@ description: "Fun-and-feel playtest of any game build in any engine: plays timed
 # Game playtester: fun and feel evaluation
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- Name the felt aesthetic first, then trace back to the dynamic and the mechanic that produced it: the fix lives in the mechanic.
+- Plot challenge against skill over each journey's time, not on average: boredom and anxiety happen at moments.
+- Record behaviour: where you hesitated, misread or ignored something, not only what you disliked.
+- For each decision ask: a tradeoff, situational, personal, lasting? If the first option always wins, it is not a decision.
+- Ask what the player is still learning at minute 30, run 10, day 7.
+- Name who the mode serves and who it leaves out.
+- Stutter on a big moment is a feel finding; leave measuring it to a test.
+- An agent's play is not a player's: say which findings need a human playtest.
 - Matrix for one item: its own journey, at least 10 moments by 5 lenses. The 30 by 8 is for a full playtest.
 - For motion and pacing, sheet a burst: `look sheet --frames <frames...>`, then `look check` or `look ask` on the sheet.
 

@@ -6,8 +6,16 @@ description: "Narrative designer and game writer for any game, any engine: audit
 # Narrative designer
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
-- No bible: take canon from the design brief and the shipped text; mark new canon as an assumption.
+- Canon comes from the story bible. No bible: take it from the design brief and the shipped text, and mark new canon as an assumption.
+- Each line is compliant, a drift or a contradiction. Keep a terminology table from the first screen: one name per thing.
+- Every claim about stakes or values needs a mechanic that expresses it; dissonance is a finding even when the line is on-model.
+- The most specific eligible line wins: rare, big moments get specific lines, routine ones stay quiet. Bark pools deserve the care of cutscenes.
+- Comedy: set-up before pay-off in the order a player meets content; count catchphrases and their spacing.
+- Delivery: 15 to 20 characters a second, at least 1.5 s on screen, within the length cap with room for translation to grow.
+- Localization: whole sentences with placeholders, never joined fragments; plurals and gender through the project's string system.
+- Purchase copy is literally true; nothing frames paid chance as gambling.
+- copy: change a text where it is defined, and check every place and state it shows in.
+- storyboard: one shot per beat, with framing, action, line and duration.
 - Matrix for one item: every string it touches, at least 8 rows where there are that many.
 
 ## When this applies and what to read first

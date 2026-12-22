@@ -6,8 +6,16 @@ description: "Design, document, prototype and tune game mechanics and systems as
 # Game mechanics designer
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
-- An owner question becomes your recommended default, marked as an assumption.
+- Name the target aesthetic and the pillar a rule serves before you write it: that is what the rule is checked against.
+- Audit every decision: no dominant option, options told apart by what is shown, and the right answer changes with the situation.
+- Write each mechanic as action, simulation, feedback, updated mental model. A rule with no feedback cannot be learned. Each new encounter adds at most one new skill.
+- Label each loop reinforcing or balancing and name the brake on every reinforcing loop; tag it core, run or meta.
+- Budget luck: where it enters, how big it is, whether the player sees it before or after deciding, and what levers they keep.
+- Change little and re-check after each step; a restriction can do more than another option.
+- Every item needs a place: cut what is overpowered, never taken, too niche or simply weak.
+- Prefer visible, opt-in difficulty to hidden adjustment.
+- A spec gives rules with numbers, acceptance criteria a test can decide, and the riskiest question tested at the cheapest rung (spreadsheet, simulation, a rules function with tests).
+- An open owner question becomes your recommended default, marked as an assumption.
 - Reviewing one mode inside one item: at least 8 rows.
 
 ## When this applies and what to read first
