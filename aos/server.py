@@ -327,8 +327,16 @@ def make_handler(app, port):
                 if path == "/api/diff":
                     return self._send(200, app.get(q.get("repo")).diff(int(q.get("id", 0))).encode("utf-8"),
                                       "text/plain; charset=utf-8")
+                if path == "/api/shots":                    # the pictures kept for an item, all attempts
+                    return self._send(200, app.get(q.get("repo")).item_shots(int(q.get("item") or 0)))
+                if path == "/api/shot":                     # one of them: a small copy, or the file itself
+                    got = app.get(q.get("repo")).shot_data(int(q.get("item") or 0), q.get("id", ""),
+                                                           q.get("thumb") == "1")
+                    if not got:
+                        return self._send(404, {"error": "This picture is no longer kept."})
+                    return self._send(200, got[0], got[1], headers={"X-Content-Type-Options": "nosniff"})
                 if path == "/api/log":
-                    eng = app.get(q.get("repo"))
+                    eng, row = app.get(q.get("repo")), None
                     if q.get("kind") == "install":          # the Install button's log, plain text
                         p = eng.install_log(int(q.get("id", 0)))
                         q["view"] = "raw"
@@ -345,6 +353,10 @@ def make_handler(app, port):
                         return self._send(404, {"error": "no log"})
                     # The page sends back the stamp of the log it shows; an unchanged log is not read again.
                     stamp = log_stamp(p)
+                    pics = []
+                    if q.get("view") == "steps" and row and q.get("kind") != "batch":
+                        pics = eng.session_shots(row)
+                        stamp += f"-{len(pics)}"          # a new picture shows even when the log is quiet
                     if q.get("since") == stamp:
                         return self._send(200, {"same": True})
                     hdr = {"X-AOS-Log-Stamp": stamp}
@@ -357,6 +369,10 @@ def make_handler(app, port):
                             f.seek(max(0, size - 2_000_000))
                             text = f.read().decode("utf-8", "replace")
                         out = logview.parse(text, partial=size > 2_000_000)
+                        if pics:
+                            from . import shots
+                            out["item"] = row["work_item_id"]
+                            out["shots"] = shots.attach(out["steps"], pics)
                         # The page shows it first and open: what the session was asked to do.
                         if q.get("kind") != "batch":
                             out["prompt"] = logview._cut(logview.read_prompt(p), logview.PROMPT_MAX,

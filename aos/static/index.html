@@ -298,6 +298,20 @@
   #modalSteps .res .h { padding: 8px 12px; font-weight: 600; }
   #modalSteps .res .body { padding: 0 12px 12px; white-space: pre-wrap; }
   #modalSteps .note { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  /* Pictures sessions kept as evidence: under a log step, in an item's gallery and on Needs you cards. */
+  .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .shot { width: 168px; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--ink2); overflow: hidden; cursor: pointer; text-align: left; font: inherit; font-size: 12px; }
+  .shot:hover, .shot:focus-visible { border-color: var(--ink2); }
+  .shot img { display: block; width: 100%; height: 105px; object-fit: cover; object-position: top; background: var(--line); }
+  .shot span { display: block; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shot.gone img { visibility: hidden; }
+  #shotBox { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; background: rgba(8,8,10,.92); color: #eee; }
+  #shotBox .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; }
+  #shotBox .top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #shotBox .top > span { display: flex; gap: 8px; flex: none; }
+  #shotBox .view { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 0 16px 16px; }
+  #shotBox img { margin: auto; max-width: 100%; max-height: 100%; }
+  #shotBox .view.actual img { max-width: none; max-height: none; }
   #modal pre { margin: 0; padding: 16px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--ink2); }
 
   /* Reports: figures, then one chart drawn with care. */
@@ -1048,6 +1062,7 @@
 </div></div>
 
 <div id="loDlg"><div class="box"><div class="top"><b id="loDlgTitle"></b></div><div class="body" id="loDlgBody"></div><div class="foot"><button class="b" id="loDlgCancel">Close</button> <button class="b primary" id="loDlgOk">OK</button></div></div></div>
+<div id="shotBox" role="dialog" aria-modal="true" aria-label="Screenshot"><div class="top"><b id="shotTitle"></b><span><button class="b" id="shotPrev">Previous</button> <button class="b" id="shotNext">Next</button> <button class="b" id="shotZoom">Actual size</button> <button class="b" id="shotClose">Close</button></span></div><div class="view" id="shotView"><img id="shotImg" alt=""></div></div>
 <div id="toast"></div>
 
 <script>
@@ -1143,6 +1158,7 @@ function renderNeeds() {
     if (card._html !== html) {
       card._html = html;
       card.innerHTML = `<span class="muted mono need-age"></span> ${html}`;
+      loadShots(card);
     }
     const age = ago(e.ts), ageEl = card.firstElementChild;
     if (ageEl.textContent !== age) ageEl.textContent = age;
@@ -1166,6 +1182,7 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="post('/api/items/approve_all')">Approve all</button> <button class="b" onclick="showItems()">Look at them first</button>`;
     } else if (e.kind === "review_stuck") {
       btns = `<button class="b primary" onclick="act(${e.item},'accept')">Accept</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="act(${e.item},'rereview')">Review again</button>`;
+      body = needShots(e);
     } else if (e.kind === "vgac_held") {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
@@ -1223,7 +1240,7 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="trustRepo(${sha}, false)">Trust this config</button> <button class="b" onclick="trustRepo(${sha}, true)">Use AOS's defaults instead</button>`;
     }
     if (e.kind === "protect_blocked") {
-      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.files.map(esc).join("\n")}</div>`;
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.files.map(esc).join("\n")}</div>${needShots(e)}`;
       btns = `<button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b warn" onclick="mergeProtected(${e.item}, ${e.files.length})">Merge anyway</button>`;
     }
     if (e.kind === "vgac_commit") {
@@ -2866,6 +2883,7 @@ function renderWork(full, runningS) {
     if (finished.includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'requeue')">Retry</button>`);
     if (finished.includes(i.status) && i.session_id && i.worktree) acts.push(`<button class="b" onclick="act(${i.id},'cleanup')">Remove worktree</button>`);
     if (i.session_id) acts.push(`<button class="b" onclick="showLog('session',${i.session_id})">Log</button>`);
+    if (i.shots_n) acts.push(`<button class="b" onclick="showShots(${i.id})" title="Pictures kept for this item and the attempts before it">Screenshots (${i.shots_n})</button>`);
     if (i.description || i.review) acts.push(`<button class="b" onclick="showText(${i.id})">Full text</button>`);
     return acts.join(" ");
   };
@@ -3671,12 +3689,97 @@ $("#modalSave").onclick = async () => {
   let v; try { v = JSON.parse($("#modalEdit").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
   await act(editing, "edit", JSON.stringify(v)); $("#modal").style.display = "none"; toast(`Item #${editing} saved.`); refresh();
 };
+// Pictures sessions kept as evidence. The page asks for them by item and id, a small copy until one is
+// opened; they are fetched, not linked, because every call needs the token. None of them goes to a model.
+const shotUrl = (r, item, id, thumb) => `/api/shot?item=${item}&id=${encodeURIComponent(id)}${thumb ? "&thumb=1" : ""}&repo=${encodeURIComponent(r)}`;
+const shotThumbs = new Map();                  // url -> promise of a blob address, the newest 300
+function shotHtml(s, item) {
+  const label = `${s.name}${s.older ? " (earlier)" : ""}`;
+  return `<button type="button" class="shot" data-item="${s.item || item}" data-id="${esc(s.id)}" data-label="${esc(`${label}, ${when(s.at)}`)}" title="${esc(`${label}, ${when(s.at)}`)}"><img alt="${esc(label)}"><span>${esc(label)}</span></button>`;
+}
+const shotRow = (shots, item, more) => `<div class="shots">${shots.map(s => shotHtml(s, item)).join("")}</div>${more > 0 ? `<div class="note">${more} more in the item's Screenshots.</div>` : ""}`;
+const needShots = e => e.shots && e.shots.length ? shotRow(e.shots, e.item)
+  + (e.shots_n > e.shots.length ? `<button class="b" onclick="showShots(${e.item})">All ${e.shots_n} screenshots</button>` : "") : "";
+const shotRepo = el => (el.closest("#modalSteps") || {dataset: {}}).dataset.repo || repo;
+const shotSeen = new IntersectionObserver(es => es.forEach(en => {
+  if (!en.isIntersecting) return;
+  shotSeen.unobserve(en.target);
+  const b = en.target, url = shotUrl(shotRepo(b), b.dataset.item, b.dataset.id, true);
+  let p = shotThumbs.get(url);
+  if (!p) {
+    p = fetch(url).then(r => r.ok ? r.blob() : Promise.reject()).then(x => URL.createObjectURL(x));
+    shotThumbs.set(url, p);
+    if (shotThumbs.size > 300) { const [k, old] = shotThumbs.entries().next().value; shotThumbs.delete(k); old.then(a => URL.revokeObjectURL(a), () => {}); }
+  }
+  p.then(a => { b.querySelector("img").src = a; }, () => { shotThumbs.delete(url); b.classList.add("gone"); b.title = "This picture is no longer kept."; });
+}), {rootMargin: "200px"});
+const loadShots = root => root.querySelectorAll(".shot").forEach(b => shotSeen.observe(b));
+let shotList = [], shotAt = 0, shotFull = "", shotFrom = null;
+async function openShot(i) {
+  shotAt = i;
+  const s = shotList[i];
+  $("#shotBox").style.display = "flex"; $("#shotView").classList.remove("actual"); $("#shotZoom").textContent = "Actual size";
+  $("#shotTitle").textContent = `${s.label} (${i + 1} of ${shotList.length})`;
+  $("#shotPrev").disabled = i === 0; $("#shotNext").disabled = i === shotList.length - 1;
+  $("#shotImg").removeAttribute("src"); $("#shotImg").alt = s.label;
+  const r = await fetch(s.url).catch(() => null);
+  const blob = r && r.ok ? await r.blob() : null;
+  if (shotList[shotAt] !== s) return;                                    // moved on meanwhile
+  if (!blob) { $("#shotTitle").textContent = `${s.label}: this picture is no longer kept.`; return; }
+  if (shotFull) URL.revokeObjectURL(shotFull);
+  $("#shotImg").src = shotFull = URL.createObjectURL(blob);
+}
+function closeShot() {
+  $("#shotBox").style.display = "none"; shotList = [];
+  $("#shotImg").removeAttribute("src");
+  if (shotFull) URL.revokeObjectURL(shotFull);
+  shotFull = "";
+  if (shotFrom && shotFrom.isConnected) shotFrom.focus();
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest(".shot");
+  if (!b) return;
+  // Previous and Next go through every picture of the log, gallery or card it was opened from.
+  const all = [...(b.closest("#modalSteps, .need") || b.parentNode).querySelectorAll(".shot")];
+  shotList = all.map(x => ({url: shotUrl(shotRepo(x), x.dataset.item, x.dataset.id), label: x.dataset.label}));
+  shotFrom = b;
+  openShot(all.indexOf(b)); $("#shotClose").focus();
+});
+$("#shotPrev").onclick = () => { if (shotAt > 0) openShot(shotAt - 1); };
+$("#shotNext").onclick = () => { if (shotAt < shotList.length - 1) openShot(shotAt + 1); };
+$("#shotZoom").onclick = () => { $("#shotZoom").textContent = $("#shotView").classList.toggle("actual") ? "Fit to window" : "Actual size"; };
+$("#shotClose").onclick = closeShot;
+$("#shotView").onclick = e => { if (e.target === $("#shotView")) closeShot(); };
+document.addEventListener("keydown", e => {
+  if (!shotList.length) return;
+  if (e.key === "Escape") closeShot(); else if (e.key === "ArrowLeft") $("#shotPrev").click(); else if (e.key === "ArrowRight") $("#shotNext").click();
+});
+// An item's gallery: every attempt's pictures, newest first.
+async function showShots(id) {
+  const r = repoOverride || repo;
+  const res = await fetch(q(`/api/shots?item=${id}`)), d = await res.json();
+  if (!res.ok) return toast(d.error);
+  openModal(`#${id} ${d.title}: screenshots`, "");
+  const box = $("#modalSteps");
+  $("#modalBody").style.display = "none"; box.style.display = "block";
+  box.dataset.repo = r; box.dataset.html = "";
+  box.innerHTML = d.attempts.map(a => `<div class="st"><b>Item #${a.item}</b> <span class="muted">attempt ${a.round || 1}, ${esc(a.status.replace("_", " "))}</span>${shotRow(a.shots, a.item)}</div>`).join("")
+    || `<div class="empty">No pictures are kept for this item.</div>`;
+  box.scrollTop = 0; loadShots(box);
+}
 // Logs open as readable steps, like a chat: what the agent said, each tool it used as one line (its input
 // and output folded away), and how it ended. "Raw log" shows the file as it is.
 let logRaw = localStorage.getItem("aos.logRaw") === "1";
-function stepHtml(st, i) {
+function stepHtml(st, i, item) {
   const fold = (sum, body, cls) => `<details class="st ${cls || ""}" data-k="${i}"><summary>${sum}</summary>${body}</details>`;
   const pre = (lbl, t) => t ? `${lbl ? `<div class="lbl">${lbl}</div>` : ""}<pre>${esc(t)}</pre>` : "";
+  if (st.shots) {                              // under the step, not folded away with its output
+    const {shots, shots_more, ...rest} = st;
+    // What look.py said about them: its PASS, FAIL and UNSURE lines.
+    const said = (st.output || "").split("\n").filter(l => /^\W*(\d+\.|VERDICT:?)\s*\W*(PASS|FAIL|UNSURE)\b/i.test(l)).slice(0, 12);
+    return stepHtml(rest, i) + shotRow(shots, item, shots_more)
+      + (said.length ? `<div class="st" style="font-size:13px">${said.map(l => `<div class="${/\bFAIL\b/.test(l) ? "bad" : /\bUNSURE\b/.test(l) ? "warn" : ""}">${esc(l)}</div>`).join("")}</div>` : "");
+  }
   switch (st.kind) {
     case "say": return `<div class="st msg agent"><div class="who">Agent</div>${md(st.text)}</div>`;
     case "think": return fold(`Thinking`, pre("", st.text));
@@ -3714,11 +3817,13 @@ function renderSteps(d) {
   const steps = d.steps.filter((st, i) => !(st.kind === "say" && d.steps.slice(i + 1).some(r => r.kind === "result" && r.text && r.text.trim() === st.text.trim())));
   d = {...d, steps};
   const html = promptHtml + (d.partial ? `<div class="note">The log is long; this shows its last part. Raw log has the end of the file as it is.</div>` : "")
-    + head + (d.steps.length ? d.steps.map(stepHtml).join("") : `<div class="empty">Nothing yet.</div>`);
+    + head + (d.shots && d.shots.length ? `<div class="st"><div class="note" style="margin:0">Pictures from this session that no step names</div>${shotRow(d.shots.slice(-24), d.item, d.shots.length - 24)}</div>` : "")
+    + (d.steps.length ? d.steps.map((st, i) => stepHtml(st, i, d.item)).join("") : `<div class="empty">Nothing yet.</div>`);
   if (box.dataset.html === html) return;
   box.dataset.html = html;
   box.innerHTML = html;
   box.querySelectorAll("details").forEach(x => { if (open.has(x.dataset.k)) x.open = true; });
+  loadShots(box);
   if (first) box.scrollTop = 0;
   else if (atBottom) box.scrollTop = box.scrollHeight;
 }
@@ -3726,7 +3831,7 @@ $("#modalView").onclick = () => { logRaw = !logRaw; localStorage.setItem("aos.lo
 async function showLog(kind, id) {
   $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
   $("#modalSteps").innerHTML = ""; $("#modalSteps").dataset.html = "";
-  modalSrc = [kind, id];
+  modalSrc = [kind, id]; $("#modalSteps").dataset.repo = repoOverride || repo;
   $("#modalTitle").textContent = kind === "install" || kind === "prep" ? "Install log" : kind === "dev" ? "Dev server log (session s" + id + ")" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
   $("#modal").style.display = "flex"; await loadLog(true);
 }
@@ -3795,7 +3900,7 @@ $("#wsView").addEventListener("click", e => {
   const card = e.target.closest("[data-member]");
   if (!card) return;
   const btn = e.target.closest("button"), member = card.dataset.member;
-  if (btn && /openChat|showItems|showDiff|sendBack|openNeeds/.test(btn.getAttribute("onclick") || "")) {
+  if (btn && /openChat|showItems|showDiff|showShots|sendBack|openNeeds/.test(btn.getAttribute("onclick") || "")) {
     e.stopPropagation(); e.preventDefault(); switchRepo(member); return;
   }
   repoOverride = member; setTimeout(() => repoOverride = null, 0);

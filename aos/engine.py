@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, skills, testing, wtsetup
+from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, testing, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -4323,6 +4323,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 name = e.name
                 if os.path.exists(os.path.join(src, name)):
                     name = "scratch-" + name                # the evidence folder's file keeps its name
+                shots.keep_older(os.path.join(dest, name))              # an earlier session's, same name
                 shutil.move(e.path, os.path.join(dest, name))
                 kept.append(name)
                 for old in {e.path, e.path.replace("\\", "/"), f"{git_ops.SCRATCH_DIR}/{e.name}",
@@ -4332,8 +4333,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for name in os.listdir(src):
                 if os.path.isfile(os.path.join(src, name)):
                     os.makedirs(dest, exist_ok=True)
+                    if name.lower().endswith(IMAGE_EXT):
+                        shots.keep_older(os.path.join(dest, name))      # an earlier session's, same name
                     shutil.move(os.path.join(src, name), os.path.join(dest, name))
                     kept.append(name)
+            shots.keep(src, dest)
             if text and kept:
                 for old in {src, src.replace("\\", "/"), f"{git_ops.SCRATCH_DIR}/evidence",
                             f"{git_ops.SCRATCH_DIR}\\evidence"}:
@@ -4342,6 +4346,81 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if kept:
             self.log("session", f"s{sid}: kept {len(kept)} evidence file(s) in .aos/evidence/item{item['id']}")
         return text
+
+    # ------------------------------------------------------------------ pictures for the dashboard
+    def _live_shots(self, s):
+        """The pictures in a session's scratch folder while it still has one: it runs, or its item waits on an
+        answer. A finished session's worktree may be another item's by now, so it is never looked in."""
+        if not s or not s["worktree"] or not s["work_item_id"]:
+            return []
+        if s["status"] not in ("starting", "running"):
+            it = self.store.get("work_items", s["work_item_id"])
+            if not it or it["status"] != "needs_input" or it["session_id"] != s["id"]:
+                return []
+        scratch = os.path.join(s["worktree"], git_ops.SCRATCH_DIR)
+        return shots.scan(os.path.join(scratch, "evidence"), live=True) + shots.scan(scratch, live=True)
+
+    def _item_shots(self, iid):
+        """Every picture of one attempt, oldest first: those kept, and those of its sessions still at work."""
+        out = list(shots.scan(os.path.join(self.evidence_dir, f"item{iid}")))
+        for s in self.store.query("SELECT * FROM sessions WHERE work_item_id=? ORDER BY id", (iid,)):
+            out += self._live_shots(s)
+        return sorted({x["id"]: x for x in out}.values(), key=lambda x: x["at"])
+
+    def session_shots(self, s):
+        """The pictures a session made: its item's, from the time it ran (moving a file keeps its time)."""
+        if not s or not s["work_item_id"]:
+            return []
+        end = (s["ended"] or time.time()) + 5
+        return [x for x in self._item_shots(s["work_item_id"]) if s["started"] - 5 <= x["at"] <= end]
+
+    def item_shots(self, iid):
+        """The pictures of every attempt at an item, newest attempt first, for the gallery."""
+        item = self.store.get("work_items", int(iid))
+        if not item:
+            raise ValueError(f"no item {iid}")
+        out = []
+        for it in reversed(self._chain(self._root(item)["id"])):
+            got = self._item_shots(it["id"])
+            if got:
+                out.append({"item": it["id"], "round": it["round"], "status": it["status"],
+                            "shots": [shots.public(x) for x in reversed(got)]})
+        return {"title": item["title"], "attempts": out}
+
+    def shot_data(self, iid, id_, thumb=False):
+        """(bytes, content type) of one picture of an item, or None. The page names it by id, never by path."""
+        for _ in range(2):                         # it may move to the evidence folder between listing and reading
+            shot = next((x for x in self._item_shots(int(iid)) if x["id"] == id_), None)
+            if not shot:
+                return None
+            try:
+                return shots.data(shot, thumb)
+            except OSError:
+                continue
+        return None
+
+    def _count_shots(self, items, needs):
+        """shots_n on each item: the pictures kept for it and the attempts before it. Each card that asks you to
+        judge an item's work gets its newest ones."""
+        try:
+            have = set(os.listdir(self.evidence_dir))
+        except OSError:
+            have = set()
+        own = lambda i: shots.scan(os.path.join(self.evidence_dir, f"item{i}")) if f"item{i}" in have else []
+        parent = {i["id"]: i["parent_id"] for i in items}
+
+        def line(i):
+            out = []
+            while i:
+                out.append(i)
+                i = parent.get(i)
+            return out
+        for i in items:
+            i["shots_n"] = sum(len(own(x)) for x in line(i["id"]))
+        for n in needs:
+            if n.get("kind") in ("review_stuck", "protect_blocked") and n.get("item"):
+                got = [dict(shots.public(s), item=x) for x in line(n["item"]) for s in reversed(own(x))]
+                n["shots"], n["shots_n"] = got[:6], len(got)
 
     # ------------------------------------------------------------------ preparing worktrees
     def _ws_install(self):
@@ -11225,6 +11304,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 for f in (s or {}).get("touched", []):
                     if not owns(f, it["files"]):
                         locks.append({"path": f, "item": it["id"], "session": it["session_id"], "kind": "unclaimed edit"})
+        needs = [dict(n) for n in self.needs_you()]
+        self._count_shots(items, needs)
         return {
             "repo": self.repo,
             "config": self.cfg.data,
@@ -11264,7 +11345,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "live_sessions": len(self.live_sessions()),
             "learned_usage": self.learned_all(),
             "token_use": self.usage_summary(),
-            "needs_you": self.needs_you(),
+            "needs_you": needs,
             "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
             "orch_talking": self.talking,
             "orch_partial": self.talk_partial if self.talking else "",

@@ -212,7 +212,8 @@ are off.
 a session names it.
 
 **Where pictures go.** `<worktree>\.aos-scratch\evidence\`. They move to `.aos\evidence\item<id>\` when the
-session ends, like other evidence, and are deleted with the item. Judge one with
+session ends, like other evidence, and are deleted with the item. You can [see them on the
+dashboard](game-dev.md#screenshots-and-the-look-command). Judge one with
 `look.py check <image> --check "..."` or `look.py ask <image> "<question>"`; the session never opens it. Each
 call is also logged to `.aos\logs\browse.log`.
 

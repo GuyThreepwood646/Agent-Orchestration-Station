@@ -44,7 +44,12 @@ visual pass full of screenshots is the most expensive kind of session. AOS keeps
   `.aos\evidence\item<id>\` when it ends, and report text pointing at them is rewritten to the new path.
   Pictures left at the top of `.aos-scratch` (an older capture kit) are kept too: the newest 40, up to
   10 MB each.
-  They are deleted with the item (housekeeping).
+  They are deleted with the item (housekeeping). When a picture's name is used again, the earlier one moves to
+  an `older` folder beside it instead of being overwritten.
+- **You can see them.** A session's **Log** shows each picture under the step that made or checked it, with the
+  look command's verdicts; pictures no step names (a Unity run's captures, for example) come first. A work item's
+  **Screenshots** button shows the pictures of every attempt, and a Needs you card that asks you to judge an
+  item's work shows the newest ones. They are sent to your browser only, so they cost no tokens.
 - **The look command**, `aos\look.py`, which every brief explains. The session never opens the image:
   - `look.py check <image> --check "..." [--check "..."]` sends a shrunk copy to a cheap vision model in a
     separate one-off call and prints one PASS, FAIL or UNSURE line per check (exit 1 if any is not PASS).

@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -42,6 +43,7 @@ from urllib.parse import urlsplit
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 EVIDENCE = os.path.join(".aos-scratch", "evidence")
+OLDER = "older"                     # folder in an evidence folder: the earlier pictures of a reused name
 DEFAULT_TIMEOUT = 60
 STEP_KEYS = {                       # action -> (required keys, optional keys)
     "goto": ({"url"}, set()),
@@ -349,8 +351,23 @@ def evidence_path(name, cwd=None):
     return os.path.join(d, stem + ".png")
 
 
+def keep_older(path, folder=None, name=None):
+    """Move a picture whose name is about to be reused to <folder>/older/<name>.v<n>.<ext>, so the new one does
+    not overwrite it. The plain name always holds the newest picture."""
+    if not os.path.isfile(path):
+        return
+    stem, ext = os.path.splitext(name or os.path.basename(path))
+    old = os.path.join(folder or os.path.dirname(path), OLDER)
+    os.makedirs(old, exist_ok=True)
+    n = 1
+    while os.path.exists(os.path.join(old, f"{stem}.v{n}{ext}")):
+        n += 1
+    shutil.move(path, os.path.join(old, f"{stem}.v{n}{ext}"))
+
+
 def save_shot(s, name, full=False):
     path = evidence_path(name)
+    keep_older(path)
     s.page.screenshot(path=path, full_page=full)
     return path, os.path.getsize(path)
 
