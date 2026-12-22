@@ -109,6 +109,14 @@ for rnd in range(int(os.environ.get("AOS_POOL_ROUNDS", "4"))):
         git_ops.add_worktree(repo, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}-{rnd}", "main")
         assert not git_ops.park_worktree(repo, os.path.join(root, f"s{n}-item{n}"), root, 2)
     res, infos, gate = {}, {}, threading.Barrier(2)
+    # a git call whose directory is a pool folder leaves a child process there for a while, as a slow probe
+    # does on a loaded machine: on Windows that child blocks the move of the folder
+    sleepers, real_git0 = [], git_ops.git
+    def probing_git(cwd, *a, **k):
+        if os.path.basename(os.path.normpath(str(cwd))).startswith("_pool-"):
+            sleepers.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"], cwd=cwd))
+        return real_git0(cwd, *a, **k)
+    git_ops.git = probing_git
     def both(n):
         infos[n] = {}
         gate.wait()
@@ -117,6 +125,9 @@ for rnd in range(int(os.environ.get("AOS_POOL_ROUNDS", "4"))):
     ts = [threading.Thread(target=both, args=(n,)) for n in (22, 23)]
     [t.start() for t in ts]
     [t.join() for t in ts]
+    git_ops.git = real_git0
+    [p.kill() for p in sleepers]
+    [p.wait() for p in sleepers]
     assert res == {22: (True, ""), 23: (True, "")}, (rnd, res)
     for n in (22, 23):
         kept_infos.append(infos[n])
