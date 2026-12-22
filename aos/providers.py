@@ -126,7 +126,7 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 - First line, exactly one of: `STATUS: complete`, `STATUS: partial - <what is missing>` or
   `STATUS: blocked - <on what>`. partial: part of the pass mark is not met, and it comes back to you.
   blocked: you cannot go on until something outside this item changes (a question for the user still
-  takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).
+  takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).{report_extra}
 - Then one line per pass-mark condition: met at file:line, or not met and why.
 - If your brief lists findings from an earlier attempt, numbered: one line per finding, numbered the
   same, `N. fixed at file:line` or `N. not changed: reason`.
@@ -141,6 +141,11 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 {writing_tests}{background}"""
 
 # Added to rule 2 only for a session that is barred from Unity in a Unity project.
+BARRED_STATUS_RULE = "A check you are barred from running never makes the item partial; it goes under NOT RUN HERE."
+RESULT_FAIL_RULE = ("A fourth first line, for run items only: `STATUS: complete - result FAIL: <the first failing check>` "
+                    "when the item asked you to run something and report, you ran it on the final code, and the failure "
+                    "is in the game or in files outside this item. For a run item, a failing result with its evidence "
+                    "meets the pass mark. Name each failure on a FINDING: line.")
 NOT_RUN_RULE = ("A check you cannot run for that reason goes under your report's first line as `NOT RUN HERE: "
                 "<what> - <why>; settled by <file or log>: <value or sight>`, then `OTHER GAPS: none` or what you "
                 "could still have done.")
@@ -408,6 +413,7 @@ Decide:
   to act on without asking: the file and line, how it breaks, what to do instead and what to re-check.
   An unchanged caller that still works is not a finding.
 Do not send back for style preferences.
+A run item that reports result FAIL is judged on whether the run and the evidence are sound, not on the result.
 Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
 implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
 back as its own item. So apart from check 4 and the fix rule in the review rules (a fix with no traced cause and no `CAUSE: not proven` line), never send back only because something is unproven or untested. If reading

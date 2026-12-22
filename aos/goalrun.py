@@ -804,11 +804,15 @@ class GoalRunMixin:
                     f"SELECT COUNT(*) n FROM work_items WHERE id > ? AND id <= ? AND archived=0 AND status IN {held}"
                     + e._not_stuck(), (prev, floor))[0]["n"]:
                 return False
-        running = sum(1 for _, e, _, _ in members for s in e.live_sessions() if s["role"] == "implementer")
         # Proposed items are about to queue; an item in review or merging is about to free its dependents.
         soon = sum(e.store.query("SELECT COUNT(*) n FROM work_items WHERE archived=0 AND status IN "
                                  "('proposed','review','ready','merging')")[0]["n"] for _, e, _, _ in members)
-        starved = running < self.session_capacity() and not soon
+        # Free slots are counted per provider, for the providers the queued work routes to: slots on a provider
+        # nothing queued goes to cannot be used by it. With nothing queued, the run's own capacity decides.
+        queued = [e for _, e, _, _ in members
+                  if e.store.query("SELECT 1 FROM work_items WHERE status='queued' LIMIT 1")]
+        starved = (any(e.free_session_slots(True) > 0 for e in queued) if queued
+                   else self.free_session_slots() > 0) and not soon
         if starved:
             for _, e, _, _ in members:
                 queued = e.store.query("SELECT * FROM work_items WHERE status='queued'")

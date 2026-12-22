@@ -433,7 +433,8 @@ placeholder art where art is not ready. Before breadth, one item each sets up wh
 where the project lacks it: the UI tokens asset, the single Input Actions asset, and a one-page conventions
 file (names, folders). Later items name and use them. Breadth (more systems, content, polish) comes after.
 Every feature, unity-scene and unity-editor item that adds something a player uses says in its pass_mark
-how a player reaches it in PlayMode: from which scene, with which input, and what they see. One that adds
+how a player reaches it from the boot scene: which scene, which input, and what they see (an item that cannot run
+Unity shows it by reading the code, and the next play check confirms it in PlayMode). One that adds
 a player action also says what the player sees, hears and feels at once (within about 100 ms): a visible
 reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.

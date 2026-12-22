@@ -385,6 +385,27 @@ tick()                                            # both settled: the next wave 
 assert len(asked) == 2 and "Earlier waves are done" in asked[1], asked
 e.plan = real_plan
 
+# 12b. Free slots count per provider: the queued work waits for "rec", whose 2 slots are taken, while "oth" has
+# 3 free. The old total (2 + 3 against 2 running) called that starved; a free slot on "rec" itself is.
+for it in e.store.query("SELECT id FROM work_items WHERE status NOT IN ('merged','cancelled','reported')"):
+    e.store.update("work_items", it["id"], status="cancelled")
+c = e.cfg.data
+c["providers"]["rec"]["max_concurrent"] = 2
+c["providers"]["oth"] = dict(c["providers"]["rec"], max_concurrent=3)
+c["task_types"]["o"] = dict(c["task_types"]["t"], tiers={t: {"provider": "oth", "model": "m"} for t in ("cheap", "mid", "top")})
+e.cfg.update(c)
+sx = e.create_item("slots 1", "", "t", ["sx.py"], status="needs_input")
+sy = e.create_item("slots 1 wired", "", "t", ["sy.py"], status="queued")
+e.store.update("work_items", sy, depends_on=[sx])
+e._save_run = lambda r: None
+starved = lambda: GoalRunMixin._wave_starved(e, {"starved_since": time.time() - goalrun.STARVED_SECONDS - 1},
+                                               [("", e, 0, 0)], "('queued')")
+e._per_provider = lambda: {"rec": 2}
+assert not starved(), "no slot free on the provider the queued work goes to"
+e._per_provider = lambda: {"rec": 1, "oth": 0}
+assert starved(), "a free slot on its own provider"
+del e._save_run, e._per_provider
+
 # 13. The starting request goes to goal-run.md. From wave 2 on, a run with an epic names that file instead of
 # pasting the request; a run without an epic pastes it, cut at 1,500 characters with the file's path.
 if e.goal_run() and e.goal_run()["state"] in ("running", "planning"):
