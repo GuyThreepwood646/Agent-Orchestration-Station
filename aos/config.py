@@ -609,7 +609,8 @@ DEFAULTS = {
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
-                     "existing": 3000, "training": 6000, "survey": 3000, "contracts": 2000},
+                     "existing": 3000, "training": 6000, "survey": 3000, "contracts": 2000,
+                     "docs": 4000},
     # The curated records in .aos/records (aos/records.py). budgets: characters per file before the
     # orchestrator is asked to trim it. idle_curate_hours: accepted work waits this long for the next
     # orchestrator call to fold it in before AOS asks for a curation call of its own.

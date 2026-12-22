@@ -152,6 +152,7 @@ c["pre_review_checks"] = []                  # the next attempt runs clean, so t
 e.cfg.update(c)
 assert "raise SystemExit(3)" in e.store.get("work_items", pre_bad)["review"], e.store.get("work_items", pre_bad)["review"]
 assert not e.store.query("SELECT id FROM sessions WHERE role='reviewer' AND work_item_id=?", (pre_bad,))
+wait(e, lambda: e.store.query("SELECT id FROM work_items WHERE parent_id=?", (pre_bad,)))   # made just after the status
 pre_child = e.store.query("SELECT id FROM work_items WHERE parent_id=?", (pre_bad,))[0]["id"]
 wait(e, lambda: e.store.get("work_items", pre_child)["status"] == "ready")
 e.item_action(pre_child, "cancel")

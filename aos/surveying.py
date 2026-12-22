@@ -16,7 +16,7 @@ import os
 import re
 import time
 
-from . import git_ops, packs, survey
+from . import git_ops, packs, projectdocs, survey
 from .policy import cut_section
 from .status import OPEN_STATUSES
 
@@ -257,6 +257,11 @@ class SurveyMixin:
         if checks and checks != now_checks:
             out.append({"key": "pre_review_checks", "label": "Checks before review", "now": ", ".join(now_checks) or "(none)",
                         "suggested": ", ".join(checks), "set": checks})
+        docs = self.project_docs_new(sug.get("project_docs"))
+        if docs:
+            now_docs = [d["path"] for d in self.project_docs_loaded()[0]]
+            out.append({"key": "project_docs", "label": "Project documents", "now": ", ".join(now_docs) or "(none)",
+                        "suggested": "add " + ", ".join(f"{d['path']} ({d['kind']})" for d in docs), "set": docs})
         return out
 
     def _settings_digest(self, diff):
@@ -279,6 +284,8 @@ class SurveyMixin:
                 data["worktree_setup"] = dict(ws if isinstance(ws, dict) else {}, copy_files=d["set"])
             elif d["key"] == "pre_review_checks":
                 data["pre_review_checks"] = d["set"]
+            elif d["key"] == "project_docs":            # its own file, beside the config
+                self._project_docs_save(self.project_docs_loaded()[0] + d["set"])
         self.cfg.update(data)
         self.log("survey", "applied the survey's suggested settings: " + ", ".join(d["key"] for d in diff))
         return {"applied": [d["key"] for d in diff]}
@@ -364,7 +371,9 @@ class SurveyMixin:
         if conv:
             lines.append("## Project conventions (from the project survey)\n" + cut_section(conv, CONVENTIONS_LIMIT,
                                                                                             self.survey_path()))
-        rows = survey.guidance_for(parsed, task_type)[:GUIDANCE_LIMIT]
+        given = self.docs_given(task_type)               # its project documents are in the brief already
+        rows = [r for r in survey.guidance_for(parsed, task_type)
+                if projectdocs.clean_path(r["path"]).lower() not in given][:GUIDANCE_LIMIT]
         if rows:
             lines.append("\n".join(f"Read before you start: {r['path']}: {r['summary']}" for r in rows))
         return "\n\n".join(lines)

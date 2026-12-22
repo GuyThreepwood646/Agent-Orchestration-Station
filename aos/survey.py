@@ -6,6 +6,8 @@ path it wants PROJECT.md written to. parse() never raises: every problem becomes
 import json
 import re
 
+from . import projectdocs
+
 KINDS = ("api", "types", "schema", "spec", "tokens", "golden", "env")
 DEFAULT_CHANGE = {"api": "with-users", "types": "with-users", "schema": "with-users", "env": "with-users",
                   "spec": "approve", "tokens": "approve", "golden": "approve"}
@@ -124,7 +126,7 @@ def parse_map(text):
 
 
 def _default_settings():
-    return {"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": []}
+    return {"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": [], "project_docs": []}
 
 
 def _str_list(value, label, warnings):
@@ -194,6 +196,8 @@ def _settings(body, warnings):
     # Optional: older surveys have no such key, and that is not a warning.
     if "pre_review_checks" in data:
         settings["pre_review_checks"] = _str_list(data["pre_review_checks"], "pre_review_checks", warnings)
+    if "project_docs" in data:
+        settings["project_docs"] = projectdocs.entries(data["project_docs"], warnings)
     return settings
 
 
