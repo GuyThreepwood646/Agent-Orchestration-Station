@@ -78,6 +78,8 @@ What each test file checks:
 `tests\test_remote_tests.py` checks batch tests on a test machine: the pushed commit checked out there, ignored files kept and untracked ones removed, the exit code, its own test and setup commands, a time-out, and falling back to this PC when the machine does not answer or its setup fails, using a fake ssh that treats a folder as the other machine.
 `tests\test_web_task_types.py` checks the `e2e`, `migration` and `dependency` types: plan types per pack, one migration at a time, the lockfiles and manifests a dependency item claims, its allowed commands (and that the deny list still wins), the old-config migration and the web planning note. No agents run.
 `tests\test_support_link.py` checks the Support AOS link in the top bar (a plain link, nothing loaded from Ko-fi) and that the README line matches it exactly.
+`tests\test_planner.py` checks the New project stage runner with a stand-in CLI (`fake_planner.py`): turns, resume, a lost conversation, a usage limit, Stop, a restart in the middle, approval into one commit, what the guard allows a planner, that nothing of planning reaches another session, and that `aos-planning\refs` matches its manifest (`python tools\planning_bundle.py --check`).
+`tests\live_planner.py` runs one real Quick plan from an idea to an approved commit (costs one to three dollars).
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
 `tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
 `tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).

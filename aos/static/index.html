@@ -525,6 +525,7 @@
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
+<link rel="stylesheet" href="/static/wizard.css">
 </head>
 <body>
 <header>
@@ -535,6 +536,7 @@
     <button data-tab="reports">Reports</button>
     <button data-tab="records">Records</button>
     <button data-tab="settings">Settings</button>
+    <button data-tab="plan" id="wzTab" style="display:none">Plan</button>
   </nav>
   <span class="spacer"></span>
   <select id="repoSel" title="Open repositories" style="width:auto;max-width:240px"></select>
@@ -580,6 +582,7 @@
         <input id="repoPath" placeholder="Path to a git repository, e.g. F:\Projects\mygame">
         <button class="b shrink" id="browseBtn">Browse...</button>
         <button class="b primary shrink" id="openBtn">Open</button>
+        <button class="b shrink" id="newProjectBtn">New project</button>
       </div>
       <div id="openList"></div>
       <div id="recentList"></div>
@@ -618,6 +621,11 @@
     <div class="row"><label class="shrink muted lblw">Doc</label><input id="wcfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div>
     <div class="row"><button class="b primary shrink" onclick="wsContractSave()">Save</button> <button class="b shrink" onclick="$('#wsContractForm').style.display='none'">Cancel</button></div>
   </section>
+  <div data-pane="plan" class="hidden">
+    <section><div id="wzStrip"></div></section>
+    <div id="wzMain"></div>
+  </div>
+
   <div data-pane="work">
     <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
     <div id="remoteLine" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"></div>
@@ -1196,6 +1204,7 @@
   </div>
 </main>
 
+<div id="wzStart" role="dialog" aria-modal="true" aria-labelledby="wzStartTitle"></div>
 <div id="modal"><div class="box"><div class="top"><b id="modalTitle"></b><span><button class="b" id="modalView" title="Switch between the readable steps and the raw log">Raw log</button> <button class="b" id="modalRefresh">Refresh</button> <button class="b" id="modalClose">Close</button></span></div><pre id="modalBody"></pre><div id="modalSteps"></div><textarea id="modalEdit" style="display:none;flex:1;margin:12px 14px;font-family:var(--mono);font-size:12px"></textarea><div id="modalSaveRow" style="display:none;padding:0 14px 12px;text-align:right"><button class="b primary" id="modalSave">Save changes</button></div></div></div>
 <div id="chat"><div class="box">
   <div class="top"><button class="iconb" id="chatClose" title="Close the chat" aria-label="Close the chat">&#x2715;</button><b id="chatTitle"></b><span class="ctl"><label class="muted" style="font-size:12px" title="Read new questions aloud"><input type="checkbox" id="chatSpeak" style="width:auto"> Read aloud</label><select id="chatVoice" title="Whose voice reads aloud" style="display:none;width:auto;font-size:12px;padding:1px 4px"><option value="browser">Windows voice</option></select><select id="chatRate" title="Reading speed" style="width:auto;font-size:12px;padding:1px 4px"><option value="1">1x</option><option value="1.15">1.15x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option></select> <button class="b" id="chatLog">Log</button> <button class="iconb" id="chatSize"></button></span></div>
@@ -1259,7 +1268,7 @@ function openNeeds() {
 function renderNeeds() {
   // In a workspace view the button counts the workspace's combined needs; that view draws its own list.
   const wsOn = !!wsFolder && !!WS;
-  const n = (wsOn ? WS.needs_you : S && S.needs_you) || [];
+  const n = ((wsOn ? WS.needs_you : S && S.needs_you) || []).filter(e => typeof wizardShown !== "function" || wizardShown(e));
   $("#needsBtn").textContent = n.length ? `Needs you (${n.length})` : "Needs you";
   $("#needsBtn").classList.toggle("on", n.length > 0);
   if (wsOn) return;
@@ -1478,6 +1487,7 @@ function needCard(e) {
     }
     if (e.kind === "ws_landing") return wsLandingCard(e);
     if (e.kind === "ws_push") return wsPushCard(e);
+    if (String(e.kind).startsWith("wizard_")) return wizardCard(e);
     // Every entry gives a way to act: one with no buttons of its own gets a box to tell the orchestrator.
     if (!btns) {
       body += needNote("Tell the orchestrator what to do about this");
@@ -2947,6 +2957,7 @@ function render(force) {
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
   renderNeeds();
+  if (typeof wizardRender === "function") wizardRender();
   renderReqs();
   renderChat(false);
   // A change of trust (Trust, Use defaults, an outside edit) changes the whole config: reload the forms,
@@ -4701,6 +4712,7 @@ $("#loChip").addEventListener("keydown", e => { if (e.key === "Enter" || e.key =
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh(); setInterval(poll, 2000);
 </script>
+<script src="/static/wizard.js"></script>
 <script>
 /* UI help only: section info icons and button tooltips. It reads and restores title attributes and
    adds data-tip text; it never calls the app's code and changes nothing the dashboard sends. */

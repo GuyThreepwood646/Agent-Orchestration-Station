@@ -1,0 +1,21 @@
+/* The New project wizard. Colours and spacing come from the dashboard's variables. */
+.wzRow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.wzField { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-width: 76ch; }
+.wzChoice { display: block; margin: 6px 0; }
+.wzChoice input { width: auto; }
+.wzStage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.wzTurn { border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+.wzTurn.you { padding-left: 16px; }
+.wzAsk { background: var(--sunk); border-radius: var(--r); padding: 8px 12px; margin-top: 6px; }
+#wzTurns, .wzDoc { max-height: 55vh; overflow: auto; overflow-wrap: anywhere; }
+.wzDiff { max-height: 40vh; overflow: auto; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
+.wzDiff .add { color: var(--ok); }
+.wzDiff .del { color: var(--bad); }
+.wzSteps li.done { color: var(--ok); }
+.wzSteps li.now { font-weight: 600; }
+.wzMatter { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#wzStart { display: none; position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45); align-items: center; justify-content: center; padding: 16px; }
+#wzStart .box { background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-card); box-shadow: var(--shadow-float); width: min(640px, 100%); max-height: 100%; display: flex; flex-direction: column; }
+#wzStart .top, #wzStart .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 20px; }
+#wzStart .body { overflow: auto; padding: 0 20px 12px; }
+@media (max-width: 1000px) { .wzStage { grid-template-columns: minmax(0, 1fr); } }

@@ -10,6 +10,7 @@ A mismatch is corrected by stopping the process and resuming the same conversati
 delivered (no --input-format stream-json), so a model switch cannot be sent to the live process."""
 import json
 import re
+import subprocess
 import threading
 import time
 
@@ -203,8 +204,10 @@ class Guarded:
     def poll(self):
         return self.code if self._done.is_set() else None
 
-    def wait(self):
-        self._done.wait()
+    def wait(self, timeout=None):
+        """As Popen.wait: with a timeout, a caller can show the output as it grows (Engine._wait_watching)."""
+        if not self._done.wait(timeout):
+            raise subprocess.TimeoutExpired("session", timeout)
         return self.code
 
     def _size(self):

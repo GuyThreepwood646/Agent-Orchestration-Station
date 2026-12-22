@@ -42,6 +42,8 @@ from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
+from .wizard import WizardMixin
+from .planner import PlannerMixin
 from .screens import ScreensMixin
 from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
@@ -690,6 +692,8 @@ def session_kind(s, is_consult, report_types):
         group = kind = "Reviewers"
     elif s["role"] == "optimizer":
         group, kind = "Planning", "Optimization analysis"
+    elif s["role"] == "planner":
+        group, kind = "Planning", "New project stages"
     else:
         # VGAC sessions report rather than merge, but they drive asset builds: a group of their own,
         # so it is not mistaken for the Reports tab.
@@ -930,7 +934,7 @@ def _hiccup_link(item):
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, OpenChecksMixin, ProjectDocsMixin, ScreensMixin):
+             ContractMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1017,6 +1021,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.timed_out = set()     # sid -> stopped by its time limit (a failed attempt, not a Stop)
         self.timeout_ext = {}      # sid -> when its extra time (granted once, at its limit) runs out
         self.batch_lock = threading.Lock()
+        self._planner_init()       # the New project wizard's stage runner (aos/planner.py)
         self._screens_init()
         self.planning = False
         self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
@@ -1099,6 +1104,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     #       and writes its answer into the db when the run ends. They last minutes, so waiting is cheaper
     #       than persisting that context. A forced restart loses them as it always did (a reviewed item
     #       is reviewed again, a plan or chat message has to be sent again).
+    #   a New project planning turn (aos/planner.py): the same; its message goes back to the text box.
     #   consult: blocks while running; one waiting for a sign-in is parked in _deferred_consults (kept in
     #       kv) and does not block. A consult asked for during a drain is parked the same way.
     #   batch merge and test: blocks (batch_lock); a half-run batch cannot be resumed without risking a
@@ -1115,7 +1121,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         with self._crit_lock:
             if self._crit_n or self._feeding():
                 return False
-        if self.batch_lock.locked() or self.planning or self.talking or self.optimizing or self.reviewing:
+        if self.batch_lock.locked() or self.planning or self.talking or self.optimizing or self.reviewing \
+                or self.planner_busy():
             return False
         if self.consulting - {d[0] for d in self._deferred_consults}:
             return False
@@ -1171,6 +1178,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self.store.db.commit()
         # A finish the old process began but did not complete: its session is over, its item still "running".
         self.orphan_tick(after=0)
+        self._planner_recover()
 
     def _is_ours(self, s):
         """Whether s's pid is still the process this session started (see Hardware.is_same_process). A row
@@ -1245,7 +1253,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         return self.store.query("SELECT * FROM sessions WHERE status IN ('starting','running')")
 
     def busy(self):
-        return bool(self.live_sessions()) or self.batch_lock.locked() or self.planning
+        return bool(self.live_sessions()) or self.batch_lock.locked() or self.planning or self.planner_busy()
 
     # ------------------------------------------------------------------ trust
     def _need_trust(self):
@@ -1431,6 +1439,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     self.deadlock_tick()
                     self.orphan_tick()
                     self.chat_actions_tick()
+                    self.wizard_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -3922,12 +3931,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             extra.append("--disable-slash-commands")
         return cmd[:1] + extra + cmd[1:]
 
-    def _guard_session(self, sid, role, cwd, card, allow_run=None, allow_urls=None):
-        """Write the guard's session file. _spawn registers the hooks that read it."""
+    def _guard_session(self, sid, role, cwd, card, allow_run=None, allow_urls=None, more=None):
+        """Write the guard's session file. _spawn registers the hooks that read it. more: a planner's own
+        fields (brief, read, web; see guard.check_planner)."""
         if not self.cfg["guard"]["enabled"]:
             return
         os.makedirs(self.guard_dir, exist_ok=True)
-        where = "the brief in .aos" if role in ("orchestrator", "optimizer") else providers.BRIEF_NAME
+        where = "the brief in .aos" if role in ("orchestrator", "optimizer") else (more or {}).get("brief") or providers.BRIEF_NAME
         sess = {"sid": sid, "role": role, "worktree": cwd, "repo": self.repo,
                 "protect": list(self.cfg["guard"]["protect"]),
                 "deny": list(self.cfg["guard"].get("deny_commands") or []),
@@ -3937,7 +3947,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),
-                "log": os.path.join(self.logs, "guard.log")}
+                "log": os.path.join(self.logs, "guard.log"), **(more or {})}
         with open(os.path.join(self.guard_dir, f"s{sid}.json"), "w", encoding="utf-8") as f:
             json.dump(sess, f, indent=1)
 
@@ -3949,12 +3959,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         role = json.load(open(sess, encoding="utf-8")).get("role", "implementer")
         allow = [c for c in self.cfg["guard"].get("allow_commands") or []
                  if role not in guard.READ_ONLY_ROLES or c in READ_ONLY_PREFIXES]
-        cmd = _allow_shell(cmd, hook_kind(prov), self.cfg["guard"].get("shell", True), allow)
+        shell = self.cfg["guard"].get("shell", True)
+        if role in guard.PLAN_ROLES:                  # runs no commands at all
+            shell, allow = False, []
+        cmd = _allow_shell(cmd, hook_kind(prov), shell, allow)
         if hook_kind(prov) == "agy":
             # Antigravity's command rules for this session only (its --settings are never saved). Its
             # rules match a whole command exactly, so with the guard deciding (shell on) the rule is
             # command(*); with shell off, only the exact commands in allow_commands run.
-            rules = ["command(*)"] if self.cfg["guard"].get("shell", True) else [f"command({c})" for c in allow]
+            rules = ["command(*)"] if shell else [f"command({c})" for c in allow]
             path = os.path.join(self.guard_dir, f"s{sid}-agy-settings.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump({"permissions": {"allow": rules}}, f, indent=1)
@@ -8733,6 +8746,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
+        out += self.wizard_needs()
+        out = self.wizard_needs_filter(out)
         return out
 
     def missing_providers(self):
@@ -9117,7 +9132,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _session_limit_minutes(self, role, task_type):
         """A session's time limit in minutes: its task type's own limit for implementers and reports,
-        else the project-wide one."""
+        else the project-wide one. A planning turn has its own."""
+        if role == "planner":
+            return self.cfg["planning"]["turn_timeout_minutes"]
         own = (self.cfg["task_types"].get(task_type or "", {}).get("timeout_minutes")
                if role in ("implementer", "report") else None)
         return own or self.cfg["limits"]["session_timeout_minutes"]
@@ -11457,6 +11474,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "project_docs": self.project_docs_status(),     # aos/projectdocs.py
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
+            "wizard": self.wizard_view(),          # New project (aos/wizard.py); null otherwise
             # Every live session, archived ones and those past the list's limit included: a restart kills them.
             "live_sessions": len(self.live_sessions()),
             "learned_usage": self.learned_all(),

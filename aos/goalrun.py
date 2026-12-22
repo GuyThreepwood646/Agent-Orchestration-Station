@@ -341,6 +341,8 @@ class GoalRunMixin:
         mins = float(g.get("idle_plan_minutes") or 0)
         if self.orch_home() is not self:
             return                      # a workspace's next work is found by its host
+        if self.wizard_owns_next():
+            return                      # a New project: the wizard picks what comes next
         if not self.away or mins <= 0 or not g["enabled"] or not self.cfg.trusted:
             return
         st = self._idle()
@@ -394,7 +396,9 @@ class GoalRunMixin:
         """Called by _plan with the parsed reply, the items made and the newest item id before the plan.
         Starts a run when a plan says its goal is not done, moves a running one on, or ends it."""
         self._idle_after_plan(goal, made)
-        nxt = self._settled_next(data.get("next") if isinstance(data.get("next"), dict) else None)
+        self.wizard_planned(goal, plan_id, made, followup)
+        nxt = self._settled_next(self.wizard_next(goal, data.get("next") if isinstance(data.get("next"), dict) else None,
+                                                  followup))
         if nxt and nxt.get("overruled"):
             self.log("orchestrator", "the plan said its goal is done but listed what is left of it "
                                      f"({', '.join(nxt['remaining'][:4])}); AOS goes on with what is left")
