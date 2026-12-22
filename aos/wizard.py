@@ -7,6 +7,7 @@ import json
 import os
 import time
 
+from .planlife import PlanLifeMixin
 from .wizlaunch import LaunchMixin
 
 KV = "wizard"
@@ -42,7 +43,7 @@ def _planform():
         return None
 
 
-class WizardMixin(LaunchMixin):
+class WizardMixin(PlanLifeMixin, LaunchMixin):
     # ---------------------------------------------------------------- record
     def wizard_record(self):
         """The wizard's record, or None for an ordinary project."""
@@ -82,7 +83,9 @@ class WizardMixin(LaunchMixin):
         ps = _planstages()
         if not ps or not w or not w.get("path"):
             return []
-        return ps.stage_rows(w["path"], w.get("depth") or "standard")
+        rows = ps.stage_rows(w["path"], w.get("depth") or "standard")
+        # Readiness is a critic's reading and the fixes to it; without the critic there is nothing in it.
+        return rows if self.cfg["planning"].get("critic", True) else [r for r in rows if r["id"] != "ready"]
 
     def wizard_depth_check(self, path, depth):
         """Refuse a depth whose stages are not all written yet: planning would stop at the first of them."""
@@ -116,6 +119,10 @@ class WizardMixin(LaunchMixin):
         started = any(s.get("status") != "todo" for s in w["stages"].values())
         if started and w["depth"] and DEPTHS.index(new["depth"]) < DEPTHS.index(w["depth"]):
             raise ValueError("the depth cannot be lowered once planning has started")
+        if started and w["depth"] and new["depth"] != w["depth"]:
+            if new["path"] != w["path"]:
+                raise ValueError("change the kind and the depth one at a time")
+            self._wizard_deeper(w, new["depth"])
         reopened = []
         if any(k in new and new[k] != w.get(k) for k in ("path", "kind", "genre", "topics")):
             for sid, s in w["stages"].items():
@@ -124,6 +131,46 @@ class WizardMixin(LaunchMixin):
                     reopened.append(sid)
         w.update(new)
         return {"ok": True, "reopened": reopened}
+
+    def wizard_raise_depth(self, value):
+        """Go on from a shorter plan with a deeper one: its stages are added, and its documents are their drafts."""
+        self._need_trust()
+
+        def change(w):
+            if value not in DEPTHS or not w["depth"] or DEPTHS.index(value) <= DEPTHS.index(w["depth"]):
+                raise ValueError(f"the depth is {w['depth'] or 'not chosen yet'}; it can only be raised")
+            self._wizard_deeper(w, value)
+            w["depth"] = value
+        self.wizard_update(change)
+        self.log("wizard", f"planning: depth raised to {value}")
+        return {"ok": True}
+
+    def _wizard_deeper(self, w, depth):
+        """Fit the stages of the record to a greater depth."""
+        ps, stages = _planstages(), w["stages"]
+        if w["state"] not in ("planning", "building"):
+            raise ValueError("the depth can be raised only while planning or once the project is being built")
+        if self.planner_busy():
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        if self._planner_waiting():
+            raise ValueError("a message is still waiting for its provider; stop it first")
+        quick = stages.pop("quick", None)
+        if quick:
+            w["raised"] = "quick"
+            for r in ps.stage_rows(w["path"], depth):        # each document goes to the stage that goes on with it
+                mine = {d: h for d, h in (quick.get("hashes") or {}).items() if d in r["writes"]}
+                if mine:
+                    stages.setdefault(r["id"], {"status": "todo"}).setdefault("hashes", {}).update(mine)
+            stages.setdefault("explore", {"status": "skipped", "reason": "the Quick plan settled the idea"})
+        for r in ps.stage_rows(w["path"], depth):
+            st = stages.get(r["id"]) or {}
+            if r["writes"] and depth in r["critic"] and st.get("status") == "approved" and not st.get("critic") \
+                    and self.cfg["planning"].get("critic", True):
+                st.update(status="open", critic="due", note="Send any message and a critic reads this before you approve "
+                          "it again, or press Approve to keep it as it is.")
+        if w["state"] == "building":                   # the added stages are open to work on beside the build
+            w["late"] = [r["id"] for r in ps.stage_rows(w["path"], depth)
+                         if (stages.get(r["id"]) or {}).get("status", "todo") not in ("approved", "skipped")]
 
     def wizard_state_action(self, action, value=None):
         """abandon, resume or raise_limit."""
@@ -135,9 +182,9 @@ class WizardMixin(LaunchMixin):
             if action == "abandon":
                 if w["state"] == "abandoned":
                     raise ValueError("planning is already abandoned")
-                w["was"], w["state"] = w["state"], "abandoned"
+                w["was"], w["state"] = (w.get("was") if w["state"] == "complete" and w.get("was") else w["state"]), "abandoned"
             elif action == "resume":
-                if w["state"] != "abandoned":
+                if w["state"] not in ("abandoned", "complete"):
                     raise ValueError("planning was not abandoned")
                 w["state"] = w.pop("was", "planning")
             else:
@@ -222,7 +269,7 @@ class WizardMixin(LaunchMixin):
         return {"wizard": w, "depths": {p: ps.ready_depths(p) for p in ps.PATHS},
                 "later": {s: bool(w and w.get("path")) and ps.later_ready(s, w["path"]) for s in ("epic", "change")},
                 "stages": stages, "epics": epics, "matters": self.matters(),
-                "spend": self.wizard_spend(), "limit": self.wizard_limit(), "checks": checks,
+                "spend": self.wizard_spend(), "limit": self.wizard_limit(), "checks": checks, "life": self.life_view(),
                 "preview": self.wizard_preview(w) if w and w.get("path") and w["state"] == "planning" else None}
 
     # ---------------------------------------------------------------- hold-back
@@ -260,6 +307,9 @@ class WizardMixin(LaunchMixin):
         eid = self._wizard_next_epic(w) if w["state"] == "building" else ""
         if (w["epics"].get(eid) or {}).get("state") in ("planning", "building", "stuck"):
             eid = ""                     # it has started: what was due before it is no longer a question
+        if not eid and w["state"] == "building" and not self._life_going(w) and self._life_last(w):
+            nxt = self._life_next(w)     # the epic after the last one: matters due at it hold it, with a card
+            eid = nxt["id"] if nxt else ""
         for m in self.matters(due=eid) if eid else []:
             if m["state"] in ("open", "later"):
                 out.append(card("wizard_matter", f"wm{m['id']}", m["ts"],
@@ -267,7 +317,7 @@ class WizardMixin(LaunchMixin):
                                 ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),
                                 ("drop", "Does not apply"), matter=m["id"], matter_kind=m["kind"]))
                 out[-1]["acts"].insert(1, {"id": "later", "label": "Remind me at the next epic"})
-        return out
+        return out + self.life_needs(w, card)
 
     # ---------------------------------------------------------------- ticks
     def wizard_tick(self):

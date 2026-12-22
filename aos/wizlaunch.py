@@ -479,7 +479,7 @@ class LaunchMixin:
         return planform.epics(self._plan_text(planstages.EPICS))
 
     def wizard_epic(self, eid, action, lessons=""):
-        """The Plan tab's buttons on an epic. Writing a later epic in full is planlife's job (P7)."""
+        """The Plan tab's buttons on an epic. Writing a later epic in full, and the other cards' buttons, are planlife's."""
         self._need_trust()
         w = self.wizard_record()
         if w["state"] != "building":
@@ -489,15 +489,14 @@ class LaunchMixin:
         elif action == "stop":
             e = w["epics"].get(eid) or {}
             if e.get("state") not in ("planning", "building", "stuck"):
-                raise ValueError(f"{eid} is not being built")
+                return self.life_stop_here()          # not a running epic: the card's "Stop here"
             run = self.goal_run()
             if run and run.get("goal") == e.get("goal") and run["state"] in ("running", "planning"):
                 self.goal_run_action("stop")
             self._epic_set(eid, state="stopped")
             self.log("wizard", f"{eid} stopped: no more work is planned for it; items already made stay")
         else:
-            raise ValueError("a later epic cannot be written in full from here yet; use Start on one that is" if
-                             action == "plan" else "action must be start or stop")
+            return self.life_epic_action(eid, action, lessons)
         return {"ok": True}
 
     def _epic_set(self, eid, **fields):
@@ -526,9 +525,10 @@ class LaunchMixin:
             self.plan(goal)
         except ValueError:
             self._epic_asked = ""
-            self._epic_set(eid, **{"goal": "", "plans": [], **before, "state": before.get("state") if
-                                   before.get("state") != "planning" else "todo"})
+            self._epic_set(eid, **{"goal": "", "plans": [], **before, "state": "todo" if before.get("state") in (
+                None, "planning") else before["state"]})
             raise
+        self.wizard_update(lambda w: w.get("life", {}).update(halt=None, held=""))      # started: unattended work may go on
         self.log("wizard", f"{eid} {epic['name']} given to the planner")
 
     def _planning_waits(self):
@@ -566,6 +566,7 @@ class LaunchMixin:
         self.planner_tick()
         if self._draining:
             return
+        self.life_tick(w)
         eid = next((i for i, e in w["epics"].items() if e.get("state") in ("planning", "building", "stuck")), "")
         if not eid:
             return

@@ -175,6 +175,10 @@ class Telegram:
         k = n["kind"]
         if k in ("ws_landing", "ws_push"):
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
+        if k == "run_limit":
+            return [(f"Set ${n['suggest']:g}", "set"), ("No limit", "no limit")]
+        if k == "records_batch":
+            return [("Approve all", "approve all"), ("Review", "review"), ("Decline all", "decline all")]
         if k == "records_proposal":
             p = n["p"]
             if p["trimming"]:
@@ -198,6 +202,8 @@ class Telegram:
                 "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
                 # Setting a test command is a form in the dashboard: here only the risk can be accepted.
                 "no_tests": [("Accept the risk", "accept the risk")],
+                "optimizer_offer": [("Turn it on", "turn it on"), ("Not now", "not now")],
+                "optimizer_suggestion": [("Apply", "apply"), ("Decline", "decline")],
                 }.get(k, [])
 
     # ------------------------------------------------------------------ outgoing
@@ -232,8 +238,12 @@ class Telegram:
         if n["kind"] == "records_proposal":
             t = n["p"]["trim"] or {}
             meta.update(proposal=n["proposal"], trim=t["ts"] if t.get("text") else None)
+        if n["kind"] == "records_batch":
+            meta.update(proposals=n["proposals"])         # what the buttons act on: the ones sent, not later ones
         if n["kind"] == "kept_rules":
             meta.update(keys=n["keys"])
+        if n["kind"] == "optimizer_suggestion":
+            meta.update(index=n["index"], analysis_ts=n["analysis_ts"])
         return dict(meta, check=n["check"]) if n.get("check") else meta
 
     def _format_ws(self, ws, n):
@@ -254,6 +264,9 @@ class Telegram:
         if k == "orchestrator_questions":
             qs = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(n["questions"]))
             return f"{tag}The orchestrator asks, before planning the rest of: {n['goal'][:300]}\n\n{qs}\n\nReply to this message with your answers."
+        if k == "records_batch":
+            items = "\n".join(f"{i + 1}. {w}" for i, w in enumerate(n["items"]))
+            return f"{tag}{n['text']}\n{items}\nReply approve all, review, or decline all."
         if k == "records_proposal":
             return f"{tag}{n['text']}\n\n{self._format_rule(n['p'])}"
         if k == "rules_review":
@@ -263,6 +276,8 @@ class Telegram:
             return f"{tag}{n['text']}\n{rules}\nReply adopt (each rule becomes a proposal for you to approve), or not now."
         if k == "goal_unmet":
             return f"{tag}{n['text']}\nReply another wave or accept."
+        if k == "run_limit":
+            return f"{tag}{n['text']}\nReply set (${n['suggest']:g}), a figure in dollars, or no limit."
         if k == "proposed":
             return f"{tag}{n['text']}.\nReply yes to approve them all, or look at them in the dashboard first."
         if k == "item_failed":
@@ -293,6 +308,10 @@ class Telegram:
         if k == "batch_untracked":
             return (f"{tag}{n['text']}\nReply clear to clear them now, or always to also clear such files by "
                     "themselves from now on.")
+        if k == "optimizer_offer":
+            return f"{tag}{n['text']}\nReply turn it on, or not now."
+        if k == "optimizer_suggestion":
+            return f"{tag}{n['text']}\nReply apply or decline."
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
         if k == "batch_held":
@@ -658,6 +677,18 @@ class Telegram:
             if k == "orchestrator_questions":
                 eng.answer_orchestrator(text)
                 return "Sent. The orchestrator is planning the rest."
+            if k == "records_batch":
+                ids = t.get("proposals") or []
+                if low in YES or low in ("approve all", "approve them all"):
+                    done = eng.decide_proposals(ids, True)
+                    return (f"Approved {done} of {len(ids)} rule change(s)." if done == len(ids) else
+                            f"Approved {done} of {len(ids)} rule change(s). The rest were decided already or do not "
+                            "apply as they are: look at them in the dashboard's Records tab.")
+                if low in ("reject", "decline all", "reject all", "no"):
+                    return f"Rejected {eng.decide_proposals(ids, False)} rule change(s)."
+                if low in ("review", "review them"):
+                    return "Open the Records tab in the dashboard to read each change in full. Nothing is changed yet."
+                return "Reply approve all, review or decline all."
             if k == "records_proposal":
                 pid = t.get("proposal")
                 if t.get("trim"):                         # the message showed a trimmed version
@@ -702,6 +733,20 @@ class Telegram:
                     eng.goal_run_action("accept", t.get("check"))
                     return "Accepted as it is."
                 return "Reply another wave or accept."
+            if k == "run_limit":
+                if low in ("no limit", "no"):
+                    eng.goal_run_action("no_limit", t.get("check"))
+                    return "No spend limit for this run."
+                fig = low.lstrip("$").strip()
+                if low in YES or low in ("set", "set limit"):
+                    fig = None
+                else:
+                    try:
+                        float(fig)
+                    except ValueError:
+                        return "Reply set, a figure in dollars, or no limit."
+                eng.goal_run_action("set_limit", t.get("check"), fig)
+                return f"Spend limit for this run: ${float((eng.goal_run() or {}).get('max_spend_usd') or 0):g}."
             if k == "proposed":
                 if low in YES:
                     return f"Approved {len(eng.approve_all())} proposed item(s)."
@@ -745,6 +790,19 @@ class Telegram:
                     return ("Accepted: work merges without tests until a test command or batch check is set. "
                             "Set one in Settings in the dashboard (Test command).")
                 return "Reply accept the risk, or set a test command in Settings in the dashboard."
+            if k == "optimizer_offer":
+                if low == "turn it on" or low in YES:
+                    eng.optimizer_offer_answer("on")
+                    return "Turned on: the optimizer runs by itself after enough items land."
+                if low == "not now":
+                    eng.optimizer_offer_answer("decline")
+                    return "Left as it is: this card stays away."
+                return "Reply turn it on, or not now."
+            if k == "optimizer_suggestion":
+                if low in ("apply", "decline"):
+                    what = eng.optimizer_suggestion_answer(t.get("index"), t.get("analysis_ts"), low)
+                    return f"Done: {what}."
+                return "Reply apply or decline."
             if k == "batch_untracked":
                 if low == "always":
                     return f"Done: {eng.set_clear_untracked(True) or 'nothing was in the way'}. From now on batches clear such files by themselves."

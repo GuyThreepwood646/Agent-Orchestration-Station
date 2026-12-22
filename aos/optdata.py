@@ -9,6 +9,7 @@ import time
 from collections import defaultdict
 
 from .config import planner_notes
+from .findings import report_outcomes
 from .status import FINAL_ITEM, MERGED
 
 TIER_ORDER = {"cheap": 0, "mid": 1, "top": 2}
@@ -134,16 +135,66 @@ def _compare(xa, xb):
     return round(diff, 3), round(pick(0.05), 3), round(pick(0.95), 3)
 
 
+def _rework_settings(cfg):
+    """(days, types) of the rework rule: optimizer.rework_days (default 7) and optimizer.rework_types."""
+    opt = (cfg or {}).get("optimizer") or {}
+    days = _num(opt.get("rework_days")) or 7
+    types = opt.get("rework_types")
+    types = {str(t) for t in types} if isinstance(types, list) else {"bugfix", "debugging"}
+    return days, types
+
+
+def _root_map(works):
+    """Each item id -> the id of the start of its chain (the item with no parent)."""
+    root_of = {}
+    for iid in works:
+        cur, seen = iid, set()
+        while works[cur]["parent_id"] in works and cur not in seen:
+            seen.add(cur)
+            cur = works[cur]["parent_id"]
+        root_of[iid] = cur
+    return root_of
+
+
+def _merge_time(hist, works, iid):
+    for ts, st in hist.get(iid, []):
+        if st == "merged":
+            return ts
+    return (works.get(iid) or {}).get("ended")
+
+
+def rework_matches(works, hist, impl_files, days, types):
+    """Merged item -> the later items that reworked it: an item R created after M merged, within `days` of it,
+    outside M's chain, of a rework task type (or naming #M), and touching a file M's implementers touched.
+    works: work_items rows by id; hist: item_status rows by item id; impl_files: touched paths by item id."""
+    root_of = _root_map(works)
+    order = sorted(works, key=lambda i: (works[i]["created"], i))
+    created = [works[i]["created"] for i in order]
+    window = days * DAY
+    matches = defaultdict(list)
+    for m in works:
+        if works[m]["status"] not in MERGED:
+            continue
+        mt = _merge_time(hist, works, m)
+        if mt is None:
+            continue
+        lo = bisect.bisect_right(created, mt)
+        hi = bisect.bisect_right(created, mt + window)
+        for r in order[lo:hi]:
+            if r == m or root_of[r] == root_of[m] or not (impl_files[r] & impl_files[m]):
+                continue
+            if works[r]["task_type"] in types or _mentions(works[r], m):
+                matches[m].append(r)
+    return matches
+
+
 def enrich(store, cfg, data, now=None, came_back=True):
     """Add the optimizer's extra fields to data (item_attempts, chains_by_start, unpriced_by_model,
     tier_comparisons, drift) and return it. cfg is a dict, or an aos.config.Config (its .data is used)."""
     now = time.time() if now is None else now
     if not hasattr(cfg, "get"):
         cfg = cfg.data
-    opt = cfg.get("optimizer") or {}
-    days = _num(opt.get("rework_days")) or 7
-    types = opt.get("rework_types")
-    types = {str(t) for t in types} if isinstance(types, list) else {"bugfix", "debugging"}
+    days, types = _rework_settings(cfg)
 
     works = {r["id"]: r for r in store.query(
         "SELECT id, parent_id, title, description, task_type, status, created, ended, diff_added, diff_removed, "
@@ -157,13 +208,7 @@ def enrich(store, cfg, data, now=None, came_back=True):
     rows = data.get("item_attempts") or []
     attempts = {r["id"]: r for r in rows}
 
-    root_of = {}
-    for iid in works:
-        cur, seen = iid, set()
-        while works[cur]["parent_id"] in works and cur not in seen:
-            seen.add(cur)
-            cur = works[cur]["parent_id"]
-        root_of[iid] = cur
+    root_of = _root_map(works)
     members = defaultdict(list)
     for iid, r in root_of.items():
         members[r].append(iid)
@@ -234,12 +279,6 @@ def enrich(store, cfg, data, now=None, came_back=True):
         "came_back, sessions, tokens, cost_usd, cost_est, unpriced, hours_elapsed, hours_owner, open_findings, est "
         "FROM goal_runs ORDER BY started DESC LIMIT 200")
 
-    def merge_time(iid):
-        for ts, st in hist.get(iid, []):
-            if st == "merged":
-                return ts
-        return (works.get(iid) or {}).get("ended")
-
     def waits(iid):
         h = hist.get(iid)
         if not h:
@@ -252,25 +291,8 @@ def enrich(store, cfg, data, now=None, came_back=True):
                 out[WAIT_FIELDS[st]] += max(0.0, end - ts)
         return out
 
-    # Rework: a later item R that reworks a merged item M, after M merged, within rework_days of it, outside
-    # M's chain, of a rework task type or naming #M, and touching a file M's implementers touched.
-    order = sorted(works, key=lambda i: (works[i]["created"], i))
-    created = [works[i]["created"] for i in order]
-    window = days * DAY
-    matches = defaultdict(list)         # merged item -> the later items that reworked it
-    for m in works:
-        if works[m]["status"] not in MERGED:
-            continue
-        mt = merge_time(m)
-        if mt is None:
-            continue
-        lo = bisect.bisect_right(created, mt)
-        hi = bisect.bisect_right(created, mt + window)
-        for r in order[lo:hi]:
-            if r == m or root_of[r] == root_of[m] or not (impl_files[r] & impl_files[m]):
-                continue
-            if works[r]["task_type"] in types or _mentions(works[r], m):
-                matches[m].append(r)
+    # Rework: a later item R that reworks a merged item M (rework_matches): the same rule for this and maker_reviewer.
+    matches = rework_matches(works, hist, impl_files, days, types)
     reworkers = defaultdict(list)       # later item -> the merged items it reworked
     for m, rs in matches.items():
         for r in rs:
@@ -436,8 +458,100 @@ def limits(store):
     return {"now": _limits(store)}
 
 
+SENT_BACK_NOTE = "Sent back: review: "            # _send_back's note when the reviewer sent the attempt back
+SENT_BACK_UNCHANGED = "Sent back again, but this attempt changed nothing"   # the reviewer's send-back, no new change
+ACCEPTED_NOTE = "Accepted: "                     # the reviewer's accept (review text); "Accepted by you." is not one
+LEFT_OUT = ("reviewer not found", "verdict not found", "maker not found")
+
+
+def _review_verdict(item):
+    """"accept" or "send_back" when the reviewer's verdict is stored on the item, else None. A review that failed or
+    was stopped stores a note of its own, and an owner's accept or send-back stores "Accepted by you." or "Sent back:
+    sent back by you": none of these is a reviewer verdict."""
+    review, notes = str(item["review"] or ""), str(item["notes"] or "")
+    if review.startswith(ACCEPTED_NOTE):
+        return "accept"
+    if notes.startswith(SENT_BACK_NOTE) or review.startswith(SENT_BACK_UNCHANGED):
+        return "send_back"
+    return None
+
+
+def maker_reviewer(store, since=0, cfg=None):
+    """Per task type, maker model and reviewer model, from the first review of each chain. A chain is the start (an
+    item with no parent, created since `since`) and its retries. Its first review is its first item with a reviewer
+    session (with a model): that item must hold a stored verdict, else the chain is left out. The maker is the last
+    implementer (or report) session with a model of that item, the reviewer the last reviewer session with a model.
+    Per pair: chains reviewed, sent back at that review (count and rate over chains), merged (chains whose item
+    merged), and reworked (merged chains whose merged item a later item reworked, by the rule of rework_matches; rate
+    over merged). A chain with no reviewer, no verdict or no maker is left out, counted per reason. A rate with no
+    chains is None."""
+    cfg = cfg.data if cfg is not None and not hasattr(cfg, "get") else (cfg or {})
+    days, types = _rework_settings(cfg)
+    wi = {r["id"]: r for r in store.query(
+        "SELECT id, parent_id, title, description, status, task_type, review, notes, created, ended "
+        "FROM work_items")}
+    hist = defaultdict(list)
+    for r in store.query("SELECT item_id, ts, status FROM item_status ORDER BY ts, id"):
+        hist[r["item_id"]].append((r["ts"], r["status"]))
+    impl_files = defaultdict(set)
+    for r in store.query("SELECT work_item_id, touched FROM sessions "
+                         "WHERE role = 'implementer' AND work_item_id IS NOT NULL"):
+        impl_files[r["work_item_id"]].update(_norm_path(p) for p in _as_list(r["touched"]))
+    makers, reviewers = defaultdict(list), defaultdict(list)
+    for s in store.query("SELECT id, work_item_id, role, provider, model FROM sessions "
+                         "WHERE work_item_id IS NOT NULL AND role IN ('implementer', 'report', 'reviewer') "
+                         "AND model IS NOT NULL AND model != '' ORDER BY id"):
+        label = f"{s['provider'] or ''}/{s['model']}"
+        (reviewers if s["role"] == "reviewer" else makers)[s["work_item_id"]].append(label)
+    matches = rework_matches(wi, hist, impl_files, days, types)
+    kids = defaultdict(list)
+    for r in wi.values():
+        if r["parent_id"] is not None:
+            kids[r["parent_id"]].append(r["id"])
+    rows, left, used, total = {}, {k: 0 for k in LEFT_OUT}, 0, 0
+    for root in wi.values():
+        if root["parent_id"] is not None or (root["created"] or 0) < since:
+            continue
+        total += 1
+        ids, todo = [], [root["id"]]
+        while todo:
+            i = todo.pop()
+            ids.append(i)
+            todo.extend(kids.get(i, []))
+        ids.sort()
+        reviewed = [i for i in ids if i in reviewers]
+        if not reviewed:
+            left["reviewer not found"] += 1
+            continue
+        iid = reviewed[0]
+        verdict = _review_verdict(wi[iid])
+        if verdict is None:
+            left["verdict not found"] += 1
+            continue
+        if not makers.get(iid):
+            left["maker not found"] += 1
+            continue
+        used += 1
+        key = (str(root["task_type"] or ""), makers[iid][-1], reviewers[iid][-1])
+        r = rows.setdefault(key, {"task_type": key[0], "maker": key[1], "reviewer": key[2], "chains": 0,
+                                  "sent_back": 0, "merged": 0, "reworked": 0})
+        r["chains"] += 1
+        r["sent_back"] += verdict == "send_back"
+        done = [i for i in ids if wi[i]["status"] in MERGED]
+        if done:
+            r["merged"] += 1
+            r["reworked"] += bool(matches.get(max(done)))
+    out = []
+    for r in rows.values():
+        r["sent_back_rate"] = round(r["sent_back"] / r["chains"], 4) if r["chains"] else None
+        r["reworked_rate"] = round(r["reworked"] / r["merged"], 4) if r["merged"] else None
+        out.append(r)
+    out.sort(key=lambda r: (r["task_type"], r["maker"], r["reviewer"]))
+    return {"rows": out, "chains": total, "used": used, "left_out": {k: v for k, v in left.items() if v}}
+
+
 def measures(store, cfg, hours=168, now=None):
-    """The seven Reports views over the last `hours`, as one JSON-ready dict. A value with no data is None, never 0."""
+    """The nine Reports views over the last `hours`, as one JSON-ready dict. A value with no data is None, never 0."""
     now = time.time() if now is None else now
     if not hasattr(cfg, "get"):
         cfg = cfg.data
@@ -634,4 +748,11 @@ def measures(store, cfg, hours=168, now=None):
         g_["first_try_rate"] = round(g_["first_try"] / done, 4) if done else None
         g_["cost"] = round(g_["cost"], 4)
     out["raises"] = grp
+
+    # 8. What became of the FINDING and IDEA lines of report-type items, by task type and model. Read only, from the
+    # ledger, and only here: Reports asks for it, a poll does not.
+    out["findings"] = report_outcomes(store, cfg, since)
+
+    # 9. Send-backs and rework by maker model and reviewer model, from the first review of each chain. Evidence only.
+    out["maker_reviewer"] = maker_reviewer(store, since, cfg)
     return out

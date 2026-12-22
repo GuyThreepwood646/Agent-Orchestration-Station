@@ -75,7 +75,7 @@ Done means all of these hold:
 
 ### Verify
 
-Run the targeted check the work names and read the results file for counts and failures, not the exit code. Under an orchestrator, its batches run the full gate and Unity; working on your own, run the project's gate, a player build per target platform for a player-affecting change, and a device capture for performance. Report what you ran, what it showed, and what you could not run.
+Run the targeted check the work names and read the results file for counts and failures, not the exit code. Under an orchestrator, its batches run the full gate and Unity in the Editor; they do not build a player. A player run happens only when the project's `goal_runs.build_gate` is `end`, once when a goal run is done; otherwise a player build is yours to run, or to say you could not. Working on your own, run the project's gate, a player build per target platform for a player-affecting change, and a device capture for performance. Report what you ran, what it showed, and what you could not run.
 
 ## Not your job
 

@@ -297,7 +297,7 @@ class ChapterMixin(RulesMixin):
             items += ("\n\nA dependency counts once the item or a retry of it merges: AOS follows retries itself. "
                       f"Every item's full brief, cancelled ones included, is in {self.briefs_dir}{os.sep}<id>.md.")
         try:
-            needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}{self._waiting_rule(n)}" for n in self.needs_you()) or "(nothing)"
+            needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}{self._waiting_rule(n)}" for n in self.needs_you(grouped=False)) or "(nothing)"
         except Exception:
             needs = "(not available)"
         ev = self.store.query("SELECT ts, kind, message FROM events ORDER BY id DESC LIMIT 20")

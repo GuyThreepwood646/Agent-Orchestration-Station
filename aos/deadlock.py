@@ -336,6 +336,7 @@ class DeadlockMixin:
             it = self.store.get("work_items", x)
             out.append({"who": "work that can never start", "key": f"bd{x}-{zlib.crc32(why.encode()):x}",
                         "kind": "blocked_dependency", "item": x, "ts": it["updated"],
+                        "dead": dead if owner is self and r is not None else None,
                         "text": f"#{x} {it['title']} can never start: {why}. Retry the dependency, edit or "
                                 "cancel this item."})
         return out

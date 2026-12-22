@@ -1,15 +1,15 @@
 /* The New project wizard: the Start dialog, Basics, the stage screen, the Plan tab, the launch page and its
    Needs you cards. Loaded after the page's own script and
    uses its $, esc, md, post, q, toast, setHTML, usd, S, repo, wsFolder, curTab, render and switchRepo.
-   The *Html functions only build strings, so tests/test_wizard_ui.py runs them in node.
+   The *Html functions only build strings, so they also run outside a browser.
    A project without a wizard record costs nothing here: no request is made and nothing is drawn. */
 
 const WZ_STAGES = {quick: ["quick"], standard: ["explore", "brief", "product", "look", "technical", "epics", "ready"],
                    thorough: ["explore", "brief", "product", "look", "technical", "epics", "ready"]};
-// Rough estimates, not measured yet.
+// Rough estimates; the costs are from a few real plans.
 const WZ_COST = {quick: "about 10 answers, 20 to 40 minutes, about $1",
-                 standard: "about 50 answers, 2 to 4 hours, about $4 (a second $0.40 with explore)",
-                 thorough: "about 60 answers, 3 to 6 hours, about $4 to $6"};
+                 standard: "about 50 answers, 2 to 4 hours, about $5",
+                 thorough: "about 60 answers, 3 to 6 hours, about $6 to $7"};
 const WZ_TOPICS = [["accounts", "Will people sign in?"], ["payments", "Will it take money?"],
   ["personal-data", "Does it keep personal data?"], ["minors", "Could children use it?"],
   ["regulated", "Is it in a regulated field (health, finance, law)?"], ["user-content", "Do users post content others see?"],
@@ -18,7 +18,7 @@ const WZ_STEPS = [["docs", "Record the documents"], ["packs", "Set the packs"], 
   ["config", "Set the commands"], ["foundation", "Build the foundation"], ["settle", "Settle contracts and survey"],
   ["epic", "Plan the first epic"]];
 const WZ_STATE_WORD = {todo: "not started", open: "in progress", approved: "approved", skipped: "skipped"};
-const WZ_CARDS = ["wizard_reply", "wizard_matter", "wizard_spend", "wizard_launch", "wizard_epic", "wizard_drift"];
+const WZ_CARDS = ["wizard_reply", "wizard_matter", "wizard_spend", "wizard_launch", "wizard_epic", "wizard_drift", "wizard_affected", "wizard_draft"];
 
 const wzMoney = n => n == null ? "" : "$" + Number(n).toFixed(2);
 const wzText = t => `<div style="white-space:pre-wrap">${md(String(t ?? ""))}</div>`;
@@ -250,12 +250,15 @@ function wzOverviewHtml(p) {
   const tasks = (p.matters || []).filter(m => m.kind === "task");
   return `<section><h2>${esc(head)} <span class="sub">${esc(w.depth || "")}</span></h2>
     ${st === "launching" || (w.launch && w.launch.step) ? wzStepsHtml(w) : ""}
+    ${st === "complete" ? `<div>No more epics are planned. Every file stays.</div><div>${wzBtn("Carry on", "state", {action: "resume"}, true)}</div>` : ""}
     ${st === "abandoned" ? `<div>Planning is stopped. Every file stays.</div><div>${wzBtn("Carry on", "state", {action: "resume"}, true)}</div>` : ""}
     <div>Planning spend: ${esc(wzMoney(p.spend))} of ${esc(wzMoney(p.limit))}${over ? ` <span class="warn">limit reached</span>` : ""}
       ${p.limit ? wzBtn("Raise the limit by half", "raiselimit", {value: (p.limit * 1.5).toFixed(2)}) : ""}</div>
     ${wzChecksHtml(p.checks)}
-    <div class="wzRow">${w.depth === "quick" && ready.includes("standard") ? wzBtn("Raise to Standard", "state", {action: "raise_depth", value: "standard"}) : ""}
-      ${(w.depth === "quick" || w.depth === "standard") && ready.includes("thorough") ? wzBtn("Raise to Thorough", "state", {action: "raise_depth", value: "thorough"}) : ""}
+    ${(p.life && p.life.away || []).length ? `<div><b>Decided while you were away</b><ul>${p.life.away.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+    ${(w.late || []).length ? `<div>Stages added by the deeper plan: ${w.late.map(id => wzBtn(id, "view", {view: id})).join(" ")}</div>` : ""}
+    <div class="wzRow">${["planning", "building"].includes(st) && w.depth === "quick" && ready.includes("standard") ? wzBtn("Raise to Standard", "state", {action: "raise_depth", value: "standard"}) : ""}
+      ${["planning", "building"].includes(st) && (w.depth === "quick" || w.depth === "standard") && ready.includes("thorough") ? wzBtn("Raise to Thorough", "state", {action: "raise_depth", value: "thorough"}) : ""}
       ${st !== "abandoned" && st !== "complete" ? wzBtn("Abandon planning", "abandon") : ""}</div></section>
   <section><h2>Documents</h2>${docs.map(([path, id]) => `<div>${wzBtn(path, "view", {view: id})}</div>`).join("") || `<div class="muted">None approved yet. Open a stage above to read its draft.</div>`}</section>
   <section><h2>Epics</h2>${epics || `<div class="muted">No epics yet.</div>`}</section>
@@ -274,9 +277,19 @@ function wizardCard(e) {
     + " " + wzBtn("Stop planning", "abandon");
   else if (e.kind === "wizard_launch") btns = wzBtn("Try again", "launch", {action: "retry"}, true) + " " + wzBtn("Do it by hand", "launch", {action: "by_hand"});
   else if (e.kind === "wizard_epic") {
-    body = `<textarea class="wzLessons" rows="2" style="width:100%;margin-top:6px" aria-label="What did you learn?" placeholder="What did you learn?"></textarea>`;
-    btns = wzBtn("Plan it", "epic", {id: e.epic, action: "plan"}, true) + " " + wzBtn("Stop here", "epic", {id: e.epic, action: "stop"});
-  } else btns = wzBtn("Take the change in", "keep", {stage, keep: "mine"}, true) + " " + wzBtn("Put the approved one back", "keep", {stage, keep: "draft"});
+    body = e.written ? "" : `<textarea class="wzLessons" rows="2" style="width:100%;margin-top:6px" aria-label="What did you learn?" placeholder="What did you learn?"></textarea>`;
+    btns = (e.written ? wzBtn("Start it", "epic", {id: e.epic, action: "start"}, true) : wzBtn("Plan it", "epic", {id: e.epic, action: "plan"}, true)) + " " + wzBtn("Stop here", "epic", {id: e.epic, action: "stop"});
+  } else if (e.kind === "wizard_affected") {
+    const n = (e.items || []).length, m = (e.merged || []).length;
+    body = `<ul>${(e.items || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}</span></li>`).join("")}</ul>`
+      + (m ? `<div class="muted">Merged, built to the old text:</div><ul>${(e.merged || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)}</li>`).join("")}</ul>` : "");
+    if (e.replan) btns = wzBtn("Try again", "epic", {id: "affected", action: "retry"}, true) + " " + wzBtn("Leave it", "epic", {id: "affected", action: "leave"});
+    else btns = (n || !m ? wzBtn("Hold and plan again", "epic", {id: "affected", action: "hold"}, true) : "")
+      + (m ? " " + wzBtn("Plan an epic for the merged work", "epic", {id: "affected", action: "epic_for"}, !n && !!m) : "")
+      + " " + wzBtn("Leave them", "epic", {id: "affected", action: "leave"});
+  } else if (e.kind === "wizard_draft") {
+    btns = wzBtn("Open it", "open", {view: e.stage}, true) + " " + wzBtn("Put it aside", "epic", {id: e.stage, action: "discard"});
+  } else btns = wzBtn("Take the change in", "epic", {id: e.path, action: "take"}, true) + " " + wzBtn("Put the approved one back", "epic", {id: e.path, action: "restore"});
   return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
 }
 function wzHiddenList() { try { return JSON.parse(localStorage.getItem("aos.wzHidden") || "[]"); } catch (e) { return []; } }

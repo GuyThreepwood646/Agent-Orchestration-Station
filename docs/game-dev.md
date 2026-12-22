@@ -251,7 +251,20 @@ itself.
   A burst waits for the game's ready signals only, never for a settled picture. When the world is random, every
   journey and capture starts from one fixed seed.
   Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
-  batch that breaks the loop fails.
+  batch that breaks the loop fails. Batch checks run in the Editor; nothing builds a player unless you turn on
+  the build gate (next item).
+- **The player build gate.** `goal_runs.build_gate` is `off` by default, and any value other than `end` reads
+  as `off`: nothing changes. With `end`, once when a goal run is done AOS runs
+  `unity -runTests -testPlatform StandaloneWindows64` in a worktree of its own (`_player`, beside the other
+  worktrees) at the base branch's head, through the same Unity lane, trust rule and timeout as any batch check.
+  Its first run imports the whole project and takes disk space for a second Library; the worktree is kept so
+  later runs are faster. It runs on a thread of its own so the end of the run waits for nothing. A restart
+  of AOS does not run it again. Three outcomes: the player did not compile or a test failed, which becomes
+  findings (the first errors, source "player build") for the next wave or run; Unity could not run (licence,
+  an Editor open on the project, lane busy, timeout), which is one note in the log and on the run and says
+  nothing about the game; or it passed, one line on the run. Journey code that calls `UnityEditor` outside
+  `#if UNITY_EDITOR` will not compile into a player: that is a finding the gate exists to produce. A full
+  player run can hold the Unity lane for tens of minutes.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project
   never sees Unity's own assemblies, Unity-only types or `internal` members across asmdefs, so code that
   does not compile in Unity can merge. When a trusted Unity project has no batch check that runs Unity,
@@ -299,6 +312,13 @@ itself.
   broken two waves running, or a fun score that falls by `goal_runs.fun_drop_stop`, stops the run and asks
   you. A playtest whose `BASIS` is `code only` counts as none: its LOOP and FUN are not used, and the wave says
   why. A score on a scale other than 10 is no score. `goal_runs.game_gates` false turns the gates off.
+- **Your score.** At the end of a goal run, and at most once a day while one goes on, Needs you shows "Play it
+  and rate it": what was built and what is still open (from the run's records), how to run it, one slider per
+  line of the design brief's fun bar (none without one), an overall 0 to 10 and a notes box. Save score writes it
+  on the run's row in the ledger; Not now closes the card until the next run end or day. Work without me never
+  answers it, and a run never waits for it. Your notes always become findings for the next plan, and the
+  Orchestrator's chat gets the score with the notes in full. If the run has no playtest score yet, or yours is 2 or
+  more from its last, the next playtest is told your number.
 
 The orphan scan also runs by hand: `python -X utf8 aos/unity_orphans.py <Unity project folder>`.
 

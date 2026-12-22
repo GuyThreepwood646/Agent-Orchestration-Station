@@ -89,6 +89,8 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 - Do the whole item: error paths, docs and removal of what it replaces included.
 - A bug fix, or a change to behaviour someone relies on, comes with a test, or your report says why not.
 - Run the nearest check you are allowed to run, then read your own diff as a reviewer would.
+- When you need several files or searches, ask for them in one turn. Read a large file by the part you need (offset
+  and limit); pipe long command output through a filter or to a file in your scratch folder and read the part that matters.
 
 ## Rules
 1. Change only the files you are cleared to change. If you must touch another file, do not edit it:
@@ -189,6 +191,84 @@ These files belong to other agents' work in flight. Do not edit them:
 
 When you finish, end with the report the rules above describe."""
 
+# The block after the work item that puts the claimed files in front of the session, so its first calls
+# are not spent opening them. Bounded: STARTING_FILES_CAP bytes in all, tests the brief lists included.
+STARTING_FILES_CAP = 8192
+STARTING_FILES_WHOLE = 200          # a file with fewer lines than this goes in whole, a longer one as an outline
+STARTING_FILES = """
+## Starting files
+The files you are cleared to change and the tests named above, as they are now. A long file is an outline
+with line numbers: read the part you need by line.
+{body}
+"""
+_OUTLINE_LINE = re.compile(
+    r"^\s*(?:(?:async\s+)?def\s|class\s|function\s|export\s|interface\s|struct\s|enum\s|namespace\s|fn\s|func\s|"
+    r"(?:public|private|protected|internal|static)\s|#{1,4}\s|@(?:app|router)\.|[A-Za-z_][\w.]*\s*=\s*(?:function|\())")
+
+
+def _starting_entry(rel, path, room):
+    """The text for one file within room bytes: whole, an outline, or None when nothing useful fits."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(2_000_000)
+    except OSError:
+        return None
+    if b"\0" in raw[:4096]:
+        return None
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if len(lines) < STARTING_FILES_WHOLE:
+        whole = f"### {rel} ({len(lines)} lines)\n" + "\n".join(lines) + "\n"
+        if len(whole.encode("utf-8")) <= room:
+            return whole
+    head = f"### {rel} ({len(lines)} lines, outline)\n"
+    out, size = [], len(head.encode("utf-8"))
+    for n, line in enumerate(lines, 1):
+        if _OUTLINE_LINE.match(line):
+            row = f"{n}: {line.strip()[:110]}\n"
+            if size + len(row.encode("utf-8")) + 40 > room:
+                out.append("... (outline cut)\n")
+                break
+            out.append(row)
+            size += len(row.encode("utf-8"))
+    if not out:
+        return None
+    return head + "".join(out)
+
+
+def _plain_rel(name):
+    """name with backslashes as slashes and any leading "./" taken off (a leading dot of a name stays)."""
+    name = name.replace("\\", "/")
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
+def starting_files(worktree, files, tests, cap=STARTING_FILES_CAP):
+    """The "Starting files" block for the files an item claims that exist in worktree, then the test files
+    its check names. Whole when short, an outline otherwise; cap bytes for the whole block. "" when
+    nothing fits or exists."""
+    root = os.path.realpath(worktree)
+    names = [f for f in files if not any(ch in f for ch in "*?[")]
+    for tok in re.findall(r"[\w./\\-]+\.(?:py|js|ts|tsx|cs|json|html|md|sh)\b", tests or ""):
+        names.append(tok)
+    parts, used, skipped = [], len((STARTING_FILES.format(body="")).encode("utf-8")), []
+    for rel in dict.fromkeys(_plain_rel(n) for n in names):
+        path = os.path.realpath(os.path.join(root, rel))
+        if not path.startswith(root + os.sep) or not os.path.isfile(path):
+            continue
+        entry = _starting_entry(rel, path, cap - used - 120)
+        if entry is None:
+            skipped.append(rel)
+            continue
+        parts.append(entry)
+        used += len(entry.encode("utf-8"))
+    if not parts:
+        return ""
+    if skipped:
+        parts.append("(not shown, read them yourself: " + ", ".join(skipped[:10]) + ")\n")
+    return STARTING_FILES.format(body="\n".join(parts))
+
+
 # Parts of the item text, each there only when there is something to say (never in the cached rules).
 GOAL_SECTION = """
 ## The goal this is part of
@@ -219,6 +299,123 @@ After the file blocks, write the report described above."""
 TEXT_MODE_CONTENTS = """## Current contents of the files you are cleared to change
 {contents}
 """
+
+# The text-mode implementer's own rules (Ollama): IMPLEMENTER_RULES tells it to run commands, to use git and to ask
+# for a GPU, none of which it can do. Same placeholders as IMPLEMENTER_RULES, same report; TEXT_MODE_HOW follows it.
+TEXT_MODE_RULES = """You are an implementer agent. You own exactly ONE work item, in an isolated git worktree
+on its own branch. Other agents are working on other items in parallel. The work item, its pass mark, the files
+you are cleared to change and their contents are at the end of this brief. You cannot run commands or open files:
+you work from what this brief shows you.
+
+## How to work
+- Read the contents given for the files you are cleared to change, and follow the style they already have.
+- Do the whole item: error paths and removal of what it replaces included.
+- Read your own change as a reviewer would before you answer.
+
+## Rules
+1. Change only the files you are cleared to change. If you must touch another file, do not write it: keep what
+   you have done and end your report with one line per file: NEEDS_FILE: <path in the repo> - <why you need it>.
+2. Do not edit {brief}. The coordinator commits after review; you do not.
+3. If you cannot finish without a decision only the user can make, do not guess. Keep what you have done and end
+   your report with one line: QUESTION: <the question, with the options you see and the one you recommend>.
+4. If the work is already done and nothing needs to change, write no file block and start your report with
+   `STATUS: complete`, then a line ALREADY DONE: and the evidence (file and line).
+
+## Report (about 150 words, plain text, after the file blocks){report_extra}
+- First line, exactly one of: `STATUS: complete`, `STATUS: partial - <what is missing>` or
+  `STATUS: blocked - <on what>`.
+- Then one line per pass-mark condition: met at file:line, or not met and why.
+- What changed, file by file, and what you did not verify.
+{writing_tests}{background}"""
+
+# What the Codex CLI is told instead of "AOS's guard refuses what is not yours to do": no guard is attached to it.
+CODEX_GUARD_LINE = re.compile(r"\s*AOS's guard refuses what is not\s+yours to do \(commits and branches, installs, "
+                              r"downloads, system changes\)\.")
+CODEX_SANDBOX = ("Your sandbox keeps edits inside this worktree. Commits, branches, installs, downloads and system "
+                 "changes are still not yours to do; nothing will stop you, so do not start them.")
+
+OLLAMA_ANSWER_TOKENS = 4000        # room kept for the answer when a brief is held against a model's context
+OLLAMA_CHARS_PER_TOKEN = 3.5
+OLLAMA_DEFAULT_CONTEXT = 4096      # what Ollama allocates when nothing sets it (under 24 GiB of VRAM)
+
+
+def family(provider):
+    """What a provider entry's CLI is, by its program: "claude", "agy", "codex", "ollama" or ""."""
+    prog = os.path.basename(str((provider.get("cmd") or [""])[0])).lower().removesuffix(".exe")
+    return prog if prog in ("claude", "agy", "codex", "ollama") else ""
+
+
+def tuning(provider, model, effort):
+    """The short block that goes last in the shared part of an implementer brief, for what is false or unusable
+    about the shared text for this provider: "" for most. provider is its config entry. Claude and Antigravity
+    briefs get nothing, so their text stays as it is."""
+    if family(provider) == "codex":
+        return "## Your sandbox\n" + CODEX_SANDBOX
+    return ""
+
+
+def tune_rules(provider, rules):
+    """The implementer rules as this provider should read them: Codex has no guard, so rule 2 loses the sentence
+    that names one (tuning gives it the true one); every other provider's rules are returned as they are."""
+    if family(provider) == "codex":
+        return CODEX_GUARD_LINE.sub("", rules)
+    return rules
+
+
+def context_estimate(text):
+    """Tokens a brief takes, from its characters."""
+    return int(len(text) / OLLAMA_CHARS_PER_TOKEN) + 1
+
+
+def ollama_loaded_context(ps_text, model):
+    """The context length of a loaded model from `ollama ps`, or None."""
+    lines = [l for l in (ps_text or "").splitlines() if l.strip()]
+    if len(lines) < 2:
+        return None
+    head = re.split(r"\s{2,}", lines[0].strip())
+    if "CONTEXT" not in head:
+        return None
+    for line in lines[1:]:
+        cols = re.split(r"\s{2,}", line.strip())
+        if len(cols) == len(head) and cols[0] in (model, model + ":latest") and cols[head.index("CONTEXT")].isdigit():
+            return int(cols[head.index("CONTEXT")])
+    return None
+
+
+def ollama_shown_context(show_text):
+    """(the context a model is set to run with, or None; the most it supports, or None) from `ollama show`."""
+    ctx = top = None
+    for line in (show_text or "").splitlines():
+        m = re.match(r"\s*context length\s+(\d+)\s*$", line, re.I)
+        if m:
+            top = int(m.group(1))
+        m = re.match(r"\s*num_ctx\s+(\d+)\s*$", line, re.I)
+        if m:
+            ctx = int(m.group(1))
+    return ctx, top
+
+
+def ollama_context(model, run=None):
+    """The context length a session of this Ollama model will get: the loaded model's (`ollama ps`), else the
+    model's own num_ctx (`ollama show`), else Ollama's default; never above what the model supports. None when Ollama cannot be asked. run(cmd) -> text is for tests."""
+    def sh(cmd):
+        import subprocess
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+    run = run or sh
+    shown = run(["ollama", "show", model])
+    if shown is None:
+        return None
+    ctx, top = ollama_shown_context(shown)
+    loaded = ollama_loaded_context(run(["ollama", "ps"]), model)
+    if loaded:
+        ctx = loaded
+    elif not ctx:
+        ctx = OLLAMA_DEFAULT_CONTEXT
+    return min(ctx, top) if top else ctx
 
 # The plan brief in two parts. PLAN_BRIEF is the same for every plan of a project (rules, task types,
 # guidance, training document, reply format), so it goes first; PLAN_REQUEST holds what changes from
@@ -390,8 +587,8 @@ Reply with ONLY the JSON object, as before:
 
 # The review brief in two parts: the rules and the reply format, the same for every review, first;
 # the item, its report and its diff last.
-REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change given at
-the end of this brief, in this git worktree. Decide whether it meets its pass mark and may go on to be
+REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change given
+below in this brief, in this git worktree. Decide whether it meets its pass mark and may go on to be
 merged and tested with other work, or must go back to a fresh implementer. You review only: do not
 edit any file. You may read files in this worktree to check the change in context.
 
@@ -443,6 +640,12 @@ Type: {task_type}. Attempt {round} on this tier.
 {tests}
 Tests in this change: {counts}.
 
+{hygiene}## Changed files (stat){scope}
+{stat}
+
+## Diff{scope}
+{whole}{diff}
+
 ## The implementer's report
 {report}
 
@@ -452,14 +655,15 @@ Renders, screenshots and logs the sessions saved as evidence. They are kept outs
 they are never in the diff: open them at these paths (you can view images). A path in the report
 under .aos-scratch/evidence means the same file here.
 
-{hygiene}{earlier}## Changed files (stat){scope}
-{stat}
+{earlier}"""
 
-## Diff{scope}
-{whole}{diff}
-
-Reply with ONLY the JSON verdict described above.
-"""
+# The last lines of a review brief: the question comes after everything else in it.
+REVIEW_CLOSING = ("Decide from the diff and the files first, then check the report's claims against them. "
+                  "Reply with ONLY the JSON verdict described above.")
+REVIEW_CLOSING_DONE = ("Decide from the files the claims cite first, then check the report against them. "
+                       "Reply with ONLY the JSON verdict described above.")
+REVIEW_CLOSING_RUN = ("Decide from the evidence of the run first, then check the report against it. "
+                     "Reply with ONLY the JSON verdict described above.")
 
 # The item part of a review when the session changed no file and claimed the work was already done:
 # there is no diff, so the reviewer judges the claim against the repository.
@@ -503,8 +707,6 @@ Type: {task_type}. Attempt {round} on this tier.
 
 ## Evidence kept for this item
 {evidence}
-
-Reply with ONLY the JSON verdict described above.
 """
 
 
@@ -600,7 +802,7 @@ Reply with ONLY a JSON object, no code fence, with "reply" first (it is shown wh
 """
 
 TALK_STATE = """## Now ({now})
-Planning: {planning}. Paused: {paused}. Goal run: {goal_run}.
+Planning: {planning}. Paused: {paused}. Goal run: {goal_run}.{rated}
 
 ### Work items (newest first)
 {items}
@@ -626,7 +828,7 @@ Reply with ONLY the JSON object described above.
 """
 
 TALK_FOLLOWUP = """## What changed since their last message ({now})
-Planning: {planning}. Paused: {paused}. Goal run: {goal_run}.
+Planning: {planning}. Paused: {paused}. Goal run: {goal_run}.{rated}
 
 ### Work items new or changed since then
 {items}
@@ -1611,9 +1813,8 @@ SCRATCH_IMAGES = """## Screenshots and images
         (pixel comparison, no model: the share of changed pixels and the changed areas)
   Also: sheet tiles pictures into one, contrast measures text and background pairs, and colors lists the colour
   literals in source files; none of them calls a model.
-  Once per item that makes or changes something seen, judge the final picture against the art bible's rubric
-  (or one you write from it, in a file in your scratch folder: "- name: what to look for" per row, plus "pass: 7"
-  and "floor: 5"), with a reference picture if the art bible gives one:
+  Once per item that makes or changes something seen, judge the final picture against a rubric ({rubric}),
+  with a reference picture if the art bible gives one:
     python -X utf8 {look} judge <image> --rubric <file> [--ref <picture>]
         (a score 0 to 10 per row and a VERDICT; a fact such as "is it there" stays with check)
   One judge call per attempt, not a loop: below its bar, make one improvement round, then report the score.

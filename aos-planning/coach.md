@@ -16,7 +16,8 @@ A short message in Markdown, then exactly one fenced block:
 {"ask": {"question": "Where are weeks kept?", "options": ["In the browser", "On a server"], "recommend": 0, "why": "No accounts in version 1"},
  "decided": [{"topic": "storage", "text": "Browser storage only", "by": "assumed"}],
  "matters": [{"kind": "risk", "text": "Clearing the browser loses the plan", "due": "E2", "blocking": false}],
+ "settled": [12],
  "done": false}
 ```
 
-"ask" is null when you ask nothing. "topic" names one matter in a word or two; a later decision on the same topic replaces the earlier one, so give two matters two topics. "by" is user or assumed. "kind" is assumption, risk or task. "due" is design (before the plan is approved), launch (before AOS starts building, not when the product goes public), an epic id (before that epic starts) or release (before the product goes public). Set "done" true only when the documents have no open marker left.
+"ask" is null when you ask nothing. A task AOS can check itself also has "check": "tool:<program on PATH>" or "disk:<GB free>". "topic" names one matter in a word or two; a later decision on the same topic replaces the earlier one, so give two matters two topics. A decision that overrides one in "Decided so far" under other words has "replaces": [its number, ...]; the old one then leaves decisions.md. "by" is user or assumed. "kind" is assumption, risk or task. "due" is design (before the plan is approved), launch (before AOS starts building, not when the product goes public), an epic id (before that epic starts) or release (before the product goes public). "settled" lists the numbers of open risks and assumptions that the documents now answer; leave it out when there are none. A matter that says an open one again, corrects it or moves its date has "replaces": [its number, ...], which closes those, tasks too. Set "done" true only when the documents have no open marker left.

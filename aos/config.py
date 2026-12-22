@@ -574,6 +574,13 @@ DEFAULTS = {
             "max_turns_args": ["--max-turns", "{turns}"],
             # Hook format for AOS's guard: claude, agy, or "" for none.
             "hooks": "claude",
+            # Prompt-cache write lifetime for review sessions only (CLAUDE_CODE_PROMPT_CACHE_TTL): "" is the
+            # CLI's default, "5m" or "1h". Implementers and the orchestrator never get it.
+            "cache_ttl_review": "",
+            # A43: per model, the token step where the price of a request rises (Haiku 5.5: 100,000). Empty:
+            # nothing changes. A model with a step runs with auto-compaction at that window and resumes up to
+            # 80,000 tokens per call.
+            "price_step_tokens": {},
             # Claude Code has no command that lists models, so the Settings dropdown uses this list.
             "models_cmd": [],
             "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2",
@@ -656,8 +663,10 @@ DEFAULTS = {
     # The orchestrator plans, answers consults (an item stopped with a question, a used-up tier ladder, a
     # stuck review) and the chat, all in one conversation per chapter. max_turns: the most agent turns one
     # consult or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
-    # Plans have no cap.
-    "orchestrator": {"provider": "claude", "model": "claude-opus-5-6", "max_turns": 15},
+    # Plans have no cap. consult_model: blank keeps every consult in the chapter's conversation; a model
+    # name (on the orchestrator's provider) runs the consults that need no plan history (a stuck review,
+    # scope creep) as fresh calls on it.
+    "orchestrator": {"provider": "claude", "model": "claude-opus-5-6", "max_turns": 15, "consult_model": ""},
     # When a new orchestrator takes over (a new chapter). mode: "epics" (a new chapter per epic you name),
     # "goals" (per goal you plan), "auto" (AOS decides), or "" (not asked yet: AOS decides and asks in Needs
     # you). trigger_weight: in auto mode, the merged-item weight that ends a chapter (an item counts 1, or
@@ -667,14 +676,16 @@ DEFAULTS = {
     # Goals planned in waves (aos/goalrun.py). A plan that says its goal is not done becomes a run: once a
     # wave is merged, AOS plans the next by itself. enabled: off, a run stops after its current wave.
     # max_waves: the most waves one run plans. max_stalled_waves: waves in a row that merged nothing before
-    # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit).
+    # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit); at each run's
+    # start a Needs you card asks for it (the answer is kept on the run), and unpriced sessions count at their list price.
     # idle_plan_minutes: with Work without me on and no run going, how long the queue may sit empty before
     # AOS asks the orchestrator for the project's next work (0: never). idle_plan_limit: such plans in a
     # row that queue nothing before AOS stops asking and tells you. goal_check: one read-only review compares
-    # the goal with what was merged before it counts as done.
+    # the goal with what was merged before it counts as done. build_gate: "end" runs the project's tests once in a
+    # built Windows player when a run is done (a failure becomes findings; "off", and any other value, does nothing).
     "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
                   "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True, "scene_fail_limit": 0,
-                  "routes_gate": False,
+                  "routes_gate": False, "build_gate": "off",
                   "web_gates": False},      # web_gates: the landing checks' findings go to the next wave's plan (off: shown, not planned)
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
@@ -695,7 +706,10 @@ DEFAULTS = {
     # tokens {input, cache_read, cache_write, output} by "provider/model", "provider/*" or "*", used only to
     # estimate sessions a provider did not price.
     "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-6", "hours": 720,
-                  "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {}},
+                  "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {},
+                  # auto: off by default. When on, the optimizer starts by itself after auto_after_items items
+                  # have landed since its last analysis, and each suggestion becomes a card the owner applies or declines.
+                  "auto": False, "auto_after_items": 100},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-6",
@@ -724,6 +738,7 @@ DEFAULTS = {
     # Each task type has a ladder of three tiers. Items start on the task type's default tier and
     # move up after repeated failures; the orchestrator must give a reason to start an item higher.
     # Resources are what one session of this type reserves; vram_gb 0 on ollama means "estimate".
+    # A tier may also set max_budget_usd (blank by default: no cap), passed to Claude Code as --max-budget-usd.
     "task_types": {
         "feature":  {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "New behaviour across a few files",
@@ -1225,6 +1240,15 @@ def tidy(data):
             p["max_concurrent"] = _number(p["max_concurrent"], base.get("max_concurrent", 1), 1, 64, int)
         if "efforts" in p:
             p["efforts"] = [e for e in p["efforts"] if e in EFFORTS] if isinstance(p["efforts"], list) else list(EFFORTS)
+    if isinstance(provs, dict) and isinstance(provs.get("claude"), dict):
+        cp = provs["claude"]
+        if "cache_ttl_review" in cp and cp["cache_ttl_review"] not in ("", "5m", "1h"):
+            cp["cache_ttl_review"] = ""
+        if "price_step_tokens" in cp:
+            steps = cp["price_step_tokens"]
+            cp["price_step_tokens"] = {str(m).strip(): int(_number(n, 0, 1, 10_000_000, int))
+                                       for m, n in (steps.items() if isinstance(steps, dict) else [])
+                                       if str(m).strip() and _number(n, 0, 1, 10_000_000, int)}
     for sect in ("orchestrator", "review", "optimizer"):
         s = data.get(sect)
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
@@ -1294,6 +1318,8 @@ def tidy(data):
             if all(x is not None for x in vals.values()):
                 prices[str(name).strip()] = vals
         op["reference_prices"] = prices
+        op["auto"] = op.get("auto") is True
+        op["auto_after_items"] = _number(op.get("auto_after_items"), base["auto_after_items"], 1, 100000, int)
     chs = data.get("chapters")
     if isinstance(chs, dict):
         if chs.get("mode") not in ("", "epics", "goals", "auto"):
@@ -1315,6 +1341,7 @@ def tidy(data):
         gr["scene_fail_limit"] = _number(gr.get("scene_fail_limit"), base["scene_fail_limit"], 0, 100, int)
         gr["routes_gate"] = bool(gr.get("routes_gate", base["routes_gate"]))
         gr["web_gates"] = bool(gr.get("web_gates", base["web_gates"]))
+        gr["build_gate"] = "end" if gr.get("build_gate") == "end" else "off"
     lc = data.get("landing_checks")
     if isinstance(lc, dict):
         cmds = lc.get("commands")
@@ -1372,6 +1399,12 @@ def tidy(data):
         for tier in (tt.get("tiers") or {}).values():
             if isinstance(tier, dict) and "effort" in tier and tier["effort"] not in EFFORTS:
                 tier.pop("effort")
+            if isinstance(tier, dict) and "max_budget_usd" in tier:
+                cap = _number(tier["max_budget_usd"], 0, 0, 1_000_000, float) if tier["max_budget_usd"] not in ("", None) else 0
+                if cap > 0:
+                    tier["max_budget_usd"] = cap
+                else:
+                    tier.pop("max_budget_usd")       # blank or 0: no cap
         if "grants" in tt:
             # Standing grants: the GPU and local services every item of this type may use from its first
             # attempt, so no session has to stop and ask for them. Only addresses on this PC count (engine).

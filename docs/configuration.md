@@ -246,9 +246,11 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.goal_check` | `true` | Compare the goal with what was merged before it counts as done ([The goal check](how-it-works.md#the-goal-check)) |
 | `goal_runs.max_waves` | `30` | The most waves one run plans |
 | `goal_runs.max_stalled_waves` | `2` | Waves in a row that merged nothing before the run stops |
-| `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |
+| `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit. Sessions with no price count at their list-price estimate. While it is `0`, each new run puts a card in Needs you (dashboard and Telegram) with a suggested limit (1.5 times the median cost of your last runs, else $25), "Set $figure" and "No limit"; the run does not wait for it, and the answer is kept on that run only |
+| `task_types.<type>.tiers.<tier>.max_budget_usd` | blank | The most one Claude Code session of that tier may spend, passed as `--max-budget-usd` (Settings, Task types, the box after the effort picker). Blank: no cap. A session that reaches it ends as an infrastructure fault, not a failed attempt, and the item carries on in the same conversation. The cap restarts on a resumed conversation, and on a subscription it is a list-price estimate. Codex and Antigravity have no such flag |
 | `goal_runs.idle_plan_minutes` | `5` | With Work without me on and no run going, minutes the queue may sit empty before AOS asks the orchestrator for the project's next work; `0` means never |
 | `goal_runs.idle_plan_limit` | `2` | Plans for the next work in a row that queue nothing before AOS stops asking and tells you in Needs you |
+| `orchestrator.consult_model` | `""` | Blank keeps every consult in the chapter's conversation. A model name on the orchestrator's provider runs a stuck review or a scope-creep consult as a fresh call on it, given the item, the findings and the chapter's state file; question, chat and read-back stay in the chapter |
 | `goal_runs.game_gates` | `true` | Game projects: after a wave that merged work, check the game (integration-check, playtest, triage) before the next wave ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)) |
 | `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
 | `goal_runs.routes_gate` | `false` | Game projects: a wave whose integration check reaches fewer features than it lists (ROUTES below listed) is short for the goal check; off means the route count does not gate a run |
@@ -283,6 +285,15 @@ its newest entries, and the line after it names the file that holds the rest. Th
 | `plan_budgets.survey` | `3000` | The project survey's Layout, build and test and Conventions sections | `.aos/records/PROJECT.md` |
 | `plan_budgets.contracts` | `2000` | The contracts list | `.aos/contracts.json` |
 | `plan_budgets.docs` | `4000` | The project documents, their headings and the start of the product document (per member) | the documents themselves |
+
+Settings that ship off. Each one changes nothing until you set it.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `providers.claude.cache_ttl_review` | `""` | Prompt-cache write lifetime for review sessions only: `5m` or `1h` sets `CLAUDE_CODE_PROMPT_CACHE_TTL` in their environment. Blank keeps the CLI's default. Implementers and the orchestrator never get it |
+| `providers.<name>.price_step_tokens` | `{}` | Per model, the prompt-token step above which the provider's price rises (Haiku 5.5: `100000`). A model with a value runs with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to that value and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=85`, and its resume limit becomes 80,000 tokens a call. Models without a value are unchanged |
+| `optimizer.auto` | `false` | When on, the optimizer starts by itself at a quiet point after `optimizer.auto_after_items` items have landed since its last analysis. Each suggestion becomes a Needs you card to apply or decline; nothing is applied without you. Off: one card offers to turn it on, and "Not now" is kept |
+| `optimizer.auto_after_items` | `100` | Items landed since the last analysis that start an automatic one (used only while `optimizer.auto` is on) |
 
 ## Review and escalation
 

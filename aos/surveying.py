@@ -241,19 +241,20 @@ class SurveyMixin:
         now = (self.cfg["test_command"] or "").strip()
         if isinstance(cmd, str) and cmd.strip() and cmd.strip() != now:
             out.append({"key": "test_command", "label": "Test command", "now": now or "(none)",
-                        "suggested": cmd.strip(), "set": cmd.strip()})
+                        "suggested": cmd.strip(), "set": cmd.strip(), "added": [cmd.strip()]})
         chosen = self.cfg.data.get("packs")
         if isinstance(chosen, list) and sug.get("packs"):
             want = packs.normalize(sug["packs"])
             add = [p for p in want if p not in packs.normalize(chosen)]
             if add:
                 out.append({"key": "packs", "label": "Packs", "now": ", ".join(packs.normalize(chosen)),
-                            "suggested": "add " + ", ".join(add), "set": packs.normalize(list(chosen) + add)})
+                            "suggested": "add " + ", ".join(add), "set": packs.normalize(list(chosen) + add),
+                            "added": add})
         have = list((self.cfg["worktree_setup"] or {}).get("copy_files") or [])
         add = [f for f in dict.fromkeys(sug.get("copy_files") or []) if f not in have]
         if add:
             out.append({"key": "copy_files", "label": "Worktree setup: files to copy", "now": ", ".join(have) or "(none)",
-                        "suggested": "add " + ", ".join(add), "set": have + add})
+                        "suggested": "add " + ", ".join(add), "set": have + add, "added": add})
         checks = [c.strip() for c in sug.get("pre_review_checks") or [] if isinstance(c, str) and c.strip()]
         now_checks = [c.strip() for c in self.cfg["pre_review_checks"] or [] if (c or "").strip()]
         if checks and checks != now_checks:
@@ -264,7 +265,7 @@ class SurveyMixin:
         if build and not any(c == build or BUILD_WORD_RE.search(c) for c in have_batch):
             out.append({"key": "batch_checks", "label": "Batch check: production build",
                         "now": ", ".join(have_batch) or "(none)", "suggested": "add " + build,
-                        "set": have_batch + [build]})
+                        "set": have_batch + [build], "added": [build]})
         docs = self.project_docs_new(sug.get("project_docs"))
         if docs:
             now_docs = [d["path"] for d in self.project_docs_loaded()[0]]
@@ -279,8 +280,29 @@ class SurveyMixin:
         cmd = m.group(1).strip() if m else ""
         return "" if cmd == "command" else cmd           # the template's placeholder, not a command
 
+    def _settings_parts(self, diff):
+        """What the survey suggests, one part at a time: a document by path and kind, a command or pack or file each
+        on its own (order does not matter), the pre-review checks as one list (their order matters). No wording."""
+        out = []
+        for d in diff:
+            if d["key"] == "project_docs":
+                out += [f"project_docs={x['path'].lower()}|{x['kind']}" for x in d["set"]]
+            elif d["key"] == "pre_review_checks":
+                out.append("pre_review_checks=" + json.dumps(d["set"]))
+            else:
+                out += [f"{d['key']}={x}" for x in d["added"]]
+        return out
+
     def _settings_digest(self, diff):
-        return hashlib.sha1(json.dumps([(d["key"], d["set"]) for d in diff], sort_keys=True).encode()).hexdigest()[:10]
+        return hashlib.sha1(json.dumps(sorted(self._settings_parts(diff)), sort_keys=True).encode()).hexdigest()[:10]
+
+    def _settings_dismissed(self):
+        """The parts the user dismissed. An old value (one digest, not a list) reads as none: the card may show once more."""
+        try:
+            raw = json.loads(self.store.kv_get("survey:settings_dismissed") or "[]")
+        except ValueError:
+            return set()
+        return {x for x in raw if isinstance(x, str)} if isinstance(raw, list) else set()
 
     def survey_settings_apply(self):
         """Apply: write the differences through the normal config update."""
@@ -308,7 +330,8 @@ class SurveyMixin:
         return {"applied": [d["key"] for d in diff]}
 
     def survey_settings_dismiss(self):
-        self.store.kv_set("survey:settings_dismissed", self._settings_digest(self.survey_settings_diff()))
+        parts = self._settings_parts(self.survey_settings_diff())
+        self.store.kv_set("survey:settings_dismissed", json.dumps(sorted(self._settings_dismissed() | set(parts))))
         return {"ok": True}
 
     # ---------------------------------------------------------------- Needs you
@@ -346,7 +369,7 @@ class SurveyMixin:
                             "acts": [{"id": "survey", "label": "Survey"}, {"id": "dismiss", "label": "Not now"}],
                             "act": "survey_run", "decline": "survey_dismiss", "text": note})
         diff = self.survey_settings_diff()
-        if diff and self.store.kv_get("survey:settings_dismissed") != self._settings_digest(diff):
+        if diff and any(p not in self._settings_dismissed() for p in self._settings_parts(diff)):
             out.append({"who": "project survey", "key": "ss" + self._settings_digest(diff), "kind": "survey_settings",
                         "ts": float(self.survey_meta().get("at") or time.time()), "diff": diff,
                         "acts": [{"id": "apply", "label": "Apply"}, {"id": "dismiss", "label": "Dismiss"}],

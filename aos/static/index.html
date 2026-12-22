@@ -565,7 +565,7 @@
     <a class="support-link" href="https://ko-fi.com/guythreepwood646" target="_blank" rel="noopener noreferrer" title="Opens ko-fi.com in your browser">Support AOS</a>
   </div>
 </header>
-<div id="statusBars"><div id="linkBar">AOS is restarting... reconnecting</div><div id="errBar"></div></div>
+<div id="statusBars"><div id="linkBar">No answer from AOS (stopped or restarting)</div><div id="errBar"></div></div>
 
 <main>
   <div id="pauseBanner" class="hidden" role="status"></div>
@@ -1310,7 +1310,7 @@ function renderNeeds() {
     let card = old.get(e.key);
     if (card) old.delete(e.key);
     else { card = document.createElement("div"); card.className = "need"; card._key = e.key; }
-    if (card._html !== html) {
+    if (card._html !== html && needRedraw(card, e)) {
       card._html = html;
       card.innerHTML = `<span class="muted mono need-age"></span> ${html}`;
       loadShots(card);
@@ -1410,7 +1410,14 @@ function needCard(e) {
     if (e.kind === "plan_failed") {
       body = needNote("Optional: what to change before trying again");
       btns = (e.goal ? `<button class="b primary" onclick="replan(this)">Try the plan again</button> ` : "")
-        + `<button class="b" onclick="needTell(this, 'About the plan that failed')">Tell the orchestrator</button>`;
+        + `<button class="b" onclick="needTell(this, 'About the plan that failed')">Tell the orchestrator</button> `
+        + `<button class="b" onclick="post('/api/orchestrator/dismiss_plan')">Dismiss</button>`;
+    }
+    if (e.kind === "blocked_dependency") {
+      // Retry the dependency (when it is an item of this repository), Edit this item, or Cancel it.
+      btns = (e.dead ? `<button class="b primary" onclick="act(${+e.dead},'requeue')">Retry the dependency</button> ` : "")
+        + `<button class="b${e.dead ? "" : " primary"}" onclick="editItem(${+e.item})">Edit</button> `
+        + `<button class="b" onclick="act(${+e.item},'cancel')">Cancel</button>`;
     }
     if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button> <button class="b" onclick="post('/api/batch/dismiss')">Not now</button>`;
     if (e.kind === "packs") {
@@ -1429,8 +1436,21 @@ function needCard(e) {
       btns = (e.state === "stopped" ? `<button class="b primary" onclick="post('/api/goal_run', {action: 'resume'})">Carry on</button> ` : "")
         + `<button class="b" onclick="openChat('orch')">Talk to the orchestrator</button> <button class="b" onclick="post('/api/goal_run', {action: 'dismiss'})">Dismiss</button>`;
     }
+    if (e.kind === "owner_rate") {
+      const list = (t, xs, more) => xs.length ? `<div class="muted" style="margin-top:6px">${t}</div><ul style="margin:2px 0 0 18px">${xs.map(x => `<li>${esc(x)}</li>`).join("")}${more ? `<li class="muted">and ${more} more</li>` : ""}</ul>` : "";
+      const slider = (name, label) => `<div style="margin-top:6px"><span>${esc(label)}</span> <input type="range" class="ownerScore" data-part="${name}" min="0" max="10" step="0.5" value="5" style="width:200px;vertical-align:middle" oninput="this.dataset.set='1'; this.nextElementSibling.textContent=this.value"><span class="mono" style="margin-left:6px">not set</span></div>`;
+      body = list("What was built", e.built || [], e.more_built || 0) + list("Still open", e.open || [], 0)
+        + `<div style="margin-top:6px"><b>How to run it:</b> ${esc(e.how || "")}</div>`
+        + (e.bar || []).map((l, i) => slider(String(i), l)).join("")
+        + slider("overall", "Overall, 0 to 10")
+        + `<textarea class="ownerNotes" rows="3" maxlength="${e.notes_max || 2000}" style="width:100%;margin-top:6px" placeholder="What you saw, what was missing (optional)"></textarea>`;
+      btns = `<button class="b primary" onclick="ownerRate(this, 'save')">Save score</button> <button class="b" onclick="ownerRate(this, 'decline')">Not now</button>`;
+    }
     if (e.kind === "goal_unmet") {
       btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'another', check: '${esc(e.check)}'})">Plan another wave</button> <button class="b" onclick="post('/api/goal_run', {action: 'accept', check: '${esc(e.check)}'})">Accept as it is</button>`;
+    }
+    if (e.kind === "run_limit") {
+      btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'set_limit', check: '${esc(e.key)}', value: ${+e.suggest}})">Set $${+e.suggest}</button> <button class="b" onclick="post('/api/goal_run', {action: 'no_limit', check: '${esc(e.key)}'})">No limit</button>`;
     }
     if (e.kind === "idle_stopped") {
       btns = `<button class="b primary" onclick="post('/api/idle/reset').then(() => toast('Asking for the next work again.'))">Look for work again</button> <button class="b" onclick="openChat('orch')">Talk to the orchestrator</button>`;
@@ -1439,6 +1459,12 @@ function needCard(e) {
     if (e.kind === "records_proposal") {
       body = ruleBody(e.p);
       btns = ruleBtns(e.p);
+    }
+    if (e.kind === "records_batch") {
+      batchIds[e.key] = {ids: e.proposals, applies: e.applies};
+      body = `<ol style="margin:4px 0 0 18px">${e.items.map(w => `<li>${esc(w)}</li>`).join("")}</ol>`
+        + `<div class="muted" style="margin-top:4px">Each change is written to the rules only when you approve it. Review opens each one in full.</div>`;
+      btns = `<button class="b primary" onclick="batchAnswer('${esc(e.key)}', true)">Approve all</button> <button class="b" onclick="openRecords()">Review</button> <button class="b" onclick="batchAnswer('${esc(e.key)}', false)">Decline all</button>`;
     }
     if (e.kind === "rules_review") btns = `<button class="b primary" onclick="post('/api/records/review', {yes: true}).then(() => toast('The orchestrator is reviewing the rules. Its findings come as proposals.'))">Review the rules</button> <button class="b" onclick="post('/api/records/review', {yes: false})">Not now</button>`;
     if (e.kind === "kept_rules") {
@@ -1457,6 +1483,8 @@ function needCard(e) {
         + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="openSet('tools')">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
     }
     if (e.kind === "no_tests") btns = `<button class="b primary" onclick="openSet('testing')">Set one</button> <button class="b" onclick="post('/api/no_tests', {}).then(() => toast('Accepted: work merges without tests until a check is set.'))">Accept the risk</button>`;
+    if (e.kind === "optimizer_offer") btns = `<button class="b primary" onclick="post('/api/optimizer/offer', {choice: 'on'}).then(() => toast('Turned on: the optimizer runs by itself after enough items land.'))">Turn it on</button> <button class="b" onclick="post('/api/optimizer/offer', {choice: 'decline'}).then(() => toast('Not now. This card stays away.'))">Not now</button>`;
+    if (e.kind === "optimizer_suggestion") btns = `<button class="b primary" onclick="post('/api/optimizer/suggestion', {index: ${Number(e.index) || 0}, ts: ${Number(e.analysis_ts) || 0}, choice: 'apply'}).then(j => toast('Applied: ' + j.result + '.'))">Apply</button> <button class="b" onclick="post('/api/optimizer/suggestion', {index: ${Number(e.index) || 0}, ts: ${Number(e.analysis_ts) || 0}, choice: 'decline'}).then(j => toast('Declined: ' + j.result + '.'))">Decline</button>`;
     if (e.kind === "unity_check") btns = `<button class="b primary" onclick="post('/api/unity_check', {add: true}).then(j => toast('Done: ' + j.result + '.'))">Add the Unity compile check</button> <button class="b" onclick="post('/api/unity_check', {}).then(() => toast('Not added. Batch checks in Settings can add it later.'))">Not now</button>`;
     if (e.kind === "checkout_off_base") {
       body = (e.commits || []).length ? `<div class="muted" style="margin-top:4px">Its commits the base branch does not have:</div>`
@@ -1469,6 +1497,7 @@ function needCard(e) {
     if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="openSet('jira')">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
     if (e.kind === "guard_old_claude") btns = `<button class="b primary" onclick="post('/api/guard/update').then(() => toast('Updating Claude Code in the background.'))">Update Claude Code</button> <button class="b" onclick="post('/api/guard/decline').then(() => toast('Running without it.'))">Run without it</button>`;
     if (e.kind === "codex_unguarded") btns = `<button class="b primary" onclick="post('/api/codex/move').then(j => toast(j.moved && j.moved.length ? 'Moved: ' + j.moved.join(', ') + '.' : 'No guarded provider to move them to.'))">Move these tiers</button> <button class="b" onclick="post('/api/codex/keep').then(() => toast('Kept. The card stays away for these tiers.'))">Keep</button>`;
+    if (e.kind === "ollama_context") btns = `<button class="b primary" onclick="ollamaRetry(${e.item})">I have set it: try again</button> <button class="b" onclick="ollamaOther(${e.item}, ${esc(JSON.stringify(e.other_tier || ""))})">Use another provider for this item</button>`;
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="openSet('tools')">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
@@ -1554,6 +1583,31 @@ async function wsCardAct(btn, url, body) {
   }
 }
 // --- end ws action cards
+// A "Play it and rate it" card with a slider set or notes typed is kept as it is, so an owner who comes back from
+// playing finds what was entered; an untouched one updates with the run.
+function needRedraw(card, e) {
+  if (e.kind !== "owner_rate" || !card.querySelectorAll) return true;
+  const set = [...card.querySelectorAll(".ownerScore")].some(x => x.dataset.set === "1");
+  const box = card.querySelector(".ownerNotes");
+  return !(set || (box && box.value.trim()));
+}
+// The "Play it and rate it" card: Save score posts the overall score, the bar's parts you set and the notes; a
+// score you did not set is not sent (an empty score is never 0). Not now posts the decline.
+async function ownerRate(btn, action) {
+  const card = btn.closest(".need");
+  const body = {action};
+  if (action === "save") {
+    const set = [...card.querySelectorAll(".ownerScore")].filter(x => x.dataset.set === "1");
+    const overall = set.find(x => x.dataset.part === "overall");
+    if (!overall) { toast("Set the overall score first."); return; }
+    body.overall = Number(overall.value);
+    body.parts = {};
+    set.filter(x => x !== overall).forEach(x => { body.parts[x.dataset.part] = Number(x.value); });
+    body.notes = card.querySelector(".ownerNotes").value.trim();
+  }
+  try { await post("/api/owner_rate", body); toast(action === "save" ? "Score saved." : "Not now."); refresh(); }
+  catch (err) { toast(err.message || "Failed."); }
+}
 function needNote(ph) { return `<textarea class="needNote" rows="2" style="width:100%;margin-top:6px" placeholder="${esc(ph)}"></textarea>`; }
 // The entry a button belongs to, and the text typed in its box.
 function needOf(btn) {
@@ -2792,6 +2846,21 @@ function measuresHtml(m) {
     rz.raised.starts + rz.default.starts ? table([["Start"], ["Chains", 1], ["Merged", 1], ["First try", 1], ["First-try rate", 1], ["List price", 1]],
       ["raised", "default"].map(k => `<tr>${td(rl[k])}${td(rz[k].starts, "num")}${td(rz[k].merged, "num")}${td(rz[k].first_try, "num")}${td(rate(rz[k].first_try_rate), "num")}${td(money(rz[k].cost) + (rz[k].unpriced ? ` <span class="muted">+${rz[k].unpriced} unpriced</span>` : ""), "num mono")}</tr>`))
       : none("No chains started in this time range."));
+  const fd = m.findings || [];
+  const dash = '<span class="muted">none confirmed</span>';
+  h += sec("measFindings", "What became of report findings", "For each report type and model: the FINDING and IDEA lines its reports ended with, and what later work items did with them. A line counts as planned only when a later item names it by its own id (#742.2); a line nothing names that way is shown as not known, because the planner may have acted on it without naming it. Landed means the item or a retry of it merged or was applied; no change means the session found nothing to change; stopped means failed, conflict, test failed or sent back with no later attempt. Cancelled, open and dismissed lines are not counted as dropped as wrong. Cost per confirmed finding is the list price of the reports that have lines over the lines that landed; with none landed it shows none confirmed. Findings that a triage report passed on under its own line show as not known on the report they came from (no triage line holds the original id), so for playtest and integration-check the cost per confirmed finding is an upper bound. Reports without any line are counted but carry no line id, so they are left out of the cost.",
+    fd.length ? table([["Task type"], ["Model"], ["Reports", 1], ["With lines", 1], ["Findings", 1], ["Planned", 1], ["Landed", 1], ["No change", 1], ["Open", 1], ["Stopped", 1], ["Cancelled", 1], ["Dismissed", 1], ["Not known", 1], ["Cost per confirmed finding", 1]],
+      fd.map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.model), "mono")}${td(r.reports, "num")}${td(r.with_lines, "num")}${td(r.findings, "num")}${td(r.planned, "num")}${td(r.landed, "num")}${td(r.no_change, "num")}${td(r.open, "num")}${td(r.stopped, "num")}${td(r.cancelled, "num")}${td(r.dismissed, "num")}${td(r.not_known, "num")}` +
+        `${td(r.cost_per_confirmed == null ? (r.landed ? '<span class="muted">no price</span>' : dash) : money(r.cost_per_confirmed) + ` <span class="muted">(${r.landed} of ${r.findings} from ${r.with_lines} reports)</span>` + (r.unpriced ? ` <span class="muted">+${r.unpriced} unpriced</span>` : ""), "num mono")}</tr>`))
+      : none("No reports of a finding type in this time range."));
+  const mr = m.maker_reviewer || {rows: [], chains: 0, used: 0, left_out: {}};
+  const left = Object.entries(mr.left_out || {}), leftN = (mr.chains || 0) - (mr.used || 0);
+  const noRate = x => x == null ? '<span class="muted">no data</span>' : rate(x);
+  h += sec("measMaker", "Send-backs and rework by maker and reviewer", "For each task type, the model that made the work and the model that reviewed it, from the first review of each chain: how many chains were sent back at that review; how many chains merged; and how many merged chains were reworked, meaning a later item outside the chain reworked the merged change (the optimizer's rule: within rework_days of the merge, a rework task type or an item naming it, touching a file it changed). Send-back rate is over chains reviewed; rework rate is over merged chains; the counts stand beside each rate. This is an upper bound: a later fix that only touches the same file counts too, so files that many items edit show high rates. Use it to compare pairs, not as a rate of faults. Compare pairs only within one task type: a pair's rate also reflects which work it got. Nothing is changed or advised from this table." +
+    (leftN ? ` ${mr.chains} chains, ${mr.used} used; ${leftN} chains left out: ${left.map(([k, v]) => `${v} ${k}`).join(", ")}.` : ` ${mr.chains} chains, all used.`),
+    mr.rows.length ? table([["Task type"], ["Maker model"], ["Reviewer model"], ["Chains", 1], ["Sent back at first review", 1], ["Sent-back rate", 1], ["Merged", 1], ["Reworked (upper bound)", 1], ["Rework rate (upper bound)", 1]],
+      mr.rows.map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.maker), "mono")}${td(esc(r.reviewer), "mono")}${td(r.chains, "num")}${td(r.sent_back, "num")}${td(noRate(r.sent_back_rate), "num")}${td(r.merged, "num")}${td(r.reworked, "num")}${td(noRate(r.reworked_rate), "num")}</tr>`))
+      : none("No chain with a first review verdict in this time range."));
   return h;
 }
 async function loadMeasures() {
@@ -3531,8 +3600,30 @@ function loadCfgForms() {
   whenView();
   if (modelsFor !== repo) loadModels(false); else refreshModelSelects();   // relabel rebuilt rows
 }
+// An Ollama brief that does not fit the model's context: the owner sets the length on the Ollama server and restarts
+// it, then the item runs again (the guard asks Ollama afresh), or it runs on a tier that uses another provider.
+async function ollamaRetry(item) {
+  await post(`/api/items/${item}/requeue`, {});
+  toast("Queued again. AOS asks Ollama for its context length before it starts."); refresh();
+}
+async function ollamaOther(item, tier) {
+  if (!tier) { toast("No tier of this task type uses another provider. Change one in Settings."); openSet("models"); return; }
+  await post(`/api/items/${item}/requeue`, {text: tier});
+  toast(`Queued again on the ${tier} tier.`); refresh();
+}
 // Reasoning effort: only CLIs that take it (Claude Code's --effort) show the picker.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT_HELP = "Reasoning effort. Higher thinks longer and costs more.";
+// Beside the setting: what each vendor says about where to start (the AOS never picks an effort itself).
+function effortHelp(p) {
+  const prog = String((((S.config.providers || {})[p] || {}).cmd || [""])[0]).split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "");
+  if (prog === "codex") return EFFORT_HELP + " OpenAI: start with the effort your client selects; GPT-6 Luna start at High; GPT-6 Astra start at Light (low).";
+  if (prog === "agy") return EFFORT_HELP + " Google: Neon defaults to high, Carbon to medium; pick the lowest level that meets your quality bar; xhigh can overthink simple work.";
+  return EFFORT_HELP;
+}
+// The per-session spend cap (--max-budget-usd) exists in Claude Code only.
+const CAP_HELP = "Most one session of this tier may spend, in dollars (Claude Code's --max-budget-usd). Blank: no cap. A session that reaches it stops as an infrastructure fault, not a failed attempt, and the item carries on in the same conversation. The cap restarts on a resumed conversation, and on a subscription it is a list-price estimate, not a bill.";
+const hasCap = p => /^claude/i.test(String((((S.config.providers || {})[p] || {}).cmd || [""])[0]).split(/[\\/]/).pop());
 function hasEffort(p) {
   const v = (S.config.providers || {})[p] || {};
   if ("effort_args" in v) return (v.effort_args || []).length > 0;
@@ -3547,6 +3638,7 @@ function effortsFor(p, model) {
 function setEffort(sel, provider, value, model) {
   sel.innerHTML = `<option value="">Default effort</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
   sel.style.display = hasEffort(provider) ? "" : "none";
+  sel.title = effortHelp(provider);
 }
 const effortOf = pm => { const e = pm.querySelector(".effSel"), p = pm.querySelector(".provSel").value; return e && e.value && hasEffort(p) ? e.value : undefined; };
 // Model dropdowns. M holds each provider's models as listed by its CLI (or the fixed list in settings).
@@ -3588,6 +3680,8 @@ document.addEventListener("change", e => {
     sel.innerHTML = modelOptions(t.value, first ? first.id : "");
     const eff = t.closest(".pm").querySelector(".effSel");
     if (eff) setEffort(eff, t.value, eff.value, sel.value);
+    const cap = t.closest(".pm").querySelector(".capIn");
+    if (cap) cap.style.display = hasCap(t.value) ? "" : "none";
   } else if (t.matches("select.modelSel")) {
     const prov = t.closest(".pm").querySelector(".provSel").value;
     if (t.value === "__other") {
@@ -3605,7 +3699,8 @@ function tierRow(tier, r, provs) {
   return `<div class="sf"><span class="sk">${TIER_NAMES[tier]} model</span><div class="pm" data-tier="${tier}">
     <select class="provSel" aria-label="${TIER_NAMES[tier]} provider">${provs.map(p => `<option value="${esc(p)}" ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
     <select class="modelSel" aria-label="${TIER_NAMES[tier]} model">${modelOptions(r.provider, r.model)}</select>
-    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></div>`;
+    <select class="effSel" title="${esc(effortHelp(r.provider))}" style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select>
+    <input class="capIn n" type="number" min="0" step="0.5" value="${r.max_budget_usd ? esc(r.max_budget_usd) : ""}" placeholder="No cap" title="${esc(CAP_HELP)}" aria-label="${TIER_NAMES[tier]} session cap in dollars" style="width:80px;${hasCap(r.provider) ? "" : "display:none"}"></div></div>`;
 }
 // Whether the planner offers this type now, and why not (from the state poll; a new type shows nothing).
 function planCell(k) {
@@ -3723,15 +3818,59 @@ document.querySelectorAll("h2[data-fold]").forEach(h => {
 // Dev mode (aos --dev): the server restarts itself when its code changes and the page follows it.
 // A new boot_id means a new server process: reload. A new static_rev means the page files changed.
 let bootId = null, staticRev0 = undefined;
+// A restart reloads the page. Text typed into a box is kept in sessionStorage across it and put back after;
+// while Settings has unsaved edits the reload waits (the next poll asks again).
+const KEEP_TEXT = "aos.keepText";
+function textBoxKey(el) {
+  if (el.id) return "#" + el.id;
+  const card = el.closest && el.closest(".need");
+  return card && card._key !== undefined && el.className ? `need:${card._key}:${el.className}` : "";
+}
+function saveTextBoxes() {
+  const kept = {};
+  document.querySelectorAll("textarea, input[type=text], input:not([type])").forEach(el => {
+    if (!el.value || el.dataset.ft || el.closest('[data-pane="settings"], #modal')) return;
+    const k = textBoxKey(el);
+    if (k) kept[k] = el.value;
+  });
+  try { Object.keys(kept).length ? sessionStorage.setItem(KEEP_TEXT, JSON.stringify(kept)) : sessionStorage.removeItem(KEEP_TEXT); } catch (e) {}
+}
+function restoreTextBoxes() {
+  let kept = {};
+  try { kept = JSON.parse(sessionStorage.getItem(KEEP_TEXT) || "{}"); sessionStorage.removeItem(KEEP_TEXT); } catch (e) { return; }
+  const todo = Object.entries(kept).filter(([k, v]) => {
+    const el = k[0] === "#" ? document.getElementById(k.slice(1)) : null;
+    if (el && !el.value) { el.value = v; return false; }
+    return k[0] !== "#";
+  });
+  if (!todo.length) return;
+  // A card's box exists only once Needs you has drawn; try for a few seconds.
+  let tries = 0;
+  const h = setInterval(() => {
+    for (const [k, v] of todo.slice()) {
+      const [, key, cls] = k.match(/^need:(.*):([^:]*)$/) || [];
+      const card = [...document.querySelectorAll("#needsList .need")].find(c => c._key === key);
+      const el = card && card.querySelector("." + cls.split(" ")[0]);
+      if (el) { if (!el.value) el.value = v; todo.splice(todo.findIndex(t => t[0] === k), 1); }
+    }
+    if (!todo.length || ++tries > 20) clearInterval(h);
+  }, 500);
+}
+function reloadPage() {
+  if (loDirty || ($("#rawCfg").value !== rawSaved)) return;     // unsaved Settings edits: not now
+  saveTextBoxes();
+  location.reload();
+}
+restoreTextBoxes();
 function devCheck(j) {
   if (j.boot_id === undefined) return;
   if (holding) return;                      // a held request is waiting to be sent: reload after it
-  if (bootId !== null && j.boot_id !== bootId) { location.reload(); return; }
+  if (bootId !== null && j.boot_id !== bootId) { reloadPage(); return; }
   bootId = j.boot_id;
   const d = j.dev;
   if (d && d.static_rev !== undefined) {
     if (staticRev0 === undefined) staticRev0 = d.static_rev;
-    else if (d.static_rev !== staticRev0) { location.reload(); return; }
+    else if (d.static_rev !== staticRev0) { reloadPage(); return; }
   }
   $("#errBar").style.display = d && d.error ? "block" : "none";
   if (d && d.error) $("#errBar").textContent = "Code change not loaded: " + d.error.trim().split("\n").slice(0, 3).join("\n");
@@ -3751,9 +3890,13 @@ async function refresh() {
   finally { refreshing = false; }
 }
 const REFRESH_LIMIT = 120000;               // ms: an answer that never comes must not stop the polling for good
+// A hidden tab polls every 15 s and draws only Needs you (so desktop alerts still fire); a busy page (an open
+// dropdown, a selection) still fetches and draws Needs you, but leaves the tables alone until it is free.
+let hiddenPolled = 0;
 async function refreshOnce() {
-  if (document.hidden) return;              // a background tab does not poll; it catches up when shown
-  if (S && busy()) return;
+  const hid = document.hidden;
+  if (hid) { if (Date.now() - hiddenPolled < 15000) return; hiddenPolled = Date.now(); }
+  const gated = hid || !!(S && busy());
   try {
     const ra = await fetch("/api/app", {signal: AbortSignal.timeout(REFRESH_LIMIT)});
     // 403: this page carries the token of an AOS process that has gone (a restart outside dev mode, or
@@ -3761,7 +3904,7 @@ async function refreshOnce() {
     // refusal for another reason cannot loop.
     if (ra.status === 403) {
       const last = +sessionStorage.getItem("aos.tokenReload") || 0;
-      if (Date.now() - last > 15000) { sessionStorage.setItem("aos.tokenReload", Date.now()); location.reload(); return; }
+      if (Date.now() - last > 15000) { sessionStorage.setItem("aos.tokenReload", Date.now()); reloadPage(); return; }
     }
     if (!ra.ok) throw Object.assign(new Error("app " + ra.status), {status: ra.status});
     A = await ra.json();
@@ -3771,11 +3914,11 @@ async function refreshOnce() {
     linkBar(false); devCheck(A);
     if (!A.repos.some(r => r.path === repo)) { repo = A.repos.length ? A.repos[0].path : ""; cfgLoaded = false; }
     localStorage.setItem("aos.repo", repo);
-    renderRepos(); showPanes();
+    if (!gated) { renderRepos(); showPanes(); }
     $("#awayBtn").textContent = A.away ? "Working without you" : "Work without me";
     $("#awayBtn").classList.toggle("primary", !!A.away);
-    renderServices();
-    if (wsFolder) { await refreshWorkspace(); if (curTab === "reports" && wsRepFor !== wsFolder) await loadWsReports(); return; }
+    if (!gated) renderServices();
+    if (wsFolder) { await refreshWorkspace(gated); if (!gated && curTab === "reports" && wsRepFor !== wsFolder) await loadWsReports(); return; }
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
@@ -3792,13 +3935,14 @@ async function refreshOnce() {
       Object.assign(S, live);
       S.sessions.forEach(s => s.usage = usage[s.id] || null);
     } else S = j;
+    if (gated) { renderNeeds(); return; }          // the tables draw from S on the next free poll (drawnFrom differs)
     render(false);
     if (reportsPending && curTab === "reports") { reportsPending = false; loadReports(); loadMetrics(); loadMeasures(); }
     if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
   } catch (e) {
     // No answer at all, or a server error: AOS is down or restarting. A 4xx (say, a repo that is not
     // open) is an ordinary answer, not a lost connection.
-    if (!e.status || e.status >= 500) { $("#repo").textContent = "Disconnected from aos"; linkBar(true); }
+    if (!e.status || e.status >= 500) { $("#repo").textContent = "No answer from AOS (stopped or restarting)"; linkBar(true); }
     else linkBar(false);                    // AOS answered, so it is up
   }
 }
@@ -3815,11 +3959,11 @@ async function closeRepo(p) {
 // the Work tab; repository views do not change.
 function switchWorkspace(folder) { $("#wsContractForm").style.display = "none"; wsFolder = folder; WS = null; panelForced = false; refresh(); }
 function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
-async function refreshWorkspace() {
+async function refreshWorkspace(needsOnly) {
   const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder), {signal: AbortSignal.timeout(REFRESH_LIMIT)});
   if (!r.ok) throw Object.assign(new Error("workspace " + r.status), {status: r.status});
   WS = await r.json();
-  renderWorkspace();
+  if (needsOnly) renderNeeds(); else renderWorkspace();
 }
 function renderWorkspace() {
   const W = WS;
@@ -4491,6 +4635,19 @@ async function keptAnswer(card, adopt) {
   await post("/api/records/kept", {adopt, keys: keptKeys[card] || []});
   toast(adopt ? "Adopted: each rule waits in Needs you as a proposal for you to approve." : "Set aside: this project will not be asked about these rules again.");
 }
+// A batch card's Approve all and Decline all: each proposal goes through the same approve or reject call as its own
+// card. The card's ids stay here, so the page never puts a rule's text into a button.
+const batchIds = {};
+async function batchAnswer(card, approve) {
+  const b = batchIds[card] || {ids: [], applies: []};
+  let n = 0;
+  for (const id of approve ? b.applies : b.ids) {
+    try { await post("/api/records/proposal", {id, approve}); n++; } catch (e) { break; }
+  }
+  toast(`${approve ? "Approved" : "Rejected"} ${n} rule change(s).`);
+  if (curTab === "records") loadRecords();
+}
+function openRecords() { document.querySelector('nav button[data-tab="records"]').click(); window.scrollTo(0, 0); }
 async function loadRecords() {
   let r;
   try { r = await (await fetch(q("/api/records"))).json(); } catch (e) { return; }
@@ -4564,6 +4721,8 @@ $("#saveSimple").onclick = async () => {
     const tiers = {};
     tr.querySelectorAll(".pm[data-tier]").forEach(pm => {
       tiers[pm.dataset.tier] = {provider: pm.querySelector(".provSel").value, model: pm.querySelector(".modelSel").value.trim(), effort: effortOf(pm)};
+      const cap = pm.querySelector(".capIn"), cv = cap && hasCap(pm.querySelector(".provSel").value) ? +cap.value : 0;
+      if (cv > 0) tiers[pm.dataset.tier].max_budget_usd = cv;
     });
     // Start from the saved entry so fields this form does not show (such as produces: "report") survive.
     const before = structuredClone(S.config.task_types[tr.dataset.orig] || {});

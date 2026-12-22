@@ -236,6 +236,13 @@ class _RescuedBase(Exception):
         self.item, self.base_fails = item, base_fails
 
 
+class _ContextTooSmall(RuntimeError):
+    """An Ollama brief that does not fit the model's context: the session does not start; a Needs you card asks."""
+    def __init__(self, info):
+        super().__init__(info["text"])
+        self.info = info
+
+
 class _BatchWaitsElsewhere(RuntimeError):
     """A batch stopped for something that needs no timed hold: the base moved (the next one tests on the new
     base), or files are in the way of the merge (held_untracked does the waiting)."""
@@ -350,6 +357,31 @@ class _SignedOut(Exception):
     """A provider's CLI is signed out (its name is the argument)."""
 
 
+def _session_cap(tier_cfg, prov, provider_name):
+    """The tier's max_budget_usd for a Claude Code session, or 0 (blank: no cap). Other CLIs have no such flag."""
+    try:
+        cap = float((tier_cfg or {}).get("max_budget_usd") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if tier_cfg.get("provider") != provider_name or hook_kind(prov) != "claude":
+        return 0.0
+    return cap if cap > 0 else 0.0
+
+
+def hit_budget_cap(text):
+    """True when Claude Code stopped at its --max-budget-usd cap (a result with subtype error_max_budget_usd)."""
+    for line in providers.strip_terminal_codes(text or "").splitlines():
+        line = line.strip()
+        if line.startswith("{") and "error_max_budget_usd" in line:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("subtype") == "error_max_budget_usd":
+                return True
+    return False
+
+
 def hook_kind(prov):
     """Which hook format a provider's CLI speaks: its "hooks" setting, else guessed from the program."""
     if "hooks" in prov:
@@ -361,6 +393,10 @@ def hook_kind(prov):
 # Orchestrator requests whose reply must be one JSON object: an unreadable one is asked for again once.
 # (The chat is not: a reply in plain text is still shown.)
 JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate", "trim", "rules_review")
+# A33: the consult situations that need no plan history: their item and findings say all, so with
+# orchestrator.consult_model set they run as a fresh call on that model. Every other situation, the chat and
+# the read-back stay in the chapter's conversation.
+FRESH_CONSULT_SITUATIONS = ("stuck_review", "scope_creep")
 
 
 class AttemptChoice(NamedTuple):
@@ -1172,6 +1208,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self._fix_resumed_costs()
         except Exception as e:
             self.log("error", f"could not correct resumed session costs: {e}")
+        try:
+            self.owner_findings()
+        except Exception as e:
+            self.log("error", f"could not raise the owner's notes as findings: {e}")
         self._recovered = False
         if self.cfg.trusted:
             self._recover()
@@ -1890,7 +1930,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 if start_from:
                     extra += (" The earlier attempt's work is in your worktree. Keep what is right and finish it."
                               f" What was found: {(item['review'] or item['notes'] or '')[:3000]}")
-            return self._next_attempt(item, "user retry", extra, start_from, force=True, session=s)
+            # text is a tier name when the retry is to run there (a Needs you card sends one).
+            return self._next_attempt(item, "user retry", extra, start_from, force=True, session=s,
+                                      tier_override=text if text in TIERS and action == "requeue" else None)
         elif action == "cleanup":
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             if s and s["status"] not in ("running", "starting"):
@@ -2077,6 +2119,12 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     self.store.update("work_items", iid, status="cancelled", notes="Session was stopped.")
                 self.log("session", f"s{sid} stopped while it was being prepared")
                 return
+        if isinstance(err, _ContextTooSmall):
+            # Not a fault to retry: the same brief meets the same context. The item waits for the card's answer.
+            self.log("session", f"#{iid} not started: {err}")
+            self.store.kv_set(f"ollama_ctx:{iid}", json.dumps(dict(err.info, sid=sid)))
+            self.store.update("work_items", iid, status="failed", notes=str(err)[:500])
+            return
         self.log("error", f"#{iid} could not start: {err}")
         self._failed(it, f"could not start: {err}", "infra", start_from=it and it["start_from"])
 
@@ -2586,6 +2634,10 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 self.plan(waiting["goal"], waiting["followup"])
             except ValueError as e:
                 self.log("error", f"the plan that waited could not start: {e}")
+        try:
+            self._optimizer_watch()
+        except Exception as e:           # the automatic optimizer must never stop the other holds
+            self.log("error", f"the automatic optimizer check failed: {e}")
 
     def auth_blocked(self, pname):
         """Why pname cannot start a session (signed out, or held after a fault), else "". Asks the CLI's status
@@ -3721,13 +3773,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if prov.get("kind") != "text":
             if self._images_likely(item["task_type"], tt):
                 shared.append(providers.SCRATCH_BRIEF.format(no_images=""))
-                shared.append(providers.SCRATCH_IMAGES.format(look=LOOK_SCRIPT))
+                shared.append(providers.SCRATCH_IMAGES.format(look=LOOK_SCRIPT, rubric=self._rubric_line()))
             else:
                 shared.append(providers.SCRATCH_BRIEF.format(
                     no_images=providers.SCRATCH_NO_IMAGES.format(look=LOOK_SCRIPT)))
             if self._browse_brief_on(tt):
                 shared.append(self._browse_brief())
             session += "\n" + self._scratch_where(item, scratch, report)
+        if not report:
+            tier_cfg = tt.get("tiers", {}).get(tier, {})
+            shared.append(providers.tuning(prov, model, tier_cfg.get("effort") if tier_cfg.get("provider") == provider_name else None))
         if item["task_type"] == VGAC_TYPE:
             session += "\n" + self._vgac_brief(item)
         # The project survey's conventions and guidance come after everything the sessions of a task type share.
@@ -3741,14 +3796,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             external = self.workspace.external_brief(item["depends_on_external"])
             if external:
                 about = (about + "\n\n" if about else "") + external
-        text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + session + "\n\n"
-                + (about + "\n\n" if about else "") + item_text)
+        text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + (about + "\n\n" if about else "")
+                + session + "\n\n" + item_text)
+        if not report and not conv and prov["kind"] != "text":      # a resumed conversation already has it
+            starting = providers.starting_files(wt, item["files"], item["tests"])
+            if starting:
+                text += "\n" + starting.rstrip("\n")
         # A resumed conversation already has the list it was given.
         checks = "" if conv and not report else self.checks_brief(item)
         if checks:
             text += "\n\n" + checks
         if tail:
             text += "\n\n" + tail
+        if prov.get("kind") == "text" and providers.family(prov) == "ollama":
+            self._ollama_context_guard(item, provider_name, model, prov, text)
         with open(brief, "w", encoding="utf-8") as f:
             f.write(text)
         if conv and not report:
@@ -3777,6 +3838,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         cmd = providers.build_command(prov, model, brief, plan=plan, conv=conv, effort=effort)
         if effort and providers.effort_args(prov):
             self.store.update("sessions", sid, effort=effort)
+        cap = _session_cap(tier_cfg, prov, provider_name)
+        if cap:
+            cmd = cmd[:1] + ["--max-budget-usd", f"{cap:g}"] + cmd[1:]        # blank by default: no cap
         if lean:
             cmd = self._lean(cmd, prov, sid, tt.get("tools") or (READ_TOOLS if report else WORK_TOOLS),
                              tt.get("mcp_servers") or [], skills_off=True)
@@ -3785,6 +3849,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         extra_env = self._unity_lane_env(wt, tt) if tt.get("needs_tool") == "unity" else {}
         extra_env.update(prep_env)
         extra_env.update(self._scratch_env(sid, scratch))
+        extra_env.update(self._price_step_env(provider_name, model))
         if item["task_type"] == VGAC_TYPE:
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
@@ -3924,7 +3989,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             tests += ("\n\n### Existing tests that already touch these files\n"
                       + (inv or "(none found by name; search the test folders before adding one)"))
         bg = self.policy.brief_background() + self.worker_records_note(item, hook_kind(prov) == "agy")
-        rules = providers.IMPLEMENTER_RULES.format(
+        template = providers.TEXT_MODE_RULES if prov.get("kind") == "text" else providers.IMPLEMENTER_RULES
+        rules = providers.tune_rules(prov, template).format(
             brief=providers.BRIEF_NAME, writing_tests=writing, never_run=self._never_run(self.cfg["task_types"].get(item["task_type"]) or {}),
             report_extra=self._report_extra(item),
             background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
@@ -4194,6 +4260,42 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 "times out lets the session's command run unchecked. Update it, or run without "
                                 "that protection."}
         return None
+
+    def _ollama_context_guard(self, item, provider_name, model, prov, text):
+        """A brief longer than the model's context is cut short without a word, so the session does not start:
+        _ContextTooSmall, and ollama_context_needs() asks. Unknown context (Ollama cannot be asked): go on."""
+        ctx = providers.ollama_context(model)
+        if not ctx:
+            return
+        tokens = providers.context_estimate(text)
+        need = tokens + providers.OLLAMA_ANSWER_TOKENS
+        if need <= ctx:
+            return
+        tt = self.cfg["task_types"].get(item["task_type"]) or {}
+        other = next((t for t in TIERS if (tt.get("tiers") or {}).get(t, {}).get("provider") not in (None, provider_name)), None)
+        raise _ContextTooSmall({
+            "provider": provider_name, "model": model, "item": item["id"], "tokens": tokens, "context": ctx,
+            "need": -(-need // 1024) * 1024, "other_tier": other,
+            "text": f"#{item['id']} was not started: its brief is about {tokens} tokens and {model} is set to a "
+                    f"context of {ctx}, which cuts it short without warning (the answer needs {providers.OLLAMA_ANSWER_TOKENS} more)."})
+
+    def ollama_context_needs(self):
+        """Needs you cards for items held back because their Ollama brief does not fit the model's context. The
+        card stays while the item is still failed (a retry makes a new item) and goes with it."""
+        out = []
+        for it in self.store.query("SELECT id FROM work_items WHERE status='failed' AND archived=0"):
+            info = json.loads(self.store.kv_get(f"ollama_ctx:{it['id']}") or "null")
+            if not info:
+                continue
+            out.append({"who": f"provider: {info['provider']}", "key": f"oc{it['id']}", "kind": "ollama_context",
+                        "ts": time.time(), "item": it["id"], "provider": info["provider"], "need": info["need"],
+                        "other_tier": info["other_tier"],
+                        "acts": [{"id": "set", "label": "I have set it: try again"},
+                                 {"id": "other", "label": "Use another provider for this item"}],
+                        "text": info["text"] + f" Set the context length for the Ollama server to {info['need']} "
+                                f"(OLLAMA_CONTEXT_LENGTH={info['need']}, or num_ctx in the model's Modelfile), restart "
+                                "Ollama and press try again, or run this item on another provider."})
+        return out
 
     def codex_tiers(self):
         """The (task type, tier) pairs routed to a Codex CLI, which runs with no AOS guard attached (its hooks need
@@ -4563,6 +4665,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return ""
         return (f"## The game's art bible ({self.cfg['art_bible']})\nKeep to it: the palette, shapes, lighting, camera, "
                 f"scale and UI tokens decide anything the item leaves open.\n\n{game}")
+
+    def art_rubric_path(self):
+        """The art bible's rubric file, relative to the repository: the art bible's own path with
+        "-rubric.txt" in place of its extension. None when there is no art bible or no such file."""
+        if self.art_bible_text() is None:
+            return None
+        rel = os.path.splitext(str(self.cfg.data.get("art_bible") or ""))[0] + "-rubric.txt"
+        return rel if os.path.isfile(os.path.join(self.repo, rel)) else None
+
+    def _rubric_line(self):
+        """The rubric rule for `look judge` in a maker session: the art bible's rubric file when there is one,
+        a rubric the maker writes only when there is none, and then its report says so."""
+        rel = self.art_rubric_path()
+        if rel:
+            return (f"use the art bible's rubric file, {rel} in your worktree (--rubric {rel}), and write no "
+                    "rubric of your own")
+        return ("there is no rubric file for the art bible, so write one from it (in a file in your scratch folder: "
+                "\"- name: what to look for\" per row, plus \"pass: 7\" and \"floor: 5\") and say in your report "
+                "that the rubric was your own, not the art bible's")
 
     def _judge_against(self, name, tt):
         """The per-item part a reviewer gets for an item whose type gets the design brief or the art bible: each
@@ -5380,12 +5501,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 and self._fault_after(sid, s["provider"], out, item["id"])):
             self._requeue_waiting(item, s, self.auth_blocked(s["provider"]))
             return
-        if (item and s["role"] in ("implementer", "report") and code != 0 and sid not in self.killed
-                and sid not in self.timed_out and providers.prompt_never_arrived(out)):
+        capped = bool(item and s["role"] in ("implementer", "report") and sid not in self.killed
+                      and sid not in self.timed_out and hit_budget_cap(out))
+        if capped or (item and s["role"] in ("implementer", "report") and code != 0 and sid not in self.killed
+                      and sid not in self.timed_out and providers.prompt_never_arrived(out)):
             # The CLI never got its prompt (a restart cut in between): not the agent's work, no round used.
+            # Or it stopped at the tier's session cap: infrastructure too, and the retry resumes its conversation.
+            why = "it reached the tier's session cap (max_budget_usd)" if capped \
+                else "the prompt never reached the CLI (AOS restarted while it started)"
+            if capped:
+                self._record_usage(sid, out)
             self.store.update("sessions", sid, status="failed", ended=time.time(), exit_code=code,
-                              summary="The prompt never reached the CLI.")
-            self.log("session", f"s{sid} failed: its prompt never reached the CLI; retrying")
+                              summary=("Infrastructure fault: " + why + ".") if capped else "The prompt never reached the CLI.")
+            self.log("session", f"s{sid} failed: " + (why if capped else "its prompt never reached the CLI") + "; retrying")
+            if capped:
+                conv = providers.parse_output(out)[1] or s["conversation_id"]
+                if conv:
+                    self.store.update("sessions", sid, conversation_id=conv)
+                    s = self.store.get("sessions", sid)
             if s["conversation_id"] and s["worktree"]:
                 # It was resuming a conversation (an answered question, a resumed retry): the retry does.
                 self.store.update("work_items", item["id"], resume=json.dumps(
@@ -5394,8 +5527,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("sessions", sid, worktree=None)
             else:
                 self._free_worktree(s, keep_branch=True)
-            self._failed(item, "the prompt never reached the CLI (AOS restarted while it started)", "infra",
-                         start_from=item["start_from"])
+            self._failed(item, why, "infra", start_from=item["start_from"])
             return
         result, conv = providers.parse_output(out)
         wt = s["worktree"]
@@ -6167,10 +6299,49 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self._add_check_output(session, f"$ {cmd}\nexit {code}\n{out}")
         self.log("tests", f"#{item['id']} targeted check {'passed' if code == 0 else 'failed'}: {cmd}")
         if code == 0:
-            return "pass", "Targeted check passed."
+            return "pass", ("Targeted check passed. " + self._base_run(item, session, cmd)).strip()
         if code == -1:
             return "env", f"Targeted check could not run ({out}); check it by hand."
         return "fail", out[-1500:]
+
+    def _base_run(self, item, session, cmd):
+        """For a bugfix or debugging item whose change includes test files: the same check once on the merge
+        base with only those test files from the item's branch. Exit 0 there is a finding for the reviewer
+        (the tests do not show the fix); red, or a run that cannot be made, gives "". Never a send-back."""
+        if item["task_type"] not in ("bugfix", "debugging") or self.local_mode:
+            return ""
+        wt = session["worktree"]
+        scratch = os.path.join(self.cfg.worktree_root, f"_basecheck-s{session['id']}")
+        try:
+            if self.tools.tool_of(split_command(cmd)):
+                return ""                            # Unity, a batch tool or another tool: not run on the base
+            base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD").strip()
+            names = git_ops.git(wt, "diff", "--name-only", "--diff-filter=d", f"{base}..HEAD", check=False).stdout
+            tests = [n.strip() for n in names.splitlines() if testing.is_test_file(n.strip())]
+            if not base or not tests:
+                return ""
+            head = git_ops.git(wt, "rev-parse", "HEAD").strip()
+            if os.path.exists(scratch):
+                git_ops.remove_worktree(self.repo, scratch)
+            git_ops.add_detached_worktree(self.repo, scratch, base)
+            git_ops.git(scratch, "checkout", head, "--", *tests)
+            code, out = self._run_check(item, {"id": session["id"], "worktree": scratch}, cmd)
+        except Exception as e:
+            self.log("tests", f"#{item['id']} base run of the targeted check not made: {e}")
+            return ""
+        finally:
+            try:
+                git_ops.remove_worktree(self.repo, scratch)
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+        if code != 0:
+            self.log("tests", f"#{item['id']} targeted check on the base: "
+                              + ("not run" if code in (None, -1) else "red, as it should be"))
+            return ""
+        finding = "The new tests also pass on the base, so they do not show the fix."
+        self.log("tests", f"#{item['id']} targeted check passes on the base too")
+        self._add_check_output(session, f"Mechanical finding: {finding}")
+        return finding
 
     # ------------------------------------------------------------------ review
     def schedule_reviews(self):
@@ -6211,7 +6382,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _review(self, item, sid):
         rv = self.cfg["review"]
         pname, model = rv["provider"], rv["model"]
-        impl, claim, brief_in_repo, reviewed_head, not_run = None, False, "", None, ""
+        impl, claim, run_only, brief_in_repo, reviewed_head, not_run = None, False, False, "", None, ""
         try:
             prov = self.cfg["providers"][pname]
             impl = self.store.get("sessions", item["session_id"])
@@ -6281,8 +6452,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     report=report, stat=stat or "(empty)", diff=diff or "(empty)",
                     evidence=self._evidence_list(item), hygiene=hygiene_text, earlier=earlier,
                     scope=f" since the last review (commit {prev[:10]})" if since else "", whole=whole)
-            item_text += self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
-            item_text += "".join("\n\n" + part for part in self.docs_parts(item, "judge") if part)
+            # What is the same for every review of a project comes first (the conventions, the documents to judge
+            # against); then this item, its diff and the report as claims; the question is the last line.
+            judge = self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
+            judge += "".join("\n\n" + part for part in self.docs_parts(item, "judge") if part)
             trial = quality_trial.active(self.store, item["task_type"], self.cfg["quality_trial"]["enabled"])
             if trial:
                 item_text += quality_trial.brief(item["task_type"])
@@ -6290,7 +6463,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             contract_text = self.contracts_brief_text(item, "reviewer")
             if contract_text:
                 about = (about + "\n\n" if about else "") + contract_text
-            text = static_card + "\n\n" + rules + "\n" + session + "\n\n" + (about + "\n\n" if about else "") + item_text
+            closing = (providers.REVIEW_CLOSING_RUN if run_only else providers.REVIEW_CLOSING_DONE) if claim else providers.REVIEW_CLOSING
+            text = (static_card + "\n\n" + rules + "\n" + (about + "\n\n" if about else "")
+                    + (judge.strip("\n") + "\n\n" if judge.strip() else "") + session + "\n\n"
+                    + item_text.rstrip("\n") + "\n\n" + closing + "\n")
             brief = os.path.join(wt, providers.BRIEF_NAME)
             with open(brief, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -6304,7 +6480,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("sessions", sid, effort=rv["effort"])
             proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid, READ_TOOLS,
                                                  skills_off=True), wt, log_path,
-                               text if prov.get("prompt_via") == "stdin" else None, None, prov, prompt=text)
+                               text if prov.get("prompt_via") == "stdin" else None, None, prov,
+                               {**self._review_cache_env(pname), **self._price_step_env(pname, model)}, prompt=text)
             code = proc.wait()
             self._sweep_leftovers(sid)
             self.procs.pop(sid, None)
@@ -6910,6 +7087,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not merge and (not s["touched"] or self._unchanged_attempt(item)):
             return None, "the last round changed nothing, so it gets fresh eyes"
         limit = int(self.cfg["review"].get("resume_limit", 120000) or 0)
+        if self._price_step(s["provider"], s["model"]):
+            limit = 80000           # A43: a model with a price step resumes only up to 80,000 tokens a call
         if limit:
             try:
                 with open(s["log_path"], encoding="utf-8", errors="replace") as f:
@@ -7056,7 +7235,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                             return []
                         return ws.plan_check({"work_items": self._split_rows(got["items"], role, item["files"])})
 
+                fresh = (str(home.cfg["orchestrator"].get("consult_model") or "").strip()
+                         if situation in FRESH_CONSULT_SITUATIONS else "")
+                if fresh:
+                    # The chapter's short state (the generated STATE.md) stands in for the conversation.
+                    state = (home.write_state_view() or "")[:6000]
+                    item_text = (f"## The chapter's state\n{state}\n\n" if state else "") + item_text
+
                 def make_text(resumed, seen):
+                    if fresh:
+                        return providers.CONSULT_BRIEF.format(background=background, options=options) + "\n" \
+                            + item_text, None
                     # What a consult is, the background, the options and the reply format first (the same
                     # for every consult in this situation); the item and its history last. A conversation
                     # that has been consulted before already holds the rules: only the options and the item.
@@ -7073,7 +7262,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 r = home._orch_call("consult", make_text, f"consult on {name}: {situation}",
                                     max_turns=home.cfg["orchestrator"].get("max_turns", 15),
                                     about_item=iid if home is self else None, log_name="consult", about=self,
-                                    check=check, resend_text=RESEND_SPLIT)
+                                    check=check, resend_text=RESEND_SPLIT, fresh_model=fresh)
                 sid, out, code = r["sid"], r["out"], r["code"]
                 if r["killed"]:
                     raise RuntimeError("the consult was stopped")
@@ -7353,7 +7542,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return nxt["id"]
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
-                   on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None, measure=None):
+                   on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None, measure=None,
+                   fresh_model=""):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
@@ -7367,22 +7557,24 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         happen (providers.chat_command).
         measure: a dict (a plan's) that gets the first request's prompt sizes, and when the call ends one line
         about it beside its saved prompt (see _plan_size_line). Its "sizes" key is set by make_text.
+        fresh_model (A33): run this one request as a fresh conversation on that model, the orchestrator's
+        provider; the chapter's conversation and state are neither read nor changed.
         Raises _SignedOut when the orchestrator's provider needs a sign-in."""
         o = self.cfg["orchestrator"]
-        pname, model = o["provider"], o["model"]
+        pname, model = o["provider"], fresh_model or o["model"]
         about = about or self
         prov = self.cfg["providers"][pname]
         if self.auth_blocked(pname):
             raise _SignedOut(pname)
         ch = self.chapter()
         st = ch["state"]
-        if (ch["provider"], ch["model"]) != (pname, model):
+        if not fresh_model and (ch["provider"], ch["model"]) != (pname, model):
             if ch["conv"]:
                 self.log("orchestrator", f"{ch['title']}: the orchestrator is now {pname}/{model}; "
                                          "its conversation starts fresh")
             ch["conv"], st = None, {}
             self._chapter_save(ch, provider=pname, model=model, conv=None, state=st)
-        conv = ch["conv"] if prov.get("resume_args") else None
+        conv = ch["conv"] if prov.get("resume_args") and not fresh_model else None
         card = self._role_card("orchestrator")
         resend, checked, first = None, False, None
         while True:
@@ -7447,7 +7639,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                   summary="The chapter's conversation was not found; asked again in a fresh one.")
                 self.log("orchestrator", f"{ch['title']}: its conversation was not found; starting a fresh one")
                 conv, st = None, {}
-                self._chapter_save(ch, conv=None, state=st)
+                if not fresh_model:
+                    self._chapter_save(ch, conv=None, state=st)
                 continue
             # A reply that cannot be read as JSON even after repair (a model slip in a long reply) is asked
             # for again once, in the same conversation: seconds, and the work behind it is kept.
@@ -7484,7 +7677,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                about)
         except Exception as e:
             self.log("error", f"applying the orchestrator's records changes: {e}")
-        keep = (new_conv or conv) if prov.get("resume_args") else None
+        keep = (new_conv or conv) if prov.get("resume_args") and not fresh_model else None
         if keep:
             st["kinds"] = sorted(set(st.get("kinds") or []) | {kind})
             if snap is not None:
@@ -7547,6 +7740,123 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         else:
             src = o
         return {"provider": src["provider"], "model": src["model"], "effort": src.get("effort")}
+
+    def _review_cache_env(self, pname):
+        """A24: CLAUDE_CODE_PROMPT_CACHE_TTL for a review session, only when providers.claude.cache_ttl_review
+        is 5m or 1h. Implementers and the orchestrator never get it (their spawns pass no such variable)."""
+        ttl = (self.cfg["providers"].get("claude") or {}).get("cache_ttl_review") or ""
+        return {"CLAUDE_CODE_PROMPT_CACHE_TTL": ttl} if pname == "claude" and ttl in ("5m", "1h") else {}
+
+    def _price_step(self, pname, model):
+        """A43: the token step set for this model (providers.<name>.price_step_tokens), or 0 when none is set."""
+        steps = (self.cfg["providers"].get(pname) or {}).get("price_step_tokens") or {}
+        return int(steps.get(model) or 0) if isinstance(steps, dict) else 0
+
+    def _price_step_env(self, pname, model):
+        """A43: a model with a price step compacts its conversation at that window, at 85 percent of it.
+        Nothing set means no variables, so nothing changes."""
+        step = self._price_step(pname, model)
+        if not step:
+            return {}
+        return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(step), "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "85"}
+
+    def _landed_count(self):
+        return int(self.store.query("SELECT COUNT(*) AS n FROM work_items WHERE status IN ('merged','applied')")[0]["n"])
+
+    def _first_try_drop(self):
+        """A26: (task type, newest chain id) when a type's first-try rate over its last 30 finished chains fell
+        15 points against the 30 before, else None. A chain is a root item that merged or failed; a first try
+        is one that merged with no retry under it."""
+        roots = self.store.query("SELECT id, task_type, status FROM work_items WHERE parent_id IS NULL "
+                                 "AND status IN ('merged','applied','failed') ORDER BY created, id")
+        retried = {r["parent_id"] for r in self.store.query(
+            "SELECT DISTINCT parent_id FROM work_items WHERE parent_id IS NOT NULL")}
+        by_type = {}
+        for r in roots:
+            by_type.setdefault(r["task_type"], []).append(r)
+
+        def first_try_rate(part):
+            return sum(1 for r in part if r["status"] in ("merged", "applied") and r["id"] not in retried) / len(part)
+
+        for tt, rows in by_type.items():
+            if len(rows) >= 60 and first_try_rate(rows[-60:-30]) - first_try_rate(rows[-30:]) >= 0.15:
+                return tt, rows[-1]["id"]
+        return None
+
+    def _optimizer_watch(self):
+        """A26: with optimizer.auto on, start the optimizer by itself at a quiet point once auto_after_items
+        items have landed since its last analysis, or once a task type's first-try rate has fallen 15 points
+        (one start per such drop). The first check only records the count to count from."""
+        o = self.cfg.data.get("optimizer") or {}
+        if not o.get("auto") or self.optimizing or self.planning or self._draining or self._closed:
+            return
+        landed = self._landed_count()
+        mark = self.store.kv_get("optimizer_auto_mark")
+        if mark is None or mark == "":
+            self.store.kv_set("optimizer_auto_mark", str(landed))
+            return
+        since = landed - int(mark)
+        drop = self._first_try_drop()
+        dropped = bool(drop) and str(drop[1]) != (self.store.kv_get("optimizer_drop_seen") or "")
+        if since < int(o.get("auto_after_items") or 100) and not dropped:
+            return
+        self.store.kv_set("optimizer_auto_mark", str(landed))     # counted from here, even if it cannot start now
+        if dropped:
+            self.store.kv_set("optimizer_drop_seen", str(drop[1]))
+        try:
+            self.optimize()
+        except ValueError as e:
+            self.log("optimizer", f"the automatic analysis did not start: {e}")
+            return
+        why = (f"{drop[0]}'s first-try rate fell 15 points" if dropped
+               else f"{since} item(s) landed since the last analysis")
+        self.log("optimizer", f"started by itself: {why}")
+
+    def optimizer_offer_answer(self, choice):
+        """A26 offer card. Turn it on sets optimizer.auto and counts from now; Not now is kept, so the card
+        does not come back by itself."""
+        if choice == "on":
+            data = copy.deepcopy(self.cfg.data)
+            data.setdefault("optimizer", {})["auto"] = True
+            self.cfg.update(data)
+            self.store.kv_set("optimizer_auto_mark", "")
+            self.log("optimizer", "turned on: it runs by itself after enough items land")
+        else:
+            self.store.kv_set("optimizer_offer_declined", "1")
+
+    def optimizer_suggestion_answer(self, index, ts, choice):
+        """A26 suggestion card: Apply or Decline, the same owner-only actions as the optimizer page."""
+        if choice == "apply":
+            return self.apply_suggestion(index, ts)
+        return self.decline_suggestion(index, ts)
+
+    def _optimizer_cards(self):
+        """A26: while optimizer.auto is off, one offer to turn it on (Not now is kept). While on, one card per
+        suggestion of the last analysis that is still open, showing its sample size."""
+        o = self.cfg.data.get("optimizer") or {}
+        if not o.get("auto"):
+            if self.store.kv_get("optimizer_offer_declined") == "1":
+                return []
+            if self._landed_count() < int(o.get("auto_after_items") or 100):
+                return []                 # nothing to optimize yet: the offer waits for enough landed items
+            return [{"who": "optimizer", "key": "optoffer", "kind": "optimizer_offer", "ts": time.time(),
+                     "acts": [{"id": "on", "label": "Turn it on"}, {"id": "decline", "label": "Not now"}],
+                     "text": "The optimizer can run by itself: after "
+                             f"{int(o.get('auto_after_items') or 100)} items have landed since its last analysis, it reads "
+                             "the usage data and suggests changes, each as a card you apply or decline. Nothing is "
+                             "applied without you. Turn it on?"}]
+        rec = self.optimize_last() or {}
+        out = []
+        for i, sg in enumerate(rec.get("suggestions") or []):
+            if sg.get("applied") or sg.get("declined"):
+                continue
+            sample = sg.get("sample")
+            out.append({"who": "optimizer", "key": f"os{int(rec.get('ts') or 0)}-{i}", "kind": "optimizer_suggestion",
+                        "ts": rec.get("ts") or time.time(), "index": i, "analysis_ts": rec.get("ts"),
+                        "acts": [{"id": "apply", "label": "Apply"}, {"id": "decline", "label": "Decline"}],
+                        "text": f"Optimizer suggestion: {sg.get('title')} (sample: "
+                                f"{sample if sample is not None else 'not known'} items). Nothing changes unless you apply it."})
+        return out
 
     def optimize_last(self):
         return json.loads(self.store.kv_get("optimize_last") or "null")
@@ -8612,7 +8922,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             it = "\n".join(changed + gone) or "(no changes)"
             ev = self.store.query("SELECT ts, kind, message FROM events WHERE id > ? ORDER BY id DESC LIMIT 25",
                                   (int(seen.get("event") or 0),))
-        needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}" for n in self.needs_you()) or "(nothing)"
+        needs = "\n".join(f"- {n['kind']}: {n['text'][:200]}" for n in self.needs_you(grouped=False)) or "(nothing)"
         events = "\n".join(f"- {time.strftime('%H:%M', time.localtime(e['ts']))} {e['kind']}: {e['message'][:160]}"
                            for e in reversed(ev)) or "(none)"
         try:
@@ -8637,13 +8947,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         only what changed and the new message. tag marks this chapter's own chat lines."""
         thread = self._orch_chat()
         now = time.strftime("%Y-%m-%d %H:%M")
+        rated, rated_at = self.owner_chat_text((saved or {}).get("owner_at"))
         if not saved:
             items, needs, events, spend, snap = self._talk_context()
             history = "\n".join(self._chat_line(m) for m in thread[:-1][-16:]) or "(this is the first message)"
             text = providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
                 now=now, planning=self.planning, paused=self.paused, items=items, needs=needs, events=events,
                 spend=spend, history=history, message=message, goal_run=self.goal_run_line() or "none",
-                by_itself=self.chat_auto_line())
+                rated=rated, by_itself=self.chat_auto_line())
         else:
             items, needs, events, spend, snap = self._talk_context(saved)
             since = float(saved.get("ts") or 0)
@@ -8663,8 +8974,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             text = providers.TALK_FOLLOWUP.format(now=now, planning=self.planning, paused=self.paused, items=items,
                                                   needs=needs, events=events, spend=spend, between=extra,
                                                   message=message, goal_run=self.goal_run_line() or "none",
-                                                  by_itself=self.chat_auto_line())
+                                                  rated=rated, by_itself=self.chat_auto_line())
         snap["ts"] = thread[-1]["ts"] if thread else time.time()
+        snap["owner_at"] = rated_at
         return text, snap
 
     def _talk(self, message):
@@ -8939,8 +9251,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return self.settle_checkout("clear")
         return ""
 
-    def needs_you(self):
-        """Everything waiting on the user, newest first, for the alert list."""
+    def needs_you(self, grouped=True):
+        """Everything waiting on the user, newest first, for the alert list. grouped=False keeps each rule proposal
+        its own entry (the orchestrator's own view of what waits); the cards and the phone get the grouped list."""
         out = []
         if not self.cfg.trusted:
             out.append(self.trust_needed())
@@ -8959,7 +9272,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # Plans only: consults, chat answers and record keeping are orchestrator sessions too.
         last = self.store.query("SELECT * FROM sessions WHERE role='orchestrator' AND (reason='' OR reason LIKE "
                                 "'plan:%') ORDER BY id DESC LIMIT 1")
-        if last and last[0]["status"] == "failed" and not self.planning:
+        if last and last[0]["status"] == "failed" and not self.planning \
+                and self.store.kv_get("plan_failed_dismissed") != f"of{last[0]['id']}":
             out.append({"key": f"of{last[0]['id']}", "kind": "plan_failed", "ts": last[0]["ended"] or 0,
                         "who": self._who(role="orchestrator", sid=last[0]["id"], about="planning"),
                         "goal": (last[0]["reason"] or "")[len("plan:"):].strip(),
@@ -9001,8 +9315,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 out.append({"who": who, "key": f"v{it['id']}-{it['updated']}", "kind": "vgac_held", "item": it["id"],
                             "ts": it["updated"], "text": f"#{it['id']} {it['title']}: {it['notes'][len(VGAC_HELD_NOTE):]}"})
             elif st == "failed":
+                # An AOS fault (its infrastructure retries used up) is not the agent's failure: say so.
+                fault = bool(re.search(r"Retried \d+ times; left for you\.$", it["notes"] or "")) or _hiccup_link(it)
                 out.append({"who": who, "key": f"f{it['id']}", "kind": "item_failed", "item": it["id"], "ts": it["updated"],
-                            "text": f"#{it['id']} {it['title']} failed: {(it['notes'] or '')[:200]}"})
+                            "aos_fault": fault,
+                            "text": f"#{it['id']} {it['title']} " + ("stopped by an AOS fault: " if fault else "failed: ")
+                                    + f"{(it['notes'] or '')[:200]}"})
+        out += self._optimizer_cards()
         proposed = [it for it in self.store.query("SELECT id FROM work_items WHERE archived=0 AND status='proposed'")]
         if proposed:
             out.append({"who": "orchestrator: plan awaiting approval", "key": "p" + ",".join(str(p["id"]) for p in proposed), "kind": "proposed",
@@ -9118,6 +9437,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         cc = self.codex_card()
         if cc:
             out.append(cc)
+        out += self.ollama_context_needs()
         out += self.remote_needs()
         out += self.survey_needs()
         out += self.project_docs_needs()
@@ -9127,7 +9447,64 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out += self.goal_run_needs()
         out += self.wizard_needs()
         out = self.wizard_needs_filter(out)
-        return out
+        return self._needs_first_seen(self._group_rule_proposals(out) if grouped else out)
+
+    def _group_rule_proposals(self, out):
+        """Two or more rule proposals waiting: one card for them (Approve all, Review, Decline all) instead of one
+        each. Its key holds the day and the lowest id, so it reaches the phone once a day; its buttons act on the
+        proposals it names when it was sent. A single proposal keeps its own card (trim, keep in the library)."""
+        props = [n for n in out if n["kind"] == "records_proposal"]
+        if len(props) < 2:
+            return out
+        views = [n["p"] for n in props]
+        ids = sorted(p["id"] for p in views)
+        card = {"who": "orchestrator: records", "key": f"rb{time.strftime('%Y-%m-%d')}-{ids[0]}", "kind": "records_batch",
+                "ts": min(p["ts"] for p in views), "proposals": ids,
+                "applies": [p["id"] for p in views if p["applies"]],
+                "items": [" ".join((p["why"] or "no reason given").split())[:120] for p in views],
+                "text": f"{len(views)} rule changes proposed to the project rules. Nothing changes until you approve."}
+        return [card] + [n for n in out if n["kind"] != "records_proposal"]
+
+    def decide_proposals(self, pids, approve):
+        """Approve or reject several rule proposals, each through decide_proposal. Approving skips one that does not
+        apply as it is, and any already decided. Returns how many were decided."""
+        waiting = {p["id"]: p for p in self.proposals_view()}
+        done = 0
+        for pid in pids:
+            p = waiting.get(int(pid))
+            if not p or (approve and not p["applies"]):
+                continue
+            try:
+                self.decide_proposal(p["id"], approve)
+            except ValueError:
+                continue
+            done += 1
+        return done
+
+    def _needs_first_seen(self, out):
+        """Stamp each card with the time it was first seen (kept in kv, once per key) and sort newest first.
+        A card whose own ts is later than that (several carry the time of the call) shows its age from the
+        first sighting, so it does not restart on every poll. Keys no longer shown are forgotten."""
+        try:
+            seen = json.loads(self.store.kv_get("needs_seen") or "{}")
+        except ValueError:
+            seen = {}
+        now, new = time.time(), {}
+        for e in out:
+            first = new[e["key"]] = seen.get(e["key"]) or now
+            ts = e.get("ts")
+            e["ts"] = min(ts, first) if isinstance(ts, (int, float)) and ts else first
+            e["first_seen"] = first
+        if new != seen:
+            self.store.kv_set("needs_seen", json.dumps(new))
+        return sorted(out, key=lambda e: e["first_seen"], reverse=True)
+
+    def dismiss_plan_failed(self):
+        """The failed-plan card's Dismiss: hidden until another plan fails."""
+        last = self.store.query("SELECT id FROM sessions WHERE role='orchestrator' AND (reason='' OR reason LIKE "
+                                "'plan:%') ORDER BY id DESC LIMIT 1")
+        if last:
+            self.store.kv_set("plan_failed_dismissed", f"of{last[0]['id']}")
 
     def missing_providers(self):
         """Providers in use whose CLI is not installed: name -> what uses it (the orchestrator, the reviewer,
@@ -10831,6 +11208,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if it and it["status"] == "applied":
                         self.store.update("work_items", i["id"], status="merged", notes="Applied to your checkout; "
                                           "marked done.")
+                        self.checks_ui_merged(it)
                         n += 1
                     s = self.store.get("sessions", it["session_id"]) if it and it["session_id"] else None
                     if s and s["worktree"]:
@@ -11369,6 +11747,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.store.update("sessions", s["id"], worktree=None)
                     continue
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
+                self.checks_ui_merged(it)
                 s = sessions[it["id"]]
                 self._record_merge(it, s, new_head, base_head)
                 self.contracts_after_merge(it, s)

@@ -243,6 +243,9 @@ class Store:
                      # What the session would cost at the provider's dated list prices (providers.<name>.prices
                      # with "est": true), for a CLI that reports no cost. An estimate: never in cost_usd.
                      ("cost_est", "REAL")],
+        # The owner's score of a run's build (goalrun.owner_rate_answer): NULL or empty when never rated, never 0.
+        "goal_runs": [("owner_score", "REAL"), ("owner_parts", "TEXT NOT NULL DEFAULT ''"),
+                      ("owner_notes", "TEXT NOT NULL DEFAULT ''"), ("owner_at", "REAL")],
     }
 
     def _migrate(self):
@@ -267,6 +270,14 @@ class Store:
                 f"ON CONFLICT(started) DO UPDATE SET {','.join(f'{c}=excluded.{c}' for c in cols if c != 'started')}",
                 [row[c] for c in cols])
             self.db.commit()
+
+    def goal_run_owner(self, started, score, parts, notes, at):
+        """Write the owner's answer on the ledger row of the run that started at `started`. False when it has no row."""
+        with self.lock:
+            n = self.db.execute("UPDATE goal_runs SET owner_score=?, owner_parts=?, owner_notes=?, owner_at=? "
+                                "WHERE started=?", (score, parts, notes, at, started)).rowcount
+            self.db.commit()
+            return bool(n)
 
     def _backfill_goal_runs(self):
         """Once: rows for the goal runs the events record, marked est (spend by time window, not by plan).
