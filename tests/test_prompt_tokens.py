@@ -92,8 +92,8 @@ if os.path.exists(WORK):
     shutil.rmtree(WORK, onexc=force)
 repo = os.path.join(WORK, "repo")
 os.makedirs(os.path.join(repo, ".aos"))
-json.dump({"orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
-           "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-5",
+json.dump({"orchestrator": {"provider": "claude", "model": "claude-opus-5-6"},
+           "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-6",
                        "max_turns": 9}},
           open(os.path.join(repo, ".aos", "config.json"), "w"))
 run = lambda *c: subprocess.run(c, cwd=repo, check=True, capture_output=True)

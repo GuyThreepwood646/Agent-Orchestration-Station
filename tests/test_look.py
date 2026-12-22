@@ -163,7 +163,7 @@ def look_art_tools():
         run("judge", shot)
         run("ask", shot, "What is it?")
         log = [json.loads(l) for l in open(env["AOS_LOOK_LOG"], encoding="utf-8")]
-        assert log[0]["kind"] == "judge" and log[0]["model"] == "claude-sonnet-5-5" and log[0]["cost_usd"], log[0]
+        assert log[0]["kind"] == "judge" and log[0]["model"] == "claude-sonnet-5-6" and log[0]["cost_usd"], log[0]
         assert [r["model"] for r in log[-2:]] == ["my-judge", look.DEFAULT_MODEL], log[-2:]
     finally:
         for k, v in saved.items():
