@@ -119,6 +119,13 @@ CREATE TABLE IF NOT EXISTS goal_runs (
   hours_owner REAL, goal_check TEXT NOT NULL DEFAULT '', last_loop TEXT NOT NULL DEFAULT '', last_fun REAL,
   open_findings INTEGER, est INTEGER NOT NULL DEFAULT 0, updated REAL
 );
+-- One row each time the reason a queued item waits changes (engine.schedule): reason_code is one of dependency,
+-- lane, max_running, files, provider_cap, sessions_cap, cpu, ram, vram, service, auth, contract, other, or started
+-- when the item starts. detail is the text its notes show. No row while the code stays the same.
+CREATE TABLE IF NOT EXISTS item_waits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, ts REAL NOT NULL,
+  reason_code TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -131,6 +138,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_sessions_chapter ON sessions(chapter_id)",
     "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
     "CREATE INDEX IF NOT EXISTS idx_request_changes_root ON request_changes(root_id)",
+    "CREATE INDEX IF NOT EXISTS idx_item_waits_item ON item_waits(item_id)",
 ]
 
 JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects", "open_point"}
@@ -140,6 +148,7 @@ class Store:
     def __init__(self, path):
         self.lock = threading.RLock()
         self._unexpected_seen = set()     # the (from, to) status pairs already logged as unexpected
+        self._wait_codes = {}             # item id -> the wait code last recorded (see note_wait)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         # WAL lets dashboard reads run while a write commits. With WAL, NORMAL syncs only at checkpoints,
@@ -366,6 +375,21 @@ class Store:
     def query(self, sql, args=()):
         with self.lock:
             return [self._row(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def note_wait(self, item_id, code, detail):
+        """Record why a queued item waits, as a code (see item_waits). A row is written only when the code differs
+        from the last one recorded; that one is read from the table the first time an item is seen, then kept here."""
+        with self.lock:
+            last = self._wait_codes.get(item_id)
+            if last is None:
+                r = self.db.execute("SELECT reason_code FROM item_waits WHERE item_id=? ORDER BY id DESC LIMIT 1",
+                                    (item_id,)).fetchone()
+                last = r[0] if r else ""
+            if last != code:
+                self.db.execute("INSERT INTO item_waits (item_id, ts, reason_code, detail) VALUES (?,?,?,?)",
+                                (item_id, time.time(), code, detail))
+                self.db.commit()
+            self._wait_codes[item_id] = code
 
     def event(self, kind, message):
         with self.lock:
