@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import drift
+from . import wizardapi
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -20,6 +21,8 @@ except ImportError:
     CONTROL_DIR = None
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
+# The only files served under /static/: a fixed set, never a path taken from the request.
+STATIC_FILES = {"wizard.js": "text/javascript; charset=utf-8", "wizard.css": "text/css; charset=utf-8"}
 
 
 def load_token(control_dir):
@@ -272,6 +275,15 @@ def make_handler(app, port):
                     with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
                         page = f.read().replace("__AOS_TOKEN__", TOKEN)
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                name = path[len("/static/"):] if path.startswith("/static/") else ""
+                if name in STATIC_FILES and os.path.isfile(os.path.join(STATIC, name)):
+                    with open(os.path.join(STATIC, name), "rb") as f:
+                        return self._send(200, f.read(), STATIC_FILES[name])
+                if path == "/api/plan" or path.startswith(("/api/plan/", "/api/newproject/")):
+                    eng = None if path.startswith("/api/newproject/") else app.get(q.get("repo"))
+                    r = wizardapi.handle(eng, "GET", path, q, None)
+                    if r:
+                        return self._send(*r)
                 if path == "/api/jira":
                     return self._send(200, jira_status(app, app.get(q["repo"]) if q.get("repo") else None))
                 if path == "/api/telegram":
@@ -396,6 +408,9 @@ def make_handler(app, port):
             p, q = self._parse()
             try:
                 b = self._body()
+                r = wizardapi.app_post(app, p, b)
+                if r:
+                    return self._send(*r)
                 if p == "/api/workspaces/open":
                     return self._send(200, {"folder": app.open_workspace(b["folder"]).folder})
                 if p == "/api/workspaces/close":
@@ -501,6 +516,10 @@ def make_handler(app, port):
                 if p == "/api/away":
                     return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
+                if p.startswith("/api/plan/"):
+                    r = wizardapi.handle(eng, "POST", p, q, b)
+                    if r:
+                        return self._send(*r)
                 if p == "/api/jira/dismiss":
                     # The Needs you card's Dismiss: the engine records it (J2 adds dismiss_jira_auth).
                     fn = getattr(eng, "dismiss_jira_auth", None)
@@ -608,6 +627,10 @@ def make_handler(app, port):
                         return self._send(200, {"result": eng.add_unity_check()})
                     eng.store.kv_set("unity_check_dismissed", "1")
                     return self._send(200, {"ok": True})
+                if p == "/api/guard/update":
+                    return self._send(200, eng.guard_update())       # Needs you: Update Claude Code
+                if p == "/api/guard/decline":
+                    return self._send(200, eng.guard_decline())      # Needs you: Run without it
                 if p == "/api/no_tests":
                     return self._send(200, eng.accept_no_tests())
                 if p == "/api/checkout/dismiss":

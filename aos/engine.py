@@ -42,6 +42,8 @@ from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
+from .wizard import WizardMixin
+from .planner import PlannerMixin
 from .screens import ScreensMixin
 from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
@@ -69,6 +71,32 @@ SCHED_LOCK = threading.RLock()
 MAX_CHECKOUTS = 2
 CHECKOUT_TURNS = threading.BoundedSemaphore(MAX_CHECKOUTS)
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
+GUARD_HOOK_TIMEOUT = 60          # seconds Claude Code waits for the guard hook before it counts as failed
+GUARD_PROBE_TIMEOUT = 20         # seconds the one harmless call before a session start may take (a loaded machine)
+GUARD_ONFAILURE_MIN = (2, 1, 295)   # "onFailure": "block" on a command hook needs Claude Code v2.1.295 or later
+_CLAUDE_VERSION = {}             # cli path -> (version tuple or None, when); read only by a background thread
+
+
+def claude_version(cli, fresh=False):
+    """The installed Claude Code's version as a tuple, or None when it is not that CLI, is missing or does not
+    answer. Cached; only a CLI named claude is asked, so a fake agent is never run with --version."""
+    exe = str(cli or "")
+    if os.path.splitext(os.path.basename(exe))[0].lower() != "claude":
+        return None
+    hit = _CLAUDE_VERSION.get(exe)
+    if hit and not fresh and time.time() - hit[1] < 6 * 3600:
+        return hit[0]
+    ver = None
+    try:
+        path = shutil.which(exe)
+        if path:
+            out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10).stdout
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
+            ver = tuple(int(x) for x in m.groups()) if m else None
+    except (OSError, subprocess.SubprocessError):
+        ver = None
+    _CLAUDE_VERSION[exe] = (ver, time.time())
+    return ver
 LOOK_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.py")
 BROWSE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browse.py")
 AGY_PLUGIN = ".agents/plugins/aos-guard"
@@ -664,6 +692,8 @@ def session_kind(s, is_consult, report_types):
         group = kind = "Reviewers"
     elif s["role"] == "optimizer":
         group, kind = "Planning", "Optimization analysis"
+    elif s["role"] == "planner":
+        group, kind = "Planning", "New project stages"
     else:
         # VGAC sessions report rather than merge, but they drive asset builds: a group of their own,
         # so it is not mistaken for the Reports tab.
@@ -904,7 +934,7 @@ def _hiccup_link(item):
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, OpenChecksMixin, ProjectDocsMixin, ScreensMixin):
+             ContractMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -991,6 +1021,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.timed_out = set()     # sid -> stopped by its time limit (a failed attempt, not a Stop)
         self.timeout_ext = {}      # sid -> when its extra time (granted once, at its limit) runs out
         self.batch_lock = threading.Lock()
+        self._planner_init()       # the New project wizard's stage runner (aos/planner.py)
         self._screens_init()
         self.planning = False
         self._plan_lock = threading.Lock()   # the "already planning" check and the claim happen as one step
@@ -1032,6 +1063,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self.log("trust", "this repository's AOS config is not trusted yet: its commands are not used and "
                               "nothing starts until you trust it (Needs you)")
         threading.Thread(target=self._backfill_usage, daemon=True).start()
+        threading.Thread(target=self._read_claude_version, daemon=True, name="claude-version").start()
         threading.Thread(target=self._loop, daemon=True, name="scheduler").start()
 
     # ------------------------------------------------------------------ housekeeping
@@ -1072,6 +1104,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     #       and writes its answer into the db when the run ends. They last minutes, so waiting is cheaper
     #       than persisting that context. A forced restart loses them as it always did (a reviewed item
     #       is reviewed again, a plan or chat message has to be sent again).
+    #   a New project planning turn (aos/planner.py): the same; its message goes back to the text box.
     #   consult: blocks while running; one waiting for a sign-in is parked in _deferred_consults (kept in
     #       kv) and does not block. A consult asked for during a drain is parked the same way.
     #   batch merge and test: blocks (batch_lock); a half-run batch cannot be resumed without risking a
@@ -1088,7 +1121,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         with self._crit_lock:
             if self._crit_n or self._feeding():
                 return False
-        if self.batch_lock.locked() or self.planning or self.talking or self.optimizing or self.reviewing:
+        if self.batch_lock.locked() or self.planning or self.talking or self.optimizing or self.reviewing \
+                or self.planner_busy():
             return False
         if self.consulting - {d[0] for d in self._deferred_consults}:
             return False
@@ -1144,6 +1178,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self.store.db.commit()
         # A finish the old process began but did not complete: its session is over, its item still "running".
         self.orphan_tick(after=0)
+        self._planner_recover()
 
     def _is_ours(self, s):
         """Whether s's pid is still the process this session started (see Hardware.is_same_process). A row
@@ -1218,7 +1253,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         return self.store.query("SELECT * FROM sessions WHERE status IN ('starting','running')")
 
     def busy(self):
-        return bool(self.live_sessions()) or self.batch_lock.locked() or self.planning
+        return bool(self.live_sessions()) or self.batch_lock.locked() or self.planning or self.planner_busy()
 
     # ------------------------------------------------------------------ trust
     def _need_trust(self):
@@ -1404,6 +1439,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     self.deadlock_tick()
                     self.orphan_tick()
                     self.chat_actions_tick()
+                    self.wizard_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -3895,12 +3931,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             extra.append("--disable-slash-commands")
         return cmd[:1] + extra + cmd[1:]
 
-    def _guard_session(self, sid, role, cwd, card, allow_run=None, allow_urls=None):
-        """Write the guard's session file. _spawn registers the hooks that read it."""
+    def _guard_session(self, sid, role, cwd, card, allow_run=None, allow_urls=None, more=None):
+        """Write the guard's session file. _spawn registers the hooks that read it. more: a planner's own
+        fields (brief, read, web; see guard.check_planner)."""
         if not self.cfg["guard"]["enabled"]:
             return
         os.makedirs(self.guard_dir, exist_ok=True)
-        where = "the brief in .aos" if role in ("orchestrator", "optimizer") else providers.BRIEF_NAME
+        where = "the brief in .aos" if role in ("orchestrator", "optimizer") else (more or {}).get("brief") or providers.BRIEF_NAME
         sess = {"sid": sid, "role": role, "worktree": cwd, "repo": self.repo,
                 "protect": list(self.cfg["guard"]["protect"]),
                 "deny": list(self.cfg["guard"].get("deny_commands") or []),
@@ -3910,7 +3947,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),
-                "log": os.path.join(self.logs, "guard.log")}
+                "log": os.path.join(self.logs, "guard.log"), **(more or {})}
         with open(os.path.join(self.guard_dir, f"s{sid}.json"), "w", encoding="utf-8") as f:
             json.dump(sess, f, indent=1)
 
@@ -3922,12 +3959,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         role = json.load(open(sess, encoding="utf-8")).get("role", "implementer")
         allow = [c for c in self.cfg["guard"].get("allow_commands") or []
                  if role not in guard.READ_ONLY_ROLES or c in READ_ONLY_PREFIXES]
-        cmd = _allow_shell(cmd, hook_kind(prov), self.cfg["guard"].get("shell", True), allow)
+        shell = self.cfg["guard"].get("shell", True)
+        if role in guard.PLAN_ROLES:                  # runs no commands at all
+            shell, allow = False, []
+        cmd = _allow_shell(cmd, hook_kind(prov), shell, allow)
         if hook_kind(prov) == "agy":
             # Antigravity's command rules for this session only (its --settings are never saved). Its
             # rules match a whole command exactly, so with the guard deciding (shell on) the rule is
             # command(*); with shell off, only the exact commands in allow_commands run.
-            rules = ["command(*)"] if self.cfg["guard"].get("shell", True) else [f"command({c})" for c in allow]
+            rules = ["command(*)"] if shell else [f"command({c})" for c in allow]
             path = os.path.join(self.guard_dir, f"s{sid}-agy-settings.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump({"permissions": {"allow": rules}}, f, indent=1)
@@ -3938,14 +3978,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # user's PYTHON* variables. It starts for every tool call, so the saving adds up.
         run = f'"{py}" -I -S "{script}" {kind} "{sess.replace(chr(92), "/")}"'
         if kind == "claude":
+            # Claude Code lets a call through when a command hook times out, cannot start or exits with a code
+            # other than 2; "onFailure": "block" makes each of those refuse it. Only the PreToolUse entry gets it:
+            # a failed PreCompact or SessionStart hook must not stop a compaction. Left out only for a CLI known
+            # to be older than 2.1.295 (it would ignore it), which the Needs you card tells you about.
             hook = [{"type": "command", "command": run, "timeout": 20}]
+            pre = dict(hook[0], timeout=GUARD_HOOK_TIMEOUT)
+            ver = (_CLAUDE_VERSION.get(str((prov.get("cmd") or [""])[0])) or (None,))[0]
+            if not (ver and ver < GUARD_ONFAILURE_MIN):
+                pre["onFailure"] = "block"
             settings = {"permissions": {"allow": _read_rules(self.cfg.dir)},
-                        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": hook}],
+                        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [pre]}],
                                   "PreCompact": [{"matcher": "", "hooks": hook}],
                                   "SessionStart": [{"matcher": "compact", "hooks": hook}]}}
             path = os.path.join(self.guard_dir, f"s{sid}-claude.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(settings, f, indent=1)
+            self._guard_probe(py, script, sess)
             return cmd[:1] + ["--settings", path] + cmd[1:]
         if kind == "agy":
             h = {"type": "command", "command": run, "timeout": 20}
@@ -3957,6 +4006,76 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 json.dump({"aos-guard": {"PreToolUse": [{"matcher": "*", "hooks": [h]}],
                                                "PreInvocation": [h]}}, f, indent=1)
         return cmd
+
+    @staticmethod
+    def _guard_probe(py, script, sess):
+        """Run the guard hook once with a harmless Read before a Claude session starts. With "onFailure":
+        "block" a hook that cannot run refuses every call, so the session would be stuck: when it does not answer
+        (wrong interpreter, missing script, a crash, no reply in time) the start fails as an infrastructure fault
+        (no attempt used). Costs one Python start, well under a second."""
+        argv = [py, "-I", "-S", script, "claude", sess]
+        try:
+            where = (json.load(open(sess, encoding="utf-8")).get("worktree") or ".")
+            probe = {"hook_event_name": "PreToolUse", "tool_name": "Read",
+                     "tool_input": {"file_path": where.replace("\\", "/") + "/README.md"}}
+            r = subprocess.run(argv, input=json.dumps(probe), capture_output=True, text=True,
+                               timeout=GUARD_PROBE_TIMEOUT)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"the guard hook did not run ({e})")
+        # 0 allows and 2 refuses: both are a decision. Python itself also exits 2 for a script it cannot open,
+        # so a 2 counts only with the guard's own words.
+        if not (r.returncode == 0 or (r.returncode == 2 and (r.stderr or "").startswith("AOS guard"))):
+            raise RuntimeError(f"the guard hook failed its test call (exit {r.returncode}): "
+                               f"{(r.stderr or r.stdout or '').strip()[:200]}")
+
+    def guard_claude_card(self):
+        """Needs you card: the installed Claude Code is older than "onFailure": "block" needs, so a guard hook that
+        fails or times out lets the call through. Read from the cache only (a thread fills it at start); a
+        declined card stays away until the version changes."""
+        clis = {str((p.get("cmd") or [""])[0]) for p in self.cfg["providers"].values() if providers._is_claude(p)}
+        if not self.cfg["guard"]["enabled"]:
+            return None
+        for cli in sorted(clis):
+            ver = (_CLAUDE_VERSION.get(cli) or (None,))[0]
+            if ver and ver < GUARD_ONFAILURE_MIN:
+                have = ".".join(map(str, ver))
+                if self.store.kv_get("guard_old_declined") == have:
+                    return None
+                return {"who": "Claude Code", "key": f"gv{have}", "kind": "guard_old_claude", "ts": time.time(),
+                        "version": have, "cli": cli,
+                        "acts": [{"id": "update", "label": "Update Claude Code"},
+                                 {"id": "decline", "label": "Run without it"}],
+                        "act": "guard_update", "decline": "guard_decline",
+                        "text": f"Claude Code {have} is older than 2.1.295. With it, a guard check that fails or "
+                                "times out lets the session's command run unchecked. Update it, or run without "
+                                "that protection."}
+        return None
+
+    def guard_decline(self):
+        """Run without it: remember the installed version so the card does not come back at every start."""
+        for cli, (ver, _) in list(_CLAUDE_VERSION.items()):
+            if ver and ver < GUARD_ONFAILURE_MIN:
+                self.store.kv_set("guard_old_declined", ".".join(map(str, ver)))
+        return {"ok": True}
+
+    def guard_update(self):
+        """Update Claude Code with its own command, in the background; the version is read again afterwards."""
+        def run():
+            for cli in list(_CLAUDE_VERSION):
+                path = shutil.which(cli)
+                if path:
+                    try:
+                        subprocess.run([path, "update"], capture_output=True, timeout=600)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                    claude_version(cli, fresh=True)
+        threading.Thread(target=run, daemon=True, name="claude-update").start()
+        return {"ok": True}
+
+    def _read_claude_version(self):
+        for p in list(self.cfg["providers"].values()):
+            if providers._is_claude(p):
+                claude_version(str((p.get("cmd") or [""])[0]))
 
     def _guard_cleanup(self, sid, cwd):
         """Take the agy plugin out of a folder that outlives the session (the main checkout)."""
@@ -8617,6 +8736,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "text": f"Batch {b['batch']} passed its tests but does not apply over your changes to "
                                 f"{', '.join(b['held_files'][:6])}. Nothing was changed in your checkout. Clear the way "
                                 "and Retry, or Drop the batch."})
+        gc = self.guard_claude_card()
+        if gc:
+            out.append(gc)
         out += self.remote_needs()
         out += self.survey_needs()
         out += self.project_docs_needs()
@@ -8624,6 +8746,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
+        out += self.wizard_needs()
+        out = self.wizard_needs_filter(out)
         return out
 
     def missing_providers(self):
@@ -9008,7 +9132,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _session_limit_minutes(self, role, task_type):
         """A session's time limit in minutes: its task type's own limit for implementers and reports,
-        else the project-wide one."""
+        else the project-wide one. A planning turn has its own."""
+        if role == "planner":
+            return self.cfg["planning"]["turn_timeout_minutes"]
         own = (self.cfg["task_types"].get(task_type or "", {}).get("timeout_minutes")
                if role in ("implementer", "report") else None)
         return own or self.cfg["limits"]["session_timeout_minutes"]
@@ -11348,6 +11474,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "project_docs": self.project_docs_status(),     # aos/projectdocs.py
             "vgac_project": self.vgac_project(),
             "paused": self.paused,
+            "wizard": self.wizard_view(),          # New project (aos/wizard.py); null otherwise
             # Every live session, archived ones and those past the list's limit included: a restart kills them.
             "live_sessions": len(self.live_sessions()),
             "learned_usage": self.learned_all(),

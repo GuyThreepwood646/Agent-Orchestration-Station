@@ -1,0 +1,254 @@
+{
+ "sources": [
+  {
+   "name": "bmod",
+   "repo": "https://github.com/bmad-code-org/BMAD-METHOD",
+   "tag": "v7.2.1",
+   "commit": "5b9138e610fb5f9d16e302b4be3f5f031f440864",
+   "licence": "MIT"
+  },
+  {
+   "name": "gds",
+   "repo": "https://github.com/bmad-code-org/bmad-module-game-dev-studio",
+   "tag": "two commits after v0.7.2",
+   "commit": "1bea732e987ecf8d9c1b82695daf8b8c1954edf5",
+   "licence": "MIT"
+  }
+ ],
+ "files": [
+  {
+   "path": "refs/bmod/guidance-method.md",
+   "source": "bmod",
+   "from": "skills/method/bmod-method/doc-templates/guidance-method.md",
+   "sha256": "f677db32bb7ba0982e58bc8dede6f3c5ec2ea00b3e42ba295908e026929dad83"
+  },
+  {
+   "path": "refs/bmod/rubric-planning.md",
+   "source": "bmod",
+   "from": "skills/method/bmod-method/doc-templates/rubric-planning.md",
+   "sha256": "33716c0ddb7078246b2779a3f8875cb95f4f0849908c495ec1400cbe3fb40364"
+  },
+  {
+   "path": "refs/bmod/rubric-architecture.md",
+   "source": "bmod",
+   "from": "skills/method/bmod-method/doc-templates/rubric-architecture.md",
+   "sha256": "5bae317856731e70d7aee4a507af93de1313ba6efc5b9415ba742cf5ddf5363b"
+  },
+  {
+   "path": "refs/bmod/rubric-ux.md",
+   "source": "bmod",
+   "from": "skills/method/bmod-method/doc-templates/rubric-ux.md",
+   "sha256": "c5326bfcb1a33ae0766f26042ea9b695d77c5df1842b8ee54c413ab9a952f631"
+  },
+  {
+   "path": "refs/bmod/template-brief.md",
+   "source": "bmod",
+   "from": "skills/method/bmod-method/doc-templates/template-brief.md",
+   "sha256": "83629ca753557d784e5fee078c5ef468857a4f96089cd841d7ccc728943e7d8a"
+  },
+  {
+   "path": "refs/bmod/epic-sizing-and-inception.md",
+   "source": "bmod",
+   "from": "skills/method/bmod-method/help/epic-sizing-and-inception.md",
+   "sha256": "934d8a7b847e395b6a94eec7c577ad1f3821dde13db6bf845e5c234058fa6587"
+  },
+  {
+   "path": "refs/bmod/design-md-spec.md",
+   "source": "bmod",
+   "from": "skills/method/bmad-agent-ux-designer/references/design-md-spec.md",
+   "sha256": "cb7e42e1740702a535b49f04347a45da4cc2eb1cfcf72062ef26b2adeed6596a"
+  },
+  {
+   "path": "refs/bmod/design-example-shadcn.md",
+   "source": "bmod",
+   "from": "skills/method/bmad-agent-ux-designer/assets/design-example-shadcn.md",
+   "sha256": "25e0dfb2bb21483973a8f0a6ed650288b3dc2ae5ed02aa0f091bb9b6b0b39fc0"
+  },
+  {
+   "path": "refs/bmod/experience-example-shadcn.md",
+   "source": "bmod",
+   "from": "skills/method/bmad-agent-ux-designer/assets/experience-example-shadcn.md",
+   "sha256": "9588c7c21ad4e7ac9c920a25b8c376520f2eea082cea359505e51c1fce24f6fa"
+  },
+  {
+   "path": "refs/gds/gdd-purpose.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/references/gdd-purpose.md",
+   "sha256": "a46b9801158f2acbccd0784b8924438c7720799d18bd7c65f62f8a37cd4cb5ac"
+  },
+  {
+   "path": "refs/gds/game-types.csv",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types.csv",
+   "sha256": "a44c04d09432c886a7a5a8112474bd32540d8e84de25b308dca0f96e570651fd"
+  },
+  {
+   "path": "refs/gds/game-types/action-platformer.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/action-platformer.md",
+   "sha256": "f1cbe9e9a52acd01ff120d05ce22fa81b30500933f62a3c6c36642280244057c"
+  },
+  {
+   "path": "refs/gds/game-types/adventure.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/adventure.md",
+   "sha256": "06aa57786c2e7ebc7580d501fcdefaabb28933c7b5785d6643bf643f58ae13e7"
+  },
+  {
+   "path": "refs/gds/game-types/card-game.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/card-game.md",
+   "sha256": "6b9298ace2607c8e93d64533e6406828053234282e4977e4407faa2e9302fd0a"
+  },
+  {
+   "path": "refs/gds/game-types/fighting.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/fighting.md",
+   "sha256": "52e5a142aac496ae7154fc0829bfbce1ef22296f0a464cf8e595aa14ca02eb86"
+  },
+  {
+   "path": "refs/gds/game-types/horror.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/horror.md",
+   "sha256": "7ff7599d5701bb7a8ef0e14f3ba614626cdd0d8960a8e880fc1cd41c5f508f75"
+  },
+  {
+   "path": "refs/gds/game-types/idle-incremental.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/idle-incremental.md",
+   "sha256": "515b52bb301e467c1f096cc55abde47159bb0b0d87157b9fa565973b48601ddf"
+  },
+  {
+   "path": "refs/gds/game-types/metroidvania.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/metroidvania.md",
+   "sha256": "2a8c101dda7911d1cd1d9c66d1be86af3725832f5dcc7fab71e95204f45614ea"
+  },
+  {
+   "path": "refs/gds/game-types/moba.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/moba.md",
+   "sha256": "92d0ba9f7508a38d5bfeac1651c6aee8a1a58c54659ad3f0e0d1fd678a1ef498"
+  },
+  {
+   "path": "refs/gds/game-types/party-game.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/party-game.md",
+   "sha256": "0cc50b3aede0c45c94cdff743cdac2d8ad67421ea80497a29d2300a1744ea703"
+  },
+  {
+   "path": "refs/gds/game-types/puzzle.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/puzzle.md",
+   "sha256": "f9c08b6f087bfaa41ea08c9dfa78aa034f5ae46b627b9f476bdf8b4f5c3389ed"
+  },
+  {
+   "path": "refs/gds/game-types/racing.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/racing.md",
+   "sha256": "085ea5d0914d7bc6a233c479d0ad6288a575ad1c8b9a8a85881e779fac0e60fc"
+  },
+  {
+   "path": "refs/gds/game-types/rhythm.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/rhythm.md",
+   "sha256": "83bbf1761fdc604b8c2b50ed86c5874cce331417e1b3a46c65cb6c4c1a7c8db2"
+  },
+  {
+   "path": "refs/gds/game-types/roguelike.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/roguelike.md",
+   "sha256": "fb1ebc838011020a6f740e6fb4f2ceb81be8477f9c67bc7ae3a8e34dfe548f00"
+  },
+  {
+   "path": "refs/gds/game-types/rpg.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/rpg.md",
+   "sha256": "5aa57ecefb448a0507ee0c8d503b43bd34d0c612ba130240d1af9842b80cba50"
+  },
+  {
+   "path": "refs/gds/game-types/sandbox.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/sandbox.md",
+   "sha256": "836f656bbaae549f31ac574c0865a61de451c08ab8c561db2c93398e147ece85"
+  },
+  {
+   "path": "refs/gds/game-types/shooter.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/shooter.md",
+   "sha256": "2452850295ac2b9fac04ce2d6126bfc19bb7dccbb04c40e7f89c801aecc5555d"
+  },
+  {
+   "path": "refs/gds/game-types/simulation.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/simulation.md",
+   "sha256": "fd74a7d21243f8d9827fe6a99263579309bc0aabd9e56261d3dd4eb5cfc75ad5"
+  },
+  {
+   "path": "refs/gds/game-types/sports.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/sports.md",
+   "sha256": "2247ea87dbca74e879f8c686d9e80434618e9e61bd3572739274c1af64cb0bb8"
+  },
+  {
+   "path": "refs/gds/game-types/strategy.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/strategy.md",
+   "sha256": "997380919f6c1b408906c364f74e728b9c6b45bf2960d1f0bfe8b0def594735e"
+  },
+  {
+   "path": "refs/gds/game-types/survival.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/survival.md",
+   "sha256": "3647795ee0073a85217633412a41a938e51a553776acbe9ac953fb403e3437f9"
+  },
+  {
+   "path": "refs/gds/game-types/text-based.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/text-based.md",
+   "sha256": "5895ca65dc93f676bb33b754f2c6be85d5d9b651df87d8431d404dc9bb736ee7"
+  },
+  {
+   "path": "refs/gds/game-types/tower-defense.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/tower-defense.md",
+   "sha256": "03a2cc577fdd1a183ba04409b01b22f2f38713d28f1278481b0f221858f97ec8"
+  },
+  {
+   "path": "refs/gds/game-types/turn-based-tactics.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/turn-based-tactics.md",
+   "sha256": "30a150d8a0ab746f0c67d414be79e7e421fff1b8b7a1b716e64800df72bdb6c2"
+  },
+  {
+   "path": "refs/gds/game-types/visual-novel.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-gdd/assets/game-types/visual-novel.md",
+   "sha256": "2d98f4c682f0abbd6330ac1bad04600c596e6b27302adbe9510fc0c0bf53052c"
+  },
+  {
+   "path": "refs/gds/design-example-game.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-ux/assets/design-example-game.md",
+   "sha256": "b16aedb914f593bffcbffc09ef346660ba2ea1935630752eae226818d565ec6a"
+  },
+  {
+   "path": "refs/gds/experience-example-game.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-ux/assets/experience-example-game.md",
+   "sha256": "38946a7aeeb04cb580259be811f90fb7ddee202f265699a863816882aaa56e33"
+  },
+  {
+   "path": "refs/gds/narrative-template.md",
+   "source": "gds",
+   "from": "src/workflows/2-design/gds-create-narrative/templates/narrative-template.md",
+   "sha256": "a97e07173c540f85e946eb9c525e1ccad9294ae5f970760f2a9c537b5c0dcd6b"
+  },
+  {
+   "path": "refs/gds/unity-engine.md",
+   "source": "gds",
+   "from": "src/workflows/3-technical/gds-game-architecture/knowledge/unity-engine.md",
+   "sha256": "ce09a12fa7b6640712a9f76833a46425f5080c597f2d44ce8d51a3f624b9c592"
+  }
+ ]
+}

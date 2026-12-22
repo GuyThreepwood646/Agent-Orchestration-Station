@@ -15,6 +15,7 @@ from .engine import Engine
 from .config import DEFAULTS
 from .hardware import Hardware
 from .models import ModelCatalog
+from .supervisor import write_json
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Set by the dev supervisor (aos/supervisor.py) for the worker it starts. Read once, then removed from
@@ -89,10 +90,7 @@ class App:
     def _save(self):
         with self._save_lock:
             path = getattr(self, "settings_file", None) or settings_path()
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.settings, f, indent=2)
-            os.replace(tmp, path)
+            write_json(path, self.settings)          # tries again while a virus scanner holds the file
 
     def start_phone(self):
         """Start the Telegram bridge (idle until a bot token is saved in Settings)."""

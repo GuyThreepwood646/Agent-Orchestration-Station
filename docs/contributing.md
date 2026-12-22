@@ -13,11 +13,28 @@ Ctrl+C stops AOS and the sessions it runs, as without dev mode.
 
 ## Tests
 
+The one command for the whole suite, from the checkout folder:
+
+```powershell
+python tests\run_all.py
+```
+
+It runs every `tests\test_*.py` as its own process, longest first, and reruns any failure alone. It exits
+non-zero only when a test fails alone. To run some tests only, name them: `python tests\run_all.py test_guard test_flow`.
+Use the project's Python (`.venv\Scripts\python`) if `python` on your PATH does not have AOS's requirements installed.
+Do not use `pytest`: the test files are scripts, and `pytest tests` refuses to run them.
+
+To run one test alone, by hand:
+
 ```powershell
 .venv\Scripts\python tests\test_flow.py
 ```
 
-Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitting and follow-ups.
+Each test by hand gets its own settings and trust files under `.tmp\isolated`, so two can run at once.
+
+What each test file checks:
+
+`tests\test_flow.py` uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitting and follow-ups.
 `tests\test_app.py` checks that two open repos share one session and hardware budget.
 `tests\test_review.py` checks review, send-backs, the tier ladder, targeted checks and the routing log.
 `tests\test_tools.py` runs real headless Blender checks, a stand-in Unity (one at a time, reserved) and report items.
@@ -61,6 +78,8 @@ Uses a fake agent: checks file locks, parallel sessions, worktrees, batch splitt
 `tests\test_remote_tests.py` checks batch tests on a test machine: the pushed commit checked out there, ignored files kept and untracked ones removed, the exit code, its own test and setup commands, a time-out, and falling back to this PC when the machine does not answer or its setup fails, using a fake ssh that treats a folder as the other machine.
 `tests\test_web_task_types.py` checks the `e2e`, `migration` and `dependency` types: plan types per pack, one migration at a time, the lockfiles and manifests a dependency item claims, its allowed commands (and that the deny list still wins), the old-config migration and the web planning note. No agents run.
 `tests\test_support_link.py` checks the Support AOS link in the top bar (a plain link, nothing loaded from Ko-fi) and that the README line matches it exactly.
+`tests\test_planner.py` checks the New project stage runner with a stand-in CLI (`fake_planner.py`): turns, resume, a lost conversation, a usage limit, Stop, a restart in the middle, approval into one commit, what the guard allows a planner, that nothing of planning reaches another session, and that `aos-planning\refs` matches its manifest (`python tools\planning_bundle.py --check`).
+`tests\live_planner.py` runs one real Quick plan from an idea to an approved commit (costs one to three dollars).
 `tests\live_guard.py` runs one cheap real Claude and one Antigravity session to prove the guard hooks fire.
 `tests\live_orchestrator_reports.py` asks a real orchestrator (Antigravity by default) to plan from a saved audit report.
 `tests\live_unity_shards.py` runs a split Unity test run for real (needs a small Unity project with EditMode tests in `.tmp\unity-shard`).

@@ -22,6 +22,13 @@ import sys
 import time
 
 READ_ONLY_ROLES = {"orchestrator", "reviewer", "report", "optimizer"}
+# A New project planning session (aos/planner.py). It reads web pages, so what it may do is a fixed list: these
+# tools (Claude Code's names, then Antigravity's), documents under docs/ in its home, no commands.
+PLAN_ROLES = {"planner"}
+PLAN_READ = {"read", "glob", "grep", "view_file", "list_dir", "grep_search", "find_by_name"}
+PLAN_WRITE = {"edit", "write", "multiedit", "write_to_file", "replace_file_content", "multi_replace_file_content"}
+PLAN_WEB = {"websearch", "webfetch", "search_web", "read_url_content"}
+PLAN_OTHER = {"todowrite", "toolsearch"}
 # git subcommands that only read, or only stage inside the worktree. Everything else (commit, push,
 # reset, checkout, switch, restore, clean, stash, rebase, merge, branch -D, worktree ...) is the
 # coordinator's job: it commits, merges and cleans up, and an agent doing it can lose other work.
@@ -786,6 +793,74 @@ def check_command(sess, command):
     return ""
 
 
+def check_plan_write(sess, path):
+    """Reason to refuse a planner writing `path`, or ''. Only documents: a settings or hooks file in its home
+    would be run by the next turn's CLI."""
+    home = sess.get("worktree") or ""
+    full = path if os.path.isabs(path) else os.path.join(home, path)
+    why = check_write(sess, path)
+    if why:
+        return why
+    parts = os.path.relpath(_norm(full), _norm(home)).replace("\\", "/").split("/") if home else []
+    if sess.get("read_only") or not home:
+        return "you are the critic: you read, you do not change files"
+    if parts[0] != "docs" or not parts[-1].endswith(".md") or any(p.startswith(".") or ":" in p for p in parts):
+        return f"you are the planner: you write only the plan's documents (docs/**/*.md in {home})"
+    return ""
+
+
+def check_plan_read(sess, path):
+    """Reason to refuse a planner reading `path` (a file, folder or glob), or ''. It has web access, so it is
+    kept to its home, AOS's planning guides, the reports, and the repository without .aos, .git and .env files."""
+    home, repo = sess.get("worktree") or "", sess.get("repo") or ""
+    full = path if os.path.isabs(path) else os.path.join(home, path)
+    name = os.path.basename(_norm(full)).lower().split(":")[0].rstrip(". ")
+    if name == ".env" or name.startswith(".env.") and name != ".env.example":
+        return f"{path} is an environment file: it may hold secrets, and the planner has web access"
+    if any(_inside(full, r) for r in [home] + list(sess.get("read") or []) if r):
+        return ""
+    if repo and _inside(full, repo) and not any(_inside(full, os.path.join(repo, d)) for d in (".aos", ".git")):
+        return ""
+    return f"{path} is outside what the planner may read (its folder, its guides and the project)"
+
+
+def _private_url(url):
+    import ipaddress                 # here: every session's every tool call starts this file
+    host = re.split(r"[/\\?#]", re.sub(r"^[a-z]+:[/\\]*", "", url.strip(), flags=re.I))[0].rsplit("@", 1)[-1]
+    host = (host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]).lower().rstrip(".")
+    if not host or host.endswith(("localhost", ".local", ".internal")):
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return bool(re.search(r"(^|\.)(\d+|0x[0-9a-f]*)$", host))       # 127.1, 0x7f.1, 2130706433
+
+
+def check_planner(sess, tool, args):
+    """Reason to refuse a planner's tool call, or ''. Anything not on the lists is refused."""
+    name = (tool or "").lower()
+    if _command_in(args) or SHELL_TOOL.match(tool or ""):
+        return "you are the planner: you run no commands; use Read, Glob and Grep, and Edit and Write for the documents"
+    if name in PLAN_WRITE:
+        paths = _paths_in(args)
+        return next(filter(None, (check_plan_write(sess, p) for p in paths)), "") if paths else "the call names no file"
+    if name in PLAN_READ:
+        paths = _paths_in(args)
+        glob = str((args or {}).get("pattern") or "") if name == "glob" else ""
+        only = str((args or {}).get("glob") or "") if name == "grep" else ""       # the files a search is narrowed to
+        if ".env" in only.lower().replace(".env.example", ""):
+            return "environment files may hold secrets, and the planner has web access"
+        if glob and (os.path.isabs(glob) or glob.startswith(("/", "\\", "~")) or ".." in glob):
+            paths.append(re.split(r"[*?\[{]", glob)[0] if ".." not in glob else glob)
+        return next(filter(None, (check_plan_read(sess, p) for p in paths)), "")
+    if name in PLAN_WEB:
+        if not sess.get("web"):
+            return "web access is off for planning (Settings, Planning)"
+        url = next((v for k, v in (args or {}).items() if k.lower() == "url" and isinstance(v, str)), "")
+        return "the planner reads public web pages only" if url and _private_url(url) else ""
+    return "" if name in PLAN_OTHER else f"the planner has no use for the tool {tool}"
+
+
 def _paths_in(args):
     out = []
     for k, v in (args or {}).items():
@@ -805,6 +880,8 @@ def _command_in(args):
 
 def decide(sess, tool, args):
     """(reason or '') for one tool call, given its name and arguments."""
+    if sess.get("role") in PLAN_ROLES:
+        return check_planner(sess, tool, args)
     cmd = _command_in(args)
     if cmd or SHELL_TOOL.match(tool or ""):
         return check_command(sess, cmd)
@@ -834,11 +911,15 @@ def run(fmt, sess, data):
     if fmt == "claude":
         ev = data.get("hook_event_name", "")
         if ev == "PreToolUse":
+            # One line per call before it is decided: a start with no decision line after it is a call whose
+            # hook died, and can be counted.
+            _log(sess, event=ev, tool=data.get("tool_name"), decision="start")
             why = decide(sess, data.get("tool_name", ""), data.get("tool_input") or {})
             if why:
                 _log(sess, event=ev, tool=data.get("tool_name"), decision="deny", reason=why,
                      detail=json.dumps(data.get("tool_input"))[:300])
                 return "", f"AOS guard: {why}.", 2
+            _log(sess, event=ev, tool=data.get("tool_name"), decision="allow")
             return "", "", 0
         if ev == "PreCompact":
             return sess.get("keep", ""), "", 0
