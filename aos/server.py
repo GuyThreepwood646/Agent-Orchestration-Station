@@ -656,14 +656,17 @@ def make_handler(app, port):
                     elif act == "discard":
                         eng.discard_trim(pid)
                     elif act == "write":            # the trimmed version the user saw, named by its time
-                        eng.decide_proposal(pid, True, trim_ts=float(b.get("trim") or 0))
+                        eng.decide_proposal(pid, True, trim_ts=float(b.get("trim") or 0), keep=bool(b.get("keep")))
                     elif act:
                         raise ValueError(f"unknown action {act!r}")
                     else:
-                        eng.decide_proposal(pid, bool(b.get("approve")))
+                        eng.decide_proposal(pid, bool(b.get("approve")), keep=bool(b.get("keep")))
                     return self._send(200, {"ok": True})
                 if p == "/api/records/review":
                     eng.decide_rules_review(bool(b.get("yes")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/records/kept":        # Adopt or Not now for the rules other projects kept
+                    eng.decide_kept(bool(b.get("adopt")), b.get("keys") or [])
                     return self._send(200, {"ok": True})
                 if p == "/api/optimize":
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})

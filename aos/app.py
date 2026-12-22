@@ -32,6 +32,12 @@ def settings_path():
     return os.environ.get("AOS_SETTINGS") or SETTINGS
 
 
+def library_folder():
+    """aos-library, beside the settings file (the AOS folder): what AOS keeps across projects, such as the
+    rules kept for other projects (aos/rulekeep.py). Follows AOS_SETTINGS, so a test keeps it out of the real folder."""
+    return os.path.join(os.path.dirname(os.path.abspath(settings_path())), "aos-library")
+
+
 def _key(path):
     return os.path.normcase(os.path.abspath(path))
 
