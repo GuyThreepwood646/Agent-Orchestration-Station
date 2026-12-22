@@ -158,7 +158,7 @@ hand = e.store.query("SELECT SUM(s.cost_usd) c, COUNT(*) n FROM sessions s JOIN 
                      "WHERE w.plan_id IN (%s)" % ",".join("?" * len(r["plans"])), tuple(r["plans"]))[0]
 assert abs(g["cost_usd"] - (hand["c"] + 0.25)) < 1e-6 and abs(g["cost_usd"] - 2.0) < 1e-6, (g, hand)
 assert g["unpriced"] == 3 and g["sessions"] == 6 and g["waves"] == 3 and g["cost_est"] is None and not g["est"], g
-assert g["items_merged"] >= 3 and g["items_planned"] == 3, g
+assert abs(e.goal_run_spend(r) - g["cost_usd"]) < 1e-6 and g["items_merged"] >= 3 and g["items_planned"] == 3, g
 # An old database without the table opens and upgrades; its runs come back from the events, as estimates.
 import sqlite3  # noqa: E402
 from aos.store import Store  # noqa: E402
