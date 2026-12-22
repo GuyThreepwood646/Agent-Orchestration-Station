@@ -662,6 +662,12 @@ def make_handler(app, port):
                 if p == "/api/optimizer/suggestion":                  # Needs you: Apply / Decline one suggestion
                     return self._send(200, {"result": eng.optimizer_suggestion_answer(
                         b.get("index"), b.get("ts"), str(b.get("choice", "")))})
+                if p == "/api/upkeep/answer":                         # Needs you: Plan this / Not now (A52)
+                    eng.upkeep_answer(str(b.get("check", "")), str(b.get("choice", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/model_trial/answer":                    # Needs you: Try it / Not now (A53)
+                    return self._send(200, {"result": eng.model_trial_answer(
+                        str(b.get("provider", "")), str(b.get("model", "")), str(b.get("choice", "")))})
                 if p == "/api/checkout/dismiss":
                     eng.dismiss_checkout_notice()
                     return self._send(200, {"ok": True})
@@ -693,7 +699,7 @@ def make_handler(app, port):
                     eng.decide_readback(str(b.get("correction", "")))
                     return self._send(200, {"ok": True})
                 if p == "/api/goal_run":
-                    return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")), b.get("check"), b.get("value"))})
+                    return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")), b.get("check"))})
                 if p == "/api/owner_rate":
                     return self._send(200, eng.owner_rate_answer(str(b.get("action", "")), b.get("overall"),
                                                                  b.get("parts"), b.get("notes", "")))

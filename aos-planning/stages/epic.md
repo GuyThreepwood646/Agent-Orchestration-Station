@@ -14,9 +14,9 @@ Write the next epic in docs/planning/epics.md in full. An epic before it has bee
 
 - Do not repeat what the epics before it built. Outcome says what a person can do now that they could not.
 - Size: 4 to 15 work items, one thing a person can do or play when it ends. If the lessons make it more, split it and say so.
-- "Done when" is 2 to 5 numbered lines, 90 characters each, one of them a failure case. Name and limits as in epics.md.
+- "Done when" is 2 to 5 numbered lines, 90 characters each, one of them a failure case. Name 50 characters at most, Outcome 150, In 180, Out 110: count them, AOS refuses more.
 - Read names headings that exist, 6 at most, never Foundation or Conventions.
-- You cannot edit the product, UX, architecture or look documents here, and a change you make to them is refused. If a requirement or a design choice must change, say exactly what and why in your message and put a task due this epic in "matters"; the user then opens Change the plan. Do not write around it.
+- You cannot edit the product, UX, architecture or look documents here, and a change you make to them is refused. If a requirement or a design choice must change, say exactly what and why in your message and put a task due this epic in "matters"; the user then opens Change the plan. Give the user one plain sentence to paste into Change the plan, never a list of files or headings to open. Do not write around it.
 - Leave out dates, sizes, status and notes.
 - When the user is away (the message says so), do not ask. Decide, say each choice in "decided" with "by": "assumed", and write the whole epic in this turn.
 - Set "done" true when the epic is written and the checks have nothing left to say.

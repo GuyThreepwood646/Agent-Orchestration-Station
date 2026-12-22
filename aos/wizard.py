@@ -173,9 +173,9 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
                          if (stages.get(r["id"]) or {}).get("status", "todo") not in ("approved", "skipped")]
 
     def wizard_state_action(self, action, value=None):
-        """abandon, resume or raise_limit."""
+        """abandon, resume, raise_limit or set_limit (0 or empty: no limit)."""
         self._need_trust()
-        if action not in ("abandon", "resume", "raise_limit"):
+        if action not in ("abandon", "resume", "raise_limit", "set_limit"):
             raise ValueError(f"unknown action {action}")
 
         def change(w):
@@ -187,6 +187,16 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
                 if w["state"] not in ("abandoned", "complete"):
                     raise ValueError("planning was not abandoned")
                 w["state"] = w.pop("was", "planning")
+            elif action == "set_limit":
+                try:
+                    new = 0.0 if value in (None, "") else float(value)
+                except (TypeError, ValueError):
+                    new = -1.0
+                if not 0 <= new <= 1_000_000:
+                    raise ValueError("the spend limit must be a number from 0 to 1,000,000 (0 or empty: no limit)")
+                data = json.loads(json.dumps(self.cfg.data))
+                data["planning"]["max_spend_usd"] = new
+                self.cfg.update(data)
             else:
                 limit = self.wizard_limit()
                 new = float(value) if value is not None else limit * 1.5
@@ -310,8 +320,9 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
         if not eid and w["state"] == "building" and not self._life_going(w) and self._life_last(w):
             nxt = self._life_next(w)     # the epic after the last one: matters due at it hold it, with a card
             eid = nxt["id"] if nxt else ""
-        for m in self.matters(due=eid) if eid else []:
-            if m["state"] in ("open", "later"):
+        due = {eid} | {i for i, e in w["epics"].items() if e.get("state") == "done"}     # left open when that one started
+        for m in self.matters() if eid else []:
+            if m["due"] in due and m["state"] in ("open", "later"):
                 out.append(card("wizard_matter", f"wm{m['id']}", m["ts"],
                                 f"A matter is due before {eid} can start: {m['text'][:300]}",
                                 ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),

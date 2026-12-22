@@ -5,7 +5,7 @@ Write docs/planning/epics.md: the order the product gets built in. The design is
 ## Order
 
 1. Read the product, UX and architecture files. List to yourself every requirement id.
-2. Set the whole against the user's hours and money. If it does not fit, say what you would move to "later" and why, before writing. A requirement that moves out of version 1 is one the product file must list under "Not in version 1": you cannot edit that file, so name the ids, and tell the user to reopen Design. Never give hours or costs you have no history for.
+2. Set the whole against the user's hours and money. If it does not fit, say what you would move to "later" and why, before writing. A requirement that moves out of version 1 is one the product file must list under "Not in version 1": you cannot edit that file, so put the ids in "matters" as a risk due design, blocking, and say that Readiness settles it by changing the product file: the user edits nothing and reopens nothing. Never give hours or costs you have no history for.
 3. Cut the epics. 3 to 7 is usual.
 4. Write E1 in full. The rest get only Outcome and Requirements: they are written when their turn comes, with what the build taught.
 
@@ -34,5 +34,5 @@ Done when:
 - A name is 50 characters at most.
 - Outcome says what a person can do now, not what was built. Out names what a builder would be tempted to add.
 - Read names headings exactly, 6 at most: the sections E1's builders need. Never Foundation, which is done by then, nor Conventions, which every item gets.
-- Each "Done when" line is something to try and see, with its number. Together they prove the outcome, not each requirement again.
+- Each "Done when" line is something to try and see, with its number. Together they prove the outcome, not each requirement again. A session must be able to show it; what only the user can check (a restart, a device) goes into the open matters.
 - No dates, sizes, status, tasks or notes in the file.

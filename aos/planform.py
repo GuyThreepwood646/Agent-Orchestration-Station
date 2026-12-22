@@ -302,11 +302,15 @@ def _check_text(doc, text, path, depth, stage, add):
         for level, name, _s, _e in projectdocs.headings(_bare(planstages.template_text(doc, path, depth))):
             if level == 2 and "<" not in name and projectdocs._key(name) not in have:
                 add("error", doc, name, "the template's heading is missing")
+    # A look document grows with what the build adds to it: its sizes bind only the stage that writes it.
+    size = "warn" if doc in planstages.LIVING and stage != "look" else "error"
     limit = LIMITS.get(doc)
     if limit:
         limit = limit[0 if depth == "quick" else 1]
         if len(text) > limit:
-            add("error", doc, "", f"{len(text)} characters; the limit is {limit}")
+            # a plan often ends at its limit: a change after launch may go a quarter past it
+            grown = stage in ("change", "epic") and len(text) <= limit * 5 // 4
+            add("warn" if grown else size, doc, "", f"{len(text)} characters; the limit is {limit}")
     if doc not in LISTED:
         return
     seen = set()
@@ -333,7 +337,7 @@ def _check_text(doc, text, path, depth, stage, add):
             chars = len("\n".join(lines[a:b]).strip())
             where = lines[a].lstrip("#").strip()
             if chars > SECTION_MAX:
-                add("error", doc, where, f"{chars} characters; a section holds {SECTION_MAX} at most")
+                add(size, doc, where, f"{chars} characters; a section holds {SECTION_MAX} at most")
             elif chars > SECTION_WARN:
                 add("warn", doc, where, f"{chars} characters; aim for {SECTION_WARN}")
 

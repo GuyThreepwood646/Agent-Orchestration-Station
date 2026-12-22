@@ -26,3 +26,4 @@ The builder is an AI session with the versions installed on this machine (named 
 - No "consider", "could" or "if needed": a choice, or an open matter with who decides and when.
 - What the app must not do by accident (lose data, send it anywhere, run up a bill) has a rule a test can check.
 - Level 2 headings, unique, under 60 characters, with no ";", "#" or numbering; 1,500 characters a section, 3,000 at most. Each section stands alone.
+- A requirement or look document that must change is not yours to edit: put it in "matters" as a risk due design, blocking, and say Readiness settles it; the user edits nothing and reopens nothing.

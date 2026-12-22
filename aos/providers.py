@@ -1833,7 +1833,7 @@ BROWSE_BRIEF = """## Checking your work in the browser
         (saves a picture under your evidence folder and prints its path)
     python -X utf8 {browse} console <route>      (console errors and failed requests; exit 1 if any)
     python -X utf8 {browse} a11y <route>         (accessibility violations by impact; exit 1 if any)
-    python -X utf8 {browse} run <flow.json>      (a short flow: goto, click, fill, press, wait_for, shot)
+    python -X utf8 {browse} run '<steps json>'  (a short flow, the steps as JSON in single quotes, or a file: goto, click, fill, press, wait_for, shot)
 - Look at each screen at three sizes: 375x812 (phone), 768x1024 (tablet) and 1280x800 (desktop).
 - Judge every picture with look.py (`python -X utf8 {look} check <image> --check "..."`) and never open it
   yourself. Check the console and accessibility as text first.

@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -71,10 +72,11 @@ def _lock(name):
 
 
 def playwright_env(cfg):
-    """{PLAYWRIGHT_BROWSERS_PATH: the folder chosen in Settings}, or {} when none is chosen. Every Playwright
-    run of AOS's own starts with this, so its browsers never land in the default folder on C:."""
+    """{PLAYWRIGHT_BROWSERS_PATH: the folder chosen in Settings, AOS_PYTHON: the Python AOS installs Playwright
+    in}, or {} when none is chosen. Every Playwright run of AOS's own starts with this, so its browsers never land
+    in the default folder on C:."""
     path = os.path.expanduser(str(((cfg["tools"] or {}).get("playwright") or {}).get("browsers_path") or "")).strip()
-    return {"PLAYWRIGHT_BROWSERS_PATH": path} if path else {}
+    return {"PLAYWRIGHT_BROWSERS_PATH": path, "AOS_PYTHON": sys.executable} if path else {}
 
 
 def active_reservations():

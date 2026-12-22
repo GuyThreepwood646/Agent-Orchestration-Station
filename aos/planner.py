@@ -69,6 +69,7 @@ def _same(a, b):
 class PlannerMixin:
     def _planner_init(self):
         self._planner_lock = threading.Lock()   # one turn or approval at a time in this project
+        self._life_by_hand = {}                 # {path: hash} of a changed document the tick found not to be the build's
         self._planner_now = None                # {stage, sid, partial, stop} while a turn runs
 
     # ---------------------------------------------------------------- where things are
@@ -495,6 +496,9 @@ class PlannerMixin:
         if still:                                   # before the decisions, which the documents hold already
             out += ["", "## Open matters"] + [f"- {m['id']} {m['kind']}{', blocking' if m['blocking'] else ''}"
                                               f"{', due ' + m['due'] if m['due'] else ''}: {m['text']}" for m in still]
+        did = [m for m in rows if m["kind"] == "task" and m["state"] == "done"]
+        if did:
+            out += ["", "## Tasks done, never ask for them again"] + [f"- {m['text']}" for m in did]
         settled = [m for m in rows if m["kind"] == "decision"]
         if settled:
             out += ["", "## Decided so far"] + [f"- {m['id']} {m['topic'] + ': ' if m['topic'] else ''}{m['text']}"
@@ -531,7 +535,10 @@ class PlannerMixin:
         """The code checks' errors still open, for the start of a later turn."""
         if t["text"].startswith("Fix these:"):           # the screen's button lists them already
             return ""
-        bad = [c for c in self._planner_checks(self.wizard_record(), t["row"]) if c["level"] == "error"]
+        found = self._planner_checks(self.wizard_record(), t["row"])
+        bad = [c for c in found if c["level"] == "error"]
+        if not t["row"].get("after_launch"):                 # the stage that writes the document hears of long sections too, last
+            bad += [c for c in found if c["level"] != "error" and c["where"] and "aim for" in c["text"]]
         lines = [f"- {c['doc']}{', ' + c['where'] if c['where'] else ''}: {c['text']}\n" for c in bad[:ERRORS_SENT]]
         return "AOS's checks found this in the draft; put it right:\n" + "".join(lines) + "\n" if lines else ""
 

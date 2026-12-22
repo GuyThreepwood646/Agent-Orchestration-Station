@@ -452,6 +452,11 @@ The run ends when a plan says nothing is left. It stops early when:
 Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
 on from there. STATE.md shows the run on its Orchestrator line.
 
+A new goal planned in waves takes the running run's place. When it is for the same epic, the stories the old
+run had left and the new plan does not name stay in what is left, and the next wave's plan is told of them.
+When it is another goal, the old run is set aside with what it had left, and Needs you asks: **Carry on after
+the new goal** or **Drop it**. With "Work without me" on, it carries on by itself once the new goal is done.
+
 ### The goal check
 
 A goal is done when it is met, not when the planner says so. Before a run would end as done, and once a

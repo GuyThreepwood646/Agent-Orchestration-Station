@@ -94,8 +94,10 @@ def check_target(parent, name):
     path = out["path"] = os.path.join(parent, name)
     if len(path) > PATH_MAX:
         out["why"] = f"The full path is {len(path)} characters; keep it to {PATH_MAX} or less"
-    elif not os.path.isdir(parent):
-        out["why"] = f"{parent} is not a folder"
+    elif os.path.exists(parent) and not os.path.isdir(parent):
+        out["why"] = f"{parent} is a file, not a folder"
+    elif not os.path.isdir(parent) and not os.path.isdir(os.path.dirname(parent)):
+        out["why"] = f"{parent} is not a folder, and neither is the one above it: choose a folder that exists"
     elif os.path.exists(path) and not os.path.isdir(path):
         out["why"] = f"A file called {name} is already there"
     elif os.path.isdir(path) and os.listdir(path):
@@ -103,9 +105,10 @@ def check_target(parent, name):
         out["why"] = "That folder already has files. Open it as an existing project, or use another name"
     else:
         out["ok"] = True
-        free = shutil.disk_usage(parent).free / 1e9
-        if free < LOW_GB:
-            out["why"] = f"Warning: only {free:.1f} GB free on that drive"
+        free = shutil.disk_usage(parent if os.path.isdir(parent) else os.path.dirname(parent)).free / 1e9
+        notes = ([f"{parent} will be created"] if not os.path.isdir(parent) else []) \
+            + ([f"Warning: only {free:.1f} GB free on that drive"] if free < LOW_GB else [])
+        out["why"] = ". ".join(notes)
     return out
 
 
@@ -129,6 +132,9 @@ def create(parent, name, idea, ident=None):
         raise ValueError("Git has no name and email to commit with: give both")
     made, new_folder = [], not os.path.isdir(path)
     try:
+        if not os.path.isdir(parent):
+            os.mkdir(os.path.abspath(parent))
+            made.append("the folder it goes in")
         if new_folder:
             os.mkdir(path)
             made.append("the folder")

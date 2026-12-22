@@ -72,6 +72,25 @@ def public(shot):
     return {k: v for k, v in shot.items() if k != "path"}
 
 
+def flatten(src):
+    """Pictures a session saved in subfolders of its evidence folder (burst frames) move up, named
+    <folder>-<name>, so they are kept like the rest. The earlier-versions folder stays. Returns how many."""
+    n = 0
+    for d in [e for e in os.scandir(src) if e.is_dir(follow_symlinks=False) and e.name != OLDER]:
+        for e in os.scandir(d.path):
+            try:
+                if e.is_file(follow_symlinks=False) and os.path.splitext(e.name)[1].lower() in TYPES:
+                    to, k = os.path.join(src, f"{d.name}-{e.name}"), 1
+                    while os.path.exists(to):                     # never over a file already there
+                        k += 1
+                        to = os.path.join(src, f"{d.name}-{k}-{e.name}")
+                    os.replace(e.path, to)
+                    n += 1
+            except OSError:
+                pass
+    return n
+
+
 def keep(src, dest):
     """Move an evidence folder's earlier versions into dest's (a name taken there gets the next number)."""
     old = os.path.join(src, OLDER)

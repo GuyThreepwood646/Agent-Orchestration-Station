@@ -6,9 +6,11 @@
 
 const WZ_STAGES = {quick: ["quick"], standard: ["explore", "brief", "product", "look", "technical", "epics", "ready"],
                    thorough: ["explore", "brief", "product", "look", "technical", "epics", "ready"]};
+const WZ_LABEL = {quick: "Quick plan", explore: "Explore", brief: "Brief", product: "Design", look: "Look", technical: "Technical",
+                  epics: "Epics", ready: "Readiness"};                           // the labels the tabs use
 // Rough estimates; the costs are from a few real plans.
 const WZ_COST = {quick: "about 10 answers, 20 to 40 minutes, about $1",
-                 standard: "about 50 answers, 2 to 4 hours, about $5",
+                 standard: "about 50 answers, 2 to 4 hours, about $4.60",
                  thorough: "about 60 answers, 3 to 6 hours, about $6 to $7"};
 const WZ_TOPICS = [["accounts", "Will people sign in?"], ["payments", "Will it take money?"],
   ["personal-data", "Does it keep personal data?"], ["minors", "Could children use it?"],
@@ -36,7 +38,7 @@ function wzStartHtml(st) {
   if (!c) return `<div class="muted">Type an idea, then choose where the project folder goes.</div>`;
   if (!c.ok) return `<div class="warn">${esc(c.why || "This folder cannot be used.")}</div>`
     + (c.existing ? wzBtn("Open it as an existing project", "openexisting", {path: c.path}) : "");
-  return `<div class="mono">${esc(c.path)}</div><div class="muted">AOS will:</div><ol>`
+  return `<div class="mono">${esc(c.path)}</div>${c.why ? `<div class="warn">${esc(c.why)}</div>` : ""}<div class="muted">AOS will:</div><ol>`
     + ["make this folder and start a git repository", "add README.md (the name and your idea) and .gitignore",
        "make the first commit", "open the project, and ask you a few questions about it"].map(x => `<li>${x}</li>`).join("")
     + `</ol>`;
@@ -52,7 +54,7 @@ function wzDrivesHtml(drives, need) {
 function wzDepthsHtml(depths, path, cur) {
   const ready = (depths || {})[path] || [], pick = ready.includes(cur) ? cur : ["standard", "quick"].find(d => ready.includes(d));
   return `<legend>Depth</legend>` + ready.map(d =>
-    `<label class="wzChoice"><input type="radio" name="wzDepth" value="${d}"${d === pick ? " checked" : ""}> <b>${d}</b> <span class="muted">stages: ${WZ_STAGES[d].join(", ")}. ${WZ_COST[d]}. Rough estimates.</span></label>`).join("");
+    `<label class="wzChoice"><input type="radio" name="wzDepth" value="${d}"${d === pick ? " checked" : ""}> <b>${d}</b> <span class="muted">stages: ${WZ_STAGES[d].map(x => WZ_LABEL[x] || x).join(", ")}. ${WZ_COST[d]}. Rough estimates.</span></label>`).join("");
 }
 
 function wzBasicsHtml(w, opts, reopened, depths) {
@@ -65,8 +67,10 @@ function wzBasicsHtml(w, opts, reopened, depths) {
     ${reopened && reopened.length ? `<div class="warn" role="status">Reopened: ${reopened.map(esc).join(", ")}</div>` : ""}
     ${sel("wzKind", "Kind", [["web app", "Web app"], ["game", "Unity game"], ["other", "Something else"]], kind)}
     <div class="muted">AOS has packs for web apps and Unity games. Other kinds can be planned, but there is no pack for them.</div>
-    <label class="wzField">Genre (games)<input id="wzGenre" value="${esc(w.genre || "")}"></label>
-    ${opts && opts.unity && opts.unity.length ? sel("wzUnity", "Unity version (games)", opts.unity.map(v => [v, v]), w.unity || opts.unity[0]) : ""}
+    <div id="wzGameOnly"${kind === "game" ? "" : ' style="display:none"'}>
+    <label class="wzField">Genre<input id="wzGenre" value="${esc(w.genre || "")}"></label>
+    ${opts && opts.unity && opts.unity.length ? sel("wzUnity", "Unity version", opts.unity.map(v => [v, v]), w.unity || opts.unity[0]) : ""}
+    </div>
     ${area("wzMeans", "Means: your hours a week and money to spend", w.means)}
     ${area("wzWhy", "Why are you building it?", w.why)}
     ${WZ_TOPICS.map(([k, l]) => sel("wzTopic-" + k, l, [["unsure", "Not sure"], ["yes", "Yes"], ["no", "No"]], t[k] || "unsure")).join("")}
@@ -215,7 +219,7 @@ function wzLaunchHtml(p) {
     <h3>First epic</h3>${e1 ? `<div><b>${esc(e1.name)}</b><br>${esc(e1.outcome)}</div><div class="muted">Done when</div><ol>${(e1.done || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : `<div class="muted">No first epic yet.</div>`}
     <h3>Commands AOS will run</h3>${commands.length ? commands.map(([k, v]) => `<div class="mono">${esc(k)}: ${esc(v)}</div>`).join("") : `<div class="muted">Not known yet.</div>`}
     <h3>Due by launch</h3>${due.length ? due.map(m => wzMatterHtml(m)).join("") : `<div class="muted">Nothing.</div>`}
-    ${loose.length ? `<div class="wzRow">${wzBtn(`Go on with all ${loose.length} that do not block`, "matter", {action: "assume_all"})}</div><div class="muted">Start building goes on with those you leave open, and records them as assumptions.</div>` : ""}
+    ${loose.length ? `<div class="wzRow">${wzBtn(loose.length === 1 ? "Go on with the one that does not block" : `Go on with all ${loose.length} that do not block`, "matter", {action: "assume_all"})}</div><div class="muted">Start building goes on with those you leave open, and records them as assumptions.</div>` : ""}
     <h3>Setup tasks</h3>${wzOpenMatters(p).filter(m => m.kind === "task" && !due.includes(m)).map(m => wzMatterHtml(m)).join("") || `<div class="muted">None.</div>`}
     ${(pre.missing || []).length ? `<h3>Not on this machine yet</h3>${pre.missing.map(x => `<div class="warn">${esc(x)}</div>`).join("")}<div class="muted">You can start without these. Settings, Requirements, says how to add them.</div>` : ""}
     <h3>Cost and models</h3><div>Planning so far: ${esc(wzMoney(p.spend))}</div>
@@ -252,7 +256,7 @@ function wzOverviewHtml(p) {
     ${st === "launching" || (w.launch && w.launch.step) ? wzStepsHtml(w) : ""}
     ${st === "complete" ? `<div>No more epics are planned. Every file stays.</div><div>${wzBtn("Carry on", "state", {action: "resume"}, true)}</div>` : ""}
     ${st === "abandoned" ? `<div>Planning is stopped. Every file stays.</div><div>${wzBtn("Carry on", "state", {action: "resume"}, true)}</div>` : ""}
-    <div>Planning spend: ${esc(wzMoney(p.spend))} of ${esc(wzMoney(p.limit))}${over ? ` <span class="warn">limit reached</span>` : ""}
+    <div>Planning spend: ${esc(wzMoney(p.spend))}${p.limit ? ` of ${esc(wzMoney(p.limit))}` : ""}${over ? ` <span class="warn">limit reached</span>` : ""}
       ${p.limit ? wzBtn("Raise the limit by half", "raiselimit", {value: (p.limit * 1.5).toFixed(2)}) : ""}</div>
     ${wzChecksHtml(p.checks)}
     ${(p.life && p.life.away || []).length ? `<div><b>Decided while you were away</b><ul>${p.life.away.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
@@ -271,8 +275,7 @@ function wizardCard(e) {
   let body = "", btns = "";
   const stage = e.stage || "";
   if (e.kind === "wizard_reply") btns = wzBtn("Open it", "open", {view: stage}, true) + " " + wzBtn("Not now", "hide", {key: e.key, ts: e.ts});
-  else if (e.kind === "wizard_matter") btns = wzBtn(e.task || e.matter_kind === "task" ? "Done" : "Settle it", "matter", {id: e.matter, action: "done"}, true)
-    + " " + wzBtn("Remind me at the next epic", "matter", {id: e.matter, action: "later"}) + " " + wzBtn("Does not apply", "matter", {id: e.matter, action: "drop"});
+  else if (e.kind === "wizard_matter") btns = (e.acts || []).map((a, i) => wzBtn(a.label, "matter", {id: e.matter, action: a.id}, !i)).join(" ");
   else if (e.kind === "wizard_spend") btns = wzBtn("Raise by half", "raiselimit", {value: (Number(e.limit) * 1.5).toFixed(2)}, true, !(e.limit > 0))
     + " " + wzBtn("Stop planning", "abandon");
   else if (e.kind === "wizard_launch") btns = wzBtn("Try again", "launch", {action: "retry"}, true) + " " + wzBtn("Do it by hand", "launch", {action: "by_hand"});
@@ -283,7 +286,7 @@ function wizardCard(e) {
     const n = (e.items || []).length, m = (e.merged || []).length;
     body = `<ul>${(e.items || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}</span></li>`).join("")}</ul>`
       + (m ? `<div class="muted">Merged, built to the old text:</div><ul>${(e.merged || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)}</li>`).join("")}</ul>` : "");
-    if (e.replan) btns = wzBtn("Try again", "epic", {id: "affected", action: "retry"}, true) + " " + wzBtn("Leave it", "epic", {id: "affected", action: "leave"});
+    if (e.replan) btns = wzBtn("Try again", "epic", {id: "affected", action: "retry"}, true) + " " + wzBtn("Leave it", "epic", {id: "replan", action: "leave"});
     else btns = (n || !m ? wzBtn("Hold and plan again", "epic", {id: "affected", action: "hold"}, true) : "")
       + (m ? " " + wzBtn("Plan an epic for the merged work", "epic", {id: "affected", action: "epic_for"}, !n && !!m) : "")
       + " " + wzBtn("Leave them", "epic", {id: "affected", action: "leave"});
@@ -302,7 +305,7 @@ function wizardShown(e) {
 
 /* ---- Page glue ---- */
 const WZ = {repo: null, view: "", plan: null, stage: null, key: "", at: 0, loading: false, again: false, built: "", opts: null,
-            reopened: [], result: null, failedShown: "", goto: null, files: [], startFiles: {}, start: {phase: "", check: null, drives: [], identity: true}};
+            reopened: [], result: null, failedShown: "", goto: null, gotoAt: 0, files: [], startFiles: {}, start: {phase: "", check: null, drives: [], identity: true}};
 
 function wzDefaultView(p) {
   const w = p.wizard;
@@ -317,6 +320,8 @@ const wzIsStage = v => !!v && !["plan", "basics", "launch"].includes(v);
 function wizardRender() {
   const tab = $("#wzTab"), w = S && S.wizard;
   if (!tab) return;
+  // A poll that was on its way before the project existed has put the page back on another project: go again.
+  if (WZ.goto && WZ.goto !== repo && Date.now() - WZ.gotoAt < 20000 && ((A && A.repos) || []).some(r => r.path === WZ.goto)) { switchRepo(WZ.goto); return; }
   tab.style.display = w ? "" : "none";
   const machine = $("#machinePanel");
   if (machine) machine.style.display = w && curTab === "plan" ? "none" : "";      // the conversation needs the room
@@ -390,12 +395,17 @@ function wzDraw() {
     return;
   }
   if (WZ.built !== "plan") {
-    WZ.built = "plan"; main._html = null;
-    // The change box stays outside the redrawn part, so typing in it is never thrown away.
-    main.innerHTML = `<div id="wzBody"></div><section id="wzChangeBox"><h2>Change the plan</h2><textarea id="wzChange" rows="3" style="width:100%" aria-label="What should change?" placeholder="What should change?"></textarea><div>${wzBtn("Send the change", "change")}</div></section>`;
+    WZ.built = "plan"; main._html = null; WZ.limitSeen = undefined;
+    // The change box and the limit box stay outside the redrawn part, so typing in them is never thrown away.
+    main.innerHTML = `<div id="wzBody"></div><section id="wzLimitBox"><label class="wzField">Spend limit<input id="wzLimit" type="number" min="0" max="1000000" step="0.01" placeholder="No limit"></label> ${wzBtn("Save", "limit", {})}<div class="muted">Optional. Planning stops here and asks you, for when you are on a tight budget.</div></section><section id="wzChangeBox"><h2>Change the plan</h2><textarea id="wzChange" rows="3" style="width:100%" aria-label="What should change?" placeholder="What should change?"></textarea><div>${wzBtn("Send the change", "change")}</div></section>`;
   }
   setHTML("#wzBody", view === "launch" ? wzLaunchHtml(p) : wzOverviewHtml(p));
   $("#wzChangeBox").style.display = wzCanChange(p, view) ? "" : "none";
+  $("#wzLimitBox").style.display = view === "launch" ? "none" : "";
+  if (WZ.limitSeen !== p.limit) {          // the box takes the saved figure only when that figure changes
+    WZ.limitSeen = p.limit;
+    $("#wzLimit").value = p.limit ? Number(p.limit).toFixed(2) : "";
+  }
 }
 
 async function wzReadFiles(input) {
@@ -468,6 +478,7 @@ async function wzClick(btn) {
     await post("/api/plan/change", {text});
     $("#wzChange").value = "";
   } else if (a === "state") await post("/api/plan/state", d.value ? {action: d.action, value: d.value} : {action: d.action});
+  else if (a === "limit") await post("/api/plan/state", {action: "set_limit", value: $("#wzLimit").value.trim() === "" ? 0 : Number($("#wzLimit").value)});
   else if (a === "raiselimit") await post("/api/plan/state", {action: "raise_limit", value: Number(d.value)});
   else if (a === "abandon") {
     if (!confirm("Stop planning this project? Every file stays, and you can carry on later.")) return;
@@ -548,7 +559,7 @@ async function wzCreate() {
   try {
     const j = await post("/api/newproject/create", body);
     if (files.length) WZ.startFiles[j.path] = files;      // sent with the first stage message
-    WZ.goto = j.path;
+    WZ.goto = j.path; WZ.gotoAt = Date.now();
     wzCloseStart();
     switchRepo(j.path);
   } catch (e) { Object.assign(WZ.start, {phase: "failed", why: e.message || "Failed."}); wzStartDraw(); }
@@ -560,6 +571,7 @@ if (typeof document !== "undefined" && document.addEventListener) {
     if (btn) Promise.resolve(wzClick(btn)).catch(() => {});     // post() has already shown the error
   });
   document.addEventListener("change", e => {                      // web apps and games can have different depths ready
+    if (e.target.id === "wzKind" && $("#wzGameOnly")) $("#wzGameOnly").style.display = e.target.value === "game" ? "" : "none";
     if (e.target.id === "wzKind" && WZ.plan) $("#wzDepths").innerHTML = wzDepthsHtml(WZ.plan.depths,
       e.target.value === "game" ? "game" : "app", (document.querySelector('input[name="wzDepth"]:checked') || {}).value);
   });

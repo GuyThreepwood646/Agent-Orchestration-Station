@@ -175,8 +175,6 @@ class Telegram:
         k = n["kind"]
         if k in ("ws_landing", "ws_push"):
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
-        if k == "run_limit":
-            return [(f"Set ${n['suggest']:g}", "set"), ("No limit", "no limit")]
         if k == "records_batch":
             return [("Approve all", "approve all"), ("Review", "review"), ("Decline all", "decline all")]
         if k == "records_proposal":
@@ -190,6 +188,7 @@ class Telegram:
                 "kept_rules": [("Adopt", "adopt"), ("Not now", "not now")],
                 "command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
+                "goal_aside": [("Carry on after the new goal", "carry on"), ("Drop it", "drop")],
                 "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
                 "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
                 "usage_limit": [("Resume now", "resume"), ("Keep waiting", "keep waiting")],
@@ -204,6 +203,8 @@ class Telegram:
                 "no_tests": [("Accept the risk", "accept the risk")],
                 "optimizer_offer": [("Turn it on", "turn it on"), ("Not now", "not now")],
                 "optimizer_suggestion": [("Apply", "apply"), ("Decline", "decline")],
+                "upkeep_result": [("Plan this", "plan this"), ("Not now", "not now")],
+                "model_trial_offer": [("Try it", "try it"), ("Not now", "not now")],
                 }.get(k, [])
 
     # ------------------------------------------------------------------ outgoing
@@ -276,8 +277,8 @@ class Telegram:
             return f"{tag}{n['text']}\n{rules}\nReply adopt (each rule becomes a proposal for you to approve), or not now."
         if k == "goal_unmet":
             return f"{tag}{n['text']}\nReply another wave or accept."
-        if k == "run_limit":
-            return f"{tag}{n['text']}\nReply set (${n['suggest']:g}), a figure in dollars, or no limit."
+        if k == "goal_aside":
+            return f"{tag}{n['text']}\nReply carry on (after the new goal) or drop."
         if k == "proposed":
             return f"{tag}{n['text']}.\nReply yes to approve them all, or look at them in the dashboard first."
         if k == "item_failed":
@@ -312,6 +313,10 @@ class Telegram:
             return f"{tag}{n['text']}\nReply turn it on, or not now."
         if k == "optimizer_suggestion":
             return f"{tag}{n['text']}\nReply apply or decline."
+        if k == "upkeep_result":
+            return f"{tag}{n['text']}\nReply plan this, or not now."
+        if k == "model_trial_offer":
+            return f"{tag}{n['text']}\nReply try it, or not now."
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
         if k == "batch_held":
@@ -733,20 +738,14 @@ class Telegram:
                     eng.goal_run_action("accept", t.get("check"))
                     return "Accepted as it is."
                 return "Reply another wave or accept."
-            if k == "run_limit":
-                if low in ("no limit", "no"):
-                    eng.goal_run_action("no_limit", t.get("check"))
-                    return "No spend limit for this run."
-                fig = low.lstrip("$").strip()
-                if low in YES or low in ("set", "set limit"):
-                    fig = None
-                else:
-                    try:
-                        float(fig)
-                    except ValueError:
-                        return "Reply set, a figure in dollars, or no limit."
-                eng.goal_run_action("set_limit", t.get("check"), fig)
-                return f"Spend limit for this run: ${float((eng.goal_run() or {}).get('max_spend_usd') or 0):g}."
+            if k == "goal_aside":
+                if low in ("carry on", "carry on after the new goal"):
+                    eng.goal_run_action("carry_aside", t.get("check"))
+                    return "It carries on once the new goal is done."
+                if low in ("drop", "drop it"):
+                    eng.goal_run_action("drop_aside", t.get("check"))
+                    return "Dropped."
+                return "Reply carry on or drop."
             if k == "proposed":
                 if low in YES:
                     return f"Approved {len(eng.approve_all())} proposed item(s)."
@@ -803,6 +802,20 @@ class Telegram:
                     what = eng.optimizer_suggestion_answer(t.get("index"), t.get("analysis_ts"), low)
                     return f"Done: {what}."
                 return "Reply apply or decline."
+            if k == "upkeep_result":
+                if low == "plan this" or low in YES:
+                    eng.upkeep_answer(t.get("check", ""), "plan")
+                    return "Planned: the upkeep result is a goal now."
+                if low == "not now":
+                    eng.upkeep_answer(t.get("check", ""), "decline")
+                    return "Not now. The check runs again on its cadence."
+                return "Reply plan this, or not now."
+            if k == "model_trial_offer":
+                if low == "try it" or low in YES:
+                    return f"{eng.model_trial_answer(t.get('provider', ''), t.get('model', ''), 'try')}."
+                if low == "not now":
+                    return f"{eng.model_trial_answer(t.get('provider', ''), t.get('model', ''), 'decline')}."
+                return "Reply try it, or not now."
             if k == "batch_untracked":
                 if low == "always":
                     return f"Done: {eng.set_clear_untracked(True) or 'nothing was in the way'}. From now on batches clear such files by themselves."

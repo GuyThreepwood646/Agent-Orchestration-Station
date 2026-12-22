@@ -601,8 +601,8 @@ class LaunchMixin:
             if run["state"] in ("running", "planning"):
                 return "building"
             return "done"                            # done, or unmet and its card was accepted
-        if recs:
-            return "building"
+        if recs or any(r.get("goal") == e["goal"] or plans & set(r.get("plans") or []) for r in self._aside()):
+            return "building"                        # an epic's run set aside for another goal is not done
         items = [it for _, _, it in self._plan_items(sorted(plans))]
         if any(it["status"] in IN_FLIGHT and not it["archived"] for it in items):
             return "building"
@@ -632,6 +632,12 @@ class LaunchMixin:
             if e.get("state") in ("planning", "stuck"):
                 e["state"] = "building"
         self.wizard_update(note)
+        with self._check_lock:           # an epic planned again (a change held its items) has one goal check, over both plans
+            recs, plans = self._checks(), set(self.wizard_record()["epics"][eid]["plans"]) - {plan_id}
+            for key in [k for k, r in recs.items() if r.get("state") == "wait" and plans & set(r.get("plans") or [])][:1]:
+                rec = recs.pop(key)
+                recs[plan_id] = dict(rec, plans=[*rec["plans"], plan_id])
+                self._save_checks(recs)
 
     def wizard_next(self, goal, nxt, followup=None):
         """goal_run_after_plan: the plan's "next" without what belongs to other epics. A planner that lists later

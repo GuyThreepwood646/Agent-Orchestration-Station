@@ -6,7 +6,7 @@ The project is being built. The user wants the plan to change. Make that change 
 
 1. Read the user's message, then the register in basics.md (open matters, decisions), epics.md, and the documents the change names or affects: product, UX, architecture, look.
 2. Say in two or three lines what else the change makes necessary, before you edit: which requirements, which screens, which epics. Ask only if the change can be read two ways that lead to different documents.
-3. Edit the drafts. Keep every document in its format and its limits. Change what follows from the request and nothing else.
+3. Edit the drafts. Keep every document in its format and every section in its limit; a whole file may go a quarter past its own, so do not shorten what the change does not touch. Change what follows from the request and nothing else.
 4. Put each new decision in "decided" with "by": "user". A decision of the register that this one overrides is named in "replaces" with its number, so it leaves decisions.md.
 
 ## Rules

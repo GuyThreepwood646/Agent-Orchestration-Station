@@ -50,6 +50,14 @@ class PlanLifeMixin:
         done = [i for i, e in w["epics"].items() if e.get("state") == "done"]
         return done[-1] if done else ""
 
+    def _life_build_note(self):
+        """Where the built game is, as a sentence for the epic card, when the Unity lane has a Builds folder; else nothing."""
+        try:
+            path = os.path.join(self.cfg.worktree_root, "_lane-unity-editor", self.tools.unity_project() or "", "Builds")
+        except Exception:                               # noqa: BLE001  (no Unity project, no lane)
+            return ""
+        return f". The built game is in {path}" if os.path.isdir(path) else ""
+
     def _life_blocking(self, eid):
         return [m for m in self.matters() if m["blocking"] and m["state"] == "open" and m["due"] in ("design", "launch", eid)]
 
@@ -74,7 +82,7 @@ class PlanLifeMixin:
     def life_epic_action(self, eid, action, lessons=""):
         """The Plan tab's and the cards' buttons that wizard_epic does not do itself."""
         handler = {"plan": lambda: self.wizard_epic_plan(eid, lessons), "discard": lambda: self.life_discard(eid),
-                   "hold": self.life_hold, "retry": self.life_retry_plan, "leave": self.life_leave, "epic_for": self.life_epic_for,
+                   "hold": self.life_hold, "retry": self.life_retry_plan, "leave": lambda: self.life_leave(eid), "epic_for": self.life_epic_for,
                    "take": lambda: self.life_drift(eid, "take"), "restore": lambda: self.life_drift(eid, "restore")}.get(action)
         if not handler:
             raise ValueError("action must be start, stop, plan, discard, hold, leave, epic_for, take or restore")
@@ -268,13 +276,16 @@ class PlanLifeMixin:
         self.wizard_update(note)
         if stage == "change":
             old, new = before.get(planstages.PRODUCT), final.get(planstages.PRODUCT)
-            affected = self.life_affected(old, new) if old and new else None
+            also = {rel: (before.get(rel) or "", final[rel]) for rel in (planstages.UX, planstages.ARCHITECTURE) if final.get(rel)}
+            affected = self.life_affected(old, new, also) if old and new else None
             self.wizard_update(lambda w: _life(w).update(affected=affected))
 
     # ---------------------------------------------------------------- what a change leaves out of date
-    def life_affected(self, old, new):
+    def life_affected(self, old, new, also=None):
         """Compare requirement lines. Returns None when nothing that matters changed, else the queued or proposed
-        items whose docs name a changed section, and merged work under a changed id."""
+        items the change reaches, and the running and merged ones. It reaches an item that names the subject (level 2
+        heading, or any part under it) of a changed requirement, writes its id, or names a section that the same
+        change rewrote in another document (also: {path: (old, new)})."""
         a, b = ({r["id"]: r for r in planform.requirements(t)} for t in (old, new))
         changed = sorted(i for i in set(a) | set(b) if (a.get(i) or {}).get("text") != (b.get(i) or {}).get("text")
                          or (a.get(i) or {}).get("pass") != (b.get(i) or {}).get("pass")
@@ -282,18 +293,29 @@ class PlanLifeMixin:
         if not changed:
             return None
         sections = {projectdocs._key(r["section"]) for i in changed for r in (a.get(i), b.get(i)) if r and r["section"]}
+        for text in (old, new):                       # the parts of a subject split with level 3 headings
+            inside = False
+            for level, name, _, _ in projectdocs.headings(text):
+                inside = projectdocs._key(name) in sections if level <= 2 else inside
+                if inside:
+                    sections.add(projectdocs._key(name))
+        ids = re.compile(r"\b(?:" + "|".join(changed) + r")\b")
 
-        def names(item):
+        def names(item, also=also):
             for ref in self.item_docs(item):
                 path, name = projectdocs.split_ref(ref)
                 if path == planstages.PRODUCT and name and projectdocs._key(name) in sections:
                     return True
-            return False
+                if name and path in (also or {}):
+                    was, now = (projectdocs.section(t, name)[1] for t in also[path])
+                    if was != now:
+                        return True
+            return bool(ids.search(f"{item['description']}\n{item['pass_mark']}"))
 
         rows = self.store.query("SELECT * FROM work_items WHERE archived=0")
         queued = [r for r in rows if r["status"] in ("queued", "proposed") and names(r)]
         running = [r for r in rows if r["status"] not in ("queued", "proposed") and r["status"] in IN_FLIGHT and names(r)]
-        merged = [r for r in rows if r["status"] in ("merged", "applied") and names(r)]
+        merged = [r for r in rows if r["status"] in ("merged", "applied") and names(r, None)]     # not for a rewritten screen or design text
         brief = lambda r: {"id": r["id"], "title": r["title"][:100], "status": r["status"], "plan": r["plan_id"]}  # noqa: E731
         return {"ids": changed, "sections": sorted({r["section"] for i in changed for r in (a.get(i), b.get(i)) if r}),
                 "items": [brief(r) for r in queued], "running": [brief(r) for r in running],
@@ -307,7 +329,7 @@ class PlanLifeMixin:
         aff = _life(w).get("affected")
         if not aff:
             raise ValueError("there is nothing to hold")
-        held, epics = [], []
+        held, epics, first = [], [], set()
         for it in aff["items"]:
             row = self.store.get("work_items", it["id"])
             if row and row["status"] in ("queued", "proposed"):
@@ -319,7 +341,9 @@ class PlanLifeMixin:
                 eid = next((i for i, e in w["epics"].items() if row["plan_id"] in (e.get("plans") or [])), "")
                 if eid and eid not in epics:
                     epics.append(eid)
-        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, items=[], held=held)))
+                if eid and eid == epics[0]:
+                    first.add(row["id"])          # the one epic planned again below: deadlock.py waits for these meanwhile
+        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, items=[], held=held), waiting=sorted(first)))
         self.log("wizard", f"held {len(held)} items made out of date by the change: " + ", ".join(f"#{i}" for i in held))
         again = ""
         for eid in epics[:1]:
@@ -370,9 +394,10 @@ class PlanLifeMixin:
             raise ValueError("it cannot be planned now: " + (_life(self.wizard_record()).get("replan") or {}).get("why", ""))
         return {"ok": True}
 
-    def life_leave(self):
-        """Leave them: the list is dismissed and the items stay as they are."""
-        self.wizard_update(lambda w: _life(w).update(affected=None, replan=None))
+    def life_leave(self, card="affected"):
+        """Leave them: the list is dismissed and the items stay as they are. "replan" dismisses the other card, of an
+        epic that could not be planned again; each leaves the other one standing."""
+        self.wizard_update(lambda w: _life(w).update({"replan" if card == "replan" else "affected": None}))
         return {"ok": True}
 
     def life_epic_for(self):
@@ -403,6 +428,24 @@ class PlanLifeMixin:
         finally:
             self._planner_lock.release()
 
+    def _life_built(self, w, path):
+        """Whether a look document (the build adds its shared parts there) differs from the approved text only by the
+        commits of merged items: planned and reviewed work, so no question for the user. None: an item is merging,
+        its commit is here a moment before its status, so ask again."""
+        if path not in planstages.LIVING or git_ops.git(self.repo, "status", "--porcelain", "--", path, check=False).stdout.strip():
+            return False
+        known = self._planner_hashes(w).get(path)
+        for line in git_ops.git(self.repo, "log", "-50", "--no-merges", "--format=%H %s", "--", path, check=False).stdout.splitlines():
+            at, _, subject = line.partition(" ")
+            shown = git_ops.git(self.repo, "show", f"{at}:{path}", check=False)
+            if shown.returncode == 0 and _hash(shown.stdout.replace("\r\n", "\n")) == known:
+                return True
+            item = re.match(r"#(\d+) ", subject)
+            status = (self.store.get("work_items", int(item[1])) or {}).get("status") if item else ""
+            if status not in ("merged", "applied"):
+                return None if status == "merging" else False
+        return False
+
     def _life_approved_text(self, path):
         """The text last approved: the copy AOS keeps, else the last approval's commit, else HEAD."""
         text = _load(os.path.join(self.plan_home, "approved"), path)
@@ -413,8 +456,27 @@ class PlanLifeMixin:
             text = shown.stdout.replace("\r\n", "\n") if shown.returncode == 0 else None
         return text
 
-    def life_drift(self, path, action):
-        """Take the change in (the repository's text becomes the approved one) or put the approved one back."""
+    def _life_put(self, label, path, text):
+        """Write and commit one document, or say why not now."""
+        if not self._planner_lock.acquire(blocking=False):
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        try:
+            self._planner_land({"label": f"{label} {path.rsplit('/', 1)[-1]}"}, {path: text})
+        except _Wait as e:
+            raise ValueError(f"not now: {e}")
+        finally:
+            self._planner_lock.release()
+
+    def _life_changed_line(self, path):
+        """The first line that differs from the approved text, for the drift card."""
+        old, new = (self._life_approved_text(path) or "").splitlines(), (_load(self.repo, path) or "").splitlines()
+        added, gone = [n for n in new if n.strip() and n not in old], [n for n in old if n.strip() and n not in new]
+        line = (added or gone or [""])[0].strip()
+        return f". {'It now says' if added else 'Gone'}: {line[:160]}" if line else ""
+
+    def life_drift(self, path, action, built=False):
+        """Take the change in (the repository's text becomes the approved one) or put the approved one back.
+        built: merged work made the change, so it is taken in whatever the checks say."""
         self._need_trust()
         w = self.wizard_record()
         if path not in self.life_drifted(w):
@@ -423,12 +485,14 @@ class PlanLifeMixin:
         if action == "take":
             text = _load(self.repo, path)
             docs = {rel: _load(self.repo, rel) for rel in PLAN_DOCS}
-            bad = [c for c in planform.check({k: v for k, v in docs.items() if v is not None}, w["path"], w["depth"])
+            bad = [c for c in planform.check({k: v for k, v in docs.items() if v is not None}, w["path"], w["depth"], "change")
                    if c["level"] == "error" and c["doc"] == path]
-            if bad:
+            if bad and not built:
                 raise ValueError(f"{path} would not pass the checks, so it is not taken in: "
                                  + "; ".join(f"{c['where']} {c['text']}"[:120] for c in bad[:3]))
             old = self._life_approved_text(path)
+            if not built:                      # committed, so that work started from now on sees it
+                self._life_put("take in", path, text)
             if path == planstages.PRODUCT and old:
                 affected = self.life_affected(old, text)
                 self.wizard_update(lambda w: _life(w).update(affected=affected))
@@ -444,16 +508,10 @@ class PlanLifeMixin:
             text = self._life_approved_text(path)
             if text is None:
                 raise ValueError("the approved text of this document cannot be found; take the change in instead")
-            if not self._planner_lock.acquire(blocking=False):
-                raise ValueError("the coach is still working; wait for it, or stop it")
-            try:
-                self._planner_land({"label": "restore " + path.rsplit("/", 1)[-1]}, {path: text})
-            except _Wait as e:
-                raise ValueError(f"not now: {e}")
-            finally:
-                self._planner_lock.release()
+            self._life_put("restore", path, text)
             _store(home, path, text)
-        self.log("wizard", f"{path}: " + ("the change made outside the plan was taken in" if action == "take"
+        self.log("wizard", f"{path}: " + ("what the build added was taken in" if built else
+                                          "the change made outside the plan was taken in" if action == "take"
                                           else "the approved text was put back"))
         return {"ok": True}
 
@@ -465,13 +523,15 @@ class PlanLifeMixin:
             return out
         halt = life.get("halt")
         for path in self.life_drifted(w):
-            out.append(card("wizard_drift", "wd" + path, w["created"], f"{path} was changed outside the plan",
+            if path in planstages.LIVING and self._life_by_hand.get(path) != _hash(_load(self.repo, path) or ""):
+                continue                     # the tick has yet to look whether the build made this change
+            out.append(card("wizard_drift", "wd" + path, w["created"], f"{path} was changed outside the plan{self._life_changed_line(path)}",
                             ("take", "Take the change in"), ("restore", "Put the approved one back"), path=path))
         aff = life.get("affected")
         if aff and (aff.get("items") or aff.get("merged")):
             n, m = len(aff["items"]), len(aff["merged"])
-            text = (f"The change touched {', '.join(aff['ids'])}. " + (f"{n} queued items name those sections. " if n else "")
-                    + (f"{m} merged items were built to the old text. " if m else "")
+            text = (f"The change touched {', '.join(aff['ids'])}. " + (f"{n} queued items rest on that. " if n else "")
+                    + (f"{m} merged item{' was' if m == 1 else 's were'} built to the old text. " if m else "")
                     + ("Running items are not stopped. " if aff.get("running") else ""))
             out.append(card("wizard_affected", f"wa{int(aff['ts'])}", aff["ts"], text.strip(),
                             ("hold", "Hold and plan again") if n else ("epic_for", "Plan an epic for it"),
@@ -495,15 +555,15 @@ class PlanLifeMixin:
         last = self._life_last(w)
         nxt = self._life_next(w) if last and last.get("state") == "done" else None
         if nxt and not (writing or life.get("auto") or life.get("start") or self._life_going(w)):
-            text = f"{last['id']} is finished. Next: {nxt['id']} {nxt['name']}"
+            text = f"{last['id']} is finished. Next: {nxt['id']} {nxt['name']}" + self._life_build_note()
             if halt:
                 text = f"Planning {halt['eid']}{' while you were away' if halt.get('away', True) else ''} stopped: {halt['why'][:300]}"
             act = ("start", "Start it") if not nxt["thin"] else ("plan", "Plan it")
             out.append(card("wizard_epic", f"we{nxt['id']}", last.get("ended") or w["created"], text, act,
                             ("stop", "Stop here"), epic=nxt["id"], written=not nxt["thin"]))
         elif not nxt and last and last.get("state") == "done" and not self._life_going(w) and not self._life_next(w):
-            for m in self.matters(due="release"):     # the last epic has ended: what waited for the release is asked again
-                if m["state"] in ("open", "later"):
+            for m in self.matters():     # the last epic has ended: what waited for the release or an epic is asked again
+                if (m["due"] == "release" or m["due"] in w["epics"]) and m["state"] in ("open", "later"):
                     out.append(card("wizard_matter", f"wm{m['id']}", m["ts"], f"Before the release: {m['text'][:300]}",
                                     ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),
                                     ("drop", "Does not apply"), matter=m["id"], matter_kind=m["kind"]))
@@ -531,6 +591,15 @@ class PlanLifeMixin:
         next one. Safe to run twice."""
         if w["state"] != "building" or self._draining or self.planner_busy():
             return
+        for path in self.life_drifted(w):
+            now = _hash(_load(self.repo, path) or "")
+            if self._life_by_hand.get(path) == now:
+                continue                     # looked at before: a card asks
+            built = self._life_built(w, path)
+            if built:
+                self.life_drift(path, "take", built=True)
+            elif built is False:
+                self._life_by_hand[path] = now
         life = _life(w)
         eid = life.get("start")
         if eid:

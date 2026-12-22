@@ -31,11 +31,18 @@ class DeadlockMixin:
         rows = self.store.query("SELECT id, parent_id, status, depends_on, archived, depends_on_external "
                                 "FROM work_items")
         outside = self._dead_outside(rows)
+        # Items the wizard's Hold cancelled are waited for, not dead, while their epic is planned again: while the
+        # plan is made or put off, or its card asks the user (life.replan). Otherwise they are dead as any.
+        wiz = self.wizard_record() if hasattr(self, "wizard_record") else None
+        life = (wiz or {}).get("life") or {}
+        again = life.get("replan") or getattr(self, "planning", False) or self.store.kv_get("plan_after_hold")
+        waiting = frozenset(life.get("waiting") or ()) if again else frozenset()
         deps_of = {}
         for r in rows:
             d = r["depends_on"]
             deps_of[r["id"]] = tuple(json.loads(d or "[]") if isinstance(d, str) else (d or ()))
         key = (tuple((r["id"], r["parent_id"], r["status"], deps_of[r["id"]], r["archived"]) for r in rows),
+               tuple(sorted(waiting)),
                frozenset(list(self.consulting)), tuple(sorted(outside.items())))
         hit = self.__dict__.get("_stuck_cache")
         if hit and hit[0] == key:
@@ -80,6 +87,8 @@ class DeadlockMixin:
                     dead[x] = (f"waits for #{d}, which does not exist", None)
                     continue
                 via = f", whose latest attempt #{last['id']}" if last["id"] != d else f", which"
+                if last["id"] in waiting or d in waiting:
+                    continue
                 if last["status"] == "cancelled":
                     dead[x] = (f"waits for #{d}{via} was cancelled", last["id"])
                 elif last["status"] in DEAD_END and last["id"] not in self.consulting:

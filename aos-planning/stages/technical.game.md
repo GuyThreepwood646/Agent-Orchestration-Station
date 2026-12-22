@@ -30,4 +30,5 @@ The builder is an AI session that mostly writes files and seldom opens the Unity
 - A full run can be played by a test, in seconds, twice with the same result.
 - The frame rate the design asks for has a budget: how many moving things at most, and what is reused instead of made and destroyed.
 - No "consider", "could" or "if needed": a choice, or an open matter with who decides and when.
-- Level 2 headings, unique, under 60 characters, with no ";", "#" or numbering; 1,500 characters a section, 3,000 at most. Each section stands alone.
+- Level 2 headings, unique, under 60 characters, with no ";", "#" or numbering. Split a section over 1,500 characters into level 3 parts of 1,500 at most, 3,000 in all. Each section stands alone.
+- A requirement or look document that must change is not yours to edit: put it in "matters" as a risk due design, blocking, and say Readiness settles it; the user edits nothing and reopens nothing.

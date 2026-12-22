@@ -19,6 +19,7 @@ DESIGN_BRIEF = "docs/design-brief.md"
 ART_BIBLE = "docs/art-bible.md"
 ARCHITECTURE = "docs/planning/architecture.md"
 EPICS = "docs/planning/epics.md"
+LIVING = (UI_GUIDE, ART_BIBLE)     # the build adds to these as it makes shared parts
 
 # A document's template in aos-planning/templates/; {path} is "app" or "game".
 TEMPLATES = {BRIEF: "brief.md", PRODUCT: "product.{path}.md", UX: "ux.md", UI_GUIDE: "ui-guide.md",
