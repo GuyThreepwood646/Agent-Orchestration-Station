@@ -1195,6 +1195,38 @@ def no_final_message(result):
     return (result or "").startswith(NO_FINAL_MESSAGE)
 
 
+def refused_action(text):
+    """What an Antigravity run was refused, as "read_file on <path>", when its result line carries denied_actions
+    and an empty response (headless mode cannot ask, so the run ended with nothing), else "". The path is the one
+    the last failed call of that tool named; none is shown when the log has none."""
+    refused, tool_path = "", {}
+    for line in strip_terminal_codes(text or "").splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        su = obj.get("step_update")
+        if isinstance(su, dict) and su.get("step_type") == "tool" and su.get("state") == "ERROR":
+            params = (su.get("tool_info") or {}).get("parameters") or {}
+            path = next((str(v) for k, v in params.items() if k in ("Path", "AbsolutePath", "path", "file_path")), "")
+            if path:
+                tool_path[su.get("tool_name")] = path
+        res = obj.get("result")
+        if obj.get("event") == "result" and isinstance(res, dict):
+            denied = res.get("denied_actions")
+            if isinstance(denied, list) and denied and isinstance(denied[0], dict) \
+                    and not str(res.get("response") or "").strip():
+                action = str(denied[0].get("action") or denied[0].get("display_name") or "an action")
+                refused = f"{action} on {tool_path[action]}" if action in tool_path else action
+            else:
+                refused = ""
+    return refused
+
+
 def reports_json(provider):
     """True when the CLI reports its run as JSON (Claude Code and Antigravity: --output-format json or
     stream-json; Codex: --json), so a log with no result means the run did not finish."""

@@ -3690,7 +3690,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             use = ""                     # the resumed conversation already holds the skills in its first brief
         tail = ""
         if report:
-            bg = self.policy.brief_background() + self.worker_records_note()
+            bg = self.policy.brief_background() + self.worker_records_note(item, hook_kind(prov) == "agy")
             rules = providers.REPORT_BRIEF.format(
                 task_type=item["task_type"],
                 background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
@@ -3923,7 +3923,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             writing = "\n## Writing tests\n" + testing.rules(self.cfg, self.repo, self.packs_active()) + "\n"
             tests += ("\n\n### Existing tests that already touch these files\n"
                       + (inv or "(none found by name; search the test folders before adding one)"))
-        bg = self.policy.brief_background() + self.worker_records_note()
+        bg = self.policy.brief_background() + self.worker_records_note(item, hook_kind(prov) == "agy")
         rules = providers.IMPLEMENTER_RULES.format(
             brief=providers.BRIEF_NAME, writing_tests=writing, never_run=self._never_run(self.cfg["task_types"].get(item["task_type"]) or {}),
             report_extra=self._report_extra(item),
@@ -5192,8 +5192,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         path. The first is retried as an infrastructure retry (limited by infra_retries); it names the action and path."""
         if _refused_commands(out):
             return False                                    # a refused command has its own card (a one-click allow)
-        refused = ""
-        if providers.no_final_message(result):
+        refused = providers.refused_action(out)
+        if refused:
+            why = f"the CLI refused {refused}; headless mode cannot ask, so it was not the model's failure"
+        elif providers.no_final_message(result):
             root = self._root(item)["id"]
             if self.store.kv_get(f"no_report_resend:{root}"):
                 return False
@@ -5201,7 +5203,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         else:
             return False
         resend = bool(conv and s["worktree"] and os.path.isdir(s["worktree"]) and not git_ops.is_lane(s["worktree"])
-                      and (self.cfg["providers"].get(s["provider"]) or {}).get("resume_args"))
+                      and (self.cfg["providers"].get(s["provider"]) or {}).get("resume_args") and not refused)
         if not resend and self._session_changes(s):
             return False        # nothing can be resent and the worktree holds this session's work: it goes on to review
         if not refused:

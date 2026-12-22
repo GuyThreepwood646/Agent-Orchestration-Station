@@ -220,9 +220,13 @@ class ChapterMixin(RulesMixin):
         r.budgets.update(rc.get("budgets") or {})
         return r
 
-    def worker_records_note(self):
+    INLINE_KNOWLEDGE = 6000
+
+    def worker_records_note(self, item=None, inline=False):
         """For implementer and report briefs: where the project's curated knowledge is, to read only. It
-        names the chapter's knowledge file, so it is the same for every brief of one chapter."""
+        names the chapter's knowledge file, so it is the same for every brief of one chapter. inline (an
+        Antigravity session, which headless mode refuses to let read a file outside its worktree): the parts
+        of that file that bear on the item are pasted into the brief instead, up to INLINE_KNOWLEDGE characters."""
         root = os.path.join(self.cfg.dir, "records")
         if not self.records_on() or not os.path.isdir(root):
             return ""
@@ -233,10 +237,35 @@ class ChapterMixin(RulesMixin):
                 across = f" Lessons about how the workspace's repositories fit together are in {shared}."
         rows = self.store.query("SELECT title FROM chapters WHERE ended IS NULL ORDER BY id DESC LIMIT 1")
         know = os.path.join(root, "knowledge", slug(rows[0]["title"]) + ".md") if rows else ""
+        if inline and know and os.path.isfile(know) and item is not None:
+            return ("\n\nThe project's curated records are kept outside your worktree, which you cannot read. What "
+                    "earlier work established and what was tried and dropped, the parts that bear on your item:\n\n"
+                    + self._bearing_knowledge(know, item) + across)
         return ("\n\nThe project's curated records are in " + root + " (read them; never change them: AOS keeps them). "
                 + (f"{know} holds what earlier work established and what was tried and dropped. " if know and
                    os.path.isfile(know) else "")
                 + "Read the parts that bear on your item before you start." + across)
+
+    def _bearing_knowledge(self, path, item):
+        """The sections of a knowledge file that share the most words with the item's title, description and files,
+        in file order, whole, until INLINE_KNOWLEDGE characters; the start of the file when none shares a word."""
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            return "(unreadable)"
+        parts = re.split(r"(?m)^(?=#{1,3} )", text)
+        want = set(re.findall(r"[a-z][a-z0-9_]{3,}", " ".join(
+            [item["title"] or "", item["description"] or ""] + [str(f) for f in item["files"] or []]).lower()))
+        scored = sorted(((len(want & set(re.findall(r"[a-z][a-z0-9_]{3,}", p.lower()))), -i, i) for i, p in enumerate(parts)),
+                        reverse=True)
+        chosen, used = [], 0
+        for score, _, i in scored:
+            if score and used + len(parts[i]) <= self.INLINE_KNOWLEDGE:
+                chosen.append(i)
+                used += len(parts[i])
+        if not chosen:
+            return text[:self.INLINE_KNOWLEDGE].rstrip() + ("\n(cut)" if len(text) > self.INLINE_KNOWLEDGE else "")
+        return "\n".join(parts[i].rstrip() + "\n" for i in sorted(chosen)).rstrip()
 
     def records_on(self):
         return (self.cfg.data.get("records") or {}).get("enabled", True)
