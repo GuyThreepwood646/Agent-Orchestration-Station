@@ -161,7 +161,7 @@ assert json.load(open(os.environ["AOS_SETTINGS"]))["telegram"]["chat_id"] == 42
 
 # 2. A question goes to the phone; replying answers it and the item carries on.
 qid = e.create_item("ask qq", "", "t", ["q.py"])
-wait(lambda: sent_like("asks:"))
+wait(lambda: sent_like("asks:"), timeout=90)   # a session end runs several git commands; slow on a loaded machine
 qmsg = 1000 + SENT.index(sent_like("asks:")[0]) + 1
 assert "return 1 or 2" in sent_like("asks:")[0]["text"]
 incoming("hello again", chat=7)                          # a stranger is still ignored

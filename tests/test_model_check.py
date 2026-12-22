@@ -103,7 +103,8 @@ app = appmod.App()
 e = app.open(repo)
 c = e.cfg.data
 c["providers"]["fake"] = {"kind": "agent", "cmd": [PY, FAKE], "prompt_via": "stdin", "local": False,
-                          "max_concurrent": 10, "hooks": "", "model_check": True}
+                          "max_concurrent": 10, "hooks": "", "model_check": True,
+                          "effort_args": ["--effort", "{effort}"]}
 c["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.1, "ram_gb": 0.1, "vram_gb": 0,
                          "tiers": {x: {"provider": "fake", "model": ASKED} for x in ("cheap", "mid", "top")}}}
 c["routing_log"] = ""
