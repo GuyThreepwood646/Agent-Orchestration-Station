@@ -41,7 +41,7 @@ Needs you asks once ("This looks like a web app: turn on these packs?") with the
 line on what each pack adds. Until you answer, AOS uses what it found. Repositories opened before packs
 existed were moved to the packs that match what they use, so a Unity project kept all its task types.
 
-**Changing packs.** Settings has a **Packs** row of tick boxes (hover a pack for what it adds); tick or
+**Changing packs.** Settings, **Project** has **Packs**, a row of tick boxes (hover a pack for what it adds); tick or
 untick and press Save. Software stays on. The task types of packs that are off are hidden in the Task
 types table, which has a **Show all task types** box if you want to see them.
 
@@ -50,7 +50,7 @@ only stores which are on: `"packs": ["software", "web"]`, or `null` while you ha
 
 ## Requirements and install prompts
 
-Settings has a **Requirements** section listing every program the packs that are on need. Each one is
+Settings, **Tools** has a **Requirements** section listing every program the packs that are on need. Each one is
 marked found (with its path and version) or missing, and a missing one shows:
 
 - what it is and why the pack wants it;
@@ -105,7 +105,7 @@ AOS installs nothing else for you: for everything else it shows the link and the
 ## Preparing each worktree
 
 A new worktree starts bare: no `node_modules`, no `.env`, no local database, and two dev servers that both
-want port 3000 collide. The **Preparing worktrees** section of Settings (`worktree_setup` in config) fixes
+want port 3000 collide. The **Worktrees** page of Settings (`worktree_setup` in config) fixes
 that. Everything is off until you fill it in. It applies to item worktrees, the Unity lane and the
 integration worktree that runs batch tests. AOS does the work, never the agent, and the session starts
 only after it succeeded.
@@ -212,14 +212,15 @@ are off.
 a session names it.
 
 **Where pictures go.** `<worktree>\.aos-scratch\evidence\`. They move to `.aos\evidence\item<id>\` when the
-session ends, like other evidence, and are deleted with the item. Judge one with
+session ends, like other evidence, and are deleted with the item. You can [see them on the
+dashboard](game-dev.md#screenshots-and-the-look-command). Judge one with
 `look.py check <image> --check "..."` or `look.py ask <image> "<question>"`; the session never opens it. Each
 call is also logged to `.aos\logs\browse.log`.
 
 ## The dev server
 
 Pictures and end-to-end checks need the app running. With a `dev_server` command set, AOS starts it in the
-worktree, not the agent, and stops it when the session ends. The **Dev server** block in Settings (shown
+worktree, not the agent, and stops it when the session ends. **Dev server** in Settings, **Testing** (shown
 while the Web pack is on) holds the fields:
 
 | Field in config | Settings label | Default | What it does |
@@ -228,6 +229,7 @@ while the Web pack is on) holds the fields:
 | `url` | Address | `http://127.0.0.1:{port}/` | AOS waits until this answers. Any HTTP status counts as up. It must be on this machine (`localhost`, `127.0.0.1` or `::1`) |
 | `start_timeout_s` | Start timeout | `60` (1 to 3600 seconds) | How long to wait for the address to answer |
 | `for_types` | Task types | `ui`, `visual-check`, `feature-review`, `e2e` | The task types whose sessions get the dev server |
+| `screens` | Pictured pages | empty (none) | Up to 20 routes, such as `/settings`, that AOS pictures for [Current look](#current-look) each time a batch lands |
 | `for_batch` | Batch checks | off | Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as `npx playwright test` can run against it |
 
 Setting a command turns worktree ports on (`worktree_setup.ports.enabled`), because the server needs a port
@@ -250,6 +252,29 @@ With `for_batch` on, the server is started in the integration worktree before th
 not start, the batch stops with an error ("the dev server did not start", with the end of the server's log
 in the batch log), the accepted items go back to ready, and automatic batches wait 10 minutes or a manual
 **Merge and test**. The server is stopped when the checks end, whatever the result.
+
+## Current look
+
+The **Current look** panel on the Work tab shows the newest picture of each screen of the merged app or game, not
+every screenshot. It starts folded, and stays open once you open it. Screens are grouped by the run that pictured
+them, with its date and how many changes have landed since, so one group can be older than another. Click a picture to
+see it full size: the arrows beside it (or the left and right keys) go to the next screen, and its last 10 pictures are in a strip below (up and down).
+**Hide**, shown when you point at a screen, leaves it out. The panel appears once there is a picture or a page to
+take one of.
+
+Pictures come from merged code only, and they are sent to your browser only, so they cost no tokens:
+
+- **Web apps.** List pages under **Pictured pages**. After a batch lands, AOS starts the dev server from the merged
+  code in the integration worktree, pictures each page at 1280x800 with `browse.py`, and stops the server. **Take
+  pictures now** does it at once. The next batch waits until this is done. A page that fails is named on the panel
+  and never affects the batch. It needs Playwright (Requirements) and does not run in Local Mode.
+- **Games, and any project.** When a `playtest`, `integration-check`, `scene-check`, `visual-check` or
+  `feature-review` session reports, its pictures become the newest of the screens they are named after, so a
+  playtest kit that names its captures the same way each time builds up a history. AOS never starts Unity just for
+  pictures. Contact sheets, bursts and marked differences are left out.
+
+Small copies are kept in `.aos\screens\` (60 screens), apart from the evidence, so they stay when old items are
+deleted.
 
 ## What a web session is told
 

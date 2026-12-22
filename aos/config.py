@@ -482,7 +482,9 @@ DEFAULTS = {
     # worktree's own port (setting a command turns worktree ports on). url: {port} too; any HTTP status counts
     # as up. A command is a command, so the trust rule covers it (GATED).
     "dev_server": {"command": "", "url": "http://127.0.0.1:{port}/", "start_timeout_s": 60,
-                   "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False},
+                   "for_types": ["ui", "visual-check", "feature-review", "e2e"], "for_batch": False,
+                   # Pages AOS pictures for Current look after a batch lands (aos/screens.py), as routes: "/settings".
+                   "screens": []},
     "test_timeout_minutes": 30,
     # Tickets named in a goal (aos/trackers/jira.py): AOS fetches them and hands the planner a text file. Off until
     # Jira is set up in Settings (the site, email and token are app settings, not repo config).
@@ -1117,6 +1119,16 @@ def _consult_to_orchestrator(loaded):
     return loaded
 
 
+def tidy_routes(v):
+    """dev_server.screens cleaned: at most 20 different routes, each a path on the project's own server."""
+    out = []
+    for r in v if isinstance(v, list) else []:
+        r = r.strip() if isinstance(r, str) else ""
+        if r.startswith("/") and not r.startswith("//") and "\\" not in r and r not in out:
+            out.append(r)
+    return out[:20]
+
+
 def tidy(data):
     """Coerce the values the dashboard puts into its HTML to their types, keep effort levels to the known
     ones, and give an older protect list the protections added since. Changes data in place."""
@@ -1167,6 +1179,7 @@ def tidy(data):
         v = dv.get("for_types")
         dv["for_types"] = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else list(base["for_types"])
         dv["for_batch"] = bool(dv.get("for_batch", False))
+        dv["screens"] = tidy_routes(dv.get("screens"))
         if dv["command"] and isinstance(ws, dict):
             ws["ports"]["enabled"] = True             # the server gets its own port from the worktree's ports
     rt = data.get("remote_tests")

@@ -59,7 +59,7 @@ Google to transcribe). Win+H, Windows dictation, works in any text box too.
 
 Read aloud can use a copy of a real voice, yours or anyone's who
 agrees, made on this PC with Chatterbox (MIT licence) from a recording. Nothing leaves this PC.
-Set it up in Settings under "Read aloud voice":
+Set it up in Settings, Voice:
 
 1. **Install** the engine: a one-time download of about 8 GB into `voice\` (PyTorch with CUDA
    4.3 GB, the model 3 GB). It's quick with an NVIDIA graphics card, and works without one but

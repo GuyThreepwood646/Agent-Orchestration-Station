@@ -100,7 +100,7 @@
   #services { margin-top: 16px !important; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink2); }
 
   /* Tables */
-  .tablewrap, .ttwrap { overflow-x: auto; }
+  .tablewrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px 8px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
   td { padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -181,23 +181,119 @@
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .row > .shrink { flex: 0 0 auto; }
-  /* A row with many controls wraps to a second line instead of widening the page (Settings at 1024 px). */
+  /* A row with many controls wraps to a second line instead of widening the page. */
   .row { flex-wrap: wrap; row-gap: 8px; }
-  .row.pm > .modelSel { flex: 1 1 14em; min-width: 0; }
   .row > label.muted, .row > span.muted { font-size: 13px; }
   .lblw { width: 120px; color: var(--ink2) !important; }
   .hint { font-size: 12px; color: var(--muted); margin: -4px 0 4px 128px; line-height: 1.5; max-width: 80ch; }
   @media (max-width: 760px) { .hint { margin-left: 0; } .lblw { width: 100%; } }
-  .tt td input, .tt td select { padding: 0 8px; height: 30px; }
-  .tt select.provSel { min-width: 120px; }
-  .tt input[data-f="name"] { min-width: 120px; }
-  .tt select[data-f="default_tier"] { min-width: 80px; }
-  .tt select.modelSel { min-width: 240px; }
+  /* Settings: categories on the left, one category at a time. In a group the name and what it is for sit
+     beside its fields; labels, fields and units each keep to one column. --head is the top bar's height. */
+  main > div.set[data-pane] { grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .set [hidden] { display: none !important; }
+  .setnav { position: sticky; top: calc(var(--head, 110px) + 16px); display: grid; gap: 2px; max-height: calc(100vh - var(--head, 110px) - 32px); overflow-y: auto; }
+  .setnav .nh { font-size: 12px; color: var(--muted); padding: 0 12px; margin: 20px 0 4px; }
+  .setnav .nh:first-child { margin-top: 4px; }
+  .setnav button { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; padding: 0 12px; border: none; border-radius: var(--r); background: none; color: var(--ink2); font: inherit; text-align: left; cursor: pointer; white-space: nowrap; transition: color .15s var(--ease), background-color .15s var(--ease); }
+  .setnav button:hover { color: var(--ink); background: var(--raised); }
+  .setnav button:focus-visible { outline-offset: -2px; }
+  .setnav button.on { color: var(--ink); background: var(--raised); box-shadow: inset 0 0 0 1px var(--line2); font-weight: 500; }
+  .ns { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ns.ok, .ns.warn { display: inline-flex; align-items: center; gap: 6px; }
+  .ns.ok { color: var(--ink2); }
+  .ns.ok::before, .ns.warn::before, .lamp { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; }
+  .ns.ok::before, .lamp.ok { background: var(--ok); }
+  .setbody { min-width: 0; }
+  .setpage { container-type: inline-size; padding-bottom: 8px; }
+  .setpage > h2 { font-size: 20px; font-weight: 500; margin: 0 0 16px; }
+  .setpage > h2:has(+ .lead) { margin-bottom: 4px; }
+  .lead { margin: 0 0 16px; color: var(--ink2); max-width: 76ch; }
+  .grp { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px 40px; padding: 24px 0; border-top: 1px solid var(--line); scroll-margin-top: calc(var(--head, 110px) + 16px); }
+  .gh h3 { font-size: 14px; font-weight: 500; margin: 0 0 4px; }
+  .gh p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); max-width: 64ch; }
+  .gb { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; min-width: 0; max-width: 720px; overflow-wrap: anywhere; }
+  .gb.sub { padding-left: 24px; }
+  .inset { padding: 16px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg); }
+  .sf { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 4px 16px; align-items: center; }
+  .sf.top { align-items: start; }
+  .sf.top > .sk { padding-top: 8px; }
+  .sf.top > .stack > .sw:first-child { min-height: 36px; }
+  .gb.sub .sf { grid-template-columns: 136px minmax(0, 1fr); }
+  .sk { color: var(--ink2); justify-self: start; }
+  /* A dotted underline: hovering says more. */
+  .set :is(.sk, .sw):is([title], [data-tip-title]) { text-decoration: underline dotted var(--line2); text-underline-offset: 4px; }
+  .set .sk:is([title], [data-tip-title]) { cursor: help; }
+  .sc { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  .sc.wide { gap: 8px 16px; }
+  .sc.end { justify-content: flex-end; margin: 12px 0; }
+  .sc .grow { flex: 1 1 200px; }
+  .sc > input, .sc > select, .sc > textarea { flex: 1 1 200px; width: auto; min-width: 0; }
+  .set .n { flex: 0 0 auto; width: 104px; }
+  .set .m { flex: 0 1 auto; width: 240px; }
+  .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+  .sw { justify-self: start; }
+  .su { font-size: 13px; color: var(--muted); }
+  .su:empty { display: none; }
+  .setpage .note { padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .set .mono:is(input, textarea) { font-family: var(--mono); font-size: 12px; }
+  .set .pm { display: grid; grid-template-columns: 128px minmax(0, 1fr) 144px; gap: 8px; }
+  .set .pm > select { width: 100%; }
+  .adv > summary { width: fit-content; cursor: pointer; font-size: 13px; color: var(--ink2); padding: 4px 0; }
+  .adv > summary:hover { color: var(--ink); }
+  .adv[open] > summary { margin-bottom: 12px; }
+  #provCaps { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+  #provCaps label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink2); }
+  #provCaps input { width: 72px; }
+  #packsBoxes { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .list { display: grid; gap: 12px; }
+  .list:empty { display: none; }
+  .list b { font-weight: 500; }
+  /* One line per task type and per program; the fields open under it. */
+  .ttbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .tthead, .tti > summary { display: grid; grid-template-columns: 152px 264px minmax(0, 1fr) 80px; gap: 16px; padding: 0 12px 0 32px; align-items: center; }
+  .tthead { font-size: 12px; color: var(--muted); padding-bottom: 8px; }
+  .tti, .req { border-top: 1px solid var(--line); }
+  .req:first-child { border-top: none; }
+  .tti > summary, .req > summary { position: relative; cursor: pointer; list-style: none; transition: background-color .12s var(--ease); }
+  .tti > summary { height: 40px; }
+  .tti > summary::-webkit-details-marker, .req > summary::-webkit-details-marker { display: none; }
+  .tti > summary::before, .req > summary::before { content: ""; position: absolute; left: 12px; top: 50%; width: 6px; height: 6px; margin-top: -4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+  .tti[open] > summary::before, .req[open] > summary::before { transform: rotate(45deg); }
+  .tti > summary:hover, .tti[open] > summary, .req > summary:hover { background: var(--raised); }
+  .tti > summary > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
+  .tti > summary > .tn { font-size: 14px; font-weight: 500; color: var(--ink); }
+  .tti > summary > .tm { color: var(--ink2); }
+  .tti > summary > .tp { text-align: right; }
+  .tti > .gb { padding: 16px 12px 24px 32px; max-width: 800px; }
+  .req > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 40px; padding: 4px 12px 4px 32px; }
+  .req > summary b { font-weight: 500; }
+  .req > summary .st { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); white-space: nowrap; }
+  .req > div { display: grid; gap: 8px; padding: 4px 12px 16px 32px; font-size: 13px; }
+  /* Only while there are unsaved edits. */
+  #setBar { position: sticky; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 8px; margin-top: 16px; padding: 12px 12px 12px 24px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-card); box-shadow: var(--shadow-float); }
+  #setBar > span { flex: 1; }
+  @container (max-width: 820px) { .grp { grid-template-columns: minmax(0, 1fr); } }
+  @container (max-width: 640px) {
+    .tthead { display: none; }
+    .tti > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .tti > summary > .ta, .tti > summary > .tp { display: none; }
+  }
+  @container (max-width: 520px) {
+    .sf, .gb.sub .sf, .set .pm { grid-template-columns: minmax(0, 1fr); }
+    .sf.top > .sk { padding-top: 0; }
+  }
+  @media (max-width: 860px) {
+    main > div.set[data-pane] { gap: 12px; }
+    main > div.set[data-pane] { grid-template-columns: minmax(0, 1fr); }
+    .setnav { position: static; display: flex; overflow-x: auto; }
+    .setnav .nh { display: none; }
+    .setnav button { flex: none; }
+  }
   .hidden { display: none; }
 
   /* Requirements rows: long paths, reasons and commands wrap instead of widening the page. */
   #reqList { min-width: 0; max-width: 100%; }
-  #reqList .req { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+  #reqList .req { min-width: 0; overflow-wrap: anywhere; }
   #reqList .req .mono { white-space: pre-wrap; overflow-wrap: anywhere; }
 
   /* Needs you */
@@ -298,6 +394,65 @@
   #modalSteps .res .h { padding: 8px 12px; font-weight: 600; }
   #modalSteps .res .body { padding: 0 12px 12px; white-space: pre-wrap; }
   #modalSteps .note { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  /* Pictures sessions kept as evidence: under a log step, in an item's gallery, on Needs you cards and in Current
+     look. The picture carries the color; its caption is quiet text under it, with no box around the two. */
+  .shots { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
+  .shot { width: 176px; min-width: 0; padding: 0; border: none; background: none; color: var(--ink2); cursor: pointer; text-align: left; font: inherit; font-size: 12px; line-height: 16px; border-radius: var(--r); }
+  .shot img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: top; background: var(--sunk); border-radius: var(--r); box-shadow: 0 0 0 1px var(--line2); transition: box-shadow .15s var(--ease); }
+  .shot:hover img { box-shadow: 0 0 0 1px var(--muted); }
+  .shot:hover { color: var(--ink); }
+  .shot > span { display: block; padding-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shot.gone img { opacity: .4; }
+  .shotSet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .shotSet b { font-weight: 500; color: var(--ink); }
+  /* A check's step in a log: the picture, and beside it what look.py said about it. */
+  #modalSteps .shots { margin-bottom: 16px; }
+  .shotStep { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 16px; }
+  .shotStep .said { flex: 1 1 280px; min-width: 0; margin: 8px 0; font-size: 13px; line-height: 20px; color: var(--ink2); overflow-wrap: anywhere; }
+  .shotStep .said .bad { color: var(--bad); }
+  .shotStep .said .warn { color: var(--warn); }
+  /* Current look: one set per capture run, so its date and age are said once and not under every picture. */
+  #screens .set + .set { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+  #screens .set .lamp { align-self: center; width: 8px; height: 8px; margin-right: -4px; border-radius: 50%; border: 1px solid var(--muted); }
+  #screens .set .lamp.on { background: var(--ok); border-color: var(--ok); }
+  #screens .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(208px, 1fr)); gap: 16px; margin: 12px 0 0; }
+  #screens .screen { position: relative; min-width: 0; }
+  #screens .shot { display: block; width: 100%; font-size: 13px; line-height: 20px; }
+  #screens .screen:is(:hover, :focus-within, .off) .shot > span { padding-right: 48px; }     /* room for Hide */
+  #screens .shot .route { font-family: var(--mono); font-size: 12px; }
+  #screens .hide { position: absolute; right: 0; bottom: 0; height: 20px; padding: 0 4px; border: none; border-radius: 4px; background: none; font: inherit; font-size: 12px; line-height: 20px; color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .15s var(--ease), color .15s var(--ease); }
+  #screens .screen:hover .hide, #screens .hide:focus-visible { opacity: 1; }
+  #screens .hide:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+  #screens .screen.off .shot { opacity: .5; }
+  #screens .screen.off .hide { opacity: 1; }
+  @media (hover: none) { #screens .hide { opacity: 1; } #screens .shot > span { padding-right: 48px; } }
+  #screens .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
+  #screens .foot:empty { display: none; }
+  /* The full-size viewer. */
+  #shotBox { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; background: var(--bg); color: var(--ink); }
+  #shotBox .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #shotBox .name { min-width: 0; flex: 1 1 240px; }
+  #shotBox .name b { display: block; font-size: 15px; line-height: 20px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #shotBox .name span { display: block; font-size: 12px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #shotBox .ctl { display: flex; align-items: center; gap: 8px; flex: none; }
+  #shotBox .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 4px; }
+  #shotBox .stage { position: relative; flex: 1; min-height: 0; display: flex; }
+  #shotBox .view { flex: 1; min-width: 0; overflow: auto; display: flex; padding: 24px 72px; }
+  #shotBox .step { position: absolute; top: 50%; margin-top: -20px; width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line2); border-radius: var(--r); background: var(--panel); color: var(--ink); cursor: pointer; transition: background-color .15s var(--ease); }
+  #shotBox .step:hover { background: var(--raised); }
+  #shotBox .step:disabled { opacity: .35; cursor: default; background: var(--panel); }
+  #shotBox.one .step { display: none; }
+  #shotPrev { left: 16px; }
+  #shotNext { right: 24px; }     /* clear of the scrollbar at actual size */
+  @media (max-width: 700px) { #shotBox .view { padding: 16px; } #shotPrev { left: 8px; } #shotNext { right: 8px; } }
+  #shotBox .view img { margin: auto; max-width: 100%; max-height: 100%; border-radius: 4px; }
+  #shotBox .view.actual img { max-width: none; max-height: none; }
+  #shotStrip { display: flex; gap: 12px; padding: 12px 24px; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line); }
+  #shotStrip:empty { display: none; }
+  #shotStrip .shot { width: 112px; flex: none; }
+  #shotStrip .shot > span { padding-top: 4px; font-variant-numeric: tabular-nums; }
+  #shotStrip .shot.on { color: var(--ink); }
+  #shotStrip .shot.on img { box-shadow: 0 0 0 2px var(--accent); }
   #modal pre { margin: 0; padding: 16px; overflow: auto; flex: 1; font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--ink2); }
 
   /* Reports: figures, then one chart drawn with care. */
@@ -347,12 +502,13 @@
   #errBar { color: var(--bad); white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
   #devMsg { color: var(--muted); font-size: 12px; }
 
-  #modelsNote, #packsNote, #policyNote, #vgacNote, #toolsNote, #wsProblems { font-size: 12px; line-height: 1.5; }
+  #wsProblems { font-size: 13px; }
+  #wsProblems:empty { display: none; }
   button.b.warn { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
   button.b.warn:hover { background: color-mix(in srgb, var(--bad) 10%, transparent); }
   [data-pane="files"] section > div { overflow-x: auto; min-width: 0; }
   .need-age { font-size: 12px; margin-right: 4px; }
-  #packsBoxes label, #needsList label { gap: 8px; }
+  #needsList label { gap: 8px; }
   /* Help: an info icon on each section heading, and one tooltip for every [title] and [data-tip]. */
   .info { display: inline-flex; width: 16px; height: 16px; flex: none; vertical-align: -3px; margin-left: 2px; border-radius: 50%; cursor: help; color: var(--muted); transition: color .15s var(--ease); }
   .info::before { content: ""; width: 16px; height: 16px; background: currentColor;
@@ -411,7 +567,7 @@
 
 <main>
   <div id="pauseBanner" class="hidden" role="status"></div>
-  <section>
+  <section id="machinePanel">
     <h2>Machine <span class="info" tabindex="0" role="img" aria-label="How busy this PC is. AOS starts a new agent only when there is enough free CPU, memory and graphics memory for it. The amber mark on a bar is what running agents have set aside." data-tip="How busy this PC is. AOS starts a new agent only when there is enough free CPU, memory and graphics memory for it. The amber mark on a bar is what running agents have set aside."></span></h2>
     <div class="meters" id="meters"></div>
     <div id="services" style="margin-top:10px;font-size:13px"></div>
@@ -512,6 +668,11 @@
       </section>
     </div>
 
+    <section id="screensPanel" style="display:none">
+      <h2 class="fold" data-fold="screens" data-remember="1" title="Show or hide"><span class="arrow"></span> Current look <span class="info" tabindex="0" role="img" aria-label="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them." data-tip="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them."></span> <span id="screensCount" class="sub"></span></h2>
+      <div id="screensBody"><div id="screens"></div></div>
+    </section>
+
     <section>
       <h2 class="fold" data-fold="items" title="Show or hide"><span class="arrow"></span> Work items <span class="info" tabindex="0" role="img" aria-label="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it." data-tip="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it."></span> <span id="itemsCount" class="sub"></span></h2>
       <div id="itemsBody">
@@ -598,443 +759,440 @@
       
       <div id="recHistory" class="tablewrap"></div></section>
   </div>
-  <div data-pane="settings" class="hidden">
-    <section id="loadoutSec">
-      <h2>Loadouts <span class="info" tabindex="0" role="img" aria-label="A loadout is a named set of routing: the provider, model, effort and skills of each task type, and the orchestrator and review settings. Apply switches them all in one step, and shows what would change first. AOS: loadouts are built in and read-only." data-tip="A loadout is a named set of routing: the provider, model, effort and skills of each task type, and the orchestrator and review settings. Apply switches them all in one step, and shows what would change first. AOS: loadouts are built in and read-only."></span></h2>
-      <div class="form">
-        <div class="row"><label class="shrink muted lblw">Loadout</label>
-          <select id="loPick" style="width:auto;min-width:280px"></select>
-          <span id="loState" class="muted"></span></div>
-        <div class="row"><label class="shrink muted lblw">About</label><span id="loAbout" class="muted" style="flex:1"></span></div>
-        <div class="row"><label class="shrink muted lblw">Actions</label>
-          <button class="b primary shrink" id="loApply">Apply</button>
-          <button class="b shrink" id="loSaveAs">Save current as...</button>
-          <button class="b shrink" id="loUpdate">Update</button>
-          <button class="b shrink" id="loRename">Rename</button>
-          <button class="b shrink" id="loDelete">Delete</button>
-          <button class="b shrink" id="loExport">Export</button>
-          <button class="b shrink" id="loImport">Import</button></div>
-        <div class="muted" id="loNote" style="white-space:pre-wrap"></div>
+  <div data-pane="settings" class="hidden set">
+    <div id="setNav" class="setnav" role="navigation" aria-label="Settings categories">
+      <div class="nh">This project</div>
+      <button data-go="models">Models</button>
+      <button data-go="types">Task types <span class="ns" id="ttCount"></span></button>
+      <button data-go="automation">Automation</button>
+      <button data-go="project">Project</button>
+      <button data-go="testing">Testing</button>
+      <button data-go="worktrees">Worktrees</button>
+      <button data-go="tools">Tools <span class="ns" id="nsTools"></span></button>
+      <button data-go="git">Git and clean-up</button>
+      <div class="nh">Every project</div>
+      <button data-go="phone">Phone <span class="ns" id="nsPhone"></span></button>
+      <button data-go="jira">Jira <span class="ns" id="nsJira"></span></button>
+      <button data-go="voice">Voice <span class="ns" id="nsVoice"></span></button>
+      <div class="nh">Advanced</div>
+      <button data-go="raw">All settings (JSON)</button>
+    </div>
+    <div class="setbody">
+
+    <section class="setpage" data-set="models">
+      <h2>Models</h2>
+      <div class="grp">
+        <div class="gh"><h3>Who does what</h3><p>The orchestrator plans, the reviewer checks. Each task type picks its own implementer. Stronger models cost more.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="orchProv" title="Plans the work, answers consults and answers the chat, in one conversation per chapter.">Orchestrator</label>
+            <div class="sc pm">
+              <select id="orchProv" class="provSel" aria-label="Orchestrator provider"></select>
+              <select id="orchModel" class="modelSel" aria-label="Orchestrator model"></select>
+              <select id="orchEff" class="effSel" title="Reasoning effort. Higher thinks longer and costs more."></select></div></div>
+          <div class="sf top"><label class="sk" for="revOn" title="Reads each finished item before it can merge, and sends it back if something is wrong.">Reviewer</label>
+            <div class="stack">
+              <label class="sw"><input type="checkbox" id="revOn"> Review every item before it merges</label>
+              <div class="sc pm" data-when="#revOn">
+                <select id="revProv" class="provSel" aria-label="Reviewer provider"></select>
+                <select id="revModel" class="modelSel" aria-label="Reviewer model"></select>
+                <select id="revEff" class="effSel" title="Reasoning effort. Higher thinks longer and costs more."></select></div></div></div>
+          <div class="sf top"><label class="sk" for="optSame" title="The agent behind Reports, Draw inferences and suggest optimizations.">Optimizer</label>
+            <div class="stack">
+              <label class="sw" title="Use the orchestrator's provider, model and effort"><input type="checkbox" id="optSame"> Same as orchestrator</label>
+              <div class="sc pm" id="optRow" data-when="#optSame=">
+                <select id="optProv" class="provSel" aria-label="Optimizer provider"></select>
+                <select id="optModel" class="modelSel" aria-label="Optimizer model"></select>
+                <select id="optEff" class="effSel" title="Reasoning effort. Higher thinks longer and costs more."></select></div></div></div>
+          <div class="sf"><span class="sk"></span><div class="sc"><button class="b" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button><span class="su" id="modelsNote"></span></div></div>
+          <details class="adv"><summary>Advanced</summary><div class="gb">
+            <div class="sf"><label class="sk" for="orchTurns" title="The most agent turns one consult or chat answer may take, for CLIs that take a cap (Claude Code). Plans have no cap.">Orchestrator turns</label>
+              <div class="sc"><input id="orchTurns" class="n" type="number" min="0" max="500"><span class="su">at most, 0 for no cap</span></div></div>
+            <div class="sf"><label class="sk" for="optHours" title="How far back the data the optimizer reads goes">Optimizer reads</label>
+              <div class="sc"><select id="optHours" class="m"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="2880">Last 120 days</option></select></div></div>
+          </div></details>
+        </div>
       </div>
-    </section>
-    <section>
-      <h2>Phone (Telegram) <span class="info" tabindex="0" role="img" aria-label="Get a Telegram message when something needs you, and answer from your phone. Make a free bot once, then pair it with the code AOS gives you. AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories." data-tip="Get a Telegram message when something needs you, and answer from your phone. Make a free bot once, then pair it with the code AOS gives you. AOS messages you on Telegram when something needs you, and your replies go back to the agent that asked. Free, and it works while AOS runs. For all open repositories."></span></h2>
-      
-      <div class="form">
-        <div class="row"><label class="shrink muted lblw" title="Git-ignored files or globs copied from the main checkout into each new worktree, such as .env.local. A path that is not git-ignored is skipped with a warning, so a copy can never be committed.">1. Bot token</label>
-          <input id="tgToken" type="password" autocomplete="off" placeholder="In Telegram, message @BotFather, send /newbot, and paste the token it gives you">
-          <button class="b shrink" id="tgSave">Save</button></div>
-        <div class="row"><label class="shrink muted lblw">2. Pair</label>
-          <button class="b shrink" id="tgPair">Get a pairing code</button>
-          <span id="tgPairHelp" class="muted"></span></div>
-        <div class="row"><label class="shrink muted lblw">Status</label>
-          <span id="tgStatus" class="muted"></span><span style="flex:1"></span>
-          <button class="b shrink" id="tgTest">Send a test</button> <button class="b shrink" id="tgUnpair">Unpair</button> <button class="b shrink" id="tgClear">Remove token</button></div>
-      </div>
-    </section>
-    <section>
-      <h2>Jira tickets <span class="info" tabindex="0" role="img" aria-label="Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only. Your API token is kept in this PC's app settings file, is never shown again, and is never sent anywhere but your Jira site." data-tip="Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only. Your API token is kept in this PC's app settings file, is never shown again, and is never sent anywhere but your Jira site."></span></h2>
-      <div class="form">
-        <div class="row"><label class="shrink muted lblw">Use Jira</label>
-          <label class="shrink"><input type="checkbox" id="jiraUse" style="width:auto"> Use Jira</label>
-          <span class="muted" id="jiraUseNote">Off: AOS never looks for Jira tickets and never asks about Jira.</span></div>
-        <div id="jiraBody" hidden>
-        <div class="row"><label class="shrink muted lblw" for="jiraSource">Source</label>
-          <select id="jiraSource" class="shrink" style="width:auto"><option value="api">API token</option><option value="mcp">Atlassian MCP server</option></select>
-          <span class="muted">Saved for this repository by the Save below.</span></div>
-        <div class="row"><label class="shrink muted lblw" for="jiraBase">Site</label>
-          <input id="jiraBase" class="shrink" style="width:320px" placeholder="https://example.atlassian.net" autocomplete="off">
-          <span id="jiraSiteNote" class="muted" hidden>Optional.</span></div>
-        <div class="row jiraApi"><label class="shrink muted lblw" for="jiraEmail">Email</label>
-          <input id="jiraEmail" class="shrink" style="width:320px" placeholder="The account the token belongs to" autocomplete="off"></div>
-        <div class="row jiraApi"><label class="shrink muted lblw" for="jiraToken">API token</label>
-          <input id="jiraToken" type="password" class="shrink" style="width:320px" autocomplete="off" placeholder="Paste the API token">
-          <span id="jiraTokenNote" class="muted"></span></div>
-        <div class="row jiraMcp"><label class="shrink muted lblw" for="jiraMcpServer" title="The name of the server you added in Claude Code.">MCP server name</label>
-          <input id="jiraMcpServer" class="shrink" style="width:220px" placeholder="atlassian" autocomplete="off">
-          <span id="jiraMcpFound" class="muted"></span></div>
-        <div class="row jiraMcp"><label class="shrink muted lblw" for="jiraMcpModel" title="The model that runs the short read-only fetch session.">Model</label>
-          <input id="jiraMcpModel" class="shrink" style="width:220px" autocomplete="off">
-          <label class="shrink muted" for="jiraMcpTimeout">Timeout (seconds)</label>
-          <input id="jiraMcpTimeout" type="number" min="30" max="600" class="shrink" style="width:80px"></div>
-        <div class="row jiraMcp"><label class="shrink muted lblw">Read tools</label>
-          <span id="jiraMcpTools" class="muted"></span></div>
-        <div class="row"><label class="shrink muted lblw">Connection</label>
-          <button class="b shrink" id="jiraSave">Save</button> <button class="b shrink" id="jiraTest">Test</button>
-          <button class="b shrink jiraApi" id="jiraClear">Remove token</button>
-          <span id="jiraStatus" class="muted"></span></div>
-        <div class="row"><label class="shrink muted lblw">This repository</label>
-          <label class="shrink"><input type="checkbox" id="jiraOn" style="width:auto"> Fetch tickets named in goals</label></div>
-        <div class="row"><label class="shrink muted lblw" for="jiraKeys" title="Keys a bare ABC-123 must start with to count. Empty: only full links count.">Project keys</label>
-          <input id="jiraKeys" class="shrink" style="width:320px" placeholder="PROJ, OPS (empty: only links count)"></div>
-        <div class="row"><label class="shrink muted lblw" for="jiraAcc" title="The custom field that holds acceptance criteria, such as customfield_10035. Empty: none.">Acceptance field</label>
-          <input id="jiraAcc" class="shrink" style="width:220px" placeholder="customfield_10035 (optional)"></div>
-        <div class="row"><label class="shrink muted lblw" for="jiraComments">Comments</label>
-          <input id="jiraComments" type="number" min="0" max="50" class="shrink" style="width:70px">
-          <label class="shrink muted" for="jiraChildren">Epic children</label>
-          <input id="jiraChildren" type="number" min="0" max="100" class="shrink" style="width:70px">
-          <label class="shrink muted" for="jiraBudget">Characters</label>
-          <input id="jiraBudget" type="number" min="1000" max="100000" class="shrink" style="width:90px"></div>
-        <div class="muted">Name a ticket in a goal, by link or key, and AOS gives the planner its text. The project fields are saved with Save in the project settings below.</div>
+      <div class="grp" id="loadoutSec">
+        <div class="gh"><h3>Loadouts <span class="info" tabindex="0" role="img" aria-label="A loadout holds the provider, model, effort and skills of each task type, and the orchestrator and review settings. AOS: loadouts are built in and read-only." data-tip="A loadout holds the provider, model, effort and skills of each task type, and the orchestrator and review settings. AOS: loadouts are built in and read-only."></span></h3><p>Saved sets of model choices. Apply shows what would change before it switches.</p></div>
+        <div class="gb">
+          <div class="sf top"><label class="sk" for="loPick">Loadout</label>
+            <div class="stack"><div class="sc"><select id="loPick"></select><button class="b" id="loApply" title="See what this loadout would change, then switch to it">Apply</button></div>
+              <span id="loAbout" class="su"></span><span id="loState" class="su"></span></div></div>
+          <details class="adv"><summary>Manage loadouts</summary><div class="sc">
+            <button class="b" id="loSaveAs" title="Save the current model choices as a new loadout">Save current as...</button>
+            <button class="b" id="loUpdate" title="Save the current model choices over the selected loadout">Update</button>
+            <button class="b" id="loRename">Rename</button>
+            <button class="b" id="loExport" title="Copy the selected loadout as JSON">Export</button>
+            <button class="b" id="loImport" title="Add a loadout from JSON copied out of AOS">Import</button>
+            <button class="b" id="loDelete">Delete</button></div></details>
+          <div class="su" id="loNote" style="white-space:pre-wrap"></div>
         </div>
       </div>
     </section>
-    <section>
-      <h2>Read aloud voice <span class="info" tabindex="0" role="img" aria-label="Optional. The chat can read questions aloud in the Windows voice, or in a voice copied on this PC from a short recording. Nothing leaves this PC. Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone&#x27;s who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly." data-tip="Optional. The chat can read questions aloud in the Windows voice, or in a voice copied on this PC from a short recording. Nothing leaves this PC. Optional. The chat reads questions aloud in the Windows voice. If you want, it can use a copy of a real voice instead, yours or anyone&#x27;s who agrees, made on this PC from a short recording. Nothing leaves this PC. The voice engine is a one-time download of about 8 GB, and it is quick with an NVIDIA graphics card. Without one it runs, but slowly."></span></h2>
-      
-      <div class="form">
-        <div class="row"><label class="shrink muted lblw">1. Engine</label>
-          <button class="b shrink" id="vcInstall">Install (about 8 GB)</button>
-          <span id="vcEngine" class="muted"></span></div>
-        <div class="row"><label class="shrink muted lblw">2. Add a voice</label>
-          <input id="vcName" maxlength="40" placeholder="Name, e.g. My voice" style="width:170px" class="shrink">
-          <button class="b shrink" id="vcRecord">Record</button>
-          <button class="b shrink" id="vcUpload">Use a clip...</button><input type="file" id="vcFile" accept="audio/*" style="display:none">
-          <span id="vcRecState" class="muted"></span></div>
-        <div class="row" id="vcScript" style="display:none"><label class="shrink muted lblw"></label>
-          <div style="flex:1;padding:6px 8px;border:1px solid var(--line, #444);border-radius:6px">Read this in your normal speaking voice, somewhere quiet: <i>"Hi, this is my voice for reading questions aloud. Item twelve is ready for review, and the tests pass. Should the new save format keep the old field names, or should we rename them? Take your time and let me know."</i> Recording stops by itself after 20 seconds.</div></div>
-        <div class="row" style="align-items:flex-start"><label class="shrink muted lblw">3. Voices</label>
-          <div id="vcList" style="flex:1"></div></div>
-        <div class="row"><label class="shrink muted lblw"></label>
-          <span id="vcStatus" class="muted">A clip can be long and have pauses: the quiet parts are taken out and the first 20 seconds of speech are kept.</span></div>
+
+    <section class="setpage" data-set="types">
+      <h2>Task types <span class="info" tabindex="0" role="img" aria-label="A failed review, check or batch test sends the item back to a new session on the same tier. After the set number of rounds the next attempt moves up a tier." data-tip="A failed review, check or batch test sends the item back to a new session on the same tier. After the set number of rounds the next attempt moves up a tier."></span></h2>
+      <p class="lead">Each kind of work has a cheap, a mid and a top model. Items start on the default tier and move up if they keep failing. Click a type to change it.</p>
+      <div class="ttbar"><label class="sw" title="Types that belong to packs that are off are hidden"><input type="checkbox" id="ttShowAll"> Show types from packs that are off</label><button class="b" id="ttAdd">Add task type</button></div>
+      <div class="tthead" aria-hidden="true"><span>Type</span><span>Starts on</span><span>What it is for</span></div>
+      <div id="ttBody"></div>
+      <datalist id="skillList"></datalist>
+    </section>
+
+    <section class="setpage" data-set="automation">
+      <h2>Automation</h2>
+      <div class="grp">
+        <div class="gh"><h3>Without asking you</h3><p>How far AOS goes on its own between your goals.</p></div>
+        <div class="gb">
+          <label class="sw" title="Also: a new orchestrator's read-back is shown and work goes on, instead of waiting for your approval"><input type="checkbox" id="autoApprove"> Queue orchestrator plans without my approval</label>
+          <label class="sw" title="Before a goal run, or a plan of 3 or more items, counts as done, one read-only review compares your goal with what was merged. Not met: up to two more waves, then a card for you"><input type="checkbox" id="grCheck"> Check the goal is met</label>
+          <label class="sw" title="A plan that says its goal is bigger than one wave (an epic, a list of stories) becomes a goal run: once a wave is merged, AOS plans the next by itself, until the orchestrator says nothing is left or a limit is reached"><input type="checkbox" id="grOn"> Plan the next wave by itself</label>
+          <div class="gb sub" data-when="#grOn">
+            <div class="sf"><label class="sk" for="grWaves" title="The most waves one goal run plans">Stop after</label><div class="sc"><input id="grWaves" class="n" type="number" min="1" max="1000"><span class="su">waves</span></div></div>
+            <div class="sf"><label class="sk" for="grStalls" title="Waves in a row that merged nothing">Or after</label><div class="sc"><input id="grStalls" class="n" type="number" min="1" max="100"><span class="su">waves in a row that merge nothing</span></div></div>
+            <div class="sf"><label class="sk" for="grSpend" title="Spend since the run started at which it stops">Or at a spend of</label><div class="sc"><input id="grSpend" class="n" type="number" min="0" step="1"><span class="su">US dollars, 0 for no limit</span></div></div>
+          </div>
+          <div class="sf"><label class="sk" for="grIdle" title="With Work without me on and no goal run going: once nothing is queued, running or waiting to merge for this long, AOS asks the orchestrator for the project's next work.">Find next work after</label><div class="sc"><input id="grIdle" class="n" type="number" min="0" max="1440"><span class="su">minutes idle, 0 for never</span></div></div>
+          <div class="sf"><label class="sk" for="grIdleLimit" title="Plans for the next work in a row that queue nothing before AOS stops asking and tells you">Give up after</label><div class="sc"><input id="grIdleLimit" class="n" type="number" min="1" max="100"><span class="su">tries that find nothing</span></div></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Sessions at once</h3><p>Your plans' rate limits and spend are the real ceiling.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="maxSess" title="Implementer sessions at once across all open repos. At 0, free CPU and RAM decide, within each provider's own limit">Max sessions</label><div class="sc"><input id="maxSess" class="n" type="number" min="0" max="64"><span class="su">0 lets the hardware decide</span></div></div>
+          <div class="sf"><label class="sk" for="revSlots" title="Reviews run in their own slots, so they never hold back implementer sessions">Review slots</label><div class="sc"><input id="revSlots" class="n" type="number" min="1" max="20"></div></div>
+          <div class="sf top"><span class="sk" title="Sessions of one provider at once, across all repos">Per provider</span><div id="provCaps"></div></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Merging</h3><p>Accepted work is merged and tested together, in batches.</p></div>
+        <div class="gb">
+          <label class="sw"><input type="checkbox" id="bAuto"> Start batches automatically</label>
+          <div class="sf"><label class="sk" for="bMin">Batch when</label><div class="sc"><input id="bMin" class="n" type="number"><span class="su">items are ready</span></div></div>
+          <div class="sf"><label class="sk" for="bWait">Or after</label><div class="sc"><input id="bWait" class="n" type="number"><span class="su">minutes</span></div></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Retries</h3><p>What happens when a review or a test sends work back.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="revRounds" title="Attempts on one tier before the next attempt moves up a tier">Rounds per tier</label><div class="sc"><input id="revRounds" class="n" type="number" min="1" max="9"><span class="su">tries, then a stronger model</span></div></div>
+          <label class="sw" title="A retry on the same tier (sent back, tests failed, a crash with work done) carries on in the session's own conversation, so it keeps what it tried. It starts fresh after a round that changed nothing, on a move up a tier, or past the token limit"><input type="checkbox" id="revResume"> Retries continue the session's conversation</label>
+          <details class="adv"><summary>Advanced</summary><div class="gb">
+            <div class="sf" data-when="#revResume"><label class="sk" for="revResumeLimit" title="Start fresh instead once the conversation reads more than this many tokens a call">Start fresh past</label><div class="sc"><input id="revResumeLimit" class="n" type="number" min="0" step="10000"><span class="su">tokens a call, 0 for no limit</span></div></div>
+            <div class="sf"><label class="sk" for="revEscOn" title="Only send-backs of these kinds (bug, tests, other, spec, scope, style; comma separated) count toward moving up a tier. spec and scope ones consult the orchestrator instead. incomplete is not listed: the first on an item never counts, later ones always do">Moves up a tier on</label><div class="sc"><input id="revEscOn"></div></div>
+            <div class="sf"><label class="sk" for="revSpecRounds" title="Spec send-backs on one item before the orchestrator is asked to rewrite, split or drop it">Spec rounds</label><div class="sc"><input id="revSpecRounds" class="n" type="number" min="1" max="20"><span class="su">before the orchestrator steps in</span></div></div>
+          </div></details>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>New orchestrator</h3><p>When a fresh orchestrator takes over from the records.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="chMode">Hand over</label><div class="sc"><select id="chMode" class="m"><option value="">Not chosen yet (AOS decides)</option><option value="auto">AOS decides</option><option value="goals">At each goal I plan</option><option value="epics">At each epic I name</option></select></div></div>
+          <div class="sf" data-when="#chMode=epics"><label class="sk" for="chEpic">Current epic</label><div class="sc"><input id="chEpic" placeholder="The epic you are working on"></div></div>
+          <details class="adv"><summary>Advanced</summary><div class="gb">
+            <div class="sf" data-when="#chMode=,auto"><label class="sk" for="chWeight" title="An item counts 1, or 2 when its task type is heavy or it took more than one round">After merged weight</label><div class="sc"><input id="chWeight" class="n" type="number" min="1" max="1000"></div></div>
+            <div class="sf" data-when="#chMode=,auto"><label class="sk" for="chHeavy" title="Task types whose merged items count double toward a handover">Heavy types</label><div class="sc"><input id="chHeavy" placeholder="comma separated"></div></div>
+            <div class="sf"><label class="sk" for="chCost" title="Any mode: hand over when the conversation's last call read more input tokens than this, since each later call re-reads it all.">Or past</label><div class="sc"><input id="chCost" class="n" type="number" min="0"><span class="su">input tokens, 0 for no limit</span></div></div>
+          </div></details>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Records</h3><p>The orchestrator's notes: rules, lessons and knowledge, kept in .aos/records.</p></div>
+        <div class="gb">
+          <label class="sw"><input type="checkbox" id="recOn"> Keep records</label>
+          <details class="adv" data-when="#recOn"><summary>Advanced</summary><div class="gb">
+            <div class="sf"><label class="sk" for="recIdle" title="Accepted work waits this long for the next orchestrator call to fold it into the records before AOS asks for a call of its own">Fold in within</label><div class="sc"><input id="recIdle" class="n" type="number" min="0.1" step="0.5"><span class="su">hours</span></div></div>
+            <div class="sf"><label class="sk" for="recBRules" title="Characters per file before the orchestrator is asked to trim it">Rules budget</label><div class="sc"><input id="recBRules" class="n" type="number" min="500"><span class="su">characters a file</span></div></div>
+            <div class="sf"><label class="sk" for="recBKnow">Knowledge budget</label><div class="sc"><input id="recBKnow" class="n" type="number" min="500"><span class="su">characters a file</span></div></div>
+            <div class="sf"><label class="sk" for="recBLess">Lessons budget</label><div class="sc"><input id="recBLess" class="n" type="number" min="500"><span class="su">characters a file</span></div></div>
+          </div></details>
+        </div>
       </div>
     </section>
-    <section>
-      <h2>Orchestrator and implementers <span class="info" tabindex="0" role="img" aria-label="Which AI model does which job. The orchestrator plans, implementers do the tasks and the reviewer checks them. Stronger models cost more, so pick the cheapest one that does the job well." data-tip="Which AI model does which job. The orchestrator plans, implementers do the tasks and the reviewer checks them. Stronger models cost more, so pick the cheapest one that does the job well."></span></h2>
-      <div class="form">
-        <div class="row pm">
-          <label class="shrink muted lblw">Orchestrator</label>
-          <select id="orchProv" class="shrink provSel" style="width:150px"></select>
-          <select id="orchModel" class="modelSel"></select>
-          <select id="orchEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
-          <label class="shrink muted" title="The orchestrator plans, answers consults and answers the chat, in one conversation per chapter. This is the most agent turns one consult or chat answer may take, for CLIs that take a cap (Claude Code). 0 means no cap. Plans have no cap.">Max turns</label>
-          <input id="orchTurns" class="shrink" type="number" min="0" max="500" style="width:70px">
-          <button class="b shrink" id="modelsRefresh" title="Ask each CLI for its models again">Refresh model lists</button>
-        </div>
-        <div class="row pm" id="optRow">
-          <label class="shrink muted lblw" title="The agent behind Reports > Draw inferences and suggest optimizations">Optimizer</label>
-          <label class="shrink" title="Use the orchestrator's provider, model and effort"><input type="checkbox" id="optSame" style="width:auto"> Same as orchestrator</label>
-          <select id="optProv" class="shrink provSel" style="width:150px"></select>
-          <select id="optModel" class="modelSel"></select>
-          <select id="optEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
-          <label class="shrink muted" title="How far back the data it reads goes">Reads</label>
-          <select id="optHours" class="shrink" style="width:130px"><option value="168">Last 7 days</option><option value="336">Last 14 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="2880">Last 120 days</option></select>
-        </div>
-        <div class="row pm">
-          <label class="shrink lblw"><input type="checkbox" id="revOn" style="width:auto"> Reviewer</label>
-          <select id="revProv" class="shrink provSel" style="width:150px"></select>
-          <select id="revModel" class="modelSel"></select>
-          <select id="revEff" class="shrink effSel" style="width:150px" title="Reasoning effort. Higher thinks longer and costs more."></select>
-          <label class="shrink muted" title="Attempts on one tier before the next attempt moves up a tier">Rounds per tier</label>
-          <input id="revRounds" type="number" min="1" max="9" class="shrink" style="width:60px">
-          <label class="shrink muted" title="Reviews run in their own slots, so they never hold back implementer sessions">Review slots</label>
-          <input id="revSlots" type="number" min="1" max="20" class="shrink" style="width:60px">
-        </div>
-        <div class="row">
-          <label class="shrink" style="width:auto" title="A retry on the same tier (sent back, tests failed, a crash with work done) carries on in the session's own conversation, so it keeps what it tried. It starts fresh after a round that changed nothing, on a move up a tier, or past the limit below"><input type="checkbox" id="revResume" style="width:auto"> Retries continue the session's conversation</label>
-          <label class="shrink muted" title="Start fresh instead once the conversation reads more than this many tokens a call. 0 = no limit">Up to</label>
-          <input id="revResumeLimit" type="number" min="0" step="10000" class="shrink" style="width:100px">
-          <span class="shrink muted">tokens a call</span>
-        </div>
-        <div class="row">
-          <label class="shrink muted" title="Only send-backs of these kinds (bug, tests, other, spec, scope, style; comma separated) count toward moving up a tier. spec and scope ones consult the orchestrator instead. incomplete is not listed: the first on an item never counts, later ones always do">Moves up a tier on</label>
-          <input id="revEscOn" class="shrink" style="width:200px">
-          <label class="shrink muted" title="Spec send-backs on one item before the orchestrator is asked to rewrite, split or drop it">Spec rounds</label>
-          <input id="revSpecRounds" type="number" min="1" max="20" class="shrink" style="width:60px">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Implementer sessions at once across all open repos. 0 = no fixed cap: free CPU and RAM decide, within each provider's own limit">Max sessions</label>
-          <input id="maxSess" type="number" min="0" max="64" class="shrink" style="width:70px">
-          <span class="shrink muted">(0 = the hardware decides)</span>
-          <label class="shrink muted" title="Sessions of one provider at once, across all repos: your plan's rate limits and spend are the real ceiling">Per provider</label>
-          <span id="provCaps" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 0"></span>
-        </div>
-        <div class="muted" id="modelsNote"></div>
-        <div class="row" id="packsRow" style="flex-wrap:wrap">
-          <label class="shrink muted lblw" title="The kinds of work this project does. They decide which task types plans offer, which skills each type is suggested, and which settings show here. Software is always on.">Packs</label>
-          <span id="packsBoxes" style="flex:1 1 0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 14px"></span>
-        </div>
-        <div class="muted" id="packsNote"></div>
-        <div class="row" id="surveyRow" style="flex-wrap:wrap">
-          <label class="shrink muted lblw" title="An agent maps the project's layout, commands, conventions and guidance files into .aos/records/PROJECT.md. Planners and agents read it. It reads the repository and changes nothing in it.">Project survey</label>
-          <span id="surveyNote" class="muted" style="flex:1 1 0;min-width:0"></span>
-          <button class="b shrink" id="surveyBtn" onclick="surveyRun()">Survey again</button>
-        </div>
-        <div id="projectDocsBox">
-          <div class="row"><label class="shrink muted lblw" title="The files that settle what the product is, how it looks and how it is built. The planner sees the list and names the sections each item must follow; sessions get those sections, and reviewers judge the work against them. Kept in .aos/project_docs.json.">Project documents</label><span id="pdNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" id="pdGuide" style="display:none" title="One item writes docs/ui-guide.md from what the app does now and lists where screens differ. It changes no screen." onclick="uiGuideRun()">Write a UI guide</button> <button class="b shrink" onclick="docForm()">Add a document</button></div>
-          <div id="pdList"></div>
-          <div id="pdForm" style="display:none;margin:6px 0">
+
+    <section class="setpage" data-set="project">
+      <h2>Project</h2>
+      <div class="grp">
+        <div class="gh"><h3>Packs</h3><p>The kinds of work this project does. They decide the task types, skills and settings on offer.</p></div>
+        <div class="gb"><div id="packsBoxes"></div><div class="su" id="packsNote"></div></div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Project survey</h3><p>An agent maps the layout, commands and conventions into .aos/records/PROJECT.md. It changes nothing else.</p></div>
+        <div class="gb"><div class="sc"><span id="surveyNote" class="grow"></span><button class="b" id="surveyBtn" onclick="surveyRun()">Survey again</button></div></div>
+      </div>
+      <div class="grp" id="projectDocsBox">
+        <div class="gh"><h3>Project documents <span class="info" tabindex="0" role="img" aria-label="The planner sees the list and names the sections each item must follow; sessions get those sections, and reviewers judge the work against them. Kept in .aos/project_docs.json." data-tip="The planner sees the list and names the sections each item must follow; sessions get those sections, and reviewers judge the work against them. Kept in .aos/project_docs.json."></span></h3><p>The files that settle what the product is, how it looks and how it is built.</p></div>
+        <div class="gb">
+          <div class="sc"><span id="pdNote" class="grow"></span><button class="b" id="pdGuide" style="display:none" title="One item writes docs/ui-guide.md from what the app does now and lists where screens differ. It changes no screen." onclick="uiGuideRun()">Write a UI guide</button><button class="b" onclick="docForm()">Add a document</button></div>
+          <div id="pdList" class="list"></div>
+          <div id="pdForm" class="gb inset" data-own style="display:none">
             <input type="hidden" id="pdOld">
-            <div class="row"><label class="shrink muted lblw" for="pdPath">Path</label><input id="pdPath" placeholder="docs/ui-guide.md (inside the repository)"></div>
-            <div class="row"><label class="shrink muted lblw" for="pdKind">Kind</label><select id="pdKind" onchange="docKind()"></select></div>
-            <div class="row"><label class="shrink muted lblw" for="pdAbout">What it settles</label><input id="pdAbout" placeholder="one line"></div>
-            <div class="row"><label class="shrink muted lblw" for="pdTypes">Task types</label><input id="pdTypes"></div>
-            <div class="row"><label class="shrink muted lblw" for="pdGive">Sessions get</label><select id="pdGive"><option value="">default for the kind</option><option value="whole">the whole document</option><option value="sections">the sections the item names</option><option value="path">its path only</option></select></div>
-            <div class="row"><label class="shrink muted lblw" for="pdJudge">Reviews</label><label><input type="checkbox" id="pdJudge" style="width:auto"> Judge work against it</label></div>
-            <div class="row"><button class="b primary shrink" onclick="docSave()">Save</button> <button class="b shrink" onclick="$('#pdForm').style.display='none'">Cancel</button></div>
+            <div class="sf"><label class="sk" for="pdPath">Path</label><div class="sc"><input id="pdPath" placeholder="docs/ui-guide.md (inside the repository)"></div></div>
+            <div class="sf"><label class="sk" for="pdKind">Kind</label><div class="sc"><select id="pdKind" onchange="docKind()"></select></div></div>
+            <div class="sf"><label class="sk" for="pdAbout">What it settles</label><div class="sc"><input id="pdAbout" placeholder="one line"></div></div>
+            <div class="sf"><label class="sk" for="pdTypes">Task types</label><div class="sc"><input id="pdTypes"></div></div>
+            <div class="sf"><label class="sk" for="pdGive">Sessions get</label><div class="sc"><select id="pdGive"><option value="">default for the kind</option><option value="whole">the whole document</option><option value="sections">the sections the item names</option><option value="path">its path only</option></select></div></div>
+            <label class="sw"><input type="checkbox" id="pdJudge"> Reviews judge work against it</label>
+            <div class="sc"><button class="b primary" onclick="docSave()">Save document</button><button class="b" onclick="$('#pdForm').style.display='none'">Cancel</button></div>
           </div>
         </div>
-        <div id="contractsBox">
-          <div class="row"><label class="shrink muted lblw" title="Things other work depends on staying as they are (an API, shared types, a schema, a locked spec, design tokens, golden values, env variables). Kept in .aos/contracts.json; each has a doc in the records.">Contracts</label><span id="contractsNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" onclick="contractForm()">Add a contract</button></div>
-          <div id="contractsList"></div>
-          <div id="contractForm" style="display:none;margin:6px 0">
+      </div>
+      <div class="grp" id="contractsBox">
+        <div class="gh"><h3>Contracts <span class="info" tabindex="0" role="img" aria-label="An API, shared types, a schema, a locked spec, design tokens, golden values, env variables. Kept in .aos/contracts.json; each has a doc in the records." data-tip="An API, shared types, a schema, a locked spec, design tokens, golden values, env variables. Kept in .aos/contracts.json; each has a doc in the records."></span></h3><p>Things other work depends on staying as they are, such as an API or a schema.</p></div>
+        <div class="gb">
+          <div class="sc"><span id="contractsNote" class="grow"></span><button class="b" onclick="contractForm()">Add a contract</button></div>
+          <div id="contractsList" class="list"></div>
+          <div id="contractForm" class="gb inset" data-own style="display:none">
             <input type="hidden" id="cfOld">
-            <div class="row"><label class="shrink muted lblw">Name</label><input id="cfName" placeholder="save-api"></div>
-            <div class="row"><label class="shrink muted lblw">Kind</label><select id="cfKind"><option>api</option><option>types</option><option>schema</option><option>spec</option><option>tokens</option><option>golden</option><option>env</option></select></div>
-            <div class="row"><label class="shrink muted lblw">Owner</label><input id="cfOwner" placeholder="a member or folder that defines it"></div>
-            <div class="row"><label class="shrink muted lblw">Used by</label><input id="cfUsers" placeholder="comma separated paths or globs, such as web/**"></div>
-            <div class="row"><label class="shrink muted lblw">Files</label><input id="cfFiles" placeholder="comma separated paths or globs where it is defined"></div>
-            <div class="row"><label class="shrink muted lblw">Change rule</label><select id="cfChange"><option value="">default for the kind</option><option>with-users</option><option>approve</option><option>free</option></select></div>
-            <div class="row"><label class="shrink muted lblw">Doc</label><input id="cfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div>
-            <div class="row"><button class="b primary shrink" onclick="contractSave()">Save</button> <button class="b shrink" onclick="$('#contractForm').style.display='none'">Cancel</button></div>
+            <div class="sf"><label class="sk" for="cfName">Name</label><div class="sc"><input id="cfName" placeholder="save-api"></div></div>
+            <div class="sf"><label class="sk" for="cfKind">Kind</label><div class="sc"><select id="cfKind"><option>api</option><option>types</option><option>schema</option><option>spec</option><option>tokens</option><option>golden</option><option>env</option></select></div></div>
+            <div class="sf"><label class="sk" for="cfOwner">Owner</label><div class="sc"><input id="cfOwner" placeholder="a member or folder that defines it"></div></div>
+            <div class="sf"><label class="sk" for="cfUsers">Used by</label><div class="sc"><input id="cfUsers" placeholder="comma separated paths or globs, such as web/**"></div></div>
+            <div class="sf"><label class="sk" for="cfFiles">Files</label><div class="sc"><input id="cfFiles" placeholder="comma separated paths or globs where it is defined"></div></div>
+            <div class="sf"><label class="sk" for="cfChange">Change rule</label><div class="sc"><select id="cfChange"><option value="">default for the kind</option><option>with-users</option><option>approve</option><option>free</option></select></div></div>
+            <div class="sf"><label class="sk" for="cfDoc">Doc</label><div class="sc"><input id="cfDoc" placeholder="records/contracts/&lt;name&gt;.md (blank: made from the name)"></div></div>
+            <div class="sc"><button class="b primary" onclick="contractSave()">Save contract</button><button class="b" onclick="$('#contractForm').style.display='none'">Cancel</button></div>
           </div>
         </div>
-        <h2 class="fold" data-fold="taskTypes" data-remember="1" title="Show or hide"><span class="arrow"></span> Task types <span class="info" tabindex="0" role="img" aria-label="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier." data-tip="The kinds of work AOS knows, such as a feature or a bug fix. Each has a cheap, a mid and a top model. Tasks start on the default and move up a tier if they keep failing. Each task type has three tiers. Items start on the default tier; a failed review, check or batch test sends the item back to a new session on the same tier, and after the set number of rounds the next attempt moves up a tier."></span> <span id="ttCount" class="sub"></span></h2>
-        <div id="taskTypesBody">
-        <label class="muted" style="font-size:12px;display:block"><input type="checkbox" id="ttShowAll" style="width:auto"> Show all task types (those of packs that are off are hidden)</label>
-        <div class="ttwrap"><table class="tt">
-          <thead><tr><th>Task type</th><th>Default tier</th><th>Cheap</th><th>Mid</th><th>Top</th><th>CPU</th><th>RAM GB</th><th>VRAM GB (0 = auto)</th><th title="Skills every session of this type is told to use, comma separated">Skills</th><th>What it is for</th><th title="Whether plans offer this type. A type is left out when it needs something this project lacks (a Unity project, Blender, the VGAC skill); plan_types in config.json forces types in or out">In plans</th><th></th></tr></thead>
-          <tbody id="ttBody"></tbody>
-        </table>
-        <datalist id="skillList"></datalist></div>
-        <div class="row"><span></span><button class="b shrink" id="ttAdd">Add task type</button></div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Training doc</h3><p>Extra guidance for this project's orchestrator.</p></div>
+        <div class="gb"><input id="trainingDoc" class="mono" aria-label="Training doc" placeholder="Path to the document (empty = .aos\TRAINING.md)"><div class="su" id="policyNote"></div></div>
+      </div>
+    </section>
+
+    <section class="setpage" data-set="testing">
+      <h2>Testing</h2>
+      <div class="grp">
+        <div class="gh"><h3>Checks</h3><p>What must pass before work lands. With no test command, work merges untested.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="testCmd" title="Run once per batch, on the merged work">Test command</label><div class="sc"><input id="testCmd" class="mono" placeholder="e.g. python -m pytest -q   (empty = merge without testing)"></div></div>
+          <div class="sf top"><label class="sk" for="batchChecks" title="Extra checks run once per batch after the test command, one per line">Batch checks</label><div class="sc"><textarea id="batchChecks" rows="2" class="mono" placeholder="One per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea></div></div>
+          <div class="sf top"><label class="sk" for="preReviewChecks" title="Checks run in each item's worktree before its targeted test, one per line">Checks before review</label><div class="sc"><textarea id="preReviewChecks" rows="2" class="mono" placeholder="One per line, e.g.&#10;npm run build"></textarea></div></div>
         </div>
-        <div class="row">
-          <label class="shrink muted lblw">Training doc</label>
-          <input id="trainingDoc" placeholder="Path to the project's orchestrator training document (empty = .aos\TRAINING.md)">
+      </div>
+      <div class="grp" data-section="web">
+        <div class="gh"><h3>Dev server</h3><p>AOS starts your web app in each agent's copy, so the agent can check its work in a browser. Off while the command is empty.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="dsCmd" title="Started by AOS in each worktree whose task type is listed below, without a shell; {port} is that worktree&#x27;s own port (also in PORT and AOS_PORT). Setting a command turns on Ports under Worktrees, since the server needs one. It never starts on AOS&#x27;s own port.">Command</label><div class="sc"><input id="dsCmd" class="mono" placeholder="e.g. npm run dev -- --port {port}"></div></div>
+          <div class="gb" data-when="#dsCmd">
+            <div class="sf"><label class="sk" for="dsUrl" title="AOS waits until this address answers, with any HTTP status. It must be on this machine. {port} is the worktree&#x27;s port.">Address</label><div class="sc"><input id="dsUrl" class="mono" placeholder="http://127.0.0.1:{port}/"></div></div>
+            <div class="sf"><label class="sk" for="dsTypes" title="Task types whose sessions find the app already running, comma separated. The server stops when the session ends, fails or is cancelled.">Task types</label><div class="sc"><input id="dsTypes" placeholder="ui, visual-check, feature-review"></div></div>
+            <div class="sf"><label class="sk" for="dsScreens" title="Pages AOS pictures for Current look on the Work tab each time a batch lands: up to 20 routes of your app, comma separated. It starts the app from the merged code for this. Needs Playwright (Tools). No model is used.">Pictured pages</label><div class="sc"><input id="dsScreens" class="mono" placeholder="e.g. /, /settings, /reports   (empty = none)"></div></div>
+            <div class="sf"><label class="sk" for="dsTimeout" title="A server that has not answered by then is an infrastructure failure: the item is retried, and shows the end of the server&#x27;s log.">Start timeout</label><div class="sc"><input id="dsTimeout" class="n" type="number" min="1" max="3600"><span class="su">seconds</span></div></div>
+            <label class="sw" title="Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it."><input type="checkbox" id="dsBatch"> Run it around the batch checks</label>
+          </div>
         </div>
-        <div class="muted" id="policyNote"></div>
-        <h2>Requirements <span class="info" tabindex="0" role="img" aria-label="Programs this project&#x27;s kinds of work need, such as Unity or a browser for testing. AOS checks for them but never installs anything by itself." data-tip="Programs this project&#x27;s kinds of work need, such as Unity or a browser for testing. AOS checks for them but never installs anything by itself."></span></h2>
-        <div id="reqList"></div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Where AOS's own Playwright keeps its browsers (PLAYWRIGHT_BROWSERS_PATH). Empty = not chosen: AOS never uses Playwright's own folder on C:">Playwright browsers</label>
-          <input id="pwPath" placeholder="Folder for the browsers (empty = not chosen yet)">
-          <button class="b shrink" data-browse="pwPath" data-kind="folder">Browse</button>
-        </div>
-        <h2 data-section="unity">Unity <span class="info" tabindex="0" role="img" aria-label="Where Unity is and how AOS runs it to build and test your game. Leave a field empty to let AOS find it." data-tip="Where Unity is and how AOS runs it to build and test your game. Leave a field empty to let AOS find it."></span></h2>
-        <div class="row" data-section="unity">
-          <label class="shrink muted lblw">Unity</label>
-          <input id="unityExe" placeholder="Unity.exe path (empty = find the editor matching the project)">
-          <button class="b shrink" data-browse="unityExe" data-kind="file">Browse</button>
-          <input id="unityProj" class="shrink" style="width:180px" placeholder="Project folder in repo (auto)">
-          <select id="unityWhere" class="shrink" style="width:170px"><option value="batch">Batch only</option><option value="anywhere">Batch and item checks</option></select>
-          <label class="shrink" title="Copy the main checkout's Library into the integration worktree once, to skip a full import (can be many GB)"><input type="checkbox" id="unitySeed" style="width:auto"> Copy Library once</label>
-          <label class="shrink muted" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label>
-          <input id="unityShards" type="number" min="1" max="16" class="shrink" style="width:60px">
-        </div>
-        <div class="row" data-section="unity">
-          <label class="shrink muted lblw" title="The folder with one subfolder per editor version, as set in Unity Hub's Preferences. Searched before Hub's default folders.">Unity editors</label>
-          <input id="unityEditors" placeholder="Editors folder (empty = Unity Hub's default folders)">
-          <button class="b shrink" data-browse="unityEditors" data-kind="folder">Browse</button>
-        </div>
-        <div class="row" data-section="vgac">
-          <label class="shrink muted lblw" title="Where VGAC listens. AOS checks its health there and gives vgac sessions this address (VGAC_URL).">VGAC address</label>
-          <input id="vgacUrl" placeholder="http://127.0.0.1:8765">
-          <input id="vgacExe" placeholder="VGAC program (optional: lets AOS open it when you press Open VGAC)">
-          <button class="b shrink" data-browse="vgacExe" data-kind="file">Browse</button>
-        </div>
-        <div class="row" data-section="vgac">
-          <label class="shrink muted lblw" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label>
-          <input id="vgacProject" placeholder="Project id (empty = the next vgac item sets one up)">
-          <button class="b shrink" onclick="setVgacProject()">Use this project</button>
-          <label class="shrink" title="Check in the files a vgac item made as soon as it reports"><input type="checkbox" id="vgacCommit" style="width:auto"> Check in by itself</label>
-          <label class="shrink" title="After a vgac item, add an item that wires its assets into the game and tests them, unless the plan has one"><input type="checkbox" id="vgacWire" style="width:auto"> Add a wire-and-test item</label>
-        </div>
-        <div class="muted" id="vgacNote" data-section="vgac"></div>
-        <div class="row" data-section="blender">
-          <label class="shrink muted lblw">Blender</label>
-          <input id="blenderExe" placeholder="blender.exe path (empty = find it)">
-          <button class="b shrink" data-browse="blenderExe" data-kind="file">Browse</button>
-        </div>
-        <div class="muted" id="toolsNote" data-section="unity blender"></div>
-        <div class="row">
-          <label class="shrink muted lblw">Batch checks</label>
-          <textarea id="batchChecks" rows="2" class="mono" placeholder="Extra checks run once per batch after the test command, one per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw">Checks before review</label>
-          <textarea id="preReviewChecks" rows="2" class="mono" placeholder="Checks run in each item's worktree before its targeted test, one per line, e.g.&#10;npm run build"></textarea>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw">Test command</label>
-          <input id="testCmd" placeholder="e.g. python -m pytest -q   (empty = merge without testing)">
-        </div>
-        <h2>Preparing worktrees <span class="info" tabindex="0" role="img" aria-label="Get each agent&#x27;s copy of the project ready before it starts, for example by copying settings files or installing packages. Leave these empty if your project needs nothing. Off while empty; AOS does this before a session or the batch tests start, never the agent." data-tip="Get each agent&#x27;s copy of the project ready before it starts, for example by copying settings files or installing packages. Leave these empty if your project needs nothing. Off while empty; AOS does this before a session or the batch tests start, never the agent."></span></h2>
-        <div class="row">
-          <label class="shrink muted lblw" title="Copied from the main checkout into each new worktree. Each must be git-ignored there; one that is not is refused, so a copy can never be committed.">Copy files</label>
-          <textarea id="wsCopy" rows="2" class="mono" placeholder="Git-ignored files or globs, one per line, e.g.&#10;.env.local&#10;config/dev.json"></textarea>
-        </div>
-        <div id="wsProblems" class="warn" style="font-size:12px;overflow-wrap:anywhere;min-width:0"></div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent.">Install command</label>
-          <input id="wsInstall" placeholder="e.g. npm ci --prefer-offline   (empty = no install)">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Which worktrees get the install. An old setup command moved here runs in the integration worktree only, as before.">Install in</label>
-          <label class="shrink"><input type="checkbox" id="wsInWork" style="width:auto"> item worktrees</label>
-          <label class="shrink"><input type="checkbox" id="wsInLane" style="width:auto"> lanes (Unity)</label>
-          <label class="shrink"><input type="checkbox" id="wsInInteg" style="width:auto"> integration (batch tests)</label>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="In a worktree that stays (a lane, the integration worktree) the install runs again when any of these files differs from the last install.">Install again when</label>
-          <input id="wsWhen" placeholder="package-lock.json, pnpm-lock.yaml, yarn.lock, requirements*.txt, poetry.lock, uv.lock">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="One package cache for every worktree. Empty: the _cache folder beside the worktrees, on the project&#x27;s drive.">Package cache</label>
-          <input id="wsCache" placeholder="Folder (empty = _cache beside the worktrees)">
-          <button class="b shrink" data-browse="wsCache" data-kind="folder">Browse</button>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Each worktree gets its own ports, never shared: PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), named in its brief. Also on while the environment uses {port}.">Ports</label>
-          <label class="shrink"><input type="checkbox" id="wsPorts" style="width:auto"> hand out</label>
-          <span class="shrink muted">from</span><input id="wsStart" type="number" min="1024" max="65000" class="shrink" style="width:80px">
-          <span class="shrink muted">each worktree gets</span><input id="wsPer" type="number" min="1" max="50" class="shrink" style="width:60px">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Extra environment for each worktree&#x27;s session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.">Environment</label>
-          <textarea id="wsEnv" rows="2" class="mono" placeholder="NAME=value, one per line, e.g.&#10;DATABASE_URL=sqlite:///{worktree}/dev.db&#10;COMPOSE_PROJECT_NAME=aos{item}"></textarea>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="What the install reserves on this machine while it runs, like a test run does.">Install reserves</label>
-          <input id="wsCpu" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">cores</span>
-          <input id="wsRam" type="number" min="0" step="0.5" class="shrink" style="width:70px"><span class="shrink muted">GB RAM</span>
-        </div>
-        <h2 data-section="web">Dev server <span class="info" tabindex="0" role="img" aria-label="For web apps. AOS can start your app in each agent&#x27;s copy, so the agent can open it in a browser and check its own work. Leave the command empty to turn this off. Off while the command is empty; AOS starts and stops it, never the agent." data-tip="For web apps. AOS can start your app in each agent&#x27;s copy, so the agent can open it in a browser and check its own work. Leave the command empty to turn this off. Off while the command is empty; AOS starts and stops it, never the agent."></span></h2>
-        <div class="row" data-section="web">
-          <label class="shrink muted lblw" title="Started by AOS in each worktree whose task type is listed below, without a shell; {port} is that worktree&#x27;s own port (also in PORT and AOS_PORT). Setting a command turns on Ports under Preparing worktrees, since the server needs one. It never starts on AOS&#x27;s own port.">Command</label>
-          <input id="dsCmd" class="mono" placeholder="e.g. npm run dev -- --port {port}   (empty = no dev server)">
-        </div>
-        <div class="row" data-section="web">
-          <label class="shrink muted lblw" title="AOS waits until this address answers, with any HTTP status. It must be on this machine. {port} is the worktree&#x27;s port.">Address</label>
-          <input id="dsUrl" class="mono" placeholder="http://127.0.0.1:{port}/">
-        </div>
-        <div class="row" data-section="web">
-          <label class="shrink muted lblw" title="A server that has not answered by then is an infrastructure failure: the item is retried, and shows the end of the server&#x27;s log.">Start timeout</label>
-          <input id="dsTimeout" type="number" min="1" max="3600" class="shrink" style="width:80px"><span class="shrink muted">seconds</span>
-        </div>
-        <div class="row" data-section="web">
-          <label class="shrink muted lblw" title="Task types whose sessions find the app already running, comma separated. The server stops when the session ends, fails or is cancelled.">Task types</label>
-          <input id="dsTypes" placeholder="ui, visual-check, feature-review">
-        </div>
-        <div class="row" data-section="web">
-          <label class="shrink muted lblw" title="Also start it in the integration worktree before the batch checks and stop it after, so an end-to-end suite such as npx playwright test can run against it.">Batch checks</label>
-          <label class="shrink"><input type="checkbox" id="dsBatch" style="width:auto"> run it around the batch checks</label>
-        </div>
-        <h2>Test machine <span class="info" tabindex="0" role="img" aria-label="Run the batch's test command on another computer over SSH, such as a Linux laptop, so this one stays free for agents. AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here." data-tip="Run the batch's test command on another computer over SSH, such as a Linux laptop, so this one stays free for agents. AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here."></span></h2>
-        <div class="row">
-          <label class="shrink muted lblw" title="user@host, or a Host name from your .ssh\config. The login must work with a key and no password prompt: run ssh with it once yourself first, so its host key is known.">Host</label>
-          <label class="shrink"><input type="checkbox" id="rtOn" style="width:auto"> use it</label>
-          <input id="rtHost" class="mono" placeholder="e.g. you@laptop, or a Host from .ssh\config">
-          <span class="shrink muted">port</span><input id="rtPort" type="number" min="1" max="65535" class="shrink" style="width:80px">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="The private key to log in with. Empty: ssh's own default keys.">Key file</label>
-          <input id="rtKey" class="mono" placeholder="empty = ssh's default, e.g. C:\Users\you\.ssh\id_ed25519">
-          <label class="shrink muted" title="Where projects go on that machine, kept between runs. ~ is the home folder there.">Folder</label>
-          <input id="rtFolder" class="mono shrink" style="width:180px" placeholder="~/aos-remote">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Run there, in the project folder, before each test run, through bash. For example the install: python3 -m pip install -q -r requirements.txt, or npm ci. A failure sends the tests back here.">Setup there</label>
-          <input id="rtSetup" class="mono" placeholder="e.g. npm ci   (empty = none)">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="The test command to run there, when it differs from this machine's (for example python3 instead of python). Empty: the test command above.">Test command there</label>
-          <input id="rtCmd" class="mono" placeholder="empty = the same test command">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw"></label>
-          <button id="rtCheck" class="b shrink" type="button">Check connection</button>
-          <span id="rtResult" class="muted"></span>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw">Base branch</label>
-          <input id="baseBranch" class="shrink" style="width:160px">
-          <label class="shrink muted lblw" title="Sessions run any command the guard allows (guard.shell on). With guard.shell off, only these run without asking: Claude, commands starting with an entry; Antigravity, exactly an entry. Allowing a refused command in Needs you adds it here.">Commands allowed</label>
-          <input id="allowCmds" placeholder="python, git log, dotnet ...">
-        </div>
-        <div class="row">
-          <label class="shrink muted" title="Finished work older than this is cleared (hidden) automatically. 0 = never">Clear finished after</label>
-          <input id="hkClear" type="number" min="0" class="shrink" style="width:60px">
-          <span class="shrink muted">days, delete its files after</span>
-          <input id="hkDeleteFiles" type="number" min="0" class="shrink" style="width:60px" title="Cleared work older than this loses its logs, prompts, evidence and leftover worktrees and branches. Its database rows stay. 0 = never">
-          <span class="shrink muted">days and its records after</span>
-          <input id="hkDelete" type="number" min="0" class="shrink" style="width:60px" title="Cleared work older than this is deleted for good, rows included. Reports and the optimizer read these rows. 0 = never">
-          <span class="shrink muted">days.</span>
-        </div>
-        <div class="row">
-          <label class="shrink muted">Batch when</label>
-          <input id="bMin" type="number" class="shrink" style="width:70px" title="ready items">
-          <span class="shrink muted">items ready, or after</span>
-          <input id="bWait" type="number" class="shrink" style="width:70px">
-          <span class="shrink muted">minutes</span>
-          <label class="shrink"><input type="checkbox" id="bAuto" style="width:auto"> automatic</label>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="When a fresh orchestrator takes over from the records">New orchestrator</label>
-          <select id="chMode" class="shrink" style="width:230px"><option value="">Not chosen yet (AOS decides)</option><option value="auto">AOS decides</option><option value="goals">At each goal I plan</option><option value="epics">At each epic I name</option></select>
-          <input id="chEpic" class="shrink" style="width:170px" placeholder="Current epic" title="The epic you are working on (epics only)">
-          <label class="shrink muted" title="AOS decides: the merged-item weight that hands over (an item counts 1, or 2 when its task type is heavy or it took more than one round)">after weight</label>
-          <input id="chWeight" class="shrink" type="number" min="1" max="1000" style="width:70px">
-          <label class="shrink muted" title="Any mode: hand over when the conversation's last call read more input tokens than this, since each later call re-reads it all. 0 means no limit.">or input tokens over</label>
-          <input id="chCost" class="shrink" type="number" min="0" style="width:100px">
-        </div>
-        <div class="row">
-          <label class="shrink lblw" title="A plan that says its goal is bigger than one wave (an epic, a list of stories) becomes a goal run: once a wave is merged, AOS plans the next by itself, until the orchestrator says nothing is left or a limit is reached"><input type="checkbox" id="grOn" style="width:auto"> Plan the next wave by itself</label>
-          <label class="shrink lblw" title="Before a goal run, or a plan of 3 or more items, counts as done, one read-only review compares your goal with what was merged. Not met: up to two more waves, then a card for you"><input type="checkbox" id="grCheck" style="width:auto"> Check the goal is met</label>
-          <label class="shrink muted" title="The most waves one goal run plans">up to</label>
-          <input id="grWaves" class="shrink" type="number" min="1" max="1000" style="width:60px">
-          <span class="shrink muted">waves; stop after</span>
-          <input id="grStalls" class="shrink" type="number" min="1" max="100" style="width:50px" title="Waves in a row that merged nothing">
-          <span class="shrink muted">waves that merge nothing, or at $</span>
-          <input id="grSpend" class="shrink" type="number" min="0" step="1" style="width:80px" title="Spend since the run started at which it stops; 0 means no limit">
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="With Work without me on and no goal run going: once nothing is queued, running or waiting to merge for this long, AOS asks the orchestrator for the project's next work. 0: never">Find next work after</label>
-          <input id="grIdle" class="shrink" type="number" min="0" max="1440" style="width:60px">
-          <span class="shrink muted">minutes idle; stop after</span>
-          <input id="grIdleLimit" class="shrink" type="number" min="1" max="100" style="width:50px" title="Plans for the next work in a row that queue nothing before AOS stops asking and tells you">
-          <span class="shrink muted">tries that find nothing</span>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Task types whose merged items count double toward a handover">Heavy types</label>
-          <input id="chHeavy" class="shrink" style="width:230px" placeholder="comma separated">
-        </div>
-        <div class="row">
-          <label class="shrink lblw" title="The curated records in .aos/records: rules, lessons, knowledge per chapter or epic, chapter summaries"><input type="checkbox" id="recOn" style="width:auto"> Keep records</label>
-          <label class="shrink muted" title="Characters per file before the orchestrator is asked to trim it">Budgets: rules</label>
-          <input id="recBRules" class="shrink" type="number" min="500" style="width:80px">
-          <label class="shrink muted">knowledge</label>
-          <input id="recBKnow" class="shrink" type="number" min="500" style="width:80px">
-          <label class="shrink muted">lessons</label>
-          <input id="recBLess" class="shrink" type="number" min="500" style="width:80px">
-          <label class="shrink muted" title="Accepted work waits this long for the next orchestrator call to fold it into the records before AOS asks for a call of its own">fold within hours</label>
-          <input id="recIdle" class="shrink" type="number" min="0.1" step="0.5" style="width:70px">
-        </div>
-        <div class="row">
-          <label class="shrink"><input type="checkbox" id="autoApprove" style="width:auto" title="Also: a new orchestrator's read-back is shown and work goes on, instead of waiting for your approval"> Queue orchestrator plans without my approval</label>
-          <label class="shrink"><input type="checkbox" id="enforceLocks" style="width:auto"> Hold items whose files another agent holds</label>
-          <label class="shrink" title="AOS never commits, merges or pushes; accepted work is left as uncommitted changes in your checkout for you to review and commit."><input type="checkbox" id="localMode" style="width:auto"> Local Mode</label>
-          <span></span>
-          <button class="b primary shrink" id="saveSimple">Save</button>
-        </div>
-        <div class="row">
-          <label class="shrink muted lblw" title="Pushing your base branch to a git remote, and keeping it level with the remote's. Only the base branch, only as a fast-forward: AOS never forces a push, never pushes item branches or tags. Off by default.">Remote</label>
-          <input id="remName" class="shrink" style="width:110px" placeholder="origin" title="The git remote to use (a name from git remote)">
-          <label class="shrink muted" title="Off: nothing is pushed. Ask: a card after each landing, with a Push button. Auto: pushed right after each landing.">push</label>
-          <select id="remPush" class="shrink" style="width:90px"><option value="off">off</option><option value="ask">ask</option><option value="auto">auto</option></select>
-          <label class="shrink muted" title="Before each batch AOS fetches, and fast-forwards your base branch if the remote is ahead. If the two have diverged the batch waits and asks.">sync</label>
-          <select id="remSync" class="shrink" style="width:200px"><option value="off">off</option><option value="before-batch">before each batch</option></select>
-          <span id="remNote" class="muted"></span>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Test machine <span class="info" tabindex="0" role="img" aria-label="AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here." data-tip="AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here."></span></h3><p>Run the test command on another computer over SSH, so this one stays free for agents.</p></div>
+        <div class="gb">
+          <label class="sw"><input type="checkbox" id="rtOn"> Use a test machine</label>
+          <div class="gb" data-when="#rtOn">
+            <div class="sf"><label class="sk" for="rtHost" title="user@host, or a Host name from your .ssh\config. The login must work with a key and no password prompt: run ssh with it once yourself first, so its host key is known.">Host</label><div class="sc"><input id="rtHost" class="mono" placeholder="e.g. you@laptop, or a Host from .ssh\config"><label class="su" for="rtPort">port</label><input id="rtPort" class="n" type="number" min="1" max="65535"></div></div>
+            <div class="sf"><label class="sk" for="rtKey" title="The private key to log in with. Empty: ssh's own default keys.">Key file</label><div class="sc"><input id="rtKey" class="mono" placeholder="empty = ssh's default, e.g. C:\Users\you\.ssh\id_ed25519"></div></div>
+            <div class="sf"><label class="sk" for="rtFolder" title="Where projects go on that machine, kept between runs. ~ is the home folder there.">Folder</label><div class="sc"><input id="rtFolder" class="mono" placeholder="~/aos-remote"></div></div>
+            <div class="sf"><label class="sk" for="rtSetup" title="Run there, in the project folder, before each test run, through bash. For example the install: python3 -m pip install -q -r requirements.txt, or npm ci. A failure sends the tests back here.">Setup there</label><div class="sc"><input id="rtSetup" class="mono" placeholder="e.g. npm ci   (empty = none)"></div></div>
+            <div class="sf"><label class="sk" for="rtCmd" title="The test command to run there, when it differs from this machine's (for example python3 instead of python). Empty: the test command above.">Test command there</label><div class="sc"><input id="rtCmd" class="mono" placeholder="empty = the same test command"></div></div>
+            <div class="sf"><span class="sk"></span><div class="sc"><button id="rtCheck" class="b" type="button">Check connection</button><span id="rtResult" class="su"></span></div></div>
+          </div>
         </div>
       </div>
     </section>
-    <section>
-      <h2>All settings (JSON) <span class="info" tabindex="0" role="img" aria-label="Every setting as raw text, for advanced use. Most people never need this: the fields above cover the usual settings. Provider command templates take {model}, {brief_file} and {conv}. &quot;kind&quot;: &quot;agent&quot; means the CLI edits files itself; &quot;text&quot; means the app applies FILE blocks from its reply." data-tip="Every setting as raw text, for advanced use. Most people never need this: the fields above cover the usual settings. Provider command templates take {model}, {brief_file} and {conv}. &quot;kind&quot;: &quot;agent&quot; means the CLI edits files itself; &quot;text&quot; means the app applies FILE blocks from its reply."></span></h2>
-      <div class="form">
-        <textarea id="rawCfg" rows="24" class="mono" spellcheck="false"></textarea>
-        <div class="row"><span></span><button class="b shrink" id="reloadRaw">Reload</button><button class="b primary shrink" id="saveRaw">Save JSON</button></div>
+
+    <section class="setpage" data-set="worktrees">
+      <h2>Preparing worktrees</h2>
+      <p class="lead">Each agent works in its own copy of the project. AOS can get that copy ready before the agent starts. Leave these empty if your project needs nothing.</p>
+      <div class="grp">
+        <div class="gh"><h3>Copy files</h3><p>Files git ignores, such as .env.local, copied from the main checkout.</p></div>
+        <div class="gb"><textarea id="wsCopy" rows="2" class="mono" aria-label="Copy files" title="Copied from the main checkout into each new worktree. Each must be git-ignored there; one that is not is refused, so a copy can never be committed." placeholder="Files or globs, one per line, e.g.&#10;.env.local&#10;config/dev.json"></textarea><div id="wsProblems" class="warn"></div></div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Install <span class="info" tabindex="0" role="img" aria-label="Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent." data-tip="Run by AOS once in each new worktree, without a shell, before the session starts. A failure is retried as an infrastructure failure, not counted against the agent."></span></h3><p>Run once in each new copy.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="wsInstall">Install command</label><div class="sc"><input id="wsInstall" class="mono" placeholder="e.g. npm ci --prefer-offline   (empty = no install)"></div></div>
+          <div class="gb" data-when="#wsInstall">
+            <div class="sf"><span class="sk" title="Which worktrees get the install. An old setup command moved here runs in the integration worktree only, as before.">Install in</span><div class="sc wide">
+              <label class="sw"><input type="checkbox" id="wsInWork"> Item worktrees</label>
+              <label class="sw"><input type="checkbox" id="wsInLane"> Lanes (Unity)</label>
+              <label class="sw"><input type="checkbox" id="wsInInteg"> Integration (batch tests)</label></div></div>
+            <details class="adv"><summary>Advanced</summary><div class="gb">
+              <div class="sf"><label class="sk" for="wsWhen" title="In a worktree that stays (a lane, the integration worktree) the install runs again when any of these files differs from the last install.">Install again when</label><div class="sc"><input id="wsWhen" class="mono" placeholder="package-lock.json, pnpm-lock.yaml, yarn.lock, requirements*.txt, poetry.lock, uv.lock"></div></div>
+              <div class="sf"><label class="sk" for="wsCache" title="One package cache for every worktree. Empty: the _cache folder beside the worktrees, on the project&#x27;s drive.">Package cache</label><div class="sc"><input id="wsCache" class="mono" placeholder="Folder (empty = _cache beside the worktrees)"><button class="b" data-browse="wsCache" data-kind="folder">Browse</button></div></div>
+              <div class="sf"><label class="sk" for="wsCpu" title="What the install reserves on this machine while it runs, like a test run does.">Install reserves</label><div class="sc"><input id="wsCpu" class="n" type="number" min="0" step="0.5"><span class="su">cores</span><input id="wsRam" class="n" type="number" min="0" step="0.5" aria-label="RAM"><span class="su">GB RAM</span></div></div>
+            </div></details>
+          </div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Ports and environment</h3><p>So two copies of the app can run side by side.</p></div>
+        <div class="gb">
+          <label class="sw" title="Each worktree gets its own ports, never shared: PORT and AOS_PORT (the first), AOS_PORT_1... (the rest), named in its brief. Also on while the environment uses {port}."><input type="checkbox" id="wsPorts"> Give each worktree its own ports</label>
+          <div class="sf"><label class="sk" for="wsStart">First port</label><div class="sc"><input id="wsStart" class="n" type="number" min="1024" max="65000"></div></div>
+          <div class="sf"><label class="sk" for="wsPer">Ports each</label><div class="sc"><input id="wsPer" class="n" type="number" min="1" max="50"></div></div>
+          <div class="sf top"><label class="sk" for="wsEnv" title="Extra environment for each worktree&#x27;s session, install and batch tests. {port}, {port1}... are its ports (first, second...), {worktree} its folder, {item} the item number, {repo} the main checkout.">Environment</label><div class="sc"><textarea id="wsEnv" rows="3" class="mono" placeholder="NAME=value, one per line, e.g.&#10;DATABASE_URL=sqlite:///{worktree}/dev.db&#10;COMPOSE_PROJECT_NAME=aos{item}"></textarea></div></div>
+        </div>
       </div>
     </section>
+
+    <section class="setpage" data-set="tools">
+      <h2>Tools</h2>
+      <div class="grp">
+        <div class="gh"><h3>Requirements</h3><p>Programs this project's packs need. AOS checks for them and never installs anything by itself.</p></div>
+        <div class="gb"><div id="reqList"></div>
+          <div class="sf"><label class="sk" for="pwPath" title="Where AOS's own Playwright keeps its browsers (PLAYWRIGHT_BROWSERS_PATH). Empty = not chosen: AOS never uses Playwright's own folder on C:">Playwright browsers</label><div class="sc"><input id="pwPath" class="mono" placeholder="Folder (empty = not chosen yet)"><button class="b" data-browse="pwPath" data-kind="folder">Browse</button></div></div>
+        </div>
+      </div>
+      <div class="grp" data-section="unity">
+        <div class="gh"><h3>Unity</h3><p>How AOS builds and tests your game. Leave a path empty to let AOS find it.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="unityWhere">Run Unity in</label><div class="sc"><select id="unityWhere" class="m"><option value="batch">Batch only</option><option value="anywhere">Batch and item checks</option></select></div></div>
+          <div class="sf"><label class="sk" for="unityShards" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label><div class="sc"><input id="unityShards" class="n" type="number" min="1" max="16"><span class="su">copies testing at once</span></div></div>
+          <label class="sw" title="Copy the main checkout's Library into the integration worktree once, to skip a full import (can be many GB)"><input type="checkbox" id="unitySeed"> Copy Library once</label>
+          <details class="adv"><summary>Paths</summary><div class="gb">
+            <div class="sf"><label class="sk" for="unityExe">Unity.exe</label><div class="sc"><input id="unityExe" class="mono" placeholder="empty = the editor matching the project"><button class="b" data-browse="unityExe" data-kind="file">Browse</button></div></div>
+            <div class="sf"><label class="sk" for="unityEditors" title="The folder with one subfolder per editor version, as set in Unity Hub's Preferences. Searched before Hub's default folders.">Editors folder</label><div class="sc"><input id="unityEditors" class="mono" placeholder="empty = Unity Hub's default folders"><button class="b" data-browse="unityEditors" data-kind="folder">Browse</button></div></div>
+            <div class="sf"><label class="sk" for="unityProj">Project folder</label><div class="sc"><input id="unityProj" class="mono" placeholder="inside the repository (empty = found by AOS)"></div></div>
+          </div></details>
+        </div>
+      </div>
+      <div class="grp" data-section="vgac">
+        <div class="gh"><h3>VGAC</h3><p>Makes the game's assets. Every vgac item works in one VGAC project.</p></div>
+        <div class="gb">
+          <div class="su" id="vgacNote"></div>
+          <div class="sf" data-own><label class="sk" for="vgacProject" title="The game's one VGAC project: every vgac item makes its assets in it, in the folder for their kind">VGAC project</label><div class="sc"><input id="vgacProject" class="mono" placeholder="Project id (empty = the next vgac item sets one up)"><button class="b" onclick="setVgacProject()">Use this project</button></div></div>
+          <label class="sw" title="Check in the files a vgac item made as soon as it reports"><input type="checkbox" id="vgacCommit"> Check in finished assets by itself</label>
+          <label class="sw" title="After a vgac item, add an item that wires its assets into the game and tests them, unless the plan has one"><input type="checkbox" id="vgacWire"> Add a wire-and-test item</label>
+          <details class="adv"><summary>Paths</summary><div class="gb">
+            <div class="sf"><label class="sk" for="vgacUrl" title="Where VGAC listens. AOS checks its health there and gives vgac sessions this address (VGAC_URL).">VGAC address</label><div class="sc"><input id="vgacUrl" class="mono" placeholder="http://127.0.0.1:8765"></div></div>
+            <div class="sf"><label class="sk" for="vgacExe" title="Optional: lets AOS open it when you press Open VGAC">VGAC program</label><div class="sc"><input id="vgacExe" class="mono" placeholder="optional"><button class="b" data-browse="vgacExe" data-kind="file">Browse</button></div></div>
+          </div></details>
+        </div>
+      </div>
+      <div class="grp" data-section="blender">
+        <div class="gh"><h3>Blender</h3></div>
+        <div class="gb"><div class="sf"><label class="sk" for="blenderExe">blender.exe</label><div class="sc"><input id="blenderExe" class="mono" placeholder="empty = found by AOS"><button class="b" data-browse="blenderExe" data-kind="file">Browse</button></div></div></div>
+      </div>
+      <div class="su note" id="toolsNote" data-section="unity blender"></div>
+    </section>
+
+    <section class="setpage" data-set="git">
+      <h2>Git and clean-up</h2>
+      <div class="grp">
+        <div class="gh"><h3>Landing work</h3><p>Where accepted work goes.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="baseBranch">Base branch</label><div class="sc"><input id="baseBranch" class="m mono"></div></div>
+          <label class="sw" title="AOS never commits, merges or pushes; accepted work is left as uncommitted changes in your checkout for you to review and commit."><input type="checkbox" id="localMode"> Local Mode: leave accepted work uncommitted</label>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Remote <span class="info" tabindex="0" role="img" aria-label="Only the base branch, only as a fast-forward: AOS never pushes item branches or tags." data-tip="Only the base branch, only as a fast-forward: AOS never pushes item branches or tags."></span></h3><p>Keeps your base branch level with a git remote. AOS never forces a push.</p></div>
+        <div class="gb">
+          <div class="su" id="remNote"></div>
+          <div class="sf"><label class="sk" for="remPush" title="Off: nothing is pushed. Ask: a card after each landing, with a Push button. Auto: pushed right after each landing.">Push</label><div class="sc"><select id="remPush" class="m"><option value="off">off</option><option value="ask">ask</option><option value="auto">auto</option></select></div></div>
+          <div class="sf"><label class="sk" for="remSync" title="Before each batch AOS fetches, and fast-forwards your base branch if the remote is ahead. If the two have diverged the batch waits and asks.">Sync</label><div class="sc"><select id="remSync" class="m"><option value="off">off</option><option value="before-batch">before each batch</option></select></div></div>
+          <div class="sf"><label class="sk" for="remName" title="A name from git remote">Remote name</label><div class="sc"><input id="remName" class="m mono" placeholder="origin"></div></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Limits on agents</h3><p>What a session may run and touch.</p></div>
+        <div class="gb">
+          <label class="sw"><input type="checkbox" id="enforceLocks"> Hold items whose files another agent holds</label>
+          <div class="sf"><label class="sk" for="allowCmds" title="Sessions run any command the guard allows (guard.shell on). With guard.shell off, only these run without asking: Claude, commands starting with an entry; Antigravity, exactly an entry. Allowing a refused command in Needs you adds it here.">Commands allowed</label><div class="sc"><input id="allowCmds" class="mono" placeholder="python, git log, dotnet ..."></div></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Finished work</h3><p>Old work is hidden first, then deleted in two steps. 0 means never.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="hkClear" title="Finished work older than this is cleared: hidden from the lists. Nothing is deleted.">Clear after</label><div class="sc"><input id="hkClear" class="n" type="number" min="0"><span class="su">days (hidden, not deleted)</span></div></div>
+          <div class="sf"><label class="sk" for="hkDeleteFiles" title="Cleared work older than this loses its logs, prompts, evidence and leftover worktrees and branches. Its database rows stay.">Delete files after</label><div class="sc"><input id="hkDeleteFiles" class="n" type="number" min="0"><span class="su">days (logs, evidence, worktrees)</span></div></div>
+          <div class="sf"><label class="sk" for="hkDelete" title="Cleared work older than this is deleted for good, rows included. Reports and the optimizer read these rows.">Delete records after</label><div class="sc"><input id="hkDelete" class="n" type="number" min="0"><span class="su">days (gone from Reports too)</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="setpage" data-set="phone" data-own>
+      <h2>Phone (Telegram)</h2>
+      <p class="lead">Get a Telegram message when something needs you, and answer from your phone. Free, and it works while AOS runs.</p>
+      <div class="grp">
+        <div class="gh"><h3>Status</h3></div>
+        <div class="gb"><span id="tgStatus"></span><div class="sc"><button class="b" id="tgTest">Send a test</button><button class="b" id="tgUnpair">Unpair</button><button class="b" id="tgClear">Remove token</button></div></div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Set up</h3><p>Make a free bot once, then pair it with a code.</p></div>
+        <div class="gb">
+          <div class="sf"><label class="sk" for="tgToken" title="Kept in this PC's app settings file. Anyone with the token can act as your bot, so treat it like a password.">1. Bot token</label><div class="sc"><input id="tgToken" type="password" autocomplete="off" placeholder="In Telegram, message @BotFather, send /newbot, and paste the token it gives you"><button class="b" id="tgSave" title="Save this bot token">Save</button></div></div>
+          <div class="sf"><span class="sk">2. Pair</span><div class="sc"><button class="b" id="tgPair">Get a pairing code</button><span id="tgPairHelp" class="su"></span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="setpage" data-set="jira">
+      <h2>Jira tickets</h2>
+      <p class="lead">Name a ticket in a goal, by link or key, and AOS gives the planner its text. Jira Cloud only, and AOS never writes to Jira.</p>
+      <div class="grp">
+        <div class="gh"><h3>Use Jira</h3><p>One switch for every project.</p></div>
+        <div class="gb"><label class="sw" data-own><input type="checkbox" id="jiraUse"> Use Jira</label><span class="su" id="jiraUseNote">Off: AOS never looks for Jira tickets and never asks about Jira.</span></div>
+      </div>
+      <div id="jiraBody" hidden>
+        <div class="grp">
+          <div class="gh"><h3>Connection</h3><p>Your API token stays in this PC's app settings file. It is never shown again, and only your Jira site gets it.</p></div>
+          <div class="gb">
+            <div class="sf"><label class="sk" for="jiraSource" title="Saved for this repository">Source</label><div class="sc"><select id="jiraSource" class="m"><option value="api">API token</option><option value="mcp">Atlassian MCP server</option></select></div></div>
+            <div class="sf" data-own><label class="sk" for="jiraBase">Site</label><div class="sc"><input id="jiraBase" placeholder="https://example.atlassian.net" autocomplete="off"><span id="jiraSiteNote" class="su" hidden>Optional</span></div></div>
+            <div class="sf jiraApi" data-own><label class="sk" for="jiraEmail">Email</label><div class="sc"><input id="jiraEmail" placeholder="The account the token belongs to" autocomplete="off"></div></div>
+            <div class="sf jiraApi" data-own><label class="sk" for="jiraToken">API token</label><div class="sc"><input id="jiraToken" type="password" autocomplete="off" placeholder="Paste the API token"><span id="jiraTokenNote" class="su"></span></div></div>
+            <div class="sf jiraMcp"><label class="sk" for="jiraMcpServer" title="The name of the server you added in Claude Code.">MCP server name</label><div class="sc"><input id="jiraMcpServer" class="m" placeholder="atlassian" autocomplete="off"><span id="jiraMcpFound" class="su"></span></div></div>
+            <div class="sf jiraMcp"><label class="sk" for="jiraMcpModel" title="The model that runs the short read-only fetch session.">Model</label><div class="sc"><input id="jiraMcpModel" autocomplete="off"></div></div>
+            <div class="sf jiraMcp"><label class="sk" for="jiraMcpTimeout">Timeout</label><div class="sc"><input id="jiraMcpTimeout" class="n" type="number" min="30" max="600"><span class="su">seconds</span></div></div>
+            <div class="sf jiraMcp"><span class="sk">Read tools</span><span id="jiraMcpTools" class="su"></span></div>
+            <div class="sf"><span class="sk"></span><div class="sc"><button class="b primary" id="jiraSave" title="Save this connection">Save connection</button><button class="b" id="jiraTest" title="Ask Jira who you are, with the saved connection">Test</button><button class="b jiraApi" id="jiraClear" title="Forget the saved Jira token">Remove token</button><span id="jiraStatus" class="su"></span></div></div>
+          </div>
+        </div>
+        <div class="grp">
+          <div class="gh"><h3>This repository</h3><p>Which tickets count, and how much of each the planner reads.</p></div>
+          <div class="gb">
+            <label class="sw"><input type="checkbox" id="jiraOn"> Fetch tickets named in goals</label>
+            <div class="sf"><label class="sk" for="jiraKeys" title="Keys a bare ABC-123 must start with to count. Empty: only full links count.">Project keys</label><div class="sc"><input id="jiraKeys" placeholder="PROJ, OPS (empty: only links count)"></div></div>
+            <details class="adv"><summary>Advanced</summary><div class="gb">
+              <div class="sf"><label class="sk" for="jiraAcc" title="The custom field that holds acceptance criteria, such as customfield_10035. Empty: none.">Acceptance field</label><div class="sc"><input id="jiraAcc" class="mono" placeholder="customfield_10035 (optional)"></div></div>
+              <div class="sf"><label class="sk" for="jiraComments">Comments</label><div class="sc"><input id="jiraComments" class="n" type="number" min="0" max="50"><span class="su">newest ones per ticket</span></div></div>
+              <div class="sf"><label class="sk" for="jiraChildren">Epic children</label><div class="sc"><input id="jiraChildren" class="n" type="number" min="0" max="100"><span class="su">listed per epic</span></div></div>
+              <div class="sf"><label class="sk" for="jiraBudget">Characters</label><div class="sc"><input id="jiraBudget" class="n" type="number" min="1000" max="100000"><span class="su">of ticket text per goal</span></div></div>
+            </div></details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="setpage" data-set="voice" data-own>
+      <h2>Read aloud voice</h2>
+      <p class="lead">The chat reads questions aloud in the Windows voice. It can use a copy of a real voice instead, yours or anyone's who agrees. Nothing leaves this PC.</p>
+      <div class="grp">
+        <div class="gh"><h3>Voices</h3></div>
+        <div class="gb"><div id="vcList"></div><span id="vcStatus" class="su"></span></div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Set up</h3><p>The engine is a one-time download. It is quick with an NVIDIA graphics card and slow without one.</p></div>
+        <div class="gb">
+          <div class="sf"><span class="sk">1. Engine</span><div class="sc"><button class="b" id="vcInstall">Install (about 8 GB)</button><span id="vcEngine" class="su"></span></div></div>
+          <div class="sf top"><label class="sk" for="vcName">2. Add a voice</label><div class="stack"><div class="sc"><input id="vcName" maxlength="40" placeholder="Name, e.g. My voice"><button class="b" id="vcRecord">Record</button><button class="b" id="vcUpload">Use a clip...</button><input type="file" id="vcFile" accept="audio/*" style="display:none"></div>
+            <span id="vcRecState" class="su"></span>
+            <div id="vcScript" class="inset" style="display:none">Read this in your normal speaking voice, somewhere quiet: "Hi, this is my voice for reading questions aloud. Item twelve is ready for review, and the tests pass. Should the new save format keep the old field names, or should we rename them? Take your time and let me know." Recording stops by itself after 20 seconds.</div>
+            <span class="su">Long clips and pauses are fine: AOS keeps the first 20 seconds of speech.</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="setpage" data-set="raw" data-own>
+      <h2>All settings (JSON) <span class="info" tabindex="0" role="img" aria-label="Provider command templates take {model}, {brief_file} and {conv}. &quot;kind&quot;: &quot;agent&quot; means the CLI edits files itself; &quot;text&quot; means the app applies FILE blocks from its reply." data-tip="Provider command templates take {model}, {brief_file} and {conv}. &quot;kind&quot;: &quot;agent&quot; means the CLI edits files itself; &quot;text&quot; means the app applies FILE blocks from its reply."></span></h2>
+      <p class="lead">Every setting of this project as raw text. The other pages cover the usual ones.</p>
+      <textarea id="rawCfg" rows="28" class="mono" spellcheck="false" aria-label="All settings as JSON"></textarea>
+      <div class="sc end"><button class="b" id="reloadRaw">Reload</button><button class="b primary" id="saveRaw">Save JSON</button></div>
+    </section>
+
+    <div id="setBar" role="status" hidden><span>Unsaved changes</span><button class="b" id="setDiscard" title="Throw away your edits and load the saved settings again">Discard</button><button class="b primary" id="saveSimple">Save</button></div>
+    </div>
   </div>
 </main>
 
@@ -1048,6 +1206,7 @@
 </div></div>
 
 <div id="loDlg"><div class="box"><div class="top"><b id="loDlgTitle"></b></div><div class="body" id="loDlgBody"></div><div class="foot"><button class="b" id="loDlgCancel">Close</button> <button class="b primary" id="loDlgOk">OK</button></div></div></div>
+<div id="shotBox" role="dialog" aria-modal="true" aria-labelledby="shotTitle"><div class="top"><div class="name"><b id="shotTitle"></b><span id="shotMeta"></span></div><div class="ctl"><span class="count" id="shotCount"></span><button class="b" id="shotZoom">Actual size</button><button class="b" id="shotClose" title="Escape">Close</button></div></div><div class="stage"><div class="view" id="shotView"><img id="shotImg" alt=""></div><button class="step" id="shotPrev" title="Previous (left arrow)" aria-label="Previous picture"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><button class="step" id="shotNext" title="Next (right arrow)" aria-label="Next picture"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div><div id="shotStrip" aria-label="Earlier pictures of this screen"></div></div>
 <div id="toast"></div>
 
 <script>
@@ -1143,6 +1302,7 @@ function renderNeeds() {
     if (card._html !== html) {
       card._html = html;
       card.innerHTML = `<span class="muted mono need-age"></span> ${html}`;
+      loadShots(card);
     }
     const age = ago(e.ts), ageEl = card.firstElementChild;
     if (ageEl.textContent !== age) ageEl.textContent = age;
@@ -1166,6 +1326,7 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="post('/api/items/approve_all')">Approve all</button> <button class="b" onclick="showItems()">Look at them first</button>`;
     } else if (e.kind === "review_stuck") {
       btns = `<button class="b primary" onclick="act(${e.item},'accept')">Accept</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="act(${e.item},'rereview')">Review again</button>`;
+      body = needShots(e);
     } else if (e.kind === "vgac_held") {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
@@ -1223,7 +1384,7 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="trustRepo(${sha}, false)">Trust this config</button> <button class="b" onclick="trustRepo(${sha}, true)">Use AOS's defaults instead</button>`;
     }
     if (e.kind === "protect_blocked") {
-      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.files.map(esc).join("\n")}</div>`;
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.files.map(esc).join("\n")}</div>${needShots(e)}`;
       btns = `<button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b warn" onclick="mergeProtected(${e.item}, ${e.files.length})">Merge anyway</button>`;
     }
     if (e.kind === "vgac_commit") {
@@ -1275,9 +1436,9 @@ function needCard(e) {
         + (e.after ? `<div class="muted" style="margin-top:4px">Then: ${esc(e.after)}</div>` : "");
       const n = esc(e.name);
       btns = (e.command ? `<button class="b" data-req="copy" data-text="${esc(e.command)}">Copy command</button> ` : "")
-        + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
+        + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="openSet('tools')">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
     }
-    if (e.kind === "no_tests") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Set one</button> <button class="b" onclick="post('/api/no_tests', {}).then(() => toast('Accepted: work merges without tests until a check is set.'))">Accept the risk</button>`;
+    if (e.kind === "no_tests") btns = `<button class="b primary" onclick="openSet('testing')">Set one</button> <button class="b" onclick="post('/api/no_tests', {}).then(() => toast('Accepted: work merges without tests until a check is set.'))">Accept the risk</button>`;
     if (e.kind === "unity_check") btns = `<button class="b primary" onclick="post('/api/unity_check', {add: true}).then(j => toast('Done: ' + j.result + '.'))">Add the Unity compile check</button> <button class="b" onclick="post('/api/unity_check', {}).then(() => toast('Not added. Batch checks in Settings can add it later.'))">Not now</button>`;
     if (e.kind === "checkout_off_base") {
       body = (e.commits || []).length ? `<div class="muted" style="margin-top:4px">Its commits the base branch does not have:</div>`
@@ -1287,8 +1448,8 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="toBase(${e.ahead || 0}, '${esc(e.branch)}', '${esc(base)}')">${esc(go)}</button> `
         + `<button class="b" onclick="post('/api/checkout/dismiss').then(() => toast('Hidden until the branch or its commits change.'))">Not now</button>`;
     }
-    if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
-    if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button>`;
+    if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="openSet('jira')">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
+    if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="openSet('tools')">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
       body = list("Same as what the merge brings: deleted", e.same, e.n_same) + list("Different: stashed", e.differ, e.n_differ);
@@ -1310,7 +1471,7 @@ function needCard(e) {
     }
     if (e.kind === "effort_unset") {
       body = `<ul class="muted" style="margin:4px 0 0 18px">${(e.places || []).map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
-      btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=settings]').click()">Open Settings</button> `
+      btns = `<button class="b primary" onclick="openSet('models')">Open Settings</button> `
         + `<button class="b" onclick="post('/api/effort_unset/hide', {})">Not now</button>`;
       return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
     }
@@ -1999,6 +2160,7 @@ $("#goal").onkeydown = e => {
 // ---- Phone (Telegram)
 async function tgRender(st) {
   st = st || await (await fetch("/api/telegram")).json();
+  navState("#nsPhone", st.error ? "problem" : st.paired && !st.off ? "on" : "off", st.error ? "warn" : st.paired && !st.off ? "ok" : "");
   if (st.off) { $("#tgStatus").textContent = "The phone bridge is not running."; return; }
   $("#tgToken").placeholder = st.token_set ? "Token saved. Paste a new one to replace it." : "In Telegram, message @BotFather, send /newbot, and paste the token it gives you";
   $("#tgPair").disabled = !st.token_set || st.paired;
@@ -2036,6 +2198,7 @@ async function jiraRender(st) {
   st = st || await (await fetch(q("/api/jira"))).json();
   jiraSt = st;
   $("#jiraUse").checked = !!st.use;
+  navState("#nsJira", st.use ? "on" : "off", st.use ? "ok" : "");
   $("#jiraBase").value = st.base_url || "";
   $("#jiraEmail").value = st.email || "";
   $("#jiraToken").placeholder = st.token_set ? "saved" : "Paste the API token";
@@ -2056,7 +2219,7 @@ $("#jiraSave").onclick = async () => {
   $("#jiraToken").value = ""; jiraRender(st); $("#jiraStatus").textContent = st.note || "Saved.";
 };
 $("#jiraTest").onclick = async () => {
-  $("#jiraStatus").textContent = "Testing... (uses the source saved in the project settings)";
+  $("#jiraStatus").textContent = "Testing the saved connection...";
   try {
     const r = await post("/api/jira/test");
     $("#jiraStatus").textContent = r.ok ? `Connected as ${r.name || "your account"}.` : `Not connected: ${r.reason}.`;
@@ -2100,6 +2263,8 @@ const vcUrls = {};
 async function vcRender(st) {
   st = st || await (await fetch("/api/voice")).json();
   voiceSetup(st);
+  navState("#nsVoice", st.error || st.setup_error ? "problem" : st.installing ? "installing" : st.installed && st.voices.length ? "on" : "off",
+           st.error || st.setup_error ? "warn" : st.installed && st.voices.length ? "ok" : "");
   $("#vcInstall").style.display = st.installed ? "none" : "";
   $("#vcInstall").disabled = st.installing;
   $("#vcEngine").textContent = st.installing ? "Installing. This takes a while; you can keep working." :
@@ -2777,7 +2942,7 @@ function render(force) {
   $("#approveAllBtn").style.display = S.items.some(i => i.status === "proposed") ? "" : "none";
   $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
   $("#batchBtn").disabled = S.batch_running;
-  $("#batchBtn").textContent = S.batch_running ? "Batch running..." : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
+  $("#batchBtn").textContent = S.batch_running ? (S.screens && S.screens.busy && !S.batches.some(b => b.status === "running") ? "Taking pictures..." : "Batch running...") : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
   renderNeeds();
@@ -2809,6 +2974,7 @@ function renderWork(full, runningS) {
   // every poll (setHTML still skips the write when nothing visible changed).
   if (full || runningS.length) renderSessions();
   renderEvents();
+  renderScreens();
   renderLocal();
   renderRemote();
   renderSurvey();
@@ -2866,6 +3032,7 @@ function renderWork(full, runningS) {
     if (finished.includes(i.status)) acts.push(`<button class="b" onclick="act(${i.id},'requeue')">Retry</button>`);
     if (finished.includes(i.status) && i.session_id && i.worktree) acts.push(`<button class="b" onclick="act(${i.id},'cleanup')">Remove worktree</button>`);
     if (i.session_id) acts.push(`<button class="b" onclick="showLog('session',${i.session_id})">Log</button>`);
+    if (i.shots_n) acts.push(`<button class="b" onclick="showShots(${i.id})" title="Pictures kept for this item and the attempts before it">Screenshots (${i.shots_n})</button>`);
     if (i.description || i.review) acts.push(`<button class="b" onclick="showText(${i.id})">Full text</button>`);
     return acts.join(" ");
   };
@@ -3177,7 +3344,7 @@ function renderFiles(full, runningS) {
       <td class="mono">${r.cost != null && r.sessions > r.no_cost ? usd(r.cost / (r.sessions - r.no_cost)) : '<span class="muted">not reported</span>'}</td><td class="mono">${usd(r.cost)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No token use recorded yet.</div>`);
 }
-let cfgTrustKey = "";
+let cfgTrustKey = "", rawSaved = "";
 
 function loadCfgForms() {
   const c = S.config; cfgLoaded = true; cfgRev = S.config_rev;  // sent back on Save, so a stale form is refused
@@ -3201,10 +3368,10 @@ function loadCfgForms() {
   $("#revResumeLimit").value = c.review.resume_limit ?? 120000;
   $("#revEscOn").value = (c.review.escalate_on || ["bug", "tests", "other"]).join(", ");
   $("#revSpecRounds").value = c.review.spec_rounds ?? 2;
-  loDirty = false; loadoutsView();
+  setDirty(false); loadoutsView();
   $("#maxSess").value = c.limits.max_sessions;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
-    `<label class="muted" style="margin-right:8px;white-space:nowrap">${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" style="width:56px" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
+    `<label>${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
   $("#revProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#revModel").innerHTML = modelOptions(c.review.provider, c.review.model);
   setEffort($("#revEff"), c.review.provider, c.review.effort, c.review.model);
@@ -3234,7 +3401,8 @@ function loadCfgForms() {
   const pol = S.policy || {};
   $("#policyNote").textContent = (pol.skill_found ? `Planning rules come from the model-router skill in ${pol.skill_dir}; review rules are AOS's own.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
     + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
-  $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs)).join("");
+  const ttOpen = new Set([...document.querySelectorAll("#ttBody > [open]")].map(d => d.querySelector('[data-f="name"]').value.trim()));
+  $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs, ttOpen.has(k))).join("");
   packsView();
   $("#skillList").innerHTML = ((S && S.skills_available) || []).map(s => `<option value="${esc(s.name)}">${esc(s.description.slice(0, 90))}</option>`).join("");
   $("#testCmd").value = c.test_command; $("#baseBranch").value = c.base_branch;
@@ -3249,7 +3417,7 @@ function loadCfgForms() {
   const dv = c.dev_server || {};
   $("#dsCmd").value = dv.command || ""; $("#dsUrl").value = dv.url || "http://127.0.0.1:{port}/";
   $("#dsTimeout").value = dv.start_timeout_s || 60; $("#dsTypes").value = (dv.for_types || ["ui", "visual-check", "feature-review"]).join(", ");
-  $("#dsBatch").checked = !!dv.for_batch;
+  $("#dsBatch").checked = !!dv.for_batch; $("#dsScreens").value = (dv.screens || []).join(", ");
   const rt = c.remote_tests || {};
   $("#rtOn").checked = !!rt.enabled; $("#rtHost").value = rt.host || ""; $("#rtPort").value = rt.port || 22;
   $("#rtKey").value = rt.identity_file || ""; $("#rtFolder").value = rt.folder || "~/aos-remote";
@@ -3274,7 +3442,8 @@ function loadCfgForms() {
   $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
   $("#recBRules").value = rb.rules ?? 12000; $("#recBKnow").value = rb.knowledge ?? 8000; $("#recBLess").value = rb.lessons ?? 4000;
   jiraProjectRender(c);
-  $("#rawCfg").value = JSON.stringify(c, null, 2);
+  $("#rawCfg").value = rawSaved = JSON.stringify(c, null, 2);
+  whenView();
   if (modelsFor !== repo) loadModels(false); else refreshModelSelects();   // relabel rebuilt rows
 }
 // Reasoning effort: only CLIs that take it (Claude Code's --effort) show the picker.
@@ -3291,7 +3460,7 @@ function effortsFor(p, model) {
   return m && m.efforts ? all.filter(e => m.efforts.includes(e)) : all;
 }
 function setEffort(sel, provider, value, model) {
-  sel.innerHTML = `<option value="">Effort not set (CLI default)</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
+  sel.innerHTML = `<option value="">Default effort</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
   sel.style.display = hasEffort(provider) ? "" : "none";
 }
 const effortOf = pm => { const e = pm.querySelector(".effSel"), p = pm.querySelector(".provSel").value; return e && e.value && hasEffort(p) ? e.value : undefined; };
@@ -3317,7 +3486,7 @@ function refreshModelSelects() {
     const v = o.getAttribute("value") ?? o.textContent;
     o.setAttribute("value", v);
     const err = (M[v] || {}).error || "";
-    o.textContent = v + (err.startsWith("not installed") ? " (missing: see Requirements in Settings)" : "");
+    o.textContent = v + (err.startsWith("not installed") ? " (missing: see Tools in Settings)" : "");
   });
   const notes = Object.entries(M).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
   $("#modelsNote").textContent = notes.length ? "Could not list some models. " + notes.join("; ") : "";
@@ -3345,34 +3514,78 @@ document.addEventListener("change", e => {
   }
 });
 
-function tierCell(tier, r, provs) {
+const TIER_NAMES = {cheap: "Cheap", mid: "Mid", top: "Top"};
+function tierRow(tier, r, provs) {
   r = r || {provider: "claude", model: ""};
-  return `<td><div class="pm" data-tier="${tier}" style="display:grid;gap:3px">
-    <select class="provSel">${provs.map(p => `<option value="${esc(p)}" ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
-    <select class="modelSel">${modelOptions(r.provider, r.model)}</select>
-    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Effort not set (CLI default)</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></td>`;
+  return `<div class="sf"><span class="sk">${TIER_NAMES[tier]} model</span><div class="pm" data-tier="${tier}">
+    <select class="provSel" aria-label="${TIER_NAMES[tier]} provider">${provs.map(p => `<option value="${esc(p)}" ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+    <select class="modelSel" aria-label="${TIER_NAMES[tier]} model">${modelOptions(r.provider, r.model)}</select>
+    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></div>`;
 }
-// Whether the planner offers this type now, and why not (from the state poll; a new row shows nothing).
+// Whether the planner offers this type now, and why not (from the state poll; a new type shows nothing).
 function planCell(k) {
   const p = ((S && S.plan_types) || {})[k];
-  if (!p) return `<td class="muted">-</td>`;
-  return `<td class="${p.in ? "" : "muted"}" title="${esc(p.why || (p.in ? "Everything it needs is here" : ""))}">${p.in ? "yes" : "no"}</td>`;
+  if (!p) return `<span class="tp"></span>`;
+  return `<span class="tp" title="${esc(p.why || (p.in ? "Everything it needs is here" : ""))}">${p.in ? "in plans" : "not in plans"}</span>`;
 }
-function ttRow(k, t, provs) {
-  const tiers = t.tiers || {};
-  return `<tr data-orig="${esc(k)}"><td><input data-f="name" value="${esc(k)}"></td>
-    <td><select data-f="default_tier">${["cheap","mid","top"].map(x => `<option ${x === (t.default_tier || "cheap") ? "selected" : ""}>${x}</option>`).join("")}</select></td>
-    ${["cheap","mid","top"].map(x => tierCell(x, tiers[x], provs)).join("")}
-    <td><input data-f="cpu" type="number" step="0.5" value="${esc(t.cpu)}" style="width:60px"></td>
-    <td><input data-f="ram_gb" type="number" step="0.5" value="${esc(t.ram_gb)}" style="width:60px"></td><td><input data-f="vram_gb" type="number" step="0.5" value="${esc(t.vram_gb)}" style="width:60px"></td>
-    <td><input data-f="skills" list="skillList" value="${esc((t.skills || []).join(", "))}" placeholder="none" style="min-width:170px" title="${esc((t.skills || []).map(n => { const s = ((S && S.skills_available) || []).find(x => x.name === n); return n + ": " + (s ? s.description : "not installed"); }).join("\n"))}"></td>
-    <td><input data-f="about" value="${esc(t.about || "")}">${(t.added_notes || []).map(n => `<div data-note style="margin-top:4px;min-width:220px">Planner note: <span>${esc(n)}</span> <button class="b" type="button" title="Take this note out; Save the settings to keep that" onclick="this.parentElement.remove()">Remove note</button></div>`).join("")}</td>${planCell(k)}<td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
+function ttRow(k, t, provs, open) {
+  const tiers = t.tiers || {}, start = t.default_tier || "cheap", d = tiers[start] || {};
+  const num = (f, label, unit, tip) => `<div class="sf"><span class="sk" title="${tip}">${label}</span><div class="sc"><input data-f="${f}" class="n" type="number" min="0" step="0.5" value="${esc(t[f])}" aria-label="${label}"><span class="su">${unit}</span></div></div>`;
+  return `<details class="tti" data-orig="${esc(k)}" ${open ? "open" : ""}>
+    <summary><span class="tn">${esc(k)}</span><span class="tm">${esc([start, d.model, hasEffort(d.provider || "") && d.effort].filter(Boolean).join(", "))}</span><span class="ta" title="${esc(t.about || "")}">${esc(t.about || "")}</span>${planCell(k)}</summary>
+    <div class="gb">
+      <div class="sf"><span class="sk">Name</span><div class="sc"><input data-f="name" value="${esc(k)}" aria-label="Name"></div></div>
+      <div class="sf top"><span class="sk" title="The planner reads this to choose a type">What it is for</span><div class="stack"><input data-f="about" value="${esc(t.about || "")}" aria-label="What it is for">${(t.added_notes || []).map(n => `<div data-note class="su">Planner note: <span>${esc(n)}</span> <button class="b" type="button" title="Take this note out; Save the settings to keep that" onclick="this.parentElement.remove(); setDirty(true)">Remove note</button></div>`).join("")}</div></div>
+      <div class="sf"><span class="sk" title="The tier new items of this type start on">Starts on</span><div class="sc"><select data-f="default_tier" class="m" aria-label="Starts on">${["cheap","mid","top"].map(x => `<option ${x === start ? "selected" : ""}>${x}</option>`).join("")}</select></div></div>
+      ${["cheap","mid","top"].map(x => tierRow(x, tiers[x], provs)).join("")}
+      <div class="sf"><span class="sk" title="Skills every session of this type is told to use, comma separated">Skills</span><div class="sc"><input data-f="skills" list="skillList" value="${esc((t.skills || []).join(", "))}" placeholder="none" aria-label="Skills" title="${esc((t.skills || []).map(n => { const s = ((S && S.skills_available) || []).find(x => x.name === n); return n + ": " + (s ? s.description : "not installed"); }).join("\n"))}"></div></div>
+      ${num("cpu", "CPU", "cores a session reserves", "Set aside on this PC while a session of this type runs")}
+      ${num("ram_gb", "RAM", "GB", "Set aside on this PC while a session of this type runs")}
+      ${num("vram_gb", "VRAM", "GB, 0 for automatic", "Set aside on this PC while a session of this type runs")}
+      <div class="sc end"><button class="b" type="button" title="Remove this task type; Save the settings to keep that" onclick="this.closest('.tti').remove(); setDirty(true)">Remove task type</button></div>
+    </div></details>`;
 }
+// Keeps a type's line in step with the fields under it.
+function ttSum(el) {
+  const g = f => el.querySelector(`[data-f="${f}"]`).value, pm = el.querySelector(`.pm[data-tier="${g("default_tier")}"]`);
+  el.querySelector(".tn").textContent = g("name");
+  el.querySelector(".tm").textContent = [g("default_tier"), pm.querySelector(".modelSel").value, effortOf(pm)].filter(Boolean).join(", ");
+  el.querySelector(".ta").textContent = g("about");
+}
+
+// Settings shows one category at a time and remembers which. data-when="#id" shows an element while that
+// control is on or filled in; "#id=a,b" while its value is one of those ("" for off or empty).
+let curSet = localStorage.getItem("aos.set") || "models";
+function showSet(name) {
+  if (!document.querySelector(`[data-set="${name}"]`)) name = "models";
+  curSet = name; localStorage.setItem("aos.set", name);
+  document.querySelectorAll("[data-set]").forEach(p => p.classList.toggle("hidden", p.dataset.set !== name));
+  document.querySelectorAll("#setNav button").forEach(b => {
+    b.classList.toggle("on", b.dataset.go === name);
+    if (b.dataset.go === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
+}
+function openSet(name) { showSet(name); document.querySelector('nav button[data-tab="settings"]').click(); window.scrollTo(0, 0); }
+$("#setNav").onclick = e => { const b = e.target.closest("[data-go]"); if (b) { showSet(b.dataset.go); window.scrollTo(0, 0); } };
+function whenView() {
+  document.querySelectorAll("[data-when]").forEach(el => {
+    const [id, want] = el.dataset.when.split("="), c = $(id);
+    const v = c.type === "checkbox" ? (c.checked ? "on" : "") : c.value.trim();
+    el.hidden = want === undefined ? !v : !want.split(",").includes(v);
+  });
+}
+// The short status beside a category: a lamp and a word when it is on or needs a look, else quiet text.
+function navState(id, text, lamp) { const e = $(id); e.textContent = text; e.className = "ns" + (lamp ? " " + lamp : ""); }
+// The form's own unsaved edits: they show the Save bar. Parts marked data-own save with their own button.
+function setDirty(on) { loDirty = on; $("#setBar").hidden = !on; }
+showSet(curSet);
+new ResizeObserver(() => document.documentElement.style.setProperty("--head", document.querySelector("header").offsetHeight + "px")).observe(document.querySelector("header"));
 
 let curTab = "work";
 function showPanes() {
   const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
   document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
+  $("#machinePanel").classList.toggle("hidden", !none && !wsOn && curTab === "settings");   // Settings gets the room
   $("#wsView").classList.toggle("hidden", none || !wsOn || curTab === "reports");
   $("#wsReports").classList.toggle("hidden", none || !wsOn || curTab !== "reports");
   if (none || !wsOn) $("#wsContractForm").style.display = "none";
@@ -3419,7 +3632,7 @@ function setFold(h, open) {
 }
 document.querySelectorAll("h2[data-fold]").forEach(h => {
   const saved = h.dataset.remember ? localStorage.getItem(`aos.fold.${h.dataset.fold}`) : null;
-  setFold(h, saved !== null ? saved === "1" : h.dataset.open === "1");   // Work items and Task types start folded
+  setFold(h, saved !== null ? saved === "1" : h.dataset.open === "1");   // Work items start folded
   h.onclick = () => setFold(h, $(`#${h.dataset.fold}Body`).style.display === "none");
 });
 // Dev mode (aos --dev): the server restarts itself when its code changes and the page follows it.
@@ -3671,12 +3884,183 @@ $("#modalSave").onclick = async () => {
   let v; try { v = JSON.parse($("#modalEdit").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
   await act(editing, "edit", JSON.stringify(v)); $("#modal").style.display = "none"; toast(`Item #${editing} saved.`); refresh();
 };
+// Pictures sessions kept as evidence. The page asks for them by item and id, a small copy until one is
+// opened; they are fetched, not linked, because every call needs the token. None of them goes to a model.
+const shotUrl = (r, item, id, thumb) => `/api/shot?item=${item}&id=${encodeURIComponent(id)}${thumb ? "&thumb=1" : ""}&repo=${encodeURIComponent(r)}`;
+const shotThumbs = new Map();                  // url -> promise of a blob address, the newest 300
+function shotHtml(s, item) {
+  const label = `${s.name}${s.older ? " (earlier)" : ""}`;
+  return `<button type="button" class="shot" data-item="${s.item || item}" data-id="${esc(s.id)}" data-label="${esc(label)}" data-meta="${esc(when(s.at))}" title="${esc(`${label}, ${when(s.at)}`)}"><img alt="${esc(label)}"><span>${esc(label)}</span></button>`;
+}
+const shotRow = (shots, item, more) => `<div class="shots">${shots.map(s => shotHtml(s, item)).join("")}</div>${more > 0 ? `<div class="note">${more} more in the item's Screenshots.</div>` : ""}`;
+const needShots = e => e.shots && e.shots.length ? shotRow(e.shots, e.item)
+  + (e.shots_n > e.shots.length ? `<button class="b" onclick="showShots(${e.item})">All ${e.shots_n} screenshots</button>` : "") : "";
+const shotRepo = el => (el.closest("#modalSteps") || {dataset: {}}).dataset.repo || repo;
+const shotSeen = new IntersectionObserver(es => es.forEach(en => {
+  if (!en.isIntersecting) return;
+  shotSeen.unobserve(en.target);
+  const b = en.target, url = shotUrl(shotRepo(b), b.dataset.item, b.dataset.id, true);
+  let p = shotThumbs.get(url);
+  if (!p) {
+    p = fetch(url).then(r => r.ok ? r.blob() : Promise.reject()).then(x => URL.createObjectURL(x));
+    shotThumbs.set(url, p);
+    if (shotThumbs.size > 300) { const [k, old] = shotThumbs.entries().next().value; shotThumbs.delete(k); old.then(a => URL.revokeObjectURL(a), () => {}); }
+  }
+  p.then(a => { b.querySelector("img").src = a; }, () => { shotThumbs.delete(url); b.classList.add("gone"); b.title = "This picture is no longer kept."; });
+}), {rootMargin: "200px"});
+const loadShots = root => root.querySelectorAll(".shot").forEach(b => shotSeen.observe(b));
+// The viewer. shotList is what Previous and Next step through; a screen of Current look also has its earlier
+// pictures ("past", newest first), shown as a strip under it.
+let shotList = [], shotAt = 0, shotFull = "", shotFrom = null, shotPast = 0;
+async function openShot(i, past = 0) {
+  const moved = i !== shotAt || !$("#shotStrip").innerHTML;
+  shotAt = i; shotPast = past;
+  const entry = shotList[i], s = entry.past ? entry.past[past] : entry;
+  $("#shotBox").style.display = "flex"; $("#shotBox").classList.toggle("one", shotList.length < 2);
+  $("#shotTitle").textContent = entry.name; $("#shotMeta").textContent = s.meta;
+  $("#shotCount").textContent = shotList.length > 1 ? `${i + 1} of ${shotList.length}` : "";
+  $("#shotPrev").disabled = i === 0; $("#shotNext").disabled = i === shotList.length - 1;
+  if (moved) {
+    $("#shotStrip").innerHTML = entry.past && entry.past.length > 1 ? entry.past.map((x, n) =>
+      `<button type="button" class="shot" data-item="screen" data-id="${esc(x.id)}" data-past="${n}"><img alt=""><span>${n ? esc(when(x.at)) : "Newest"}</span></button>`).join("") : "";
+    loadShots($("#shotStrip"));
+  }
+  $("#shotStrip").querySelectorAll(".shot").forEach((b, n) => { b.classList.toggle("on", n === past); b.setAttribute("aria-pressed", n === past); });
+  $("#shotImg").alt = entry.name;
+  const r = await fetch(s.url).catch(() => null);
+  const blob = r && r.ok ? await r.blob() : null;
+  if (shotList[shotAt] !== entry || shotPast !== past) return;           // moved on meanwhile
+  if (shotFull) URL.revokeObjectURL(shotFull);
+  shotFull = "";
+  if (!blob) { $("#shotImg").removeAttribute("src"); $("#shotMeta").textContent = "This picture is no longer kept"; return; }
+  $("#shotImg").src = shotFull = URL.createObjectURL(blob);
+}
+function closeShot() {
+  $("#shotBox").style.display = "none"; $("#shotStrip").innerHTML = ""; shotList = [];
+  $("#shotImg").removeAttribute("src");
+  if (shotFull) URL.revokeObjectURL(shotFull);
+  shotFull = "";
+  if (shotFrom && shotFrom.isConnected) shotFrom.focus();
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest(".shot");
+  if (!b) return;
+  if (b.closest("#shotStrip")) return openShot(shotAt, +b.dataset.past);
+  // Previous and Next go through every picture of the log, gallery, card or panel it was opened from.
+  const all = [...(b.closest("#modalSteps, .need, #screens") || b.parentNode).querySelectorAll(".shot")];
+  shotList = all.map(x => {
+    const scr = x.dataset.screen && screensData.screens.find(s => s.name === x.dataset.screen);
+    return scr ? {name: screenName(scr.name), past: scr.shots.map(p => ({id: p.id, at: p.at, url: shotUrl(repo, "screen", p.id),
+        meta: `${sourceName(p.source)}, ${when(p.at)}${p.commit ? `, at ${p.commit.slice(0, 7)}` : ""}`}))}
+      : {name: x.dataset.label, meta: x.dataset.meta, url: shotUrl(shotRepo(x), x.dataset.item, x.dataset.id)};
+  });
+  shotFrom = b; shotZoom(false);
+  openShot(all.indexOf(b)); $("#shotClose").focus();
+});
+$("#shotPrev").onclick = () => { if (shotAt > 0) openShot(shotAt - 1); };
+$("#shotNext").onclick = () => { if (shotAt < shotList.length - 1) openShot(shotAt + 1); };
+// The size chosen stays while stepping, so the same spot can be compared from picture to picture.
+function shotZoom(actual) {
+  $("#shotView").classList.toggle("actual", actual);
+  $("#shotZoom").textContent = actual ? "Fit to window" : "Actual size";
+}
+$("#shotZoom").onclick = () => shotZoom(!$("#shotView").classList.contains("actual"));
+// On a touch screen a sideways swipe steps too; at actual size a finger scrolls the picture instead.
+let swipe = null;
+$("#shotView").addEventListener("touchstart", e => {
+  swipe = e.touches.length === 1 && !$("#shotView").classList.contains("actual") ? e.touches[0] : null;
+}, {passive: true});
+$("#shotView").addEventListener("touchend", e => {
+  if (!swipe) return;
+  const t = e.changedTouches[0], dx = t.clientX - swipe.clientX, dy = t.clientY - swipe.clientY;
+  swipe = null;
+  if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(dy)) $(dx < 0 ? "#shotNext" : "#shotPrev").click();
+});
+$("#shotClose").onclick = closeShot;
+$("#shotView").onclick = e => { if (e.target === $("#shotView")) closeShot(); };
+document.addEventListener("keydown", e => {
+  if (!shotList.length) return;
+  if (e.key === "Escape") closeShot(); else if (e.key === "ArrowLeft") $("#shotPrev").click(); else if (e.key === "ArrowRight") $("#shotNext").click();
+  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && shotList[shotAt].past) {
+    const n = shotPast + (e.key === "ArrowDown" ? 1 : -1);
+    if (shotList[shotAt].past[n]) { e.preventDefault(); openShot(shotAt, n); }
+  }
+});
+// Current look: the newest picture of each screen of the merged work. The list is asked for only when it
+// changed or something landed; every poll carries just its size and revision.
+let screensKey = "", screensData = null, screensHidden = false;
+// A capture is named like a file (biome-the-boil); a page by its route, which stays as it is.
+const screenName = n => { if (n.startsWith("/")) return n; const t = n.replace(/[-_]+/g, " ").trim(); return (t.charAt(0).toUpperCase() + t.slice(1)).replace(/\b(hud|ui|npc|vfx|fps)\b/gi, x => x.toUpperCase()); };
+const sourceName = t => t === "AOS" ? "Pages of the merged app" : screenName(t);
+async function renderScreens(force) {
+  const st = S.screens || {n: 0};
+  $("#screensPanel").style.display = st.n || st.can ? "" : "none";
+  if (!st.n && !st.can) return;
+  const key = [repo, st.rev, st.busy, st.can, (S.batches.find(b => b.status === "done") || {}).id].join("|");
+  if (key === screensKey && !force) return;
+  screensKey = key;
+  if (!force) {
+    const r = await fetch(q("/api/screens")).catch(() => null);
+    if (screensKey !== key) return;                                      // another repository, or newer already
+    if (!r || !r.ok) { screensKey = ""; return; }
+    screensData = await r.json();
+  }
+  const all = screensData.screens, hidden = all.filter(s => s.hidden).length, shown = all.filter(s => screensHidden || !s.hidden);
+  // The heading says what is inside while the panel is closed.
+  $("#screensCount").textContent = all.length ? `${all.length - hidden} screen${all.length - hidden === 1 ? "" : "s"}, newest ${when(all[0].shots[0].at)}` : "";
+  const sets = new Map();                                                // one per run: same source, same commit
+  for (const s of shown) {
+    const k = s.shots[0].source + "|" + s.shots[0].commit;
+    if (!sets.has(k)) sets.set(k, []);
+    sets.get(k).push(s);
+  }
+  const card = s => `<div class="screen${s.hidden ? " off" : ""}"><button type="button" class="shot" data-item="screen" data-id="${esc(s.shots[0].id)}" data-screen="${esc(s.name)}" title="${esc(screenName(s.name))}"><img alt=""><span${s.name.startsWith("/") ? ` class="route"` : ""}>${esc(screenName(s.name))}</span></button><button type="button" class="hide" data-hide="${s.hidden ? "show" : "hide"}" data-name="${esc(s.name)}" aria-label="${s.hidden ? "Show" : "Hide"} ${esc(screenName(s.name))}">${s.hidden ? "Show" : "Hide"}</button></div>`;
+  const setHtml = list => {
+    const x = list[0].shots[0], n = list[0].since;
+    const age = n == null ? "" : n === 0 ? "Matches the merged work" : `${n} change${n === 1 ? "" : "s"} merged since`;
+    return `<div class="set"><div class="shotSet">${n == null ? "" : `<span class="lamp${n === 0 ? " on" : ""}"></span>`}<b>${esc(sourceName(x.source))}</b><span>${esc(when(x.at))}</span>${age ? `<span>${age}</span>` : ""}</div>
+      <div class="shots">${list.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true})).map(card).join("")}</div></div>`;
+  };
+  setHTML("#screens", (shown.length ? [...sets.values()].map(setHtml).join("")
+      : `<div class="empty">${st.busy ? "Taking the first pictures..." : all.length ? "Every screen is hidden." : "No pictures yet. AOS takes them when the next batch lands, or now if you ask."}</div>`)
+    + (screensData.error ? `<div class="warn" style="margin-top:8px;overflow-wrap:anywhere">${esc(screensData.error)}</div>` : "")
+    + `<div class="foot">${st.can ? `<button class="b" id="screensNow"${st.busy ? " disabled" : ""}>${st.busy ? "Taking pictures..." : "Take pictures now"}</button>` : ""}${
+      hidden ? `<button class="b" id="screensAll">${screensHidden ? "Leave out hidden" : `Show hidden (${hidden})`}</button>` : ""}</div>`);
+  loadShots($("#screens"));
+}
+$("#screens").addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.id === "screensAll") { screensHidden = !screensHidden; return renderScreens(true); }
+  if (b.id === "screensNow") { await post("/api/screens", {act: "capture"}); toast("Taking pictures of the merged app."); return refresh(); }
+  if (b.dataset.hide) { await post("/api/screens", {act: b.dataset.hide, name: b.dataset.name}); refresh(); }
+});
+// An item's gallery: every attempt's pictures, newest first.
+async function showShots(id) {
+  const r = repoOverride || repo;
+  const res = await fetch(q(`/api/shots?item=${id}`)), d = await res.json();
+  if (!res.ok) return toast(d.error);
+  openModal(`#${id} ${d.title}: screenshots`, "");
+  const box = $("#modalSteps");
+  $("#modalBody").style.display = "none"; box.style.display = "block";
+  box.dataset.repo = r; box.dataset.html = "";
+  box.innerHTML = d.attempts.map(a => `<div class="st"><div class="shotSet"><b>Attempt ${a.round || 1}</b><span>#${a.item}</span><span>${esc(a.status.replace("_", " "))}</span></div>${shotRow(a.shots, a.item)}</div>`).join("")
+    || `<div class="empty">No pictures are kept for this item.</div>`;
+  box.scrollTop = 0; loadShots(box);
+}
 // Logs open as readable steps, like a chat: what the agent said, each tool it used as one line (its input
 // and output folded away), and how it ended. "Raw log" shows the file as it is.
 let logRaw = localStorage.getItem("aos.logRaw") === "1";
-function stepHtml(st, i) {
+function stepHtml(st, i, item) {
   const fold = (sum, body, cls) => `<details class="st ${cls || ""}" data-k="${i}"><summary>${sum}</summary>${body}</details>`;
   const pre = (lbl, t) => t ? `${lbl ? `<div class="lbl">${lbl}</div>` : ""}<pre>${esc(t)}</pre>` : "";
+  if (st.shots) {                              // under the step, not folded away with its output
+    const {shots, shots_more, ...rest} = st;
+    // What look.py said about them: its PASS, FAIL and UNSURE lines.
+    const said = (st.output || "").split("\n").filter(l => /^\W*(\d+\.|VERDICT:?)\s*\W*(PASS|FAIL|UNSURE)\b/i.test(l)).slice(0, 12);
+    return stepHtml(rest, i) + `<div class="shotStep"><div>${shotRow(shots, item, shots_more)}</div>${said.length
+      ? `<div class="said">${said.map(l => `<div class="${/\bFAIL\b/.test(l) ? "bad" : /\bUNSURE\b/.test(l) ? "warn" : ""}">${esc(l)}</div>`).join("")}</div>` : ""}</div>`;
+  }
   switch (st.kind) {
     case "say": return `<div class="st msg agent"><div class="who">Agent</div>${md(st.text)}</div>`;
     case "think": return fold(`Thinking`, pre("", st.text));
@@ -3714,11 +4098,13 @@ function renderSteps(d) {
   const steps = d.steps.filter((st, i) => !(st.kind === "say" && d.steps.slice(i + 1).some(r => r.kind === "result" && r.text && r.text.trim() === st.text.trim())));
   d = {...d, steps};
   const html = promptHtml + (d.partial ? `<div class="note">The log is long; this shows its last part. Raw log has the end of the file as it is.</div>` : "")
-    + head + (d.steps.length ? d.steps.map(stepHtml).join("") : `<div class="empty">Nothing yet.</div>`);
+    + head + (d.shots && d.shots.length ? `<div class="st"><div class="note" style="margin:0">Pictures from this session that no step names</div>${shotRow(d.shots.slice(-24), d.item, d.shots.length - 24)}</div>` : "")
+    + (d.steps.length ? d.steps.map((st, i) => stepHtml(st, i, d.item)).join("") : `<div class="empty">Nothing yet.</div>`);
   if (box.dataset.html === html) return;
   box.dataset.html = html;
   box.innerHTML = html;
   box.querySelectorAll("details").forEach(x => { if (open.has(x.dataset.k)) x.open = true; });
+  loadShots(box);
   if (first) box.scrollTop = 0;
   else if (atBottom) box.scrollTop = box.scrollHeight;
 }
@@ -3726,7 +4112,7 @@ $("#modalView").onclick = () => { logRaw = !logRaw; localStorage.setItem("aos.lo
 async function showLog(kind, id) {
   $("#modalBody").style.display = ""; $("#modalEdit").style.display = "none"; $("#modalSaveRow").style.display = "none"; $("#modalRefresh").style.display = "";
   $("#modalSteps").innerHTML = ""; $("#modalSteps").dataset.html = "";
-  modalSrc = [kind, id];
+  modalSrc = [kind, id]; $("#modalSteps").dataset.repo = repoOverride || repo;
   $("#modalTitle").textContent = kind === "install" || kind === "prep" ? "Install log" : kind === "dev" ? "Dev server log (session s" + id + ")" : (kind === "batch" ? "Batch " : "Session s") + id + " log";
   $("#modal").style.display = "flex"; await loadLog(true);
 }
@@ -3795,7 +4181,7 @@ $("#wsView").addEventListener("click", e => {
   const card = e.target.closest("[data-member]");
   if (!card) return;
   const btn = e.target.closest("button"), member = card.dataset.member;
-  if (btn && /openChat|showItems|showDiff|sendBack|openNeeds/.test(btn.getAttribute("onclick") || "")) {
+  if (btn && /openChat|showItems|showDiff|showShots|sendBack|openNeeds/.test(btn.getAttribute("onclick") || "")) {
     e.stopPropagation(); e.preventDefault(); switchRepo(member); return;
   }
   repoOverride = member; setTimeout(() => repoOverride = null, 0);
@@ -3875,26 +4261,25 @@ function renderChapterBar() {
 }
 // ---- Requirements: what the packs that are on need (Settings), with Check again, Install and Browse.
 function reqRow(r) {
-  const state = r.found
-    ? `<span class="ok">found</span> <span class="mono">${esc(r.path || "")}</span>${r.version ? ` <span class="muted">${esc(r.version)}</span>` : ""}`
-    : `<span class="warn">missing</span> <span class="muted">${esc(r.reason)}</span>`;
   const n = esc(r.name);
-  let h = `<div class="req" style="border-top:1px solid var(--line, #444);padding:6px 0"><b>${esc(r.label)}</b> <span class="muted">(${esc(r.pack)} pack${r.optional ? ", optional" : ""})</span> ${state}`;
-  h += `<div class="muted" style="font-size:12px">${esc(r.why)}${(r.used_by || []).length ? ` Used by ${esc(r.used_by.join("; "))}.` : ""}</div>`;
+  let h = `<details class="req" ${r.found || r.optional ? "" : "open"}><summary><b>${esc(r.label)}</b> <span class="su">${esc(r.pack)} pack${r.optional ? ", optional" : ""}</span><span class="st"><i class="lamp ${r.found ? "ok" : ""}"></i>${r.found ? "found" + (r.version ? " " + esc(r.version) : "") : "missing"}</span></summary><div>`;
+  h += r.found ? (r.path ? `<div class="mono">${esc(r.path)}</div>` : "") : `<div class="warn">${esc(r.reason)}</div>`;
+  h += `<div class="muted">${esc(r.why)}${(r.used_by || []).length ? ` Used by ${esc(r.used_by.join("; "))}.` : ""}</div>`;
   if (!r.found) {
-    if (r.link) h += `<div style="font-size:12px">Get it: <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.link)}</a></div>`;
-    if (r.command) h += `<div style="font-size:12px"><span class="mono">${esc(r.command)}</span> <button class="b shrink" data-req="copy" data-text="${esc(r.command)}">Copy</button></div>`;
-    if (r.after) h += `<div class="muted" style="font-size:12px">Then: ${esc(r.after)}</div>`;
-    if ((r.holds || []).length) h += `<div class="muted" style="font-size:12px">${r.optional ? "Without it" : "Waits without it"}: ${esc(r.holds.join(", "))}${(r.held || []).length ? `. Waiting now: ${r.held.map(i => "#" + i).join(", ")}` : ""}</div>`;
+    if (r.link) h += `<div>Get it: <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.link)}</a></div>`;
+    if (r.command) h += `<div><span class="mono">${esc(r.command)}</span> <button class="b shrink" data-req="copy" data-text="${esc(r.command)}">Copy</button></div>`;
+    if (r.after) h += `<div class="muted">Then: ${esc(r.after)}</div>`;
+    if ((r.holds || []).length) h += `<div class="muted">${r.optional ? "Without it" : "Waits without it"}: ${esc(r.holds.join(", "))}${(r.held || []).length ? `. Waiting now: ${r.held.map(i => "#" + i).join(", ")}` : ""}</div>`;
   }
-  h += `<div style="margin-top:4px"><button class="b" data-req="check" data-name="${n}">Check again</button>`;
+  h += `<div class="sc"><button class="b" data-req="check" data-name="${n}">Check again</button>`;
   if (r.install) h += ` <button class="b primary" data-req="install" data-name="${n}">Install</button>`;
   for (const l of r.locate || []) if (l.kind !== "text") h += ` <button class="b" data-req="loc" data-key="${esc(l.key)}" data-kind="${esc(l.kind)}" data-label="${esc(l.label)}">${r.found ? "Change" : "Browse"}: ${esc(l.label)}</button>`;
   if (r.open && !r.found && (S.config.vgac || {}).exe) h += ` <button class="b" data-req="open">${esc(r.open.label)}</button>`;
-  return h + `</div></div>`;
+  return h + `</div></div></details>`;
 }
 function renderReqs() {
-  const box = $("#reqList"), rs = S.requirements || [];
+  const box = $("#reqList"), rs = S.requirements || [], gone = rs.filter(x => !x.found && !x.optional).length;
+  navState("#nsTools", gone ? `${gone} missing` : "", gone ? "warn" : "");
   const html = rs.length ? rs.map(reqRow).join("") : `<div class="muted">The packs that are on need nothing more.</div>`;
   if (box.dataset.html === html) return;
   box.dataset.html = html; box.innerHTML = html;
@@ -3932,7 +4317,7 @@ document.addEventListener("click", async e => {
   const input = $("#" + b.dataset.browse);
   toast("A picker opened on your desktop (it may be behind this window).");
   const j = await post(b.dataset.kind === "file" ? "/api/browse_file" : "/api/browse", {initial: input.value});
-  if (j.path) { input.value = j.path; toast("Chosen. Press Save to keep it."); }
+  if (j.path) { input.value = j.path; if (input.closest('[data-pane="settings"]')) setDirty(true); toast("Chosen. Press Save to keep it."); }
 });
 async function applyPackCard() {
   const names = [...document.querySelectorAll("#needsList .packCard")].filter(c => c.checked).map(c => c.value);
@@ -3947,7 +4332,7 @@ function packsView() {
   $("#packsBoxes").innerHTML = (pk.packs || []).map(p => `<label title="${esc(p.about)}" style="white-space:nowrap"><input type="checkbox" class="packSet" value="${esc(p.name)}" style="width:auto" ${on.has(p.name) ? "checked" : ""} ${p.always ? "disabled" : ""}> ${esc(p.label)}</label>`).join("");
   $("#packsNote").textContent = pk.chosen === null || pk.chosen === undefined
     ? "Not chosen yet: AOS uses what it found in the files (" + (pk.active || []).join(", ") + "). Needs you asks once; saving here chooses too."
-    : "Hover a pack for what it adds. Task types and settings of packs that are off are hidden.";
+    : "Hover a pack for what it adds. A pack that is off hides its task types and settings.";
   packsTouched = false;
   const hidden = new Set(pk.hidden_sections || []), showAll = $("#ttShowAll").checked;
   document.querySelectorAll("[data-section]").forEach(el => {
@@ -3961,7 +4346,7 @@ function packsView() {
     tr.style.display = off && !showAll ? "none" : "";
     if (off && !showAll) hid++;
   }
-  $("#ttCount").textContent = `(${$("#ttBody").children.length}${hid ? `, ${hid} hidden` : ""})`;
+  $("#ttCount").textContent = $("#ttBody").children.length - hid;
 }
 document.addEventListener("change", e => {
   if (e.target.matches && e.target.matches(".packSet")) packsTouched = true;
@@ -4051,13 +4436,13 @@ $("#addBtn").onclick = async () => {
 };
 $("#ttAdd").onclick = () => {
   const r = {provider: "claude", model: "claude-haiku-5-5"};
-  const ttFold = document.querySelector('h2[data-fold="taskTypes"]');
-  if (ttFold.classList.contains("closed")) setFold(ttFold, true);       // show the row being added
-  $("#ttBody").insertAdjacentHTML("beforeend", ttRow("new-type", {default_tier: "cheap", tiers: {cheap: r, mid: r, top: r}, cpu: 1, ram_gb: 1, vram_gb: 0}, Object.keys(S.config.providers)));
+  $("#ttBody").insertAdjacentHTML("beforeend", ttRow("new-type", {default_tier: "cheap", tiers: {cheap: r, mid: r, top: r}, cpu: 1, ram_gb: 1, vram_gb: 0}, Object.keys(S.config.providers), true));
+  setDirty(true);
+  const added = $("#ttBody").lastElementChild; added.scrollIntoView({block: "center"}); added.querySelector('[data-f="name"]').select();
 };
 function optSameView() {
   const same = $("#optSame").checked;
-  ["#optProv", "#optModel", "#optEff"].forEach(id => { $(id).disabled = same; $(id).style.opacity = same ? .5 : 1; });
+  ["#optProv", "#optModel", "#optEff"].forEach(id => { $(id).disabled = same; });
 }
 $("#optSame").onchange = optSameView;
 $("#saveSimple").onclick = async () => {
@@ -4118,7 +4503,7 @@ $("#saveSimple").onclick = async () => {
     install_cpu: +$("#wsCpu").value || 0, install_ram_gb: +$("#wsRam").value || 0};
   c.dev_server = {...(c.dev_server || {}), command: $("#dsCmd").value.trim(), url: $("#dsUrl").value.trim() || "http://127.0.0.1:{port}/",
     start_timeout_s: Math.max(1, +$("#dsTimeout").value || 60), for_types: $("#dsTypes").value.split(",").map(x => x.trim()).filter(Boolean),
-    for_batch: $("#dsBatch").checked};
+    for_batch: $("#dsBatch").checked, screens: $("#dsScreens").value.split(",").map(x => x.trim()).filter(Boolean)};
   if (c.dev_server.command) c.worktree_setup.ports = {...c.worktree_setup.ports, enabled: true};
   c.remote_tests = {...(c.remote_tests || {}), ...remoteForm()};
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
@@ -4137,7 +4522,7 @@ $("#saveSimple").onclick = async () => {
   c.records = {...(c.records || {}), enabled: $("#recOn").checked, idle_curate_hours: +$("#recIdle").value || 6,
                budgets: {...((c.records || {}).budgets || {}), rules: +$("#recBRules").value || 12000,
                          knowledge: +$("#recBKnow").value || 8000, lessons: +$("#recBLess").value || 4000}};
-  await post("/api/config", {...c, _base_rev: cfgRev}); cfgLoaded = false; toast("Saved.");
+  await post("/api/config", {...c, _base_rev: cfgRev}); cfgLoaded = false; setDirty(false); toast("Saved."); refresh();
 };
 $("#saveRaw").onclick = async () => {
   let c; try { c = JSON.parse($("#rawCfg").value); } catch (e) { return toast("That is not valid JSON: " + e.message); }
@@ -4148,7 +4533,7 @@ $("#reloadRaw").onclick = () => { cfgLoaded = false; refresh(); };
 // Task loadouts (Settings, top of the page). The list, the active name and whether the active one was
 // changed come from the state payload (S.loadouts, S.loadout_active, S.loadout_modified); the settings
 // of a user loadout come from the config (S.config.loadouts[name].settings). Every change sends _base_rev.
-let loSel = null, loDirty = false;
+let loSel = null;
 const loList = () => (S && Array.isArray(S.loadouts) ? S.loadouts : []);
 const loClash = name => loList().find(l => l.name.toLowerCase() === name.toLowerCase());
 const loCur = () => loList().find(l => l.name === loSel) || null;
@@ -4167,17 +4552,22 @@ function loDialog(title, html, okLabel) {
     ok.onclick = () => done(true); cancel.onclick = () => done(false);
   });
 }
-// Settings edits not yet saved. The Settings form keeps no dirty state of its own, so any edit made in
-// Settings (outside this section, and outside the view-only Show all filter) counts until the form is
-// reloaded from the saved config.
-const loNoteEdit = e => {
-  if (e.target.closest && e.target.closest('[data-pane="settings"]') && !e.target.closest("#loadoutSec") && e.target.id !== "ttShowAll") loDirty = true;
+// Settings edits not yet saved: any edit in Settings outside the parts with their own button (data-own),
+// the loadout picker and the view-only filter. Edits made by a button call setDirty(true) themselves.
+let loDirty = false;
+const setEdit = e => {
+  const t = e.target;
+  if (!t.closest || !t.closest('[data-pane="settings"]')) return;
+  whenView();
+  const type = t.closest(".tti"); if (type) ttSum(type);
+  if (!t.closest("[data-own], #loadoutSec") && t.id !== "ttShowAll") setDirty(true);
 };
-document.addEventListener("input", loNoteEdit);
-document.addEventListener("change", loNoteEdit);
+document.addEventListener("input", setEdit);
+document.addEventListener("change", setEdit);
+$("#setDiscard").onclick = () => { cfgLoaded = false; setDirty(false); refresh(); };
 function loRefuseIfEdited() {
-  if (!loDirty) return false;
-  toast("Save or reload your Settings edits first: a loadout cannot be saved or applied over unsaved changes.");
+  if (!loDirty && $("#rawCfg").value === rawSaved) return false;
+  toast("Save or discard your Settings edits first: a loadout cannot be saved or applied over unsaved changes.");
   return true;
 }
 function loadoutsView() {
@@ -4192,7 +4582,6 @@ function loadoutsView() {
   }
   const cur = loCur(), user = !!cur && !cur.builtin;
   $("#loAbout").textContent = cur ? cur.about || "" : "";
-  $("#loAbout").closest(".row").style.display = cur && cur.about ? "" : "none";
   $("#loState").textContent = active ? `Active: ${active}${S.loadout_modified ? " (changed since applied)" : ""}` : (has && list.length ? "No loadout applied" : "");
   $("#loApply").disabled = !cur;
   $("#loSaveAs").disabled = !has;
@@ -4305,7 +4694,7 @@ $("#loRename").onclick = loRename;
 $("#loDelete").onclick = loDelete;
 $("#loExport").onclick = loExport;
 $("#loImport").onclick = loImport;
-const loOpen = () => { document.querySelector('nav button[data-tab="settings"]').click(); $("#loadoutSec").scrollIntoView({behavior: "smooth"}); };
+const loOpen = () => { openSet("models"); $("#loadoutSec").scrollIntoView({behavior: "smooth"}); };
 $("#loChip").onclick = loOpen;
 $("#loChip").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loOpen(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
@@ -4353,7 +4742,7 @@ refresh(); setInterval(poll, 2000);
     "Remove": "Remove this",
     "Refresh": "Load the latest figures",
     "Save": "Save these settings",
-    "Save JSON": "Save the settings text below",
+    "Save JSON": "Save the settings text above",
     "Reload": "Throw away your edits and load the saved settings again",
     "Save changes": "Save your edits to this file",
     "Add task type": "Add a new kind of work with its own models",
