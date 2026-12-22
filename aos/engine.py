@@ -3341,11 +3341,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             raise RuntimeError("the start was cancelled")
 
     @contextlib.contextmanager
-    def _checkout_turn(self, item, sid, wt):
+    def _checkout_turn(self, item, sid, wt, light=False):
         """A turn to make a new worktree, MAX_CHECKOUTS at a time. A lane needs none: it only rewrites what
-        changed. Waiting is cancellable; the checkout itself is not, and what is no longer wanted once it is done
-        goes no further."""
-        turn = None if git_ops.is_lane(wt) else CHECKOUT_TURNS
+        changed. Nor does a parked folder (light=True): it is switched, not copied. Waiting is cancellable; the
+        checkout itself is not, and what is no longer wanted once it is done goes no further."""
+        turn = None if git_ops.is_lane(wt) or light else CHECKOUT_TURNS
         while turn and not turn.acquire(timeout=0.3):
             self._check_start(item, sid)
         try:
@@ -3435,8 +3435,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self.store.update("sessions", sid, base_commit=base_commit)
                 self._carry_attempt(item, wt)
             else:
-                with self._checkout_turn(item, sid, wt):
-                    git_ops.add_worktree(self.repo, wt, branch, base_commit)
+                reused = False
+                if not lane:
+                    with self._checkout_turn(item, sid, wt, light=True):
+                        reused, why = git_ops.take_parked(self.repo, self.cfg.worktree_root, wt, branch, base_commit)
+                    if why and why != "no parked folder":
+                        self.log("engine", f"s{sid}: a parked worktree was not reused ({why}); making a full checkout")
+                if not reused:
+                    with self._checkout_turn(item, sid, wt):
+                        git_ops.add_worktree(self.repo, wt, branch, base_commit)
                 if held:
                     for h in held:
                         br = self.store.get("sessions", h["session_id"])["branch"]
@@ -5270,7 +5277,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._park_for_vgac(item, s, code, report, conv, waits)
             return
         self.store.kv_set(f"vgac_told:{item['id']}", "")
-        git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])      # nothing to merge
+        self._release_wt(s["worktree"], s["branch"])      # nothing to merge
         # Before the item counts as reported: an item that depends on it must not start in between.
         if item["task_type"] == VGAC_TYPE:
             try:
@@ -9901,7 +9908,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         for k in range(2, n + 1):
             cp = f"{wt}-{k}"
             if not os.path.isdir(cp):
-                git_ops.git(self.repo, "worktree", "prune", check=False)
+                git_ops.prune(self.repo)
                 git_ops.git(self.repo, "worktree", "add", "-f", "--detach", cp, head)
             else:
                 git_ops.git(cp, "checkout", "-q", "-f", "--detach", head)
@@ -10379,7 +10386,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """The integration worktree, made at base_head when it is missing."""
         wt = os.path.join(self.cfg.worktree_root, "_integration")
         if not os.path.isdir(wt):
-            git_ops.git(self.repo, "worktree", "prune", check=False)
+            git_ops.prune(self.repo)
             if self.local_mode:
                 git_ops.add_detached_worktree(self.repo, wt, base_head)
             else:
@@ -10710,7 +10717,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     if applied_ok:
                         self.contracts_after_merge(it, s)
                         self._workspace_contract_docs(it, s)
-                    git_ops.remove_worktree(self.repo, s["worktree"], None)
+                    self._release_wt(s["worktree"], None)
                     self.store.update("sessions", s["id"], worktree=None)
                     continue
                 self.store.update("work_items", it["id"], status="merged", notes=f"Merged in batch {bid}.")
@@ -10718,7 +10725,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self._record_merge(it, s, new_head, base_head)
                 self.contracts_after_merge(it, s)
                 self._workspace_contract_docs(it, s)
-                git_ops.remove_worktree(self.repo, s["worktree"], s["branch"])
+                self._release_wt(s["worktree"], s["branch"])
                 self.store.update("sessions", s["id"], worktree=None)
                 self._drop_ancestor_branches(it)
             if set_good:
@@ -10892,6 +10899,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                   "AND w.status NOT IN ('merged','applied','cancelled')", (exclude,)):
             out |= {i["start_from"], i["branch"], (json.loads(i["resume"] or "null") or {}).get("branch")}
         return out - {None, ""}
+
+    def _release_wt(self, path, branch=None, owner=None):
+        """Remove a finished item's worktree, or park it for the next item (git_ops.release_worktree). At most
+        max_sessions are kept. Failure to park removes it as before."""
+        if path:
+            self.wt_registry.forget(path)                 # ports and install state belong to the old path
+        try:
+            lim = int(self.cfg["limits"].get("max_sessions") or 0)
+            if not self.local_mode and path:
+                why = git_ops.release_worktree(self.repo, path, self.cfg.worktree_root, lim, branch, owner)
+                if why:
+                    self.log("engine", f"{os.path.basename(path)} removed, not parked: {why}")
+                return not why
+        except Exception as e:
+            self.log("error", f"parking {path}: {e}")
+        git_ops.remove_worktree(self.repo, path, branch, owner)
 
     def _free_worktree(self, session, keep_branch):
         if session and session["worktree"]:
@@ -11070,6 +11093,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return 0
         try:
             root = self.cfg.worktree_root
+            git_ops.sweep_pool(self.repo, root)          # half-parked folders; ready ones are kept
             names = [n for n in os.listdir(root) if re.fullmatch(r"s\d+-item\d+", n)]
             if not names:
                 return 0

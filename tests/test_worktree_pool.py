@@ -1,0 +1,131 @@
+"""Parked worktrees (git_ops.park_worktree / take_parked): a reused folder equals a fresh checkout after the last
+item left an ignored file, a nested repository, a read-only file and an open merge; two takers never share a
+folder; a broken pool folder falls back to a full checkout."""
+import isolate  # noqa: F401
+import hashlib
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from aos import git_ops  # noqa: E402
+
+WORK = os.path.join(os.path.dirname(HERE), ".tmp", "wtpool")
+
+
+def force(fn, path, _):
+    os.chmod(path, stat.S_IWRITE)
+    fn(path)
+
+
+def sh(cwd, *a):
+    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def listing(wt):
+    out = {}
+    for d, dirs, files in os.walk(wt):
+        if ".git" in dirs:
+            dirs.remove(".git")
+        for n in files:
+            if n == ".git" and d == wt:
+                continue    # the pointer file names its own git dir
+            p = os.path.join(d, n)
+            out[os.path.relpath(p, wt)] = hashlib.sha1(open(p, "rb").read()).hexdigest()
+    return out
+
+
+shutil.rmtree(WORK, ignore_errors=True, onerror=force)
+if os.path.exists(WORK):
+    subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", WORK], capture_output=True)
+repo, root = os.path.join(WORK, "repo"), os.path.join(WORK, "wts")
+os.makedirs(repo)
+os.makedirs(root)
+sh(repo, "init", "-q", "-b", "main")
+for k, v in (("user.name", "t"), ("user.email", "t@t")):
+    sh(repo, "config", k, v)
+open(os.path.join(repo, ".gitignore"), "w").write("*.cache\n")
+open(os.path.join(repo, "a.txt"), "w").write("one\n")
+sh(repo, "add", "-A")
+sh(repo, "commit", "-qm", "base")
+sh(repo, "checkout", "-qb", "other")
+open(os.path.join(repo, "a.txt"), "w").write("two\n")
+sh(repo, "commit", "-qam", "other")
+sh(repo, "checkout", "-q", "main")
+git_ops.ensure_repo(repo)
+
+# the last item: a change, an ignored file, a nested repository, a read-only file, an open merge
+w1 = os.path.join(root, "s1-item1")
+git_ops.add_worktree(repo, w1, "agent/1", "main")
+open(os.path.join(w1, "x.cache"), "w").write("junk")
+nested = os.path.join(w1, "nest")
+os.makedirs(nested)
+sh(nested, "init", "-q")
+open(os.path.join(w1, "ro.txt"), "w").write("ro")
+os.chmod(os.path.join(w1, "ro.txt"), stat.S_IREAD)
+subprocess.run(["git", "merge", "--no-commit", "--no-ff", "other"], cwd=w1, capture_output=True)   # conflicts
+why = git_ops.release_worktree(repo, w1, root, 2, "agent/1")
+assert not why, why
+assert not os.path.exists(w1) and len(git_ops.pool_dirs(root)) == 1
+
+# a reused folder is what a fresh checkout gives
+w2 = os.path.join(root, "s2-item2")
+assert git_ops.take_parked(repo, root, w2, "agent/2", "main") == (True, "")
+fresh = os.path.join(root, "fresh")
+git_ops.add_worktree(repo, fresh, "agent/fresh", "main")
+assert sh(w2, "status", "--porcelain", "--ignored") == "" and sh(w2, "branch", "--show-current").strip() == "agent/2"
+assert listing(w2) == listing(fresh), (listing(w2), listing(fresh))
+assert not git_ops.pool_dirs(root)
+
+# two starts at once never share a folder
+for n in (3, 4):
+    git_ops.add_worktree(repo, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}", "main")
+    why = git_ops.park_worktree(repo, os.path.join(root, f"s{n}-item{n}"), root, 2)
+    assert not why, why
+got = []
+whys = []
+def take(n):
+    ok, why = git_ops.take_parked(repo, root, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}", "main")
+    got.append(ok)
+    whys.append(why)
+ts = [threading.Thread(target=take, args=(n,)) for n in (5, 6, 7)]
+# a prune on another thread while the folders move must not cost anyone a folder
+ts.append(threading.Thread(target=lambda: [git_ops.prune(repo) for _ in range(20)]))
+[t.start() for t in ts]
+[t.join() for t in ts]
+assert sorted(got) == [False, True, True], (got, whys)
+assert len({os.path.realpath(os.path.join(root, f"s{n}-item{n}")) for n in (5, 6, 7) if os.path.isdir(
+    os.path.join(root, f"s{n}-item{n}"))}) == 2
+
+# a broken pool folder: no checkout from it, the caller falls back to a full one
+git_ops.add_worktree(repo, os.path.join(root, "s8-item8"), "agent/8", "main")
+assert not git_ops.park_worktree(repo, os.path.join(root, "s8-item8"), root, 2)
+pool = git_ops.pool_dirs(root)[0]
+shutil.rmtree(os.path.join(pool, ".git"), onerror=force) if os.path.isdir(os.path.join(pool, ".git")) else os.remove(
+    os.path.join(pool, ".git"))
+w9 = os.path.join(root, "s9-item9")
+assert git_ops.take_parked(repo, root, w9, "agent/9", "main")[0] is False and not os.path.exists(w9)
+assert git_ops.sweep_pool(repo, root, 0) == 1       # the unreadable folder is swept
+git_ops.add_worktree(repo, w9, "agent/9", "main")
+assert os.path.exists(os.path.join(w9, "a.txt"))
+# one broken folder does not end the search: the next parked folder is used
+for n in (10, 11):
+    git_ops.add_worktree(repo, os.path.join(root, f"s{n}-item{n}"), f"agent/{n}", "main")
+    why = git_ops.park_worktree(repo, os.path.join(root, f"s{n}-item{n}"), root, 2)
+    assert not why, why
+os.remove(os.path.join(git_ops.pool_dirs(root)[0], ".git"))
+assert git_ops.take_parked(repo, root, os.path.join(root, "s12-item12"), "agent/12", "main") == (True, "")
+assert git_ops.sweep_pool(repo, root, 0) == 1
+
+# a branch that already exists is refused, not reset, and is not deleted
+git_ops.add_worktree(repo, os.path.join(root, "s13-item13"), "agent/13", "main")
+assert not git_ops.park_worktree(repo, os.path.join(root, "s13-item13"), root, 2)
+sh(repo, "branch", "agent/dup", "other")
+assert git_ops.take_parked(repo, root, os.path.join(root, "s14-item14"), "agent/dup", "main")[0] is False
+assert sh(repo, "rev-parse", "agent/dup").strip() == sh(repo, "rev-parse", "other").strip()
+shutil.rmtree(WORK, ignore_errors=True, onerror=force)
+print("ok")

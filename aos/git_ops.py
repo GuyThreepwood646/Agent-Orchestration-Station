@@ -26,6 +26,17 @@ LOCAL_DENY = ("commit", "merge", "stash", "update-ref", "push", "checkout", "swi
               "cherry-pick", "revert", "pull", "clean", "add", "rm", "mv", "am")
 
 
+# `git worktree move` renames the folder and then updates its admin entry; a `git worktree prune` between the
+# two sees a missing folder and deletes the entry. Every move and prune therefore runs under this one lock.
+# Slow work (walks, cleans, checkouts) stays outside it.
+WT_ADMIN_LOCK = threading.RLock()
+
+
+def prune(repo):
+    with WT_ADMIN_LOCK:
+        git(repo, "worktree", "prune", check=False)
+
+
 def _norm(path):
     return os.path.normcase(os.path.abspath(path))
 
@@ -184,9 +195,201 @@ def remove_worktree(repo, path, branch=None, owner=None):
         return
     if path and os.path.exists(path):
         git(repo, "worktree", "remove", "--force", path, check=False)
-    git(repo, "worktree", "prune", check=False)
+    prune(repo)
     if branch:
         git(repo, "branch", "-D", branch, check=False)
+
+
+# Parked worktrees: an item's finished folder, cleaned and kept as _pool-<n> so the next item switches it
+# instead of making a 4 GB checkout. A folder is handed out only while its marker file exists in its git dir;
+# removing the marker is the claim, so two starts (or two processes) never get the same one, and a folder
+# that was half parked or half taken has no marker and is never handed out.
+POOL_PREFIX = "_pool-"
+POOL_MARK = "aos-pool-ready"
+_POOL_LOCK = threading.Lock()
+
+
+def _is_pool(path):
+    return os.path.basename(os.path.normpath(path)).startswith(POOL_PREFIX)
+
+
+def _common(path):
+    c = git(path, "rev-parse", "--git-common-dir")
+    return os.path.normcase(os.path.realpath(c if os.path.isabs(c) else os.path.join(path, c)))
+
+
+def _gitdir(path):
+    return os.path.normpath(git(path, "rev-parse", "--absolute-git-dir"))
+
+
+def pool_dirs(root):
+    try:
+        return sorted(os.path.join(root, n) for n in os.listdir(root) if n.startswith(POOL_PREFIX)
+                      and os.path.isdir(os.path.join(root, n)))
+    except OSError:
+        return []
+
+
+def _tree_stats(path):
+    """(bytes, has_link): the size of the files outside .git, and whether any junction or symlink is
+    there. Nothing is followed. A link means a cache shared with something else: such a folder is
+    never parked, because a clean could reach through it."""
+    total, link = 0, False
+    for d, dirs, files in os.walk(path, followlinks=False):
+        if d == path and ".git" in dirs:
+            dirs.remove(".git")
+        for n in list(dirs) + files:
+            full = os.path.join(d, n)
+            try:
+                if os.path.islink(full) or os.path.isjunction(full):
+                    link = True
+                elif n in files:
+                    total += os.lstat(full).st_size
+            except OSError:
+                link = True
+        if link:
+            break
+    return total, link
+
+
+def _pristine(path):
+    """Nothing of the last item is left: no change, ignored file, nested repository, submodule, skip-worktree
+    or sparse flag, or operation in progress, and no local exclude in the worktree's own git dir."""
+    gd = _gitdir(path)
+    for n in ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG",
+              "config.worktree"):
+        if os.path.exists(os.path.join(gd, n)):
+            return False
+    for n in ("sparse-checkout", "exclude"):
+        f = os.path.join(gd, "info", n)
+        if os.path.exists(f) and any(x.strip() and not x.startswith("#") for x in open(f, errors="replace")):
+            return False
+    if os.path.exists(os.path.join(path, ".gitmodules")) and git(path, "submodule", "status").strip():
+        return False
+    if git(path, "status", "--porcelain", "--ignored", "-uall", "--ignore-submodules=none"):
+        return False
+    return not any(x[:1] != "H" for x in git(path, "ls-files", "-v").splitlines())
+
+
+def _scrub(path, ref):
+    git(path, "checkout", "-q", "-f", "--detach", ref)
+    git(path, "reset", "-q", "--hard", ref)
+    git(path, "clean", "-q", "-ffdx")
+    if uses_lfs(path):
+        git(path, "lfs", "checkout", check=False)
+
+
+def park_worktree(repo, path, root, limit):
+    """Keep the finished item worktree at path as a clean pool folder. Returns "" when parked, else the reason it
+    was not (the caller removes the folder as before): any failure, a folder not made by this repository, a
+    full pool, a link inside it, or less than 3 copies of room on the disk."""
+    path = os.path.normpath(path)
+    try:
+        if in_local_mode(repo):
+            return "Local Mode"
+        if is_lane(path) or _is_pool(path) or not os.path.isdir(path) or not os.path.exists(os.path.join(path, ".git")):
+            return "not an ordinary item worktree"
+        if limit < 1:
+            return "the pool is off (no session limit)"
+        if _common(path) != _common(repo):
+            return "folder belongs to another repository"
+        if len(pool_dirs(root)) >= limit:
+            return "the pool is full"
+        size, link = _tree_stats(path)
+        if link:
+            return "a junction or symlink inside it"
+        if shutil.disk_usage(root).free < 3 * max(size, 1 << 28):
+            return "less than 3 copies of room on the disk"
+        _scrub(path, "HEAD")
+        if not _pristine(path):
+            return "not clean after the scrub"
+        with _POOL_LOCK:
+            have = pool_dirs(root)
+            if len(have) >= limit:
+                return "the pool is full"
+            used = {int(os.path.basename(d)[len(POOL_PREFIX):]) for d in have
+                    if os.path.basename(d)[len(POOL_PREFIX):].isdigit()}
+            dest = os.path.join(root, POOL_PREFIX + str(next(i for i in range(len(used) + 2) if i not in used)))
+            if os.path.exists(dest):
+                return "pool name taken"
+            with WT_ADMIN_LOCK:
+                git(repo, "worktree", "move", path, dest)
+            with open(os.path.join(_gitdir(dest), POOL_MARK), "w") as f:
+                f.write("ready")
+        return ""
+    except (GitError, OSError, ValueError, StopIteration) as e:
+        return f"{type(e).__name__}: {str(e).strip()[:200]}"
+
+
+def take_parked(repo, root, path, branch, base):
+    """Make the worktree for a new item at path from a pool folder: claim one, move it, create branch at base
+    (refused if it exists, as worktree add -b is), clean again. Returns (True, "") when path is ready. Otherwise
+    (False, reason) with nothing left at path: a broken pool folder is removed and the next one tried; the caller
+    makes a full checkout. A branch is never deleted here."""
+    path = os.path.normpath(path)
+    if in_local_mode(repo):
+        return False, "Local Mode"
+    if os.path.exists(path):
+        return False, "the folder already exists"
+    mine = _common(repo)
+    why = "no parked folder"
+    for pool in pool_dirs(root):
+        where = pool
+        try:
+            gd = _gitdir(pool)
+            if _common(pool) != mine:
+                continue                                  # another repository's folder
+            os.remove(os.path.join(gd, POOL_MARK))        # the claim: only one caller gets past this
+        except (GitError, OSError):
+            continue
+        try:
+            with WT_ADMIN_LOCK:
+                git(repo, "worktree", "move", pool, path)
+            where = path
+            git(path, "checkout", "-q", "-f", "-b", branch, base)
+            git(path, "clean", "-q", "-ffdx")
+            if uses_lfs(path):
+                git(path, "lfs", "checkout", check=False)
+            if not _pristine(path):
+                raise GitError("not clean after the switch")
+            return True, ""
+        except (GitError, OSError) as e:
+            why = f"{os.path.basename(pool)}: {str(e).strip()[:200]}"
+            remove_worktree(repo, where)
+            shutil.rmtree(where, ignore_errors=True)
+            prune(repo)
+            if os.path.exists(where):
+                return False, why + " (could not remove it)"
+    return False, why
+
+
+def release_worktree(repo, path, root, limit, branch=None, owner=None):
+    """remove_worktree, except that the folder of an ordinary item is first tried as a pool folder. The branch
+    is deleted either way (the folder is detached before that). Returns "" when parked, else why not."""
+    why = park_worktree(repo, path, root, limit) if path else "no folder"
+    if not why:
+        if branch:
+            git(repo, "branch", "-D", branch, check=False)
+        return ""
+    remove_worktree(repo, path, branch, owner)
+    return why
+
+
+def sweep_pool(repo, root, older_than=600):
+    """Remove pool folders that are not ready (half parked or half taken) and were last touched more than
+    older_than seconds ago; a folder being parked right now is younger than that."""
+    import time
+    n = 0
+    for d in pool_dirs(root):
+        try:
+            if os.path.exists(os.path.join(_gitdir(d), POOL_MARK)) or time.time() - os.path.getmtime(d) < older_than:
+                continue
+        except (GitError, OSError):
+            pass
+        remove_worktree(repo, d)
+        shutil.rmtree(d, ignore_errors=True)
+        n += 1
+    return n
 
 
 def status_files(wt):

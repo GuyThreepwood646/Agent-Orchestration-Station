@@ -37,6 +37,12 @@ Back to the [README](../README.md).
    Preparing can take minutes (the checkout of a large project alone can), so every item that needs a new
    worktree, an install or a dev server is started on its own thread: its session shows "starting" (holding its slot, CPU, RAM and GPU) and the item is already
    "running", so nothing else takes it or its files, while the scheduler goes on with every other item.
+   When an item's worktree is removed because its work merged or was reported (Local Mode never parks), AOS first tries to park it:
+   it detaches, resets and cleans the folder (ignored files and nested repositories too) and keeps it as `_pool-<n>` in the worktree
+   folder, up to `max_sessions` of them and only with room for 3 copies on the disk. The next ordinary item switches a parked folder
+   to its own path and branch (a few seconds, no turn of the checkout limit) instead of a full checkout. A folder that is not
+   perfectly clean afterwards, or any failure, means the old way: remove it and check out in full. Items sent back, resumed, failed or
+   cancelled keep their own folder as before.
    At most two new worktrees are made at once over all open repositories, and only one worktree install runs at a
    time (a dev server's wait does not hold that turn). Cancel or Stop during it kills the install (a checkout
    under way is finished first), starts no session and gives the slot and worktree back; AOS shutting down
