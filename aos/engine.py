@@ -227,7 +227,7 @@ def hook_kind(prov):
 
 # Orchestrator requests whose reply must be one JSON object: an unreadable one is asked for again once.
 # (The chat is not: a reply in plain text is still shown.)
-JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate")
+JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate", "trim", "rules_review")
 
 
 class AttemptChoice(NamedTuple):

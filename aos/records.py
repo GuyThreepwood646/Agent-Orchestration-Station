@@ -216,6 +216,35 @@ class Records:
         return (names[-1], self.read(names[-1])) if names else ("", "")
 
     # ------------------------------------------------------------------ writing
+    @staticmethod
+    def _changed(op, old_text, e):
+        """The file's text after an append, write or replace. ValueError when "old" is not there just once."""
+        text = str(e.get("text") or "")
+        if op == "append":
+            return ((old_text.rstrip("\n") + "\n") if old_text else "") + text.rstrip("\n") + "\n"
+        if op == "write":
+            return text.rstrip("\n") + "\n"
+        old = str(e.get("old") or "")
+        if old_text is None or not old or old_text.count(old) != 1:
+            raise ValueError("'old' must occur exactly once in the file")
+        at = old_text.index(old)
+        if not text.strip() and old_text[:at][-1:] in ("", "\n") and old_text[at + len(old):][:1] == "\n":
+            old, text = old + "\n", ""                  # removing whole lines leaves no empty one
+        return old_text.replace(old, text)
+
+    def rule_edit(self, p):
+        """The edit of RULES.md that approving a proposal makes."""
+        op = "write" if p.get("whole") else "replace" if p["old"] else "append"
+        return {"file": RULES, "op": op, "old": p["old"], "text": p["text"]}
+
+    def rules_after(self, p):
+        """RULES.md as it would be once the proposal is approved; None when it cannot be applied."""
+        e = self.rule_edit(p)
+        try:
+            return self._changed(e["op"], self.read(RULES) or None, e)
+        except ValueError:
+            return None
+
     def _safe(self, rel, any_file=False):
         rel = (rel or "").replace("\\", "/").lstrip("/")
         if not rel or ".." in rel.split("/") or rel.startswith(".git") or re.match(r"^[a-zA-Z]:", rel):
@@ -263,16 +292,8 @@ class Records:
                     else:
                         full = self._safe(rel)
                     old_text = open(full, encoding="utf-8").read() if os.path.exists(full) else None
-                    text = str(e.get("text") or "")
-                    if op == "append":
-                        new = ((old_text.rstrip("\n") + "\n") if old_text else "") + text.rstrip("\n") + "\n"
-                    elif op == "write":
-                        new = text.rstrip("\n") + "\n"
-                    elif op == "replace":
-                        old = str(e.get("old") or "")
-                        if old_text is None or not old or old_text.count(old) != 1:
-                            raise ValueError("'old' must occur exactly once in the file")
-                        new = old_text.replace(old, text)
+                    if op in ("append", "write", "replace"):
+                        new = self._changed(op, old_text, e)
                     elif op == "move":
                         to = str(e.get("to") or "")
                         dest = self._safe(to)

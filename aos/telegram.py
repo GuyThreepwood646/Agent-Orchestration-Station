@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 
 from . import setlanding
+from .policy import cut_section
+from .rulekeep import proposal_change
 
 API = os.environ.get("AOS_TELEGRAM_API", "https://api.telegram.org")
 HELP = ("Any message that is not a reply goes to the orchestrator, as in the dashboard's chat: ask what is "
@@ -173,7 +175,15 @@ class Telegram:
         k = n["kind"]
         if k in ("ws_landing", "ws_push"):
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
-        return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
+        if k == "records_proposal":
+            p = n["p"]
+            if p["trimming"]:
+                return []
+            if (p["trim"] or {}).get("text"):
+                return [("Write this version", "write"), ("Discard it", "discard")]
+            return ([("Approve", "approve")] if p["applies"] else []) + [("Trim and approve", "trim"), ("Reject", "reject")]
+        return {"rules_review": [("Review the rules", "review"), ("Not now", "not now")],
+                "command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
                 "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
                 "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
@@ -218,6 +228,9 @@ class Telegram:
         if _is_ws(owner):
             return {"ws": owner.folder, "kind": n["kind"], "set": n["set"]}
         meta = {"repo": owner.repo, "kind": n["kind"], "item": n.get("item"), "provider": n.get("provider")}
+        if n["kind"] == "records_proposal":
+            t = n["p"]["trim"] or {}
+            meta.update(proposal=n["proposal"], trim=t["ts"] if t.get("text") else None)
         return dict(meta, check=n["check"]) if n.get("check") else meta
 
     def _format_ws(self, ws, n):
@@ -238,6 +251,10 @@ class Telegram:
         if k == "orchestrator_questions":
             qs = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(n["questions"]))
             return f"{tag}The orchestrator asks, before planning the rest of: {n['goal'][:300]}\n\n{qs}\n\nReply to this message with your answers."
+        if k == "records_proposal":
+            return f"{tag}{n['text']}\n\n{self._format_rule(n['p'])}"
+        if k == "rules_review":
+            return f"{tag}{n['text']}\nReply review, or not now."
         if k == "goal_unmet":
             return f"{tag}{n['text']}\nReply another wave or accept."
         if k == "proposed":
@@ -275,6 +292,22 @@ class Telegram:
         if k == "batch_held":
             return f"{tag}{n['text']}\nReply run to run a batch now, or not now."
         return f"{tag}{n['text']}"
+
+    @staticmethod
+    def _format_rule(p):
+        """A rule proposal's change and size, or its trimmed result, cut to fit one message."""
+        where = "the dashboard's Records tab"
+        t = p["trim"] or {}
+        if t.get("text"):
+            return (f"The orchestrator folded it in. {t['size_text']}\n\n{cut_section(t['note'], 900, where)}\n\n"
+                    f"What changes in the file (- out, + in):\n{cut_section(t['diff'], 1800, where)}\n\n"
+                    "Reply write to write this version, or discard.")
+        change = f"{cut_section(proposal_change(p), 2300, where)}\n\n{p['size_text']}"
+        if p["trimming"]:
+            return f"{change}\nThe orchestrator is folding it in; the result comes as a new message."
+        return (change + (f"\nTrimming failed: {t['error']}." if t.get("error") else "")
+                + f"\nReply {'approve, ' if p['applies'] else ''}trim (the orchestrator folds it into the rules within "
+                  "budget and shows you the result first) or reject.")
 
     def _format_reply(self, eng, m):
         text = f"{self._repo_tag(eng)}Orchestrator:\n{m['text']}"
@@ -619,6 +652,34 @@ class Telegram:
             if k == "orchestrator_questions":
                 eng.answer_orchestrator(text)
                 return "Sent. The orchestrator is planning the rest."
+            if k == "records_proposal":
+                pid = t.get("proposal")
+                if t.get("trim"):                         # the message showed a trimmed version
+                    if low in ("write", "write it", "write this version") or low in YES:
+                        eng.decide_proposal(pid, True, trim_ts=t["trim"])
+                        return "Written to the project's rules."
+                    if low in ("discard", "discard it", "no"):
+                        eng.discard_trim(pid)
+                        return "Discarded. The proposal still waits."
+                    return "Reply write or discard."
+                if low in ("trim", "trim and approve"):
+                    eng.trim_proposal(pid)
+                    return "The orchestrator is folding it in. You see the result before it is written."
+                if low in ("reject", "no"):
+                    eng.decide_proposal(pid, False)
+                    return "Rejected."
+                if low in YES:
+                    eng.decide_proposal(pid, True)
+                    return "Approved as proposed."
+                return "Reply approve, trim or reject."
+            if k == "rules_review":
+                if low in YES or low in ("review", "review the rules"):
+                    eng.decide_rules_review(True)
+                    return "The orchestrator is reviewing the rules. Its findings come as proposals."
+                if low in ("not now", "no"):
+                    eng.decide_rules_review(False)
+                    return "Left as they are."
+                return "Reply review or not now."
             if k == "goal_unmet":
                 if low in ("another wave", "plan another wave"):
                     eng.goal_run_action("another", t.get("check"))

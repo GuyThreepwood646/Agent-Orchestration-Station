@@ -21,7 +21,7 @@ from aos.engine import MODEL_FAULT_NOTE  # noqa: E402
 
 WORK = os.path.join(os.path.dirname(HERE), ".tmp", "model-check")
 PY = sys.executable
-ASKED, WRONG = "claude-opus-5-5", "claude-sonnet-5-5"
+ASKED, WRONG = "claude-opus-5-6", "claude-sonnet-5-6"
 
 
 def rec(model, **kw):
