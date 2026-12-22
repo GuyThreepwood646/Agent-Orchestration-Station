@@ -203,7 +203,7 @@ assert get(redo)["status"] == "review" and get(redo)["review"] == "", dict(get(r
 e.schedule_reviews = real_schedule
 
 # 9. The worktree is gone and the reviewer cannot start (the guard raises): the checkout is not left with the
-# brief file, the review is released and the claim still settles.
+# brief file, the review is released, and after one more try the claim waits for the user (never settled unjudged).
 real_guard = e._guard_session
 
 
@@ -220,7 +220,8 @@ wait(lambda: get(guarded)["status"] == "review", "guard: claim waiting for revie
 wt = e.store.get("sessions", get(guarded)["session_id"])["worktree"]
 run("git", "worktree", "remove", "--force", wt)
 e.schedule_reviews = real_schedule
-wait(lambda: get(guarded)["status"] == "no_changes", "guard: the claim settles without a review")
+wait(lambda: (get(guarded)["review"] or "").startswith("The review failed:"), "guard: the claim waits for you")
+assert get(guarded)["status"] == "review", get(guarded)["status"]
 wait(lambda: guarded not in e.reviewing, "guard: the review is released")
 assert not os.path.exists(os.path.join(repo, ".aos-task.md")), "the brief file was left in the checkout"
 e._guard_session = real_guard

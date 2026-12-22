@@ -4,6 +4,7 @@ Run: python tests\\test_plan_sections.py"""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
 import shutil
+import sqlite3
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,17 +28,23 @@ class Cfg(dict):
 
 
 class Store:
-    """Answers the one query Policy.tried_and_dropped makes: the newest rows first, up to the limit."""
+    """A work_items table in memory, holding what Policy.tried_and_dropped reads."""
 
     def __init__(self, rows):
-        self.rows = rows
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("CREATE TABLE work_items (id, parent_id, title, status, notes, review, "
+                        "task_type, review_kind, ended, updated, created)")
+        self.db.executemany("INSERT INTO work_items (id, parent_id, title, status, notes, review) "
+                            "VALUES (:id, :parent_id, :title, :status, :notes, :review)", rows)
+        self.db.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
 
     def query(self, sql, params=()):
-        return self.rows[:params[0]]
+        return self.db.execute(sql, params).fetchall()
 
 
-def row(i, title, status="failed"):
-    return {"id": i, "title": title, "status": status, "notes": "", "review": "Long review text. " * 20}
+def row(i, title, status="failed", parent=None, review="Long review text. " * 20, notes=""):
+    return {"id": i, "parent_id": parent, "title": title, "status": status, "notes": notes, "review": review}
 
 
 def new_repo(name):
@@ -79,9 +86,10 @@ lines = out.splitlines()
 assert "- Tried the shader swap, slower [#7]" in lines, out
 assert "- Second note from the same chapter" in lines, out
 assert "not this one" not in out and "not this either" not in out, out
-assert "- #9 Database row title [failed] (brief: .aos/briefs/9.md)" in lines, out
+database = [l for l in lines if l.startswith("- #9 Database row title [failed]: Long review text.")]
+assert len(database) == 1 and database[0].endswith("... (brief: .aos/briefs/9.md)"), out
 knowledge_at = lines.index("- Tried the shader swap, slower [#7]")
-db_at = lines.index("- #9 Database row title [failed] (brief: .aos/briefs/9.md)")
+db_at = lines.index(database[0])
 assert db_at < knowledge_at, out
 
 # 2b. A recent sent-back item is listed, first, even when the knowledge files fill the cap.
@@ -92,8 +100,36 @@ rows = [row(50, "Recent sent back item", "sent_back")] + [row(i, f"Older failed 
 out = Policy(Cfg(aos, repo)).tried_and_dropped(Store(rows))
 lines = out.splitlines()
 assert len(out) <= 2000, len(out)
-assert lines[0] == "- #50 Recent sent back item [sent_back] (brief: .aos/briefs/50.md)", out
+assert lines[0].startswith("- #50 Recent sent back item [sent_back]: "), out
 assert sum(1 for l in lines if l.startswith("- #")) == 12, out      # database rows, capped at 12
+
+# 2c. Only chains that were given up are listed, each once by its last attempt, with why.
+repo, aos = new_repo("chains")
+rows = []
+for base, outcome in ((10, "merged"), (20, "applied"), (30, "reported"), (40, "running"), (50, "queued"), (60, "held")):
+    rows += [row(base, f"Retried then {outcome}", "sent_back"),
+             row(base + 1, "Second go", "sent_back", parent=base),
+             row(base + 2, "Third go", outcome, parent=base + 1)]
+rows += [row(70, "Dead chain first go", "sent_back"), row(71, "Dead chain retried", "retried", parent=70),
+         row(72, "Dead chain last go", "failed", parent=71, review="", notes="No report\n(exit 1)."),
+         row(80, "Branch still going", "sent_back"), row(81, "Live branch", "running", parent=80),
+         row(82, "Dropped branch", "cancelled", parent=80),
+         row(90, "Split in two", "sent_back"), row(91, "First part", "merged", parent=90),
+         row(92, "Second part", "cancelled", parent=90),
+         row(93, "Replaced by the plan", "cancelled", notes="Replaced by #95, #96 (plan) Cancelled."),
+         row(94, "Replaced, notes rewritten since", "cancelled", notes="Session stopped."),
+         row(97, "Given up", "failed", review="Broke the build.")]
+store = Store(rows)
+store.db.execute("INSERT INTO kv VALUES ('replaced:94', 'Replaced by #95 (plan)')")
+out = Policy(Cfg(aos, repo)).tried_and_dropped(store)
+assert out.splitlines() == ["- #97 Given up [failed]: Broke the build. (brief: .aos/briefs/97.md)",
+                            "- #72 Dead chain last go [failed]: No report (exit 1). (brief: .aos/briefs/72.md)"], out
+# Many succeeded retries do not use up the rows: an old dead item is still listed behind them.
+rows = [row(1, "Old dead end", "cancelled", review="")]
+for i in range(100, 3100, 2):
+    rows += [row(i, "Sent back", "sent_back"), row(i + 1, "Landed", "merged", parent=i)]
+out = Policy(Cfg(aos, repo)).tried_and_dropped(Store(rows))
+assert out == "- #1 Old dead end [cancelled] (brief: .aos/briefs/1.md)", out
 
 # 3. The training document keeps its Rules and plan sections and names the others by heading only.
 repo, aos = new_repo("train")

@@ -71,7 +71,9 @@ PLAN_RULES = """\
 - A pass mark names behaviours to cover ("rejects negative amounts; total survives save and load"),
   never a number of tests.
 - Plan new tests inside the item that changes the behaviour, not as a separate item, unless the item
-  is about test infrastructure."""
+  is about test infrastructure.
+- A bug fix, or a change to behaviour someone relies on, has its test in the same item, or its
+  description says why not."""
 
 REVIEW_RULES = """\
 Budget per item: {budget} new test cases. The count of tests in this change is given with the diff.

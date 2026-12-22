@@ -4,6 +4,8 @@ import sqlite3
 import threading
 import time
 
+from .status import EXPECTED_CHANGES, FINAL_ITEM
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS work_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,6 +101,12 @@ CREATE TABLE IF NOT EXISTS batch_failures (
   id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL, ts REAL NOT NULL, outcome TEXT NOT NULL,
   items TEXT NOT NULL DEFAULT '[]', task_types TEXT NOT NULL DEFAULT '[]', shared_file INTEGER NOT NULL DEFAULT 0
 );
+-- One row per change to what an item's request asks (title, description, pass mark or files) after it
+-- started: who (owner, orchestrator, coordinator or reviewer) and why. files are JSON text.
+CREATE TABLE IF NOT EXISTS request_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER NOT NULL, root_id INTEGER NOT NULL,
+  field TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, who TEXT NOT NULL, why TEXT NOT NULL
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -110,24 +118,25 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_look_calls_session ON look_calls(session_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_chapter ON sessions(chapter_id)",
     "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_request_changes_root ON request_changes(root_id)",
 ]
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects", "open_point"}
 
-
-# Statuses an item does not leave by itself.
-FINAL_ITEM = ("merged", "applied", "cancelled", "reported", "failed", "no_changes", "conflict", "test_failed", "sent_back",
-              "retried")
 
 class Store:
     def __init__(self, path):
         self.lock = threading.RLock()
+        self._unexpected_seen = set()     # the (from, to) status pairs already logged as unexpected
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         # WAL lets dashboard reads run while a write commits. With WAL, NORMAL syncs only at checkpoints,
         # which is safe enough for this state and avoids an fsync on every write.
         self.db.execute("PRAGMA journal_mode=WAL").fetchone()
         self.db.execute("PRAGMA synchronous=NORMAL")
+        # The default cache is 2 MB: with a database of tens of MB every dashboard poll read most of it again
+        # (over 100 MB a request). Negative is KiB, a ceiling: memory is used only for pages that are read.
+        self.db.execute("PRAGMA cache_size=-131072")
         self.db.executescript(SCHEMA)
         self._migrate()
         # Indexes come after the migrations: some columns they name are added there on old databases.
@@ -154,7 +163,17 @@ class Store:
                        ("merge_sha", "TEXT"), ("review_kind", "TEXT"),
                        # Workspaces: items of other members this one waits for, [{"member", "item"}],
                        # and the id of the change set it must land with.
-                       ("depends_on_external", "TEXT NOT NULL DEFAULT '[]'"), ("change_set", "TEXT")],
+                       ("depends_on_external", "TEXT NOT NULL DEFAULT '[]'"), ("change_set", "TEXT"),
+                       # The plan that made the item and its goal in short, kept by later attempts and
+                       # split parts. Empty for items made by hand.
+                       ("plan_id", "TEXT NOT NULL DEFAULT ''"), ("plan_goal", "TEXT NOT NULL DEFAULT ''"),
+                       # On the first attempt: the request as first made, JSON {title, description, pass_mark,
+                       # files, task_type}. And the earlier items whose own request this one makes true.
+                       ("asked", "TEXT NOT NULL DEFAULT ''"), ("corrects", "TEXT NOT NULL DEFAULT '[]'"),
+                       # What the attempt could not run, and how a later run settled it (aos/openchecks.py).
+                       ("open_point", "TEXT NOT NULL DEFAULT '{}'"),
+                       # The reviewer's quality answers on the trial (aos/quality_trial.py): {"v", "answers"} JSON.
+                       ("quality", "TEXT NOT NULL DEFAULT ''")],
         "batches": [("archived", "INTEGER NOT NULL DEFAULT 0")],
         "sessions": [("tier", "TEXT"), ("reason", "TEXT NOT NULL DEFAULT ''"),
                      ("tests_output", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
@@ -169,7 +188,20 @@ class Store:
                      ("prep", "TEXT NOT NULL DEFAULT ''"),
                      # Metrics for the model optimizer: the model turns a run took (Claude), and the rate-limit
                      # events it hit that were not "allowed".
-                     ("turns", "INTEGER"), ("rate_limits", "INTEGER")],
+                     ("turns", "INTEGER"), ("rate_limits", "INTEGER"),
+                     # When the process (pid) was really created, from the OS: a reload recognises its own
+                     # process by it. `started` is when the row was made, before the worktree was prepared.
+                     ("proc_created", "REAL"),
+                     # Seconds from taking the item to starting its process: the checkout and its wait for a turn,
+                     # the install and the dev server.
+                     ("prep_s", "REAL"),
+                     # Model check (aos/modelcheck.py): the wrong model a reply came from, and how often the
+                     # session was put back on the asked-for one.
+                     ("served_model", "TEXT"), ("model_mismatches", "INTEGER NOT NULL DEFAULT 0"),
+                     ("model_fixes", "INTEGER NOT NULL DEFAULT 0"),
+                     # Assistant replies in the log and the output tokens they hold, for the effort watch
+                     # in Reports (a Claude stream-json log; 0 when it has no assistant records).
+                     ("replies", "INTEGER NOT NULL DEFAULT 0"), ("reply_out", "INTEGER NOT NULL DEFAULT 0")],
     }
 
     def _migrate(self):
@@ -227,7 +259,22 @@ class Store:
                             [*fields.values(), id_])
             if status is not None and prev is not None and prev != status:
                 self._log_status(id_, status, prev)
+                if prev not in EXPECTED_CHANGES.get(status, ()):
+                    self._log_unexpected(prev, status)
             self.db.commit()
+
+    def _log_unexpected(self, prev, status):
+        # A status change the table does not expect is still saved. It is logged once for each pair, so a new
+        # path shows up in the events without flooding them. Logging must never fail or block the update.
+        if (prev, status) in self._unexpected_seen:
+            return
+        self._unexpected_seen.add((prev, status))
+        try:
+            self.db.execute("INSERT INTO events (ts, kind, message) VALUES (?,?,?)",
+                            (time.time(), "status", f"item status went from {prev} to {status}, which the status "
+                                                    "table does not expect"))
+        except Exception:
+            pass
 
     def _log_status(self, item_id, status, prev):
         # Called under the lock, inside the caller's transaction (committed by the caller).

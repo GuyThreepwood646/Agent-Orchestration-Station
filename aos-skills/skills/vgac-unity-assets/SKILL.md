@@ -19,7 +19,12 @@ Read this file first. Open a reference only when the task reaches it:
 
 Run the helper as `python -X utf8 "<skill dir>/scripts/vgac.py" <command>`. `-h` lists the commands.
 
-## 1. Before anything: is VGAC there and ready?
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- The assets the item names are agreed: build those and no others, without waiting for a yes.
+- VGAC not running, or a check only a person can clear: stop that asset and report it.
+
+## Workflow 1: before anything: is VGAC there and ready?
 
 1. `vgac.py health`. `ok: true` and both cards `reachable` (or one card, on a one-card PC) means go.
    - Not answering: VGAC is not running. Ask the user to open VGAC (double-click `VGAC.exe` in its install folder), or run `VGAC.exe --start` from that folder yourself if they agree. Never start the backend with a bare `uvicorn` or `run.ps1`: the tray launcher must own it.
@@ -28,7 +33,7 @@ Run the helper as `python -X utf8 "<skill dir>/scripts/vgac.py" <command>`. `-h`
 3. Read the Unity project: version (`ProjectSettings/ProjectVersion.txt`; the importer needs 6000.0 or newer), render pipeline (the `m_CustomRenderPipeline` line in `ProjectSettings/GraphicsSettings.asset`: empty means Built-in, else follow the asset to URP or HDRP; the importer handles all three), input system (`activeInputHandler` in `ProjectSettings/ProjectSettings.asset`: 0 old, 1 new, 2 both), assembly definitions (`*.asmdef` under `Assets`), and the existing characters, controllers and art folders.
 4. Is the Unity Editor open on that project? `Temp/UnityLockfile` exists in the project folder while it is. That decides how imports arrive (section 6).
 
-## 2. Plan the asset list before making anything
+## Workflow 2: plan the asset list before making anything
 
 Each asset costs real GPU minutes, and the cards run one job at a time. A plan the user agrees with first saves hours.
 
@@ -40,7 +45,7 @@ Each asset costs real GPU minutes, and the cards run one job at a time. A plan t
 6. **Show the plan to the user** and get a yes before queueing more than two or three builds. A request that names the assets is a yes for those assets, but still show the table (category, size, items) before building, because those choices are yours. Count builds, not assets: every carried item is its own build. Say the time: about 15 to 30 minutes per build, one after another.
 7. **Replacing an existing character or prop**: VGAC makes a new prefab beside the old one; it never touches the game's own prefabs. Swap it in by hand (keep the old prefab's gameplay components, replace the model child and Animator) and tell the user what you changed.
 
-## 3. Set up the VGAC project
+## Workflow 3: set up the VGAC project
 
 ```
 vgac.py looks                                   # look ids, platforms, categories
@@ -63,7 +68,7 @@ Changing an asset that is already in a game, or joining a game to assets made ea
 
 The association writes into the Unity project: `Assets/Editor/VgacImport.cs` (the importer), `Assets/VgacScripts/` (spring bones, vehicle drive) and `Assets/VgacShaders/` (hair), all MIT. Tell the user this before the first import into a project that has none of them. These scripts compile into Unity's default assemblies; game code inside an `.asmdef` cannot reference `VgacSpringBones` or `VgacDrive` by type. Usually nothing needs to (they configure themselves); if game code must, add an asmdef for `Assets/VgacScripts` and reference it.
 
-## 4. Make each asset
+## Workflow 4: make each asset
 
 ```
 vgac.py make --project <id> --folder Characters --name "Goblin Raider" --category humanoid \
@@ -86,7 +91,7 @@ Rules that matter for results (detail in `references/prompting-and-categories.md
 
 Start several assets in a row if the plan is agreed: their jobs queue per card and run in turn. More than about six at once only lengthens the wait for the first; keep one or two ahead of what the user is reviewing.
 
-## 5. Review before you call it done
+## Quality bar (step 5): review before you call it done
 
 `vgac.py status <asset>` lists each step's kept version and its failed checks with `severity` (`block` stops the build, `warn` does not), `tier` (`likely` real problem, `look` judge by eye, `advice` minor) and, often, a ready `fix`.
 
@@ -98,7 +103,7 @@ Start several assets in a row if the plan is agreed: their jobs queue per card a
 
 Never delete projects or assets, stop other builds, restart the backend or restart ComfyUI from a skill session: the user (or another agent) may have work running. If something is stuck, show `vgac.py health` and ask.
 
-## 6. Put it in the game
+## Workflow 6: put it in the game
 
 When the project has a Unity project, Hand off imports the asset itself:
 

@@ -52,6 +52,46 @@ def check_patterns():
                                                                        '"result":"Not logged in"}')
 
 
+# The lines the CLIs printed for a usage limit (shortened).
+LIMIT_LOG = ('{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4000000000}}\n'
+             '{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":429,'
+             '"api_error":"usage_limit_reached","result":"You\'ve hit your 5-hour limit"}\n')
+AGY_LOG = ('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in '
+           '36h20m27s.","status":"RESOURCE_EXHAUSTED","error_code":429}\n'
+           '{"event":"result","result":{"status":"ERROR","response":""}}\n')
+
+
+def check_faults(e):
+    claude = {"cmd": ["claude", "--output-format", "stream-json"]}
+    assert providers.fault(claude, LIMIT_LOG)["until"] == 4000000000
+    assert abs(providers.fault(claude, AGY_LOG)["until"] - time.time() - 130827) < 60
+    quoted = json.dumps({"type": "result", "is_error": False, "result": LIMIT_LOG + AGY_LOG})
+    assert not providers.fault(claude, quoted), "a report that quotes a limit line is not a fault"
+    ssl = ('{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":null,'
+           '"result":"API Error: Unable to connect to API: SSL certificate hostname mismatch"}')
+    assert providers.fault(claude, ssl)["kind"] == "connection"
+
+    # A session stopped by a usage limit: queued again with no round used, its provider held until Resume now.
+    e.set_paused(True)
+    e.cfg.data["providers"]["cc"] = dict(claude, kind="text", max_concurrent=1)
+    iid = e.create_item("limited", task_type="t", files=["a.py"])
+    log = os.path.join(WORK, "limit.log")
+    open(log, "w").write(LIMIT_LOG)
+    sid = e.store.insert("sessions", role="implementer", work_item_id=iid, provider="cc", model="m",
+                         status="running", log_path=log, started=time.time())
+    e.store.update("work_items", iid, status="running", session_id=sid)
+    e._finish_session(sid, 1)
+    it = e.store.get("work_items", iid)
+    assert it["status"] == "queued" and it["round"] == 1, it
+    assert not e.store.query("SELECT id FROM work_items WHERE parent_id=?", (iid,))
+    assert e.auth_blocked("cc") and not e.auth_blocked("fake")
+    assert [n for n in e.needs_you() if n["kind"] == "usage_limit" and n["provider"] == "cc"]
+    e.resume_provider("cc")
+    assert not e.auth_blocked("cc") and not e.store.get("work_items", iid)["notes"]
+    e.item_action(iid, "cancel")
+    e.set_paused(False)
+
+
 def main():
     check_patterns()
 
@@ -86,6 +126,8 @@ def main():
     cfg["autonomy"]["consult_orchestrator"] = False
     cfg["batch"] = {"auto": False, "min_items": 99, "max_wait_minutes": 999, "max_items": 8}
     e.cfg.update(cfg)
+    check_faults(e)
+    before = e.store.query("SELECT COUNT(*) n FROM sessions")[0]["n"]
 
     # 1. The status check passes but the CLI asks for a sign-in: the session is stopped within seconds
     #    (not after the CLI's 60-second wait), the item waits in the queue, the provider is held.
@@ -115,7 +157,7 @@ def main():
     assert "fake" in e.signed_out_providers()
     assert e.store.get("work_items", iid2)["status"] == "queued"
     assert "signed out" in (e.store.get("work_items", iid2)["notes"] or ""), e.store.get("work_items", iid2)["notes"]
-    assert e.store.query("SELECT COUNT(*) n FROM sessions")[0]["n"] == 1, "a session started while signed out"
+    assert e.store.query("SELECT COUNT(*) n FROM sessions")[0]["n"] == before + 1, "a session started while signed out"
     assert e.check_signin("fake", force=True) is False, "the status check still says signed out"
 
     # 3. Signed in: the poll lifts the hold, and the item carries on in the worktree it had.

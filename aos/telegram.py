@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 
 from . import setlanding
+from .policy import cut_section
+from .rulekeep import proposal_change
 
 API = os.environ.get("AOS_TELEGRAM_API", "https://api.telegram.org")
 HELP = ("Any message that is not a reply goes to the orchestrator, as in the dashboard's chat: ask what is "
@@ -173,14 +175,28 @@ class Telegram:
         k = n["kind"]
         if k in ("ws_landing", "ws_push"):
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
-        return {"command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
+        if k == "records_proposal":
+            p = n["p"]
+            if p["trimming"]:
+                return []
+            if (p["trim"] or {}).get("text"):
+                return [("Write this version", "write"), ("Discard it", "discard")]
+            return ([("Approve", "approve")] if p["applies"] else []) + [("Trim and approve", "trim"), ("Reject", "reject")]
+        return {"rules_review": [("Review the rules", "review"), ("Not now", "not now")],
+                "command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
-                "item_failed": [("Retry", "retry"), ("Cancel", "cancel")],
-                "review_stuck": [("Accept", "accept")],
+                "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
+                "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
+                "usage_limit": [("Resume now", "resume"), ("Keep waiting", "keep waiting")],
+                "effort_unset": [("Not now", "not now")],
+                "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
                 "vgac_commit": [("Commit them", "commit")],
                 "signed_out": [("I've signed in", "check")],
-                "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty") else [],
+                "batch_held": [("Commit them", "commit"), ("Stash them", "stash")] if n.get("dirty")
+                else [("Run a batch now", "run"), ("Not now", "not now")],
                 "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
+                # Setting a test command is a form in the dashboard: here only the risk can be accepted.
+                "no_tests": [("Accept the risk", "accept the risk")],
                 }.get(k, [])
 
     # ------------------------------------------------------------------ outgoing
@@ -211,7 +227,11 @@ class Telegram:
         """What a sent card's message stands for, so a reply to it can be acted on."""
         if _is_ws(owner):
             return {"ws": owner.folder, "kind": n["kind"], "set": n["set"]}
-        return {"repo": owner.repo, "kind": n["kind"], "item": n.get("item"), "provider": n.get("provider")}
+        meta = {"repo": owner.repo, "kind": n["kind"], "item": n.get("item"), "provider": n.get("provider")}
+        if n["kind"] == "records_proposal":
+            t = n["p"]["trim"] or {}
+            meta.update(proposal=n["proposal"], trim=t["ts"] if t.get("text") else None)
+        return dict(meta, check=n["check"]) if n.get("check") else meta
 
     def _format_ws(self, ws, n):
         words = [reply for _, reply in self._buttons(n)]
@@ -231,12 +251,18 @@ class Telegram:
         if k == "orchestrator_questions":
             qs = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(n["questions"]))
             return f"{tag}The orchestrator asks, before planning the rest of: {n['goal'][:300]}\n\n{qs}\n\nReply to this message with your answers."
+        if k == "records_proposal":
+            return f"{tag}{n['text']}\n\n{self._format_rule(n['p'])}"
+        if k == "rules_review":
+            return f"{tag}{n['text']}\nReply review, or not now."
+        if k == "goal_unmet":
+            return f"{tag}{n['text']}\nReply another wave or accept."
         if k == "proposed":
             return f"{tag}{n['text']}.\nReply yes to approve them all, or look at them in the dashboard first."
         if k == "item_failed":
-            return f"{tag}{n['text']}\nReply retry or cancel."
+            return f"{tag}{n['text']}\nReply retry (carries on from the earlier work), start clean or cancel."
         if k == "review_stuck":
-            return f"{tag}{n['text']}\nReply accept, or send back followed by what to fix."
+            return f"{tag}{n['text']}\nReply accept, review again, or send back followed by what to fix."
         if k == "requirement":
             more = "".join(f"\n{lbl}: {n[key]}" for lbl, key in (("Get it", "link"), ("Command", "command")) if n.get(key))
             after = f"\nThen: {n['after']}" if n.get("after") else ""
@@ -248,15 +274,40 @@ class Telegram:
             how = f" (it runs {n['login']})" if n.get("login") else ""
             return (f"{tag}{n['text']}\nIt said: {n.get('said', '')}\n\nSigning in needs the computer: press Sign in "
                     f"under Needs you in the dashboard{how}. AOS notices by itself; reply check to look now.")
+        if k == "effort_unset":
+            return f"{tag}{n['text']}\n{'; '.join(n['places'])}\nSet them in Settings on the computer, or reply not now to hide this."
+        if k == "usage_limit":
+            return f"{tag}{n['text']}\nIt said: {n.get('said', '')}\nReply resume or keep waiting."
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
+        if k == "no_tests":
+            return (f"{tag}{n['text']}\nReply accept the risk to carry on without tests. To set a test command instead, "
+                    "open Settings in the dashboard and fill in Test command.")
         if k == "batch_untracked":
             return (f"{tag}{n['text']}\nReply clear to clear them now, or always to also clear such files by "
                     "themselves from now on.")
         if k == "batch_held" and n.get("dirty"):
             return f"{tag}{n['text']}\nReply commit to commit them on the main branch, or stash to set them aside."
+        if k == "batch_held":
+            return f"{tag}{n['text']}\nReply run to run a batch now, or not now."
         return f"{tag}{n['text']}"
+
+    @staticmethod
+    def _format_rule(p):
+        """A rule proposal's change and size, or its trimmed result, cut to fit one message."""
+        where = "the dashboard's Records tab"
+        t = p["trim"] or {}
+        if t.get("text"):
+            return (f"The orchestrator folded it in. {t['size_text']}\n\n{cut_section(t['note'], 900, where)}\n\n"
+                    f"What changes in the file (- out, + in):\n{cut_section(t['diff'], 1800, where)}\n\n"
+                    "Reply write to write this version, or discard.")
+        change = f"{cut_section(proposal_change(p), 2300, where)}\n\n{p['size_text']}"
+        if p["trimming"]:
+            return f"{change}\nThe orchestrator is folding it in; the result comes as a new message."
+        return (change + (f"\nTrimming failed: {t['error']}." if t.get("error") else "")
+                + f"\nReply {'approve, ' if p['applies'] else ''}trim (the orchestrator folds it into the rules within "
+                  "budget and shows you the result first) or reject.")
 
     def _format_reply(self, eng, m):
         text = f"{self._repo_tag(eng)}Orchestrator:\n{m['text']}"
@@ -601,6 +652,42 @@ class Telegram:
             if k == "orchestrator_questions":
                 eng.answer_orchestrator(text)
                 return "Sent. The orchestrator is planning the rest."
+            if k == "records_proposal":
+                pid = t.get("proposal")
+                if t.get("trim"):                         # the message showed a trimmed version
+                    if low in ("write", "write it", "write this version") or low in YES:
+                        eng.decide_proposal(pid, True, trim_ts=t["trim"])
+                        return "Written to the project's rules."
+                    if low in ("discard", "discard it", "no"):
+                        eng.discard_trim(pid)
+                        return "Discarded. The proposal still waits."
+                    return "Reply write or discard."
+                if low in ("trim", "trim and approve"):
+                    eng.trim_proposal(pid)
+                    return "The orchestrator is folding it in. You see the result before it is written."
+                if low in ("reject", "no"):
+                    eng.decide_proposal(pid, False)
+                    return "Rejected."
+                if low in YES:
+                    eng.decide_proposal(pid, True)
+                    return "Approved as proposed."
+                return "Reply approve, trim or reject."
+            if k == "rules_review":
+                if low in YES or low in ("review", "review the rules"):
+                    eng.decide_rules_review(True)
+                    return "The orchestrator is reviewing the rules. Its findings come as proposals."
+                if low in ("not now", "no"):
+                    eng.decide_rules_review(False)
+                    return "Left as they are."
+                return "Reply review or not now."
+            if k == "goal_unmet":
+                if low in ("another wave", "plan another wave"):
+                    eng.goal_run_action("another", t.get("check"))
+                    return "Planning another wave for it."
+                if low in ("accept", "accept as it is"):
+                    eng.goal_run_action("accept", t.get("check"))
+                    return "Accepted as it is."
+                return "Reply another wave or accept."
             if k == "proposed":
                 if low in YES:
                     return f"Approved {len(eng.approve_all())} proposed item(s)."
@@ -609,23 +696,41 @@ class Telegram:
                 if low in ("retry", "try again", "again"):
                     new = eng.item_action(iid, "requeue")
                     return f"Retrying #{iid}" + (f" as #{new}." if new else ".")
+                if low == "start clean":
+                    new = eng.item_action(iid, "start_clean")
+                    return f"Starting #{iid} clean" + (f" as #{new}." if new else ".")
                 if low == "cancel":
                     eng.item_action(iid, "cancel")
                     return f"Cancelled #{iid}."
-                return "Reply retry or cancel."
+                return "Reply retry, start clean or cancel."
             if k == "review_stuck":
                 if low in ("accept", "accepted") or low in YES:
                     eng.item_action(iid, "accept")
                     return f"Accepted #{iid}; it merges with the next batch."
+                if low == "review again":
+                    eng.item_action(iid, "rereview")
+                    return f"Reviewing #{iid} again."
                 m = re.match(r"(?is)send\s*back[:\s-]*(.*)", text)
                 if m:
                     eng.item_action(iid, "send_back", m.group(1).strip() or "Sent back by you.")
                     return f"Sent #{iid} back."
-                return "Reply accept, or send back followed by what to fix."
+                return "Reply accept, review again, or send back followed by what to fix."
             if k == "batch_held":
                 if low in ("commit", "stash"):
                     return f"Done: changes {eng.settle_checkout(low)}. Automatic batches carry on."
-                return "Reply commit or stash."
+                if low in ("run", "run a batch now", "retry"):
+                    eng.run_batch_now()
+                    return "Batch started."
+                if low == "not now":
+                    eng.dismiss_batch_hold()
+                    return "Left as it is: automatic batches try again by themselves."
+                return "Reply commit or stash (uncommitted changes), or run or not now."
+            if k == "no_tests":
+                if low in ("accept the risk", "accept"):
+                    eng.accept_no_tests()
+                    return ("Accepted: work merges without tests until a test command or batch check is set. "
+                            "Set one in Settings in the dashboard (Test command).")
+                return "Reply accept the risk, or set a test command in Settings in the dashboard."
             if k == "batch_untracked":
                 if low == "always":
                     return f"Done: {eng.set_clear_untracked(True) or 'nothing was in the way'}. From now on batches clear such files by themselves."
@@ -636,6 +741,18 @@ class Telegram:
                 if low in ("commit", "commit them") or low in YES:
                     return f"Done: {eng.item_action(iid, 'commit_vgac')}. The items waiting for them can start."
                 return "Reply commit to commit the files, or commit them yourself."
+            if k == "effort_unset":
+                eng.hide_effort_unset()
+                return "Hidden until the list of unset efforts changes."
+            if k == "usage_limit":
+                p = t.get("provider")
+                if low in ("resume", "resume now"):
+                    eng.resume_provider(p)
+                    return f"{p} is tried again now."
+                if low == "keep waiting":
+                    eng.keep_waiting(p)
+                    return f"Waiting for {p}. It carries on by itself."
+                return "Reply resume or keep waiting."
             if k == "signed_out":
                 if low in ("check", "done", "signed in", "i've signed in", "ive signed in") or low in YES:
                     p = t.get("provider")

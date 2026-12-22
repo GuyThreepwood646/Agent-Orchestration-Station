@@ -29,7 +29,8 @@ if "STALL" in goal:
             "next": {"done": False, "remaining": ["everything"], "next_goal": "STALL again"}})
     sys.exit(0)
 items = [{"title": f"story {wave}", "description": "d", "task_type": "t", "files": [f"s{wave}.py"],
-          "independent": True, "independent_reason": "one story alone"}]
+          "independent": True, "independent_reason": "one story alone",
+          "pass_mark": "1. the story is made. 2. the tests pass."}]
 nxt = {"done": True, "epic": "Epic 6", "remaining": [], "next_goal": ""} if wave >= 3 else \
     {"done": False, "epic": "Epic 6", "remaining": [f"story {k}" for k in range(wave + 1, 4)],
      "next_goal": f"Story {wave + 1}, as in epics.md"}

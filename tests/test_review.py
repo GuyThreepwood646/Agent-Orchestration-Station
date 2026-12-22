@@ -90,6 +90,20 @@ nxt = e.store.query("SELECT * FROM work_items WHERE parent_id=?", (fixed,))[0]
 assert nxt["tier"] == "cheap" and nxt["round"] == 2 and nxt["start_from"], nxt
 wait(e, lambda: e.store.get("work_items", nxt["id"])["status"] == "ready")
 
+# 2b. Round 2's review is of what changed since round 1 was reviewed, and shows round 1's findings.
+prev_head = e.store.kv_get(f"reviewed_head:{fixed}")
+nxt_row = e.store.get("work_items", nxt["id"])
+wt2 = e.store.get("sessions", nxt_row["session_id"])["worktree"]
+since = e._since_last_review(nxt_row, wt2)
+earlier = e._earlier_findings(nxt_row)
+assert prev_head and since and since[0] == prev_head, (prev_head, since)
+assert f"Attempt #{fixed}" in earlier and e.store.get("work_items", fixed)["review"][:40] in earlier, earlier
+# A recorded commit that is not an ancestor of this attempt (another item's branch) gives no since-diff.
+other_sha = subprocess.run(["git", "rev-parse", "agent/1-s1-add-fa"], cwd=repo, capture_output=True, text=True).stdout.strip()
+e.store.kv_set(f"reviewed_head:{fixed}", other_sha)
+assert e._since_last_review(nxt_row, wt2) is None
+e.store.kv_set(f"reviewed_head:{fixed}", prev_head)
+
 # 3. Always bad: cheap x2, mid x2, top x2, then left for the user.
 def chain(i):
     out = []
@@ -128,11 +142,36 @@ wait(e, lambda: e.store.get("work_items", other)["status"] in ("ready", "review"
 s = e.store.get("sessions", e.store.get("work_items", other)["session_id"])
 assert "not run" in s["tests_output"] and os.path.exists(os.path.join(s["worktree"], "a.py")), s["tests_output"]
 
+# 4b. A failing pre_review_checks command sends the item back through the engine: its findings name the command and
+# no reviewer session is started for it. A check that cannot run (a missing program) is a note, never a send-back.
+c["pre_review_checks"] = [f'"{PY}" -c "raise SystemExit(3)"']
+e.cfg.update(c)
+pre_bad = e.create_item("add fp", task_type="t", files=["p.py"])
+wait(e, lambda: e.store.get("work_items", pre_bad)["status"] == "sent_back")
+c["pre_review_checks"] = []                  # the next attempt runs clean, so the chain stops here
+e.cfg.update(c)
+assert "raise SystemExit(3)" in e.store.get("work_items", pre_bad)["review"], e.store.get("work_items", pre_bad)["review"]
+assert not e.store.query("SELECT id FROM sessions WHERE role='reviewer' AND work_item_id=?", (pre_bad,))
+wait(e, lambda: e.store.query("SELECT id FROM work_items WHERE parent_id=?", (pre_bad,)))   # made just after the status
+pre_child = e.store.query("SELECT id FROM work_items WHERE parent_id=?", (pre_bad,))[0]["id"]
+wait(e, lambda: e.store.get("work_items", pre_child)["status"] == "ready")
+e.item_action(pre_child, "cancel")
+c["allowed_test_prefixes"] = ["python", "no-such-check-aos"]
+c["pre_review_checks"] = ["no-such-check-aos --x"]
+e.cfg.update(c)
+ps = e.store.get("sessions", e.store.get("work_items", evil)["session_id"])
+st, note = e._run_pre_review_checks(e.store.get("work_items", evil), ps)
+assert st == "pass" and "could not run" in note, (st, note)
+c["pre_review_checks"] = []
+c["allowed_test_prefixes"] = ["python"]
+e.cfg.update(c)
+
 # 5. Briefs carry the skill-standard fields and the training background; the routing log has rows.
 brief = e._implementer_brief(e.store.get("work_items", good), "agent/x", "m-cheap", "cheap", "default",
                              None, {}, c["providers"]["fake-cheap"])
-for part in ("BACKGROUND-MARKER", "## Pass mark", "fa exists", "## Keep off", "## Report", "cheap tier"):
+for part in ("BACKGROUND-MARKER", "## Pass mark", "fa exists", "## Keep off", "## Report"):
     assert part in brief, part
+assert "m-cheap" not in brief and "cheap tier" not in brief      # no model or tier in the item text
 rows = open(c["routing_log"]).read().splitlines()
 assert any("| fake-cheap:m-cheap |" in r for r in rows) and any("escalate after 2 rounds" in r for r in rows)
 assert any("review before merge" in r for r in rows)

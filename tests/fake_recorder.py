@@ -5,6 +5,7 @@ the folder named by AOS_TEST_CALLS, then answers by the kind of brief:
   close      a chapter summary, a note and a lesson; curate: one archive file; read-back: names #999
   records    any reply to a request listing accepted work folds one fact per item into the knowledge
              file it names; "propose me" proposes a rule
+  trim       the rules over their budget first, then, told so, one line; a rules review: two proposals
   chat       a reply, with session id t<n> so the next message can resume it; a resumed "cap me"
              stops at the turn cap; resuming the conversation "gone" fails as not found; "slow stream"
              writes its reply in pieces a second apart
@@ -59,6 +60,13 @@ if "## This chapter ends" in brief:
     result({"summary": "Chapter summary.", "notes": ["Watch the flaky test."],
             "records": extra.get("records", []) + [{"file": "LESSONS.md", "op": "append",
                                                    "text": "- 2026-12-11: lesson (review 2027-01-11)"}]}, resume)
+elif "## Fold one change into the project's rules" in brief:
+    result({"rules": "# Rules\n\n- All in one line." if "Your last version had" in brief else "x" * 9000,
+            "note": "merged everything"}, resume or f"m{n}")
+elif "## Check the project's rules against AOS" in brief:
+    result({"summary": "One rule is covered.", "proposals": [
+        {"old": "- Rule 1: keep it small.", "text": "", "why": "AOS covers this: the implementer rules"},
+        {"old": "- Rule 2: keep it small.", "text": "- Rule 2: small.", "why": "Duplicate: of rule 3"}]}, resume or f"v{n}")
 elif "## Curate the project records" in brief:
     result({"records": [{"file": "archive/old.md", "op": "write", "text": "# Old\nclosed"}], "summary": "tidied"},
            resume or f"k{n}")

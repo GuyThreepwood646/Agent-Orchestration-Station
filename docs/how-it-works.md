@@ -34,26 +34,80 @@ Back to the [README](../README.md).
    the worktree on its port, waits for its address to answer, and tells the session where the app runs; it
    stops when the session ends. A server that does not start is retried like a failed install
    ([The dev server](web-and-software.md#the-dev-server)).
+   Preparing can take minutes (the checkout of a large project alone can), so every item that needs a new
+   worktree, an install or a dev server is started on its own thread: its session shows "starting" (holding its slot, CPU, RAM and GPU) and the item is already
+   "running", so nothing else takes it or its files, while the scheduler goes on with every other item.
+   When an item's worktree is removed because its work merged or was reported (Local Mode never parks), AOS first tries to park it:
+   it detaches, resets and cleans the folder (ignored files and nested repositories too) and keeps it as `_pool-<n>` in the worktree
+   folder, up to `max_sessions` of them and only with room for 3 copies on the disk. The next ordinary item switches a parked folder
+   to its own path and branch (a few seconds, no turn of the checkout limit) instead of a full checkout. A folder that is not
+   perfectly clean afterwards, or any failure, means the old way: remove it and check out in full. Items sent back, resumed, failed or
+   cancelled keep their own folder as before.
+   At most two new worktrees are made at once over all open repositories, and only one worktree install runs at a
+   time (a dev server's wait does not hold that turn). Cancel or Stop during it kills the install (a checkout
+   under way is finished first), starts no session and gives the slot and worktree back; AOS shutting down
+   or restarting does the same, and the item is retried by the next process. Pause does not cut a start
+   already under way. A failed install or dev server is retried as above.
    Its brief follows the skill's standard:
    pass mark, files to change, files to keep off (those other items hold), shared resources, the
    targeted check, report format and the training document's Briefs section. A session that needs a
    file outside its claim does not edit it: it keeps its work and ends its report with
    `NEEDS_FILE: <path> - <why>` (one line per file); see [When agents need you](#when-agents-need-you).
+   Its report (about 250 words) opens with `STATUS: complete`, `STATUS: partial - <what is missing>` or
+   `STATUS: blocked - <on what>`, then one line per pass-mark condition: met at file:line, or why not.
 5. **Watch.** Every 10 seconds the app reads each running worktree's changed files and flags edits to
    files the item does not hold. It also resumes items that wait for a `NEEDS_FILE` file once its
    holder has merged or been cancelled.
-6. **Check and review.** When the CLI exits, the app commits the worktree and runs the item's
-   targeted check (without a shell, and only if it starts with an allowed program). A failing check
-   sends the item back at once. Otherwise a reviewer model (Sonnet by default) reads the diff against
-   the pass mark, with the skill's review rules, and accepts it or sends it back with numbered
+6. **Check and review.** When the CLI exits, the app commits the worktree and reads the STATUS line.
+   `blocked` stops the item and asks the orchestrator, which can answer, grant, split the item, make it
+   wait for other items, or pass the question to you. `partial` is not reviewed: after the targeted
+   check it goes straight back with its own list (send-back kind `incomplete`), at most twice per item
+   and its follow-ups, then it is reviewed. In a Unity project, a type that may not run Unity is told to list
+   what it could not run as `NOT RUN HERE: <what> - <why>; settled by <file or log>: <value or sight>`, then `OTHER GAPS: none` or what it could still
+   have done. A `partial` with that line and `OTHER GAPS: none` is not sent back: it is checked and reviewed
+   (never skipping review), the item's note says what was not run, and the reviewer is told that it is
+   unverified and alone no reason to send the work back. AOS does not start a Unity run for it; items that
+   depend on this one see the line in their briefs. The planner is told to put Unity runs only in
+   `unity-editor` and play-check items. A missing or unreadable line changes nothing. It runs the item's
+   targeted check (without a shell, and only if it starts with an allowed program). Before it, the
+   `pre_review_checks` setting (build, typecheck, lint; empty by default) runs in the same way. A failing
+   check sends the item back at once. A check that times out, finds its tool busy or cannot find its
+   program is not a failure: nothing is sent back, and the reviewer is told to check it by hand. Conflict markers (`<<<<<<<` and `>>>>>>>` added by the change, in a file
+   whose name does not say "conflict") send it back at once as kind `bug`, before any check or review.
+   Otherwise a reviewer model (Sonnet by default) reads the diff against
+   the pass mark, with AOS's review rules, and accepts it or sends it back with numbered
    findings. You can also accept or send back by hand. The reviewer gets the diff stat and the claimed
    files first, cut at 8,000 characters; for the rest it runs `git diff` in the worktree itself.
+   A small change of the types in `review.skip_small` skips review only when the item claims files,
+   stayed in them, changed no binary or test file and passed its targeted check (or names none).
+   **Quality trial.** The reviewer of a `ui`, `bugfix` or `debugging` item also answers a short list of yes-or-no
+   questions in a `quality` field of its JSON (`aos/quality_trial.py`). AOS stores the answers on the item and does
+   nothing else with them: a "no" never sends work back or changes a verdict, and a broken field is ignored.
+   Implementers never see the list. It stops by itself after 50 reviewed items a type; `quality_trial.enabled`
+   turns it off. The answers are in the item's `quality` column, with the list's version.
+   **The whole goal.** An item a plan made carries that plan and its goal (600 characters; in a goal run,
+   your goal, not the wave's text). Its brief and its review show the goal and up to 12 other items of
+   the same plan, those it depends on or that depend on it first: the implementer fits its work to them,
+   and the reviewer does not send back for work a listed one covers. Later attempts and split parts keep
+   it; an item you made by hand has none. A brief of an item with dependencies also says what each merged
+   or reported one built: changed files and the start of its report, 2,500 characters in all.
+   Once such an item has landed, what it could not run is an open point. Sessions of a type that runs Unity
+   get the open ones in their brief (the 10 newest, with how many were left out) and answer each with
+   `CHECK #<id>: confirmed | not confirmed | not looked at - <value read>`. `confirmed` closes it. `not
+   confirmed` closes it and lists it in the plan request as finding `#<id>.0`, as does a point that two
+   runs did not look at. A reverted item, or one a later landed item corrects, is dropped. No Unity run is
+   started for this.
 7. **Send-backs and escalation.** A send-back becomes a new item that starts from the previous
    attempt's branch, with the findings in its brief. On the same tier it carries on in the previous
    session's own conversation and worktree, and is sent only the findings, so it keeps what it
    tried and why. It starts a fresh session instead after a round that changed nothing, on a move up
    a tier, or once the conversation reads more than `review.resume_limit` (120,000) tokens a call; a
-   fresh session gets the last one's report. `review.resume_retries` turns this off. After
+   fresh session gets the last one's report. `review.resume_retries` turns this off. A re-review
+   (round 2 on) shows only what changed since the commit the last review saw (recorded at send-back,
+   so a moved branch name does not matter; only when this attempt builds on that commit and on the same
+   base, else the whole change), with the line that gives the whole change's `git diff`; then the numbered
+   findings of every earlier round of the chain, shortened; the reviewer checks each by number. The implementer answers each by number in
+   its report (`N. fixed at file:line` or `N. not changed: reason`). After
    `review.max_rounds_per_tier` counting send-backs (3) on one tier, the next attempt moves up a tier;
    after the top tier the orchestrator is consulted (it may retry, split or drop the item), and only
    then does it wait for you. A send-back counts only when its reviewer `kind` is in
@@ -61,18 +115,51 @@ Back to the [README](../README.md).
    unclear pass mark. `spec` send-backs stay on the tier, and after `review.spec_rounds` (2) of them
    the orchestrator is asked to rewrite the pass mark, split or drop the item. A `scope` send-back
    consults the orchestrator once (widen the files, split or keep). `style` counts at most once per
-   tier. A tier never runs more than twice `max_rounds_per_tier` rounds, whatever the kinds. The
+   tier. `incomplete` (part of the pass mark, or a named user of the change, is missing) does not count
+   the first time on an item and its follow-ups and counts every time after, whatever `escalate_on` says. A tier never runs more than twice `max_rounds_per_tier` rounds, whatever the kinds. The
    escalation record and the item notes say why ("moved up: 3 send-backs (3 bug)", "kept on tier:
    spec, orchestrator consulted").
 8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
    branch and runs your test command **once**. With no test command or batch checks there is nothing to
    share, so each accepted item merges at once; a batch also starts at once when a queued item waits on
    an accepted one. If it passes, the base branch fast-forwards. If it
-   fails, the batch is split in halves to find the culprits; conflicts are redone on the new base and
-   test failures go back through step 7. Each batch that fails is also recorded as why: one item failed
+   fails, the batch is split in halves to find the culprits; an item that conflicts keeps its branch: when its next
+   attempt starts, AOS itself merges the current base branch into it (in Local Mode and in a lane's shared worktree there is no
+   branch to merge into: the patch or branch is kept where there is one, and the work is redone on the new base). The same
+   conversation is resumed in the same worktree (a fresh session if it cannot be), told which files conflict and which merged
+   items changed them, and resolves the markers; AOS commits the merge with both parents, so review and the claim check see only
+   the item's own change. This is done `batch.conflict_rounds` times (2) over the item's attempts; after that the item stays
+   "conflict" with its branch kept and the orchestrator is consulted, then it waits under Needs you. A conflict does not count
+   towards moving up a tier. Test failures go back through step 7. Each batch that fails is also recorded as why: one item failed
    alone, items failed only together (an interaction, tried once on its own unless
    `batch.probe_interactions` is off), only conflicts, or unknown. This changes nothing about what
    happens to the items; it is measured in the optimizer data ([Reports](reports.md)).
+
+   An item dropped for a conflict is first tried again on what really landed in that batch (the unchanged base if
+   nothing did). If it merges cleanly, the conflict was with work that did not land: the item goes back to ready, with
+   no new attempt and no conflict round used, and its next batch tests it. (Not in Local Mode, and not when the
+   batch holds items for a change set.)
+
+   An item is blamed only for what is its own:
+   - When the first run of a batch fails, the base branch is tested by itself (a pass is remembered for that
+     commit, a failure never is). If it fails too, nobody is blamed. Each item (not of a change set) is then run
+     alone on that base, once per item and base; the first whose own full test run passes lands by itself (it may be the
+     repair), the others stay ready. If none passes: the items stay ready, and Needs you says the base fails its own tests,
+     with the first lines of the output, with **Run a batch now** (which tests the base again) and
+     **Not now**. Automatic batches try again after 10 minutes and test the base afresh. With Work without
+     me on, the waits grow (10, 20, 40, then 60 minutes), and a base that fails two batches in a row gets one
+     repair item, which merges by itself ahead of what waits. The retries run tests only, no agents.
+   - A Unity run that was killed from outside, or found the project open in another Unity, is run once more; if that ends
+     the same way it is the machine's fault, like a timeout. The guard refuses commands that stop programs by name.
+   - An item is run a second time before it is blamed. If it passes, it merges with the rest and the batch
+     log says the first run was not repeatable.
+   - A timeout, a tool that stayed busy or had no room, and a test machine's timeout are the machine's
+     fault, not a failing test: if the second run ends that way too, the batch is held in the same way.
+     Only an item that times out twice on a base that passes is blamed for it.
+   - Each failing item is sent the output of its own failing run.
+
+   A batch whose base branch moved while it ran, or that finds untracked files in the way of its merge,
+   waits no 10 minutes: the next one tests on the new base, or starts once the files are gone.
 9. **The next wave.** A goal bigger than one plan, such as an epic, is planned in waves, and AOS plans
    each next wave by itself once the last one is merged
    ([Goals bigger than one plan](#goals-bigger-than-one-plan)).
@@ -85,6 +172,24 @@ The model-router skill is read from `skill_dir` (default `aos:model-router`, the
 if it is missing, built-in rules are used. The training document is `training_doc`; if that is
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
+
+## The record of a request
+
+AOS keeps what was first asked, and what was changed afterwards, so a result can be compared with both.
+
+- **First request.** An item's first attempt keeps its title, description, pass mark, files and type as
+  first made (`work_items.asked`). Your edit before the item first starts updates it. Nothing else does.
+  Parts of a split and items the orchestrator adds are new items with their own.
+- **Agreed changes.** After the start, each change to the title, description, pass mark or files is a row in
+  `request_changes`: the field, before, after, who (owner, coordinator for a file grant, or orchestrator for
+  a consult) and why. The send-back text, answers and other notes AOS adds to a description are not changes.
+  A later attempt takes the latest agreed title and description.
+- **Corrections.** A planner may give a new item `corrects`: the ids of merged items whose own request it
+  makes true because their result was missing, wrong or had no effect. AOS keeps the ids whose work landed
+  and drops the rest (`work_items.corrects`).
+
+A database from an earlier version gets the columns and the table when it is opened. Items made before then
+have no first request, and changes made before then were not recorded.
 
 ## Local Mode
 
@@ -212,7 +317,35 @@ Needs you shows a **Project survey** card with **Apply** and **Dismiss**. Apply 
 and only adds packs and copy files. Dismiss hides that suggestion until it changes. Work without me does
 not apply it.
 
+The survey also suggests which of the repository's files are project documents. They are on the same card, and
+Apply adds them to the list.
+
 Candidate contracts from the survey go to Needs you too; see [Contracts](#contracts).
+
+## Project documents
+
+Project documents are the files that settle what the product is, how it looks and how it is built, such as a
+requirements document, a UI guide or an architecture document. List them in Settings, under **Project
+documents** ([fields and defaults](configuration.md#project-documents)). Each session gets only its part:
+
+- **The planner** gets the list with each document's headings and the start of the product document, cut to
+  `plan_budgets.docs`. It names, per work item, the sections the item must follow. In a planning conversation
+  that goes on, the list is sent again only when a document changed.
+- **An implementer** gets the sections its item names and the documents its task type is assigned, up to 6,000
+  characters for a whole document, 3,000 for a section and 12,000 in all. A text that is cut names its file.
+- **A reviewer** gets the same under "Judge against these", at half those lengths, unless `judge` is off.
+- **The goal check** is told where the product documents are, and reports each requirement id the goal or an
+  item names as met or not met.
+- A task type with no document assigned, on an item that names no section, gets nothing.
+
+Later attempts and the parts of a split item keep the sections of the first one. Documents are read from your
+checkout, so an edit counts from the next session on.
+
+A document of kind `look` is the UI guide. Work that gets it is told to use its tokens and components, and the
+reviewer checks for values typed by hand where a token exists and new components where a listed one fits. A
+surveyed web project that lists none gets one offer on Needs you: **Write it** queues an item that writes
+`docs/ui-guide.md` from what the app does now and lists where screens differ, changing no screen. **Not now**
+hides the offer; **Write a UI guide** in Settings stays.
 
 ## Contracts
 
@@ -242,6 +375,19 @@ folder of that name matches), or a reason under `contract_notes` why its users n
 the same conversation, listing the problems. If the second plan still breaks the rule, AOS keeps it,
 adds a contract warning to the notes of the items concerned, and shows a warning with **Plan the missing
 items** and **Dismiss**. The warning goes away by itself once those items are merged or dropped.
+
+The plan checks beside the contract rules: an empty or very short pass mark (under 15 characters, after the
+game notes are added), a description over 4000 characters, a dependency that matches no item in the plan or in
+flight, and no files on an item that changes code (report types are exempt). They share the same one resend,
+which lists every problem at once. A plan still wrong after it is kept and the problems are logged. An unknown
+task type is not a problem: AOS plans it as the first task type. A plan reply that had to be asked for again
+for being unreadable is not checked again, so one plan is never resent twice.
+
+No tests: when neither test command nor batch check is set and work is merging or has merged, Needs you shows
+a card with **Set one** (opens Settings) and **Accept the risk**. On the phone only **Accept the risk** is
+offered. Accepting is remembered until a test command or batch check is set, and the reviewer is told that no
+tests run on the change. The card is not shown while the survey proposes a test command, or beside the Unity
+check card.
 
 The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
 reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**
@@ -306,6 +452,22 @@ The run ends when a plan says nothing is left. It stops early when:
 Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
 on from there. STATE.md shows the run on its Orchestrator line.
 
+### The goal check
+
+A goal is done when it is met, not when the planner says so. Before a run would end as done, and once a
+single plan of 3 or more items has settled, AOS makes one read-only `feature-review` item on that type's
+tier. It gets your goal, the items and the files each changed, says for each part of the goal where it is
+delivered or what is missing, and ends with `GOAL: met` or `GOAL: not met`. In a game project the playtest
+counts too: the core loop must work and FUN must reach the design brief's bar ("fun bar: 8" in the brief;
+7 when it names no number). A playtest that only read code, or gave no score, does not fail the goal.
+
+Not met: AOS plans one more wave from the findings, as a goal run, at most twice per goal. After that (or at
+once when `goal_runs.enabled` is off) Needs you, and Telegram, show what is missing with **Plan another wave**
+and **Accept as it is**; nothing is accepted for you while you are away. A check that fails or gives no
+`GOAL:` line is not repeated: the run ends as it would have and says the check gave no answer. A stopped run,
+a plan of fewer than 3 items and a plan whose items were all cancelled are not checked. A workspace goal is
+checked once, by its host. `goal_runs.goal_check` (Settings) turns it off.
+
 With "Work without me" on and no run going, an empty queue does not stay empty: once nothing has been
 queued, running or waiting to merge for `goal_runs.idle_plan_minutes` (5) minutes, AOS asks the orchestrator
 for the project's next work, from its own plan (sprint or story status, epics, roadmap) and the records.
@@ -319,7 +481,7 @@ consults and the chat all go on in it, so it remembers what it planned and decid
 it is the records in `.aos/records`, which git ignores and agents only read:
 
 - `RULES.md`: the project's rules (the training document moves here). The orchestrator only proposes
-  changes; each waits in Needs you for your approval.
+  changes; each waits in Needs you for your approval (see [Keeping the rules short](#keeping-the-rules-short)).
 - `LESSONS.md`: dated lessons, each with a review date.
 - `knowledge/<chapter or epic>.md`: done-when, facts with their evidence, tried and dropped, open items.
 - `chapters/<n>.md`: each chapter's summary and up to ten lines of notes for the next orchestrator.
@@ -348,12 +510,36 @@ approve or correct it in Needs you.
 
 What a plan prompt sends. A plan does not repeat the whole project history. It sends only the reports
 the records have not taken in yet, the open findings, the tried and dropped rows and the goal for this
-wave. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
+wave. Tried and dropped lists only the chains of attempts that were given up: each once, by its last
+attempt, with a short reason. A chain is left out when any attempt in it merged, applied or reported or
+is still going, or when a plan replaced it. Above them, under the same cap, up to four lines say what did
+not pass first time in the last 30 days (task type, send-back kind, count, one example). A line for three items
+or more asks the orchestrator for a specific rule for `RULES.md`, at most two per plan and again only when
+the count has doubled; a proposal waits in Needs you like any other. Everything older stays on disk: the full report list is in `.aos/reports/INDEX.md`, open findings
 beyond the first few are in `.aos/findings.md`, and the starting request of a goal run is in
 `.aos/goal-run.md`. Each section has a character budget (`plan_budgets` in [Configuration](configuration.md)),
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its
 last plan, because it already holds the rest. A fresh conversation starts before a plan would pass
 `chapters.cost_limit`, not after, so the first plan of a chapter never pays for a long history twice.
+
+### Keeping the rules short
+
+Each proposed rule change says how large `RULES.md` would be after it, against its budget
+(`records.budgets.rules`), in Needs you, on the Records tab and on the phone. Beside **Approve** and
+**Reject**, **Trim and approve** asks the orchestrator to fold the change into the existing rules within the
+budget. Nothing is written yet: the card then shows what was merged, shortened or dropped and what would
+change in the file, with **Write this version** and **Discard it**. If the file changed in the meantime, AOS
+asks for a new trim. A version still over the budget is asked for once more, then the card says it failed.
+A proposal whose text is no longer in the file cannot be approved as it is, but it can be trimmed in.
+
+Before it proposes a rule, the orchestrator is told to look for a setting or built-in guidance that does it
+already (AOS writes both to `.aos/guidance.md` for it to search) and for an existing rule or waiting proposal
+that says the same. AOS leaves out a proposal that repeats one word for word.
+
+When AOS's built-in guidance changes, Needs you offers a review of the rules once, with **Review the rules**
+and **Not now**, in a project whose rules are over 1,000 characters. The review is one orchestrator call. It
+looks for rules AOS now covers, rules a setting could replace, and duplicates; each finding (at most 12)
+is an ordinary proposal, and a summary goes to the chat. Nothing changes without your approval.
 
 ## Task types and packs
 
@@ -428,30 +614,78 @@ Items that ended with no changes (ALREADY DONE) also give findings: their FINDIN
 
 ## What review checks
 
-Reviewers judge by reading. Proof that needs running (compiling, tests, timing) is the batch's job, so
-a reviewer that finds no defect accepts and says what the batch's test run should confirm; it never
-sends back only because something is unproven. If a review sends back an attempt that changed nothing
+Reviewers judge by reading, in a fixed order: each pass-mark condition; the whole change (other users of
+what the diff changes, docs, replaced code left behind); error and boundary paths; tests; and what the
+report says was left undone. A bug fix, or a change to behaviour someone relies on, needs a test or a
+stated reason in the report. The rules are AOS's own, not the model-router skill's. Proof that needs
+running (compiling, tests, timing) is the batch's job, so a reviewer that finds no defect accepts and says what
+the batch's test run should confirm. Apart from a missing test, it never sends back only because something is
+unproven.
+
+Before the verdict, the reviewer also gets a "Mechanical findings" list, read from the diff alone and only when
+there is something to say: changed files outside the item's claim, skip or only markers added to tests,
+assertions removed from tests, CI files, test configuration and lockfiles changed, stray logs, large or binary
+files nobody claimed, and text that looks like a key (file and line only, never the value). These are facts to
+judge, not verdicts. The item's ticket note, when it names one, is given to the normal review too.
+A long report reaches the reviewer as its start (a third of the room) and its end, with its STATUS and
+ALREADY DONE lines kept.
+
+If a review sends back an attempt that changed nothing
 since the previous one, there is no new round: the orchestrator is consulted, and what it cannot
 settle waits for you to accept or send back.
 
-A session that changes no file and starts its report with `ALREADY DONE:` is not taken at its word. The
+A session that changes no file and has an `ALREADY DONE:` line under its STATUS line is not taken at its word. The
 item goes to the reviewer, which has no diff: it gets the item, its pass mark, the ticket file (when the
 item was planned from a ticket) and the report, and checks each claim in the repository at the file and
 line the report cites. It sends the claim back when a claim does not hold there, or when the pass mark
 or the ticket asks for something the report calls not done, left undone, out of scope or a follow-up.
 Accepted, the item ends as *no_changes*; sent back, it goes through the usual send-back rules (the next
 attempt gets the findings, tiers and rounds as for any send-back, and a "scope" send-back asks the
-orchestrator). With review off, or no reviewer that can run, or a review that fails or gives no verdict,
-the claim is accepted as before and the activity log says why. Your own **Accept** on such an item ends it as
-*no_changes* too (there is nothing for a batch to merge).
+orchestrator). With review off, or no reviewer that can run, the claim is accepted and the activity log
+says why. Your own **Accept** on such an item ends it as *no_changes* too (there is nothing for a batch
+to merge).
+
+A review that fails (the reviewer cannot run, or gives no verdict) is not a judgement, of a change or of
+a claim. It is run once more by itself (once per item); if it fails again, the item waits for you with
+**Accept**, **Send back** and **Review again** (on the phone: reply accept, send back, or review again).
+A review you stopped is not run again by itself.
 
 ## Working on its own
 
 AOS tries to settle problems before they reach you (settings in `autonomy`):
 
 - A hiccup that is not the agent's fault (the app restarted, a git lock, a session that could not
-  start) is retried on the same tier, up to `infra_retries` (3) times. Finishing a session is itself
-  retried 3 times over about 30 seconds first, so a passing git lock does not lose the work.
+  start, a CLI that never got its prompt) is retried on the same tier, up to `infra_retries` (3) times.
+  Finishing a session is itself retried 3 times over about 30 seconds first, so a passing git lock does
+  not lose the work. A start that fails gives back what it held at once: its slot, process, dev server,
+  and the worktree and branch it made. A retry that was to resume a conversation (an answered question)
+  keeps its worktree and resumes it.
+- A usage limit or a lost connection is not the agent's fault either. AOS reads it only from the lines the CLI
+  prints about how the run ended (Claude's `api_error` result, Antigravity's `RESOURCE_EXHAUSTED` 429), never
+  from an agent's words. The work goes back to wait, keeping its conversation and using no round, and reviews,
+  consults and plans wait the same way. A usage limit holds that provider until its reset time (30 minutes
+  when none can be read), across restarts; other providers go on. Needs you, and Telegram, offer **Resume
+  now** and **Keep waiting** (hides the card until the reset time changes). A lost connection waits 30
+  seconds, then 2 minutes; the third in a row for the same work fails as usual.
+- A report or check item that ends with no report is retried like other failed work (not a VGAC item).
+- Before AOS restarts or stops, it waits (up to 2 minutes) for starts in progress and for each prompt to
+  reach its CLI. A session that ended while AOS was not running is judged from its log: for a CLI that
+  reports in JSON, a log with no result is a failure.
+- After a restart, an implementer or report session is taken over only when its process is proven to be its
+  own: AOS records the process's creation time when it starts it (`sessions.proc_created`) and compares that,
+  so a slow worktree preparation does not make a live session look foreign, and a reused process id never
+  matches. A session saved before that column existed is judged by its start, the end of preparing and its
+  log's creation, and gets the value written when it is taken over, so the next restart works the same way.
+  A session that cannot be taken over (a reviewer or orchestrator session, or no log) is marked lost, and its
+  process is stopped only if proven its own; with any doubt the process is left running and the event log says so.
+- Leftover processes: every session's process gets `AOS_SESSION_TAG` in its environment (a hash of the
+  project database path, the session id and its start time), which its children and grandchildren inherit and
+  keep after their parent is gone. When the session's process ends, however it ends (normal, stopped, timed
+  out, signed out, model correction), the wait thread stops every process still carrying the tag and logs their
+  names. The tag is read from the live process, so a reused pid cannot match, and it is rebuilt from the session
+  row, so a session adopted after a restart is swept the same way. Shared services a tool starts (Unity's
+  licensing client and shader compiler, build and compiler servers, git's file-watch daemon, adb, Ollama) are
+  skipped. A job object was rejected: one that kills on close would end every live session at each restart.
 - A failed attempt (the CLI exited with an error, the guard caught it, or it changed nothing without
   saying ALREADY DONE) is retried up the tier ladder like a send-back: each tier gets
   `review.max_rounds_per_tier` tries, then the next tier up.
@@ -467,11 +701,15 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   a question (it answers if the code, training document or goal settle it), when the ladder is used
   up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
   sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
-  to you, with its question.
+  to you, with its question. An item it leaves unsettled with no later attempt shows as `failed`, with
+  Retry, Start clean and Cancel. Where it retries an item that needs a GPU or a local service, it may grant
+  them with the retry.
 - An item still marked running after its session ended (AOS stopped in the middle of finishing it) is
   found at startup, or within about two minutes: AOS finishes it from the session's log, or tries it again.
 - Retrying an item, by hand or by itself, marks the old attempt `retried`, so it leaves Needs you.
-  "Retry all failed" retries everything failed at once.
+  "Retry all failed" retries everything failed at once. Your Retry (and the one made while you are away)
+  carries on from the last attempt's branch and findings; **Start clean** starts over. When that branch is
+  gone, the retry starts clean and says so.
 
 **Work without me** (top bar) lets the orchestrator stand in for you in every open repo: plans are
 queued, batches merge, failed items get one more try, and questions and stuck reviews are settled by
@@ -479,7 +717,9 @@ the orchestrator. What the orchestrator suggests in the chat (plan, retry, answe
 carried out without a click; cancelling, pausing and resuming stay buttons. A suggested merge also runs
 by itself whenever automatic batches are on. Trust, command grants, protected files and sign-ins still wait for you. Once you
 have answered a question on an item, a repeat question gets up to `autonomy.answered_question_consults`
-(4) more consults before it comes back to you.
+(4) more consults before it comes back to you. It asks the orchestrator about a waiting question or
+review once; only new wording is asked about again. For a failed review the orchestrator can only have it
+run once more or leave it for you: it cannot accept unseen work, and a review you stopped stays yours.
 
 Every message to you starts with who sent it: session, role, and a few words on what it is working on.
 A batch held by uncommitted changes in the main checkout offers "Commit them" and "Stash them" (on the
@@ -542,6 +782,10 @@ phone: reply commit or stash).
   checks. "Turn on desktop alerts" shows a notification when something new arrives; clicking it opens
   the question's chat, or the Needs you list.
 
+## Model and effort check
+
+Every Claude session (implementer, report, reviewer, orchestrator, optimizer, consult) is checked against the `--model` it was started with. Each assistant record in the stream-json log carries `message.model`; a json-mode run lists its models in the result's `modelUsage`. `<synthetic>` records and sub-agent records are skipped, and the version must be exact: a `[1m]` suffix, a date suffix or an entry in the provider's `model_aliases` count as the same model, another version (`claude-opus-5-1` for `claude-opus-5-6`) does not. A bare family word (`opus`) names no version, so the first model served is held and any later change is a mismatch. On a mismatch AOS writes a `session` event naming both models, records the served model and the count on the session row (`served_model`, `model_mismatches`, `model_fixes`), stops the process and resumes the same conversation (`--resume`) with the asked-for `--model`, the same `--effort` and the note "AOS: you were served X instead of Y; you are back on Y at E effort. Carry on where you left off." This runs inside the same session: no attempt is used and nothing escalates. Resuming is used because the CLI reads its prompt from a stdin that is closed once the prompt is delivered, so a model switch cannot be sent to the live process. After 2 corrections an implementer or report session is stopped and ends as an infrastructure fault (retried like a restart, no round used); a second fault on the same item leaves it failed in Needs you (Retry, Start clean, Cancel), and Work without me does not retry it. A read-only role is let finish its answer after its 2 corrections. The stopped run writes no result event, so its tokens are read from its assistant records and added to the session's totals (and its cost too when the provider has a `prices` entry); the CLI's own total for the resumed run may or may not include it. Reports shows the counts per model and role. Only the model is checked: nothing in the stream-json output records the reasoning effort, so AOS sets it with `--effort`, restores it on every correction, and cannot confirm it from the output. It never asks the model what its effort is. A Claude model configured with no effort runs at the CLI's default, which AOS cannot read: Settings labels such a choice "Effort not set (CLI default)" and one Needs you card lists the places (Open Settings, or Not now to hide it until the list changes); AOS never picks an effort for you. Each session's row records the effort that was sent, empty when none was. Other providers are not checked. The code is `aos/modelcheck.py`.
+
 ## Reading a session's log
 
 The Log button opens a session's or batch's log as readable steps, like a chat: what the agent said,
@@ -552,6 +796,13 @@ to open it. The log opens on the session's initial prompt, what it was asked to 
 marked in red. It works for Claude Code, Antigravity and Codex output,
 and splits plain-text logs (Ollama, batches) at each command. "Raw log" shows the file as it is; the
 choice is remembered. Both follow the log live while a session runs.
+
+## Item statuses
+
+The statuses an item can have, and the groups the code tests them by, are named in `aos/status.py`, which also
+holds the status changes AOS expects. A change it does not expect is still saved. The first time each pair of
+statuses (from, to) turns up, AOS adds one `status` line to the events, so a new path shows in the log without
+a line for every change.
 
 ## Dashboard tables
 

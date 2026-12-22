@@ -60,6 +60,32 @@ writes it (**Contracts**), and so does accepting the survey's candidates. Each e
 
 What each change rule means, and the plan check, is in [How AOS works](how-it-works.md#contracts).
 
+## Project documents
+
+`.aos\project_docs.json` lists the files that settle what the product is, how it looks and how it is built.
+Settings writes it (**Project documents**), and so does applying the survey's suggestion. Each entry has:
+
+| Field | Meaning |
+|---|---|
+| `path` | The file, inside the repository. |
+| `kind` | `product`, `experience`, `look`, `architecture`, `decisions` or `story`. It sets the defaults below. |
+| `about` | One line on what the file settles. Blank: the kind's own line. |
+| `types` | The task types that get it. Empty: the default for the kind. |
+| `give` | `whole`, `sections` (the ones the item names) or `path`. Blank: the default for the kind. |
+| `judge` | Whether reviewers judge work against it. |
+
+| Kind | Default task types | Given as | Judged |
+|---|---|---|---|
+| `product` | `feature`, `ui`, `design`, `e2e`, `copy`, `feature-review` | sections | yes |
+| `experience` | `ui`, `design`, `e2e`, `visual-check`, `feature-review` | sections | yes |
+| `look` | `ui`, `visual-check`, `feature-review` | whole | yes |
+| `architecture` | `feature`, `refactor`, `design`, `migration`, `dependency`, `build-config` | sections | yes |
+| `decisions` | `design`, `refactor`, `dependency` | path | no |
+| `story` | `copy`, `creative-writing`, `storyboard` | sections | yes |
+
+A Unity game's `design_brief` and `art_bible` keep their own settings and are not listed here. Who gets what is
+in [How AOS works](how-it-works.md#project-documents).
+
 ## Packs
 
 A project turns on packs for the kinds of work it does: `software` (always on), `web`, `game-unity`,
@@ -100,6 +126,7 @@ environment. It is all off until you fill it in. Settings, **Preparing worktrees
 | Config key | Default |
 |---|---|
 | `worktree_setup.copy_files` | `[]` |
+| `pre_review_checks` | `[]` |
 | `worktree_setup.install_command` | `""` |
 | `worktree_setup.install_in` | `["work", "lane", "integration"]` |
 | `worktree_setup.install_when_changed` | `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `requirements*.txt`, `poetry.lock`, `uv.lock` |
@@ -215,6 +242,7 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | Setting | Default | What it does |
 |---|---|---|
 | `goal_runs.enabled` | `true` | Plan the next wave by itself once a wave is merged. Off: a run stops after its current wave |
+| `goal_runs.goal_check` | `true` | Compare the goal with what was merged before it counts as done ([The goal check](how-it-works.md#the-goal-check)) |
 | `goal_runs.max_waves` | `30` | The most waves one run plans |
 | `goal_runs.max_stalled_waves` | `2` | Waves in a row that merged nothing before the run stops |
 | `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |
@@ -223,13 +251,15 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.game_gates` | `true` | Game projects: after a wave that merged work, check the game (integration-check, playtest, triage) before the next wave ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)) |
 | `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
+| `art_bible` | `docs/art-bible.md` | Game projects: the one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references); when missing, a plan's first art item writes it |
+| `vision.judge_model` | `claude-sonnet-5-6` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |
 
 Records and plan prompts. The records folder has a size budget per file, in characters (see
 [Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records)):
 
 | Setting | Default | What it does |
 |---|---|---|
-| `records.budgets.rules` | `8000` | Characters for `RULES.md`. Over budget, the orchestrator is asked to trim it in the same reply |
+| `records.budgets.rules` | `8000` | Characters for `RULES.md`. Each proposed change shows the size against it, and "Trim and approve" folds a change in within it (see [Keeping the rules short](how-it-works.md#keeping-the-rules-short)) |
 | `records.budgets.knowledge` | `8000` | Characters for each `knowledge/` file |
 | `records.budgets.lessons` | `4000` | Characters for `LESSONS.md` |
 | `records.budgets.chapter` | `3000` | Characters for each `chapters/<n>.md` |
@@ -247,6 +277,7 @@ its newest entries, and the line after it names the file that holds the rest. Th
 | `plan_budgets.training` | `6000` | Training document sections the plan needs | the training document, by path |
 | `plan_budgets.survey` | `3000` | The project survey's Layout, build and test and Conventions sections | `.aos/records/PROJECT.md` |
 | `plan_budgets.contracts` | `2000` | The contracts list | `.aos/contracts.json` |
+| `plan_budgets.docs` | `4000` | The project documents, their headings and the start of the product document (per member) | the documents themselves |
 
 ## Review and escalation
 
@@ -261,6 +292,10 @@ are the "Moves up a tier on" and "Spec rounds" fields (comma-separated kinds for
 
 A `scope` send-back consults the orchestrator once and also does not count (unless listed in `review.escalate_on`). Whatever the kinds, a tier
 never runs more than twice `max_rounds_per_tier` rounds; after that the usual move up applies.
+
+`batch.conflict_rounds` (default `2`) is how many times an item whose work conflicts with other merged work is
+redone with its branch kept and the current base merged into it (counted over the item's attempts). After that it stays
+"conflict" with its branch kept, and the orchestrator is consulted. `0` keeps it at once.
 
 `batch.probe_interactions` (default `true`) makes a failed batch cost one extra test run per item that
 was blamed only while others were merged: AOS tests it alone to tell a single culprit from an
@@ -323,15 +358,18 @@ These also ship, for other uses:
 
 | Skill | Used for |
 |---|---|
-| model-router | The orchestrator's planning, routing, briefing and review rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
+| model-router | The orchestrator's planning, routing and briefing rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
 | game-playtest-harness, release-triage | Not attached to a check: the play checks' and triage's own briefs hold the method and name the reference files to open when needed (kit pitfalls, ranking methods, fix-list layout). Attach them to an item for a hands-on playtest outside AOS's lane or a release go/no-go |
 | product-reviewer, qa-engineer | Hand-offs the skills above point to |
 
 Each session gets only what its task type uses. A lean Claude Code session gets each skill's text above
-its first heading, plus the sections on when it applies, the job and the definition of done, workflow,
-not your job, rules, references, quality bar and report, up to 6,000 characters. The other headings are
-named with the path of the SKILL.md file to read on demand. A text-mode session still gets up to 6,000
+its first heading, then sections in the order of their value to the worker: the job and its definition of
+done, how to think, rules, quality bar, not your job, report, workflow or method, and when it applies and
+references, up to 6,000 characters. The job goes in whole, the next four share what is left, so a long one
+is cut between paragraphs or list items rather than pushing the others out, and the rest take what remains.
+The headings cut short or left out are named with the path of the SKILL.md file to read on demand.
+A text-mode session still gets up to 6,000
 characters. Standalone workflow (the full gate, records, commits, report formats, audits) sits in the
 skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes whole only to task types that shape what a player
 meets (design, feature, ui, unity-scene, balance, writing, art and the play checks; a task type's own

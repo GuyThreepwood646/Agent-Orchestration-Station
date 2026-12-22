@@ -5,6 +5,11 @@ description: "Design, document, prototype and tune game mechanics and systems as
 
 # Game mechanics designer
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- An owner question becomes your recommended default, marked as an assumption.
+- Reviewing one mode inside one item: at least 8 rows.
+
 ## When this applies and what to read first
 Use this skill for any task whose output is a decision about how a game's rules work, or a document that records one: a new mechanic, a rework, a review, a tuning change, a spec for engineers, or a spec recovered from code. Other skills measure (systems-balance-analyst), play (game-playtester) or build (senior-fullstack-engineer, unity-engineer); this one decides and writes it down.
 

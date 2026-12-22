@@ -565,9 +565,15 @@
       <div id="metTuning" class="tablewrap"></div></section>
     <section><h2>First try by starting tier <span class="info" tabindex="0" role="img" aria-label="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart." data-tip="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart."></span></h2>
       <div id="metFirstTry" class="tablewrap"></div></section>
+    <section><h2>Asked and delivered <span class="info" tabindex="0" role="img" aria-label="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more." data-tip="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more."></span></h2>
+      <div id="metAsked" class="tablewrap"></div></section>
     <section><h2>Reviewers <span class="info" tabindex="0" role="img" aria-label="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do." data-tip="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do."></span></h2>
       
-      <div id="metReviewers" class="tablewrap"></div></section>
+      <div id="metReviewers" class="tablewrap"></div>
+      <div id="metModelChecks" class="tablewrap"></div></section>
+    <section><h2>Effort watch</h2>
+      <div class="muted" style="font-size:12px;margin-bottom:4px">A fleet-wide sign only. Output tokens per assistant reply, by model and the effort it was launched with, against the window before. A fall at the same model and effort may mean a silent effort downgrade. It proves nothing about one session, and AOS takes no action on it. Only Claude sessions that ran in stream-json mode are counted.</div>
+      <div id="metEffortWatch" class="tablewrap"></div></section>
     <section><h2>How work went, by task type (all time) <span class="info" tabindex="0" role="img" aria-label="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge." data-tip="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge."></span></h2>
       
       <div id="repSummary" class="tablewrap"></div></section>
@@ -731,7 +737,7 @@
           <span class="shrink muted">tokens a call</span>
         </div>
         <div class="row">
-          <label class="shrink muted" title="Only send-backs of these kinds (bug, tests, other, spec, scope, style; comma separated) count toward moving up a tier. spec and scope ones consult the orchestrator instead">Moves up a tier on</label>
+          <label class="shrink muted" title="Only send-backs of these kinds (bug, tests, other, spec, scope, style; comma separated) count toward moving up a tier. spec and scope ones consult the orchestrator instead. incomplete is not listed: the first on an item never counts, later ones always do">Moves up a tier on</label>
           <input id="revEscOn" class="shrink" style="width:200px">
           <label class="shrink muted" title="Spec send-backs on one item before the orchestrator is asked to rewrite, split or drop it">Spec rounds</label>
           <input id="revSpecRounds" type="number" min="1" max="20" class="shrink" style="width:60px">
@@ -753,6 +759,20 @@
           <label class="shrink muted lblw" title="An agent maps the project's layout, commands, conventions and guidance files into .aos/records/PROJECT.md. Planners and agents read it. It reads the repository and changes nothing in it.">Project survey</label>
           <span id="surveyNote" class="muted" style="flex:1 1 0;min-width:0"></span>
           <button class="b shrink" id="surveyBtn" onclick="surveyRun()">Survey again</button>
+        </div>
+        <div id="projectDocsBox">
+          <div class="row"><label class="shrink muted lblw" title="The files that settle what the product is, how it looks and how it is built. The planner sees the list and names the sections each item must follow; sessions get those sections, and reviewers judge the work against them. Kept in .aos/project_docs.json.">Project documents</label><span id="pdNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" id="pdGuide" style="display:none" title="One item writes docs/ui-guide.md from what the app does now and lists where screens differ. It changes no screen." onclick="uiGuideRun()">Write a UI guide</button> <button class="b shrink" onclick="docForm()">Add a document</button></div>
+          <div id="pdList"></div>
+          <div id="pdForm" style="display:none;margin:6px 0">
+            <input type="hidden" id="pdOld">
+            <div class="row"><label class="shrink muted lblw" for="pdPath">Path</label><input id="pdPath" placeholder="docs/ui-guide.md (inside the repository)"></div>
+            <div class="row"><label class="shrink muted lblw" for="pdKind">Kind</label><select id="pdKind" onchange="docKind()"></select></div>
+            <div class="row"><label class="shrink muted lblw" for="pdAbout">What it settles</label><input id="pdAbout" placeholder="one line"></div>
+            <div class="row"><label class="shrink muted lblw" for="pdTypes">Task types</label><input id="pdTypes"></div>
+            <div class="row"><label class="shrink muted lblw" for="pdGive">Sessions get</label><select id="pdGive"><option value="">default for the kind</option><option value="whole">the whole document</option><option value="sections">the sections the item names</option><option value="path">its path only</option></select></div>
+            <div class="row"><label class="shrink muted lblw" for="pdJudge">Reviews</label><label><input type="checkbox" id="pdJudge" style="width:auto"> Judge work against it</label></div>
+            <div class="row"><button class="b primary shrink" onclick="docSave()">Save</button> <button class="b shrink" onclick="$('#pdForm').style.display='none'">Cancel</button></div>
+          </div>
         </div>
         <div id="contractsBox">
           <div class="row"><label class="shrink muted lblw" title="Things other work depends on staying as they are (an API, shared types, a schema, a locked spec, design tokens, golden values, env variables). Kept in .aos/contracts.json; each has a doc in the records.">Contracts</label><span id="contractsNote" class="muted" style="flex:1 1 0;min-width:0"></span><button class="b shrink" onclick="contractForm()">Add a contract</button></div>
@@ -830,6 +850,10 @@
         <div class="row">
           <label class="shrink muted lblw">Batch checks</label>
           <textarea id="batchChecks" rows="2" class="mono" placeholder="Extra checks run once per batch after the test command, one per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea>
+        </div>
+        <div class="row">
+          <label class="shrink muted lblw">Checks before review</label>
+          <textarea id="preReviewChecks" rows="2" class="mono" placeholder="Checks run in each item's worktree before its targeted test, one per line, e.g.&#10;npm run build"></textarea>
         </div>
         <div class="row">
           <label class="shrink muted lblw">Test command</label>
@@ -956,6 +980,7 @@
         </div>
         <div class="row">
           <label class="shrink lblw" title="A plan that says its goal is bigger than one wave (an epic, a list of stories) becomes a goal run: once a wave is merged, AOS plans the next by itself, until the orchestrator says nothing is left or a limit is reached"><input type="checkbox" id="grOn" style="width:auto"> Plan the next wave by itself</label>
+          <label class="shrink lblw" title="Before a goal run, or a plan of 3 or more items, counts as done, one read-only review compares your goal with what was merged. Not met: up to two more waves, then a card for you"><input type="checkbox" id="grCheck" style="width:auto"> Check the goal is met</label>
           <label class="shrink muted" title="The most waves one goal run plans">up to</label>
           <input id="grWaves" class="shrink" type="number" min="1" max="1000" style="width:60px">
           <span class="shrink muted">waves; stop after</span>
@@ -1144,7 +1169,7 @@ function needCard(e) {
     } else if (e.kind === "vgac_held") {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
-      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
+      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="act(${e.item},'start_clean')">Start clean</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
     }
     if (e.kind === "local_held") {
       body = `<div class="muted" style="margin-top:4px">Batch ${e.batch} is held. Its changes are not applied to your checkout yet.</div>`
@@ -1166,6 +1191,9 @@ function needCard(e) {
     }
     if (e.kind === "survey_first" || e.kind === "survey_stale") {
       btns = `<button class="b primary" onclick="surveyAct('run')">Survey</button> <button class="b" onclick="surveyAct('dismiss')">Not now</button>`;
+    }
+    if (e.kind === "ui_guide") {
+      btns = `<button class="b primary" onclick="uiGuideRun()">Write it</button> <button class="b" onclick="post('/api/project_docs/guide_dismiss', {}).then(() => toast('Done.'))">Not now</button>`;
     }
     if (e.kind === "contract_candidates") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
@@ -1212,7 +1240,7 @@ function needCard(e) {
       btns = (e.goal ? `<button class="b primary" onclick="replan(this)">Try the plan again</button> ` : "")
         + `<button class="b" onclick="needTell(this, 'About the plan that failed')">Tell the orchestrator</button>`;
     }
-    if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button>`;
+    if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button> <button class="b" onclick="post('/api/batch/dismiss')">Not now</button>`;
     if (e.kind === "packs") {
       body = `<div style="margin-top:6px">${e.packs.map(p => `<label style="display:block;margin:3px 0"><input type="checkbox" class="packCard" value="${esc(p.name)}" style="width:auto" ${p.on || p.always ? "checked" : ""} ${p.always ? "disabled" : ""}> <b>${esc(p.label)}</b> <span class="muted">${esc(p.about)}</span></label>`).join("")}</div>`;
       btns = `<button class="b primary" onclick="applyPackCard()">Apply</button>`;
@@ -1229,15 +1257,18 @@ function needCard(e) {
       btns = (e.state === "stopped" ? `<button class="b primary" onclick="post('/api/goal_run', {action: 'resume'})">Carry on</button> ` : "")
         + `<button class="b" onclick="openChat('orch')">Talk to the orchestrator</button> <button class="b" onclick="post('/api/goal_run', {action: 'dismiss'})">Dismiss</button>`;
     }
+    if (e.kind === "goal_unmet") {
+      btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'another', check: '${esc(e.check)}'})">Plan another wave</button> <button class="b" onclick="post('/api/goal_run', {action: 'accept', check: '${esc(e.check)}'})">Accept as it is</button>`;
+    }
     if (e.kind === "idle_stopped") {
       btns = `<button class="b primary" onclick="post('/api/idle/reset').then(() => toast('Asking for the next work again.'))">Look for work again</button> <button class="b" onclick="openChat('orch')">Talk to the orchestrator</button>`;
     }
     if (e.kind === "chapter_ask") btns = `<button class="b primary" onclick="post('/api/chapter/ask', {yes: true})">Yes, a fresh orchestrator</button> <button class="b" onclick="post('/api/chapter/ask', {yes: false})">No, keep this one</button>`;
     if (e.kind === "records_proposal") {
-      body = (e.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.old)}</pre>` : "")
-        + `<div class="muted" style="margin-top:4px">${e.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(e.new)}</pre>`;
-      btns = `<button class="b primary" onclick="decideProposal(${e.proposal}, true)">Approve</button> <button class="b" onclick="decideProposal(${e.proposal}, false)">Reject</button>`;
+      body = ruleBody(e.p);
+      btns = ruleBtns(e.p);
     }
+    if (e.kind === "rules_review") btns = `<button class="b primary" onclick="post('/api/records/review', {yes: true}).then(() => toast('The orchestrator is reviewing the rules. Its findings come as proposals.'))">Review the rules</button> <button class="b" onclick="post('/api/records/review', {yes: false})">Not now</button>`;
     if (e.kind === "requirement") {
       body = (e.link ? `<div style="margin-top:4px">Get it: <a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.link)}</a></div>` : "")
         + (e.command ? `<div style="margin-top:4px"><span class="mono">${esc(e.command)}</span></div>` : "")
@@ -1246,6 +1277,7 @@ function needCard(e) {
       btns = (e.command ? `<button class="b" data-req="copy" data-text="${esc(e.command)}">Copy command</button> ` : "")
         + `<button class="b primary" data-req="check" data-name="${n}">Check again</button> <button class="b" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Open Settings</button> <button class="b" data-req="dismiss" data-name="${n}">Dismiss</button>`;
     }
+    if (e.kind === "no_tests") btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=&quot;settings&quot;]').click()">Set one</button> <button class="b" onclick="post('/api/no_tests', {}).then(() => toast('Accepted: work merges without tests until a check is set.'))">Accept the risk</button>`;
     if (e.kind === "unity_check") btns = `<button class="b primary" onclick="post('/api/unity_check', {add: true}).then(j => toast('Done: ' + j.result + '.'))">Add the Unity compile check</button> <button class="b" onclick="post('/api/unity_check', {}).then(() => toast('Not added. Batch checks in Settings can add it later.'))">Not now</button>`;
     if (e.kind === "checkout_off_base") {
       body = (e.commits || []).length ? `<div class="muted" style="margin-top:4px">Its commits the base branch does not have:</div>`
@@ -1269,6 +1301,18 @@ function needCard(e) {
       const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
+    }
+    if (e.kind === "usage_limit") {
+      body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`;
+      const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
+      btns = `<button class="b primary" onclick="post('/api/providers/resume', {provider: ${p}})">Resume now</button> `
+        + `<button class="b" onclick="post('/api/providers/resume', {provider: ${p}, keep: true})">Keep waiting</button>`;
+    }
+    if (e.kind === "effort_unset") {
+      body = `<ul class="muted" style="margin:4px 0 0 18px">${(e.places || []).map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
+      btns = `<button class="b primary" onclick="document.querySelector('nav button[data-tab=settings]').click()">Open Settings</button> `
+        + `<button class="b" onclick="post('/api/effort_unset/hide', {})">Not now</button>`;
+      return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}${body}<div style="margin-top:6px">${btns}</div>`;
     }
     if (e.kind === "ws_landing") return wsLandingCard(e);
     if (e.kind === "ws_push") return wsPushCard(e);
@@ -2262,9 +2306,12 @@ function optChange(sg) {
     if ("default_tier" in c) return `<b>${esc(sg.task_type)}</b>: start on ${esc(c.default_tier)}` + (tt ? ` <span class="muted">(now ${esc(tt.default_tier)})</span>` : "");
     return `<b>${esc(sg.task_type)}</b> ${esc(sg.tier || "?")} tier: ${esc(pm(c))}` + (tt && tt.tiers[sg.tier] ? ` <span class="muted">(now ${esc(pm(tt.tiers[sg.tier]))})</span>` : "");
   }
+  if (sg.target === "plan_notes") return `<b>${esc(sg.task_type)}</b>: add to the planner's notes: "${esc(String(c.add || "").trim())}"`;
   return `<b>${esc(sg.target || "?")}</b>: ${esc(pm(c))}` + (cfg && cfg[sg.target] ? ` <span class="muted">(now ${esc(pm(cfg[sg.target]))})</span>` : "");
 }
+let optShown = null;   // the analysis on screen: Apply and Decline act on this one
 function renderOpt(o, running) {
+  optShown = o;
   const btn = $("#optRun");
   btn.disabled = !!running; btn.textContent = running ? "Analysing..." : "Draw inferences and suggest optimizations";
   const oc = (S && S.config && S.config.optimizer) || {}, orch = (S && S.config && S.config.orchestrator) || {};
@@ -2275,12 +2322,14 @@ function renderOpt(o, running) {
   if (o.error) h += `<div class="warn" style="margin:6px 0">The analysis did not finish: ${esc(o.error.slice(0, 600))}</div>`;
   // The recommendations first, as a short list; the reasoning and data behind them fold away below.
   const sgs = o.suggestions || [], state = sg => sg.applied ? `<span class="s-merged">Applied</span>`
-    : sg.applicable ? "" : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`;
+    : sg.declined ? `<span class="muted">Declined</span>` : sg.applicable ? "" : `<span class="muted" title="It does not name a setting AOS can change">Advice only</span>`;
   if (sgs.length) {
     h += `<h3>Recommendations</h3><ul class="recs">` + sgs.map((sg, i) => `<li><b>${esc(sg.title)}</b>` +
       (sg.expected ? `<span class="muted"> - ${esc(sg.expected)}</span>` : "") +
       (sg.confidence ? ` <span class="muted">(${esc(sg.confidence)} confidence)</span>` : "") +
-      (sg.applicable && !sg.applied ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : ` ${state(sg)}`) + `</li>`).join("") + `</ul>`;
+      (sg.applied || sg.declined ? ` ${state(sg)}` : (sg.applicable ? `<button class="b shrink" onclick="applyOpt(${i})">Apply</button>` : ` ${state(sg)}`)
+        + `<button class="b shrink" onclick="declineOpt(${i})">Decline</button>`)
+      + (sg.target === "plan_notes" ? `<div class="optwords">${optChange(sg)}</div>` : "") + `</li>`).join("") + `</ul>`;
   } else if (!o.error) h += `<div class="muted" style="margin:6px 0">No changes recommended.</div>` + (o.summary ? `<div class="sum">${esc(o.summary)}</div>` : "");
   let more = "";
   if (o.summary && sgs.length) more += `<h3>Overview</h3><div class="sum">${esc(o.summary)}</div>`;
@@ -2303,11 +2352,17 @@ async function loadOpt() {
   optWas = r.optimizing; renderOpt(r.optimize, r.optimizing);
 }
 async function applyOpt(i) {
-  const r = await (await fetch(q("/api/reports"))).json(), sg = ((r.optimize || {}).suggestions || [])[i];
+  const o = optShown, sg = ((o || {}).suggestions || [])[i];
   if (!sg) return;
-  const plain = optChange(sg).replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
-  if (!confirm(`Change this setting?\n\n${plain}`)) return;
-  try { const j = await post("/api/optimize/apply", {index: i}); cfgLoaded = false; toast("Applied: " + j.applied); loadOpt(); } catch (e) {}
+  const plain = document.createElement("div"); plain.innerHTML = optChange(sg);
+  if (!confirm(`${sg.target === "plan_notes" ? "Add this note for the planner?" : "Change this setting?"}\n\n${plain.textContent}`)) return;
+  try { const j = await post("/api/optimize/apply", {index: i, ts: o.ts}); cfgLoaded = false; toast("Applied: " + j.applied); } catch (e) {}
+  loadOpt();
+}
+async function declineOpt(i) {
+  if (!optShown) return;
+  try { const j = await post("/api/optimize/decline", {index: i, ts: optShown.ts}); toast("Declined: " + j.declined); } catch (e) {}
+  loadOpt();
 }
 $("#optRun").onclick = async () => {
   try { await post("/api/optimize", {}); optWas = true; renderOpt(null, true); toast("The analyst is reading the reports."); loadOpt(); } catch (e) {}
@@ -2443,6 +2498,23 @@ function stackChart(el, m, field, fmt) {
     r.onmouseleave = () => tip.style.display = "none";
   });
 }
+// Asked and delivered: landed work that came back (aos/drift.py). Below 10 landed items, "2 of 6" not a percentage.
+async function loadAsked() {
+  const a = await (await fetch(q("/api/asked"))).json();
+  const cell = (n, of) => of < 10 ? `${n} of ${of}` : `${n} (${Math.round(100 * n / of)}%)`;
+  const money = v => usd(v) || "$0.00";
+  const t = a.total;
+  let h = `<div class="muted" style="margin-bottom:6px">Of ${t.landed} landed items: named by the planner ${cell(t.named, t.landed)}; likely ${cell(t.likely, t.landed)} (${esc(a.hit_rate)}). ${esc(a.meaning)}${a.field ? "" : " No item has a corrects field yet, so every link is likely."} ${a.pending ? `${a.pending} landed in the last day ${a.pending === 1 ? "is" : "are"} not counted yet.` : ""}</div>`;
+  h += a.by_type.length ? `<table><thead><tr><th>Task type</th><th class="num">Landed</th><th class="num">Named by the planner</th><th class="num" title="${esc(a.hit_rate)}">Likely (estimated)</th><th class="num">Cost of corrections</th></tr></thead><tbody>` +
+    a.by_type.map(r => `<tr><td>${esc(r.task_type)}</td><td class="num">${r.landed}</td><td class="num">${cell(r.named, r.landed)}</td><td class="num">${cell(r.likely, r.landed)}</td><td class="num mono">${money(r.cost)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No landed items old enough to judge yet.</div>`;
+  if (a.repeats.length) h += `<div style="margin-top:8px"><b>Corrected more than once</b><ul>` +
+    a.repeats.map(r => `<li><button class="b" onclick="showItems(${r.item})">Details</button> #${r.item} ${esc(r.title)}: corrected by ${r.later.map(x => "#" + x).join(", ")}</li>`).join("") + `</ul></div>`;
+  if (a.changed.length) h += `<div style="margin-top:8px"><b>Changed on the way</b><ul>` +
+    a.changed.map(c => `<li>#${c.root_id} ${esc(c.title)}: pass mark "${esc(c.before)}" became "${esc(c.after)}"${c.why ? ` (${esc(c.why)})` : ""}</li>`).join("") + `</ul></div>`;
+  $("#metAsked").innerHTML = h;
+}
+
 async function loadMetrics() {
   if (!reportsReady()) return;
   const m = await (await fetch(q("/api/metrics") + "&hours=" + $("#metHours").value)).json();
@@ -2479,11 +2551,17 @@ async function loadMetrics() {
     m.first_try_by_tier.map(r => `<tr><td>${esc(r.task_type)}</td><td>${esc(r.start_tier)}</td><td class="num">${r.chains}</td><td class="num">${r.merged}</td><td class="num">${r.first_try}</td><td class="num"><b>${rate(r.first_try_rate)}</b></td><td class="num">${r.dropped}</td><td class="num">${r.infra_retries}</td><td class="num">${r.escalated}</td><td class="num mono">${r.cost_per_merge == null ? "" : money(r.cost_per_merge)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No items started in this time range.</div>`;
   rtable("#metFirstTry");
+  loadAsked();
   $("#metReviewers").innerHTML = m.reviewers.length ? `<table><thead><tr><th>Reviewer model</th><th class="num">Reviews</th><th class="num">Sent back</th><th class="num">Send-back rate</th><th class="num">Passed</th><th class="num">Missed</th><th class="num">Miss rate</th><th class="num">Tokens</th><th class="num">List price</th><th class="num">Per 1M tokens</th><th class="num">Per review</th></tr></thead><tbody>` +
     m.reviewers.map(r => `<tr><td class="mono">${esc(r.model)}</td><td class="num">${r.reviews}</td><td class="num">${r.sent_back}</td><td class="num">${rate(r.send_back_rate)}</td><td class="num">${r.passed}</td>
       <td class="num">${r.missed}</td><td class="num"><b>${rate(r.miss_rate)}</b></td><td class="num mono">${ktok(r.tokens)}</td><td class="num mono" data-v="${np(r) ? "" : r.cost}">${price(r)}</td>${p1mTd(r.cost, r.tokens, np(r))}<td class="num mono">${np(r) ? "" : money(r.cost / r.reviews)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No reviews in this time range.</div>`;
   rtable("#metReviewers");
+  const ew = x => x.sessions ? `<td class="num">${x.sessions}</td><td class="num">${x.replies}</td><td class="num">${Math.round(x.median)}</td><td class="num">${Math.round(x.mean)}</td>` : `<td class="num">0</td><td class="num">0</td><td class="num">-</td><td class="num">-</td>`;
+  $("#metEffortWatch").innerHTML = (m.effort_watch || []).length ? `<table><thead><tr><th>Model</th><th>Effort</th><th class="num">Sessions</th><th class="num">Replies</th><th class="num">Median out</th><th class="num">Mean out</th><th class="num">Sessions before</th><th class="num">Replies before</th><th class="num">Median before</th><th class="num">Mean before</th></tr></thead><tbody>` +
+    m.effort_watch.map(r => `<tr><td class="mono">${esc(r.model)}</td><td>${esc(r.effort || "not set")}</td>${ew(r.now)}${ew(r.before)}</tr>`).join("") + `</tbody></table>` : `<div class="empty">No Claude replies in this time range.</div>`;
+  $("#metModelChecks").innerHTML = (m.model_checks || []).length ? `<h3>Wrong model served</h3><table><thead><tr><th>Asked model</th><th>Role</th><th class="num">Sessions</th><th class="num">Mismatches</th><th class="num">Corrections</th><th>Served instead</th></tr></thead><tbody>` +
+    m.model_checks.map(r => `<tr><td class="mono">${esc(r.model)}</td><td>${esc(r.role)}</td><td class="num">${r.sessions}</td><td class="num">${r.mismatches}</td><td class="num">${r.corrections}</td><td class="mono">${esc(r.served || "")}</td></tr>`).join("") + `</tbody></table>` : "";
 }
 $("#metHours").onchange = loadMetrics;
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadMetrics);
@@ -2735,12 +2813,13 @@ function renderWork(full, runningS) {
   renderRemote();
   renderSurvey();
   renderContracts();
+  renderProjectDocs();
   renderPlanWarn();
   if (!full) return;
   const o = S.config.orchestrator;
   const pol = S.policy || {};
   setHTML("#orchInfo", `Runs on <b>${esc(o.provider)}</b> / <span class="mono">${esc(o.model)}</span>, read-only, in the main checkout.`
-    + `<br>Rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
+    + `<br>Planning rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
     + ` &middot; Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
     + ` &middot; Review: ${S.config.review.enabled ? esc(S.config.review.model) : "off"}`);
 
@@ -2919,6 +2998,50 @@ async function surveyRun() {
 async function surveyAct(what) {
   const j = await post(`/api/survey/${what}`, {});
   toast(what === "run" ? `Survey item #${j.id} queued.` : what === "settings_apply" ? "Settings applied." : "Done.");
+}
+// Project documents (aos/projectdocs.py): the Settings list, its form, and the UI guide offer.
+const GIVE_WORDS = {whole: "whole", sections: "the sections an item names", path: "path only"};
+function renderProjectDocs() {
+  const v = S.project_docs || {items: [], game: [], kinds: {}, warnings: []};
+  setHTML("#pdNote", esc(v.items.length ? `${v.items.length} document(s) that work is planned from and judged against.` : "None listed. Sessions then get only the paths the survey found.")
+    + (v.warnings.length ? ` <span class="warn">${esc(v.warnings.join(" "))}</span>` : ""));
+  const missing = d => d.exists ? "" : ` <span class="warn">not found in the checkout, so no session gets it yet</span>`;
+  const rows = v.items.map((d, n) => { const k = v.kinds[d.kind]; return `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(d.path)}</b> (${esc(d.kind)})${missing(d)}<div class="muted">${esc(d.about || k.about)}; given to: ${esc((d.types.length ? d.types : k.types).join(", "))}, ${esc(GIVE_WORDS[d.give || k.give])}; ${d.judge ? "work is judged against it" : "for reference"}</div></div><button class="b shrink" onclick="docForm(${n})">Edit</button> <button class="b shrink" onclick="docRemove(${n})">Remove</button></div>`; });
+  const game = v.game.map(d => `<div class="row"><div style="flex:1 1 0;min-width:0"><b>${esc(d.path)}</b> (${d.setting === "art_bible" ? "this game's art bible" : "this game's design brief"})${missing(d)}</div></div>`);
+  setHTML("#pdList", rows.join("") + game.join(""));
+  $("#pdGuide").style.display = v.items.some(d => d.kind === "look") || v.game.length ? "none" : "";
+}
+function docKind() {
+  const k = S.project_docs.kinds[$("#pdKind").value];
+  $("#pdTypes").placeholder = `comma separated (blank: ${k.types.join(", ")})`;
+  if (!$("#pdOld").value) $("#pdJudge").checked = k.judge;
+}
+function docForm(n) {
+  const v = S.project_docs, d = n === undefined ? {path: "", kind: "product", about: "", types: [], give: "", judge: true} : v.items[n];
+  setHTML("#pdKind", Object.entries(v.kinds).map(([k, x]) => `<option value="${esc(k)}">${esc(k)}: ${esc(x.about)}</option>`).join(""));
+  $("#pdOld").value = n === undefined ? "" : d.path;
+  $("#pdPath").value = d.path; $("#pdKind").value = d.kind; $("#pdAbout").value = d.about;
+  $("#pdTypes").value = d.types.join(", "); $("#pdGive").value = d.give; $("#pdJudge").checked = d.judge;
+  docKind();
+  $("#pdForm").style.display = "";
+  $("#pdPath").focus();
+}
+async function docSave() {
+  const doc = {path: $("#pdPath").value.trim(), kind: $("#pdKind").value, about: $("#pdAbout").value.trim(),
+    types: $("#pdTypes").value.split(",").map(x => x.trim()).filter(Boolean), give: $("#pdGive").value, judge: $("#pdJudge").checked};
+  await post("/api/project_docs/save", {doc, old: $("#pdOld").value});
+  toast("Document saved.");
+  $("#pdForm").style.display = "none";
+}
+async function docRemove(n) {
+  const d = S.project_docs.items[n];
+  if (!confirm(`Take ${d.path} off the list? The file itself stays.`)) return;
+  await post("/api/project_docs/remove", {path: d.path});
+  toast("Taken off the list.");
+}
+async function uiGuideRun() {
+  const j = await post("/api/project_docs/guide", {});
+  toast(j.id ? `Item #${j.id} will write ${j.listed}.` : `${j.listed} was there already and is now listed.`);
 }
 // Contracts (aos/contracting.py): the Settings list, the add and edit form, and the cards' buttons.
 async function contractsPost(what, body, msg) {
@@ -3104,11 +3227,12 @@ function loadCfgForms() {
   $("#pwPath").value = (tl.playwright || {}).browsers_path || "";
   $("#vgacUrl").value = vc.url || "http://127.0.0.1:8765"; $("#vgacExe").value = vc.exe || "";
   $("#batchChecks").value = (c.batch_checks || []).join("\n");
+  $("#preReviewChecks").value = (c.pre_review_checks || []).join("\n");
   $("#toolsNote").textContent = Object.entries(ts).map(([n, t]) => `${n}: ${t.exe ? t.exe : "not found"}`
     + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
     + ". Checks starting with 'unity' or 'blender' run headless; Unity runs one at a time.";
   const pol = S.policy || {};
-  $("#policyNote").textContent = (pol.skill_found ? `Rules come from the model-router skill in ${pol.skill_dir}.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
+  $("#policyNote").textContent = (pol.skill_found ? `Planning rules come from the model-router skill in ${pol.skill_dir}; review rules are AOS's own.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
     + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
   $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs)).join("");
   packsView();
@@ -3144,7 +3268,7 @@ function loadCfgForms() {
   $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
   $("#chHeavy").value = (ch.heavy_types || []).join(", ");
   const gr = c.goal_runs || {};
-  $("#grOn").checked = gr.enabled !== false; $("#grWaves").value = gr.max_waves ?? 30;
+  $("#grOn").checked = gr.enabled !== false; $("#grCheck").checked = gr.goal_check !== false; $("#grWaves").value = gr.max_waves ?? 30;
   $("#grStalls").value = gr.max_stalled_waves ?? 2; $("#grSpend").value = gr.max_spend_usd ?? 0;
   $("#grIdle").value = gr.idle_plan_minutes ?? 5; $("#grIdleLimit").value = gr.idle_plan_limit ?? 2;
   $("#recOn").checked = rc.enabled !== false; $("#recIdle").value = rc.idle_curate_hours ?? 6;
@@ -3167,7 +3291,7 @@ function effortsFor(p, model) {
   return m && m.efforts ? all.filter(e => m.efforts.includes(e)) : all;
 }
 function setEffort(sel, provider, value, model) {
-  sel.innerHTML = `<option value="">Default effort</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
+  sel.innerHTML = `<option value="">Effort not set (CLI default)</option>` + effortsFor(provider, model).map(e => `<option value="${esc(e)}" ${e === value ? "selected" : ""}>${esc(e)} effort</option>`).join("");
   sel.style.display = hasEffort(provider) ? "" : "none";
 }
 const effortOf = pm => { const e = pm.querySelector(".effSel"), p = pm.querySelector(".provSel").value; return e && e.value && hasEffort(p) ? e.value : undefined; };
@@ -3226,7 +3350,7 @@ function tierCell(tier, r, provs) {
   return `<td><div class="pm" data-tier="${tier}" style="display:grid;gap:3px">
     <select class="provSel">${provs.map(p => `<option value="${esc(p)}" ${p === r.provider ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
     <select class="modelSel">${modelOptions(r.provider, r.model)}</select>
-    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Default effort</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></td>`;
+    <select class="effSel" title="Reasoning effort. Higher thinks longer and costs more." style="${hasEffort(r.provider) ? "" : "display:none"}"><option value="">Effort not set (CLI default)</option>${effortsFor(r.provider, r.model).map(e => `<option value="${esc(e)}" ${e === r.effort ? "selected" : ""}>${esc(e)} effort</option>`).join("")}</select></div></td>`;
 }
 // Whether the planner offers this type now, and why not (from the state poll; a new row shows nothing).
 function planCell(k) {
@@ -3242,7 +3366,7 @@ function ttRow(k, t, provs) {
     <td><input data-f="cpu" type="number" step="0.5" value="${esc(t.cpu)}" style="width:60px"></td>
     <td><input data-f="ram_gb" type="number" step="0.5" value="${esc(t.ram_gb)}" style="width:60px"></td><td><input data-f="vram_gb" type="number" step="0.5" value="${esc(t.vram_gb)}" style="width:60px"></td>
     <td><input data-f="skills" list="skillList" value="${esc((t.skills || []).join(", "))}" placeholder="none" style="min-width:170px" title="${esc((t.skills || []).map(n => { const s = ((S && S.skills_available) || []).find(x => x.name === n); return n + ": " + (s ? s.description : "not installed"); }).join("\n"))}"></td>
-    <td><input data-f="about" value="${esc(t.about || "")}"></td>${planCell(k)}<td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
+    <td><input data-f="about" value="${esc(t.about || "")}">${(t.added_notes || []).map(n => `<div data-note style="margin-top:4px;min-width:220px">Planner note: <span>${esc(n)}</span> <button class="b" type="button" title="Take this note out; Save the settings to keep that" onclick="this.parentElement.remove()">Remove note</button></div>`).join("")}</td>${planCell(k)}<td><button class="b" onclick="this.closest('tr').remove()">Remove</button></td></tr>`;
 }
 
 let curTab = "work";
@@ -3318,11 +3442,22 @@ function devCheck(j) {
 }
 function linkBar(down) { $("#linkBar").style.display = down ? "block" : "none"; }
 $("#devRestart").onclick = () => post("/api/reload", {force: true}).catch(() => {});
+// One refresh at a time: a poll that finds one under way is skipped, or slow answers would pile up faster than
+// they come back. Asked for by a click (refresh) while one is under way, it runs once more when that one ends.
+let refreshing = false, refreshAgain = false;
+function poll() { if (!refreshing) refresh(); }
 async function refresh() {
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  try { do { refreshAgain = false; await refreshOnce(); } while (refreshAgain); }
+  finally { refreshing = false; }
+}
+const REFRESH_LIMIT = 120000;               // ms: an answer that never comes must not stop the polling for good
+async function refreshOnce() {
   if (document.hidden) return;              // a background tab does not poll; it catches up when shown
   if (S && busy()) return;
   try {
-    const ra = await fetch("/api/app");
+    const ra = await fetch("/api/app", {signal: AbortSignal.timeout(REFRESH_LIMIT)});
     // 403: this page carries the token of an AOS process that has gone (a restart outside dev mode, or
     // the first start in dev mode). A fresh load gets the current one; at most once in 15 s, so a
     // refusal for another reason cannot loop.
@@ -3346,9 +3481,12 @@ async function refresh() {
     if (!repo) { S = null; $("#repo").textContent = ""; renderMeters(A.hardware, {cpu: 0, ram: 0}, []); return; }
     // Send the hash of the state already held: when only live readings changed, the server sends
     // just those, and the lists are not drawn again.
-    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : "") + (S && S.hash ? "&since=" + S.hash : ""));
+    const asked = repo;
+    const r = await fetch(q("/api/state") + (showCleared ? "&cleared=1" : "") + (S && S.hash ? "&since=" + S.hash : ""),
+                          {signal: AbortSignal.timeout(REFRESH_LIMIT)});
     if (!r.ok) throw Object.assign(new Error("state " + r.status), {status: r.status});
     const j = await r.json();
+    if (repo !== asked || wsFolder) return;  // you switched while it was on its way: the next refresh shows that
     devCheck(j);
     if (j.same) {
       if (!S || S.hash !== j.hash) return;    // another reply replaced S meanwhile; the next poll catches up
@@ -3380,7 +3518,7 @@ async function closeRepo(p) {
 function switchWorkspace(folder) { $("#wsContractForm").style.display = "none"; wsFolder = folder; WS = null; panelForced = false; refresh(); }
 function wsLabel(p) { return String(p || "").split(/[\\/]/).pop() || String(p || ""); }
 async function refreshWorkspace() {
-  const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder));
+  const r = await fetch("/api/workspace?folder=" + encodeURIComponent(wsFolder), {signal: AbortSignal.timeout(REFRESH_LIMIT)});
   if (!r.ok) throw Object.assign(new Error("workspace " + r.status), {status: r.status});
   WS = await r.json();
   renderWorkspace();
@@ -3839,6 +3977,31 @@ async function readbackFix() {
   const t = prompt("What did it get wrong? This goes into its conversation before it acts.");
   if (t && t.trim()) { await post("/api/chapter/readback", {correction: t.trim()}); toast("Sent; the new orchestrator goes on with your correction."); }
 }
+// A rule proposal, the same on its Needs you card and on the Records tab: the change and the size the rules
+// would have, or, once the orchestrator has folded it in, what that version changes in the file.
+function ruleBody(p) {
+  const part = (label, text) => `<div class="muted" style="margin-top:4px">${label}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(text)}</pre>`;
+  const t = p.trim || {};
+  if (t.text) return `<div style="margin-top:4px">The orchestrator folded it into the rules. ${esc(t.size_text)}</div>`
+    + (t.note ? part("What it merged, shortened or dropped", t.note) : "") + part("What changes in the file (- out, + in)", t.diff);
+  const change = !p.old ? part(p.whole ? "The whole file becomes" : "Adds", p.text)
+    : p.text.trim() ? part("Replaces", p.old) + part("With", p.text) : part("Removes", p.old);
+  return change + `<div class="${p.over || !p.applies ? "warn" : "muted"}" style="margin-top:4px">${esc(p.size_text)}</div>`
+    + (p.trimming ? `<div class="muted">The orchestrator is folding it in. You see the result before it is written.</div>` : "")
+    + (t.error ? `<div class="warn">Trimming failed: ${esc(t.error)}</div>` : "");
+}
+function ruleBtns(p) {
+  if (p.trim && p.trim.text) return `<button class="b primary" onclick="ruleAction(${p.id}, 'write', ${p.trim.ts})">Write this version</button> <button class="b" onclick="ruleAction(${p.id}, 'discard')">Discard it</button>`;
+  const trimFirst = p.over || !p.applies;
+  return (p.applies ? `<button class="b${trimFirst ? "" : " primary"}" onclick="decideProposal(${p.id}, true)">Approve</button> ` : "")
+    + (p.trimming ? "" : `<button class="b${trimFirst ? " primary" : ""}" title="The orchestrator folds it into the existing rules within the size budget. You see the result before it is written." onclick="ruleAction(${p.id}, 'trim')">Trim and approve</button> `)
+    + `<button class="b" onclick="decideProposal(${p.id}, false)">Reject</button>`;
+}
+async function ruleAction(id, action, trim) {
+  await post("/api/records/proposal", {id, action, trim});
+  if (action === "trim") toast("The orchestrator is folding it in. The result waits in Needs you.");
+  if (curTab === "records") loadRecords();
+}
 async function decideProposal(id, approve) { await post("/api/records/proposal", {id, approve}); if (curTab === "records") loadRecords(); }
 async function loadRecords() {
   let r;
@@ -3849,9 +4012,7 @@ async function loadRecords() {
     + r.chapters.map(c => `<tr><td>${c.id}</td><td>${esc(c.title)}</td><td class="mono">${esc(c.model || "")}</td><td class="mono muted">${when(c.started)}</td><td class="mono muted">${c.ended ? when(c.ended) : "<b>open</b>"}</td><td>${esc(c.end_reason || "")}${c.ended ? ` <button class="b shrink" onclick="showRecord('chapters/${c.id}.md')">Summary</button>` : ""}</td></tr>`).join("") + "</tbody></table>"
     : `<div class="empty">No orchestrator has run yet.</div>`;
   $("#recProposals").innerHTML = r.proposals.length ? r.proposals.map(p => `<div class="need" style="margin-bottom:8px"><b>${esc(p.why || "A change to the rules")}</b>`
-      + (p.old ? `<div class="muted" style="margin-top:4px">Replaces:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(p.old)}</pre>` : "")
-      + `<div class="muted" style="margin-top:4px">${p.old ? "With" : "Adds"}:</div><pre style="white-space:pre-wrap;margin:2px 0">${esc(p.text)}</pre>`
-      + `<button class="b primary" onclick="decideProposal(${p.id}, true)">Approve</button> <button class="b" onclick="decideProposal(${p.id}, false)">Reject</button></div>`).join("")
+      + ruleBody(p) + `<div style="margin-top:6px">${ruleBtns(p)}</div></div>`).join("")
     : `<div class="empty">None.</div>`;
   $("#recRoot").textContent = `In ${r.root}` + (r.enabled ? "" : " (record keeping is off in Settings)") + (r.fold.length ? `. ${r.fold.length} finished item(s) wait to be folded in.` : ".");
   $("#recFiles").innerHTML = `<table><thead><tr><th>File</th><th class="num">Size</th><th class="num">Budget</th><th></th></tr></thead><tbody>`
@@ -3920,6 +4081,9 @@ $("#saveSimple").onclick = async () => {
     const before = structuredClone(S.config.task_types[tr.dataset.orig] || {});
     const skills = g("skills").split(",").map(x => x.trim()).filter(Boolean);
     c.task_types[name] = {...before, default_tier: g("default_tier"), tiers, cpu: +g("cpu"), ram_gb: +g("ram_gb"), vram_gb: +g("vram_gb"), about: g("about"), skills};
+    // The planner notes added from suggestions that were not removed in the table.
+    const notes = [...tr.querySelectorAll("[data-note] span")].map(x => x.textContent);
+    if (notes.length) c.task_types[name].added_notes = notes; else delete c.task_types[name].added_notes;
   }
   c.review = {...c.review, enabled: $("#revOn").checked, provider: $("#revProv").value, model: $("#revModel").value.trim(), effort: effortOf($("#revProv").closest(".pm")),
                max_rounds_per_tier: Math.max(1, +$("#revRounds").value || 3), max_concurrent: Math.max(1, +$("#revSlots").value || 2),
@@ -3942,6 +4106,7 @@ $("#saveSimple").onclick = async () => {
   c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
   c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_files_after_days: Math.max(0, +$("#hkDeleteFiles").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
   c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
+  c.pre_review_checks = $("#preReviewChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
   c.worktree_setup = {...(c.worktree_setup || {}),
     copy_files: $("#wsCopy").value.split("\n").map(x => x.trim()).filter(Boolean),
     install_command: $("#wsInstall").value.trim(),
@@ -3965,7 +4130,7 @@ $("#saveSimple").onclick = async () => {
                 trigger_weight: Math.max(1, Math.round(+$("#chWeight").value || 15)),
                 cost_limit: Math.max(0, Math.round(+$("#chCost").value || 0)),
                 heavy_types: $("#chHeavy").value.split(",").map(x => x.trim()).filter(Boolean)};
-  c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
+  c.goal_runs = {...(c.goal_runs || {}), enabled: $("#grOn").checked, goal_check: $("#grCheck").checked, max_waves: Math.max(1, Math.round(+$("#grWaves").value || 30)),
                  max_stalled_waves: Math.max(1, Math.round(+$("#grStalls").value || 2)), max_spend_usd: Math.max(0, +$("#grSpend").value || 0),
                  idle_plan_minutes: Math.max(0, +$("#grIdle").value || 0), idle_plan_limit: Math.max(1, Math.round(+$("#grIdleLimit").value || 2))};
   jiraProjectSave(c);
@@ -4144,7 +4309,7 @@ const loOpen = () => { document.querySelector('nav button[data-tab="settings"]')
 $("#loChip").onclick = loOpen;
 $("#loChip").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loOpen(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-refresh(); setInterval(refresh, 2000);
+refresh(); setInterval(poll, 2000);
 </script>
 <script>
 /* UI help only: section info icons and button tooltips. It reads and restores title attributes and
@@ -4205,6 +4370,7 @@ refresh(); setInterval(refresh, 2000);
     "Unpair": "Stop sending messages to this phone",
     "Remove token": "Forget this Telegram bot",
     "Apply": "Make this suggested change to your settings",
+    "Decline": "Turn this suggestion down; it is not offered again until there is twice as much to judge it by",
     "Copy": "Copy to the clipboard",
     "Copy command": "Copy the command so you can run it yourself",
     "Check again": "Check again whether this is sorted out",

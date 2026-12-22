@@ -11,6 +11,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import drift
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -308,6 +309,9 @@ def make_handler(app, port):
                     return self._send(200, app.get(q.get("repo")).full_row(q.get("kind", ""), int(q.get("id") or 0)))
                 if path == "/api/reports":
                     return self._send(200, app.get(q.get("repo")).reports())
+                if path == "/api/asked":
+                    eng = app.get(q.get("repo"))
+                    return self._send(200, drift.report(os.path.join(eng.cfg.dir, "state.db"), eng.cfg))
                 if path == "/api/records":
                     return self._send(200, app.get(q.get("repo")).records_overview())
                 if path == "/api/records/file":
@@ -523,7 +527,7 @@ def make_handler(app, port):
                                           tier_reason="user override" if b.get("tier") else "",
                                           pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""))
                     return self._send(200, {"id": iid})
-                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
+                m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|start_clean|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
                 if m:
                     r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"))
                     return self._send(200, {"result": r} if m.group(2) == "commit_vgac" else {"id": r})
@@ -539,6 +543,12 @@ def make_handler(app, port):
                     return self._send(200, {"result": eng.open_signin(b.get("provider", ""))})
                 if p == "/api/providers/signin_check":
                     return self._send(200, {"signed_in": eng.check_signin(b.get("provider", ""), force=True)})
+                if p == "/api/providers/resume":
+                    (eng.keep_waiting if b.get("keep") else eng.resume_provider)(b.get("provider", ""))
+                    return self._send(200, {"ok": True})
+                if p == "/api/effort_unset/hide":
+                    eng.hide_effort_unset()
+                    return self._send(200, {"ok": True})
                 if p == "/api/checkout/clear_untracked":
                     return self._send(200, {"result": eng.set_clear_untracked(b.get("on"))})
                 if p == "/api/checkout/settle":
@@ -576,6 +586,8 @@ def make_handler(app, port):
                         return self._send(200, {"result": eng.add_unity_check()})
                     eng.store.kv_set("unity_check_dismissed", "1")
                     return self._send(200, {"ok": True})
+                if p == "/api/no_tests":
+                    return self._send(200, eng.accept_no_tests())
                 if p == "/api/checkout/dismiss":
                     eng.dismiss_checkout_notice()
                     return self._send(200, {"ok": True})
@@ -607,17 +619,34 @@ def make_handler(app, port):
                     eng.decide_readback(str(b.get("correction", "")))
                     return self._send(200, {"ok": True})
                 if p == "/api/goal_run":
-                    return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")))})
+                    return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")), b.get("check"))})
                 if p == "/api/chapter/ask":
                     eng.decide_chapter_ask(bool(b.get("yes")))
                     return self._send(200, {"ok": True})
                 if p == "/api/records/proposal":
-                    eng.decide_proposal(int(b.get("id", 0)), bool(b.get("approve")))
+                    pid, act = int(b.get("id", 0)), str(b.get("action") or "")
+                    if act == "trim":
+                        eng.trim_proposal(pid)
+                    elif act == "discard":
+                        eng.discard_trim(pid)
+                    elif act == "write":            # the trimmed version the user saw, named by its time
+                        eng.decide_proposal(pid, True, trim_ts=float(b.get("trim") or 0))
+                    elif act:
+                        raise ValueError(f"unknown action {act!r}")
+                    else:
+                        eng.decide_proposal(pid, bool(b.get("approve")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/records/review":
+                    eng.decide_rules_review(bool(b.get("yes")))
                     return self._send(200, {"ok": True})
                 if p == "/api/optimize":
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})
-                if p == "/api/optimize/apply":
-                    return self._send(200, {"applied": eng.apply_suggestion(int(b.get("index", -1)))})
+                if p in ("/api/optimize/apply", "/api/optimize/decline"):
+                    # ts names the analysis the page showed, so a newer list is never acted on by mistake.
+                    index, ts = int(b.get("index", -1)), float(b.get("ts") or 0)
+                    if p == "/api/optimize/apply":
+                        return self._send(200, {"applied": eng.apply_suggestion(index, ts)})
+                    return self._send(200, {"declined": eng.decline_suggestion(index, ts)})
                 if p in ("/api/local/revert", "/api/local/retry", "/api/local/drop"):
                     # Local Mode: a batch's applied changes (revert), or a held batch (retry or drop).
                     try:
@@ -647,6 +676,14 @@ def make_handler(app, port):
                     return self._send(200, eng.survey_settings_apply())
                 if p == "/api/survey/settings_dismiss":
                     return self._send(200, eng.survey_settings_dismiss())
+                if p == "/api/project_docs/save":
+                    return self._send(200, eng.project_doc_set(b.get("doc") or {}, b.get("old") or None))
+                if p == "/api/project_docs/remove":
+                    return self._send(200, eng.project_doc_remove(str(b.get("path", ""))))
+                if p == "/api/project_docs/guide":
+                    return self._send(200, eng.ui_guide_run())
+                if p == "/api/project_docs/guide_dismiss":
+                    return self._send(200, eng.ui_guide_dismiss())
                 if p.startswith("/api/contracts/"):
                     what = p[len("/api/contracts/"):]
                     if what == "accept":
@@ -666,8 +703,11 @@ def make_handler(app, port):
                 if p == "/api/local/done":
                     eng.local_done()
                     return self._send(200, {"ok": True})
+                if p == "/api/batch/dismiss":
+                    eng.dismiss_batch_hold()
+                    return self._send(200, {})
                 if p == "/api/batch":
-                    return self._send(200, {"id": eng.run_batch()})
+                    return self._send(200, {"id": eng.run_batch_now()})
                 self._send(404, {"error": "not found"})
             except (ValueError, KeyError) as e:
                 self._send(400, {"error": str(e)})

@@ -18,14 +18,14 @@ import time
 
 from . import contracts as C
 from .policy import cut_section
+from .status import SETTLED
 
 CONTRACTS_FILE = "contracts.json"
-SETTLED = ("merged", "applied", "reported", "no_changes", "cancelled")
 STUB_HEAD = "# Contract: {name}\n"
 SECTION_RE = re.compile(r"^## Contract[ \t]+(.+?)[ \t]*$", re.M)
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
 
-RESEND_CONTRACTS = """Your plan breaks the project's contract rules:
+RESEND_CONTRACTS = """Your plan breaks these rules:
 {problems}
 Send the whole plan again, as ONLY one JSON object and nothing else, with the missing items added (or the claimed
 files changed). When a contract's users need no change, add "contract_notes": {{"<contract name>": "<why>"}}

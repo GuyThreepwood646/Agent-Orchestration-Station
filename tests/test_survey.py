@@ -30,7 +30,7 @@ Surveyed: 2026-12-17 at commit 1a2b3c4d5e
 |---|---|---|
 | `README.md` | Install and quick start | docs, all |
 | `CLAUDE.md` | Rules for agents working here | all |
-| `docs/plan-multi-repo-workspaces.md` | Plan for workspaces | feature, docs |
+| `docs/workspaces.md` | Plan for workspaces | feature, docs |
 
 ## Suggested settings
 ```json
@@ -70,10 +70,10 @@ p = survey.parse(GOOD)
 assert p["surveyed_at"] == "2026-12-17" and p["commit"] == "1a2b3c4d5e", p
 assert p["warnings"] == [], p["warnings"]
 assert list(p["sections"]) == SECTION_NAMES, list(p["sections"])
-assert [g["path"] for g in p["guidance"]] == ["README.md", "CLAUDE.md", "docs/plan-multi-repo-workspaces.md"]
+assert [g["path"] for g in p["guidance"]] == ["README.md", "CLAUDE.md", "docs/workspaces.md"]
 assert p["guidance"][0]["read_by"] == ["docs", "all"], p["guidance"][0]
 assert p["settings"] == {"test_command": "python tests/test_units.py", "packs": [],
-                         "copy_files": [".env.example"]}, p["settings"]
+                         "copy_files": [".env.example"], "pre_review_checks": [], "project_docs": []}, p["settings"]
 assert [c["name"] for c in p["contracts"]] == ["save-api", "design-tokens"], p["contracts"]
 assert p["contracts"][0]["change"] == "with-users" and p["contracts"][1]["change"] == "approve"
 print("OK good sample parses with no warnings")
@@ -83,7 +83,7 @@ broken = _replace_once(GOOD, '{"test_command": "python tests/test_units.py", "pa
                        '{"test_command": "python tests/test_units.py",')
 broken = _replace_once(broken, '[{"name": "save-api"', '[{"name": "save-api",,')
 p = survey.parse(broken)
-assert p["settings"] == {"test_command": None, "packs": [], "copy_files": []}, p["settings"]
+assert p["settings"] == {"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": [], "project_docs": []}, p["settings"]
 assert p["contracts"] == [], p["contracts"]
 assert any("Suggested settings json does not parse" in w for w in p["warnings"]), p["warnings"]
 assert any("Candidate contracts json does not parse" in w for w in p["warnings"]), p["warnings"]
@@ -118,7 +118,7 @@ print("OK missing change fills the kind default")
 
 # Guidance filter
 p = survey.parse(GOOD)
-assert [g["path"] for g in survey.guidance_for(p, "feature")] == ["README.md", "CLAUDE.md", "docs/plan-multi-repo-workspaces.md"]
+assert [g["path"] for g in survey.guidance_for(p, "feature")] == ["README.md", "CLAUDE.md", "docs/workspaces.md"]
 assert [g["path"] for g in survey.guidance_for(p, "ui")] == ["README.md", "CLAUDE.md"]
 assert [g["path"] for g in survey.guidance_for(p, "ui")] != [g["path"] for g in p["guidance"]]
 assert survey.guidance_for(p, "no-such-type") == [g for g in p["guidance"] if "all" in g["read_by"]]

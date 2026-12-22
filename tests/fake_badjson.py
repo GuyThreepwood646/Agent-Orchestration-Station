@@ -18,7 +18,8 @@ def result(text):
 
 
 plan = {"work_items": [{"title": "story 1", "description": "d", "task_type": "t", "files": ["s1.py"],
-                        "independent": True, "independent_reason": "alone"}], "questions": []}
+                        "independent": True, "independent_reason": "alone",
+                        "pass_mark": "1. the change is made. 2. the tests pass."}], "questions": []}
 cut = json.dumps(plan)[:-40]          # a reply that stops part way: nothing can mend it
 prev = json.load(open(os.path.join(out, f"call-{n - 1}.json"), encoding="utf-8"))["brief"] if n > 1 else ""
 if "could not be read as JSON" in brief:

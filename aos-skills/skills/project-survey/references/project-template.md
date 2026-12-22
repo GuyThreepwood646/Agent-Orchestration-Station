@@ -29,7 +29,7 @@ Surveyed: YYYY-MM-DD at commit SHA
 ## Suggested settings
 
 ```json
-{"test_command": null, "packs": [], "copy_files": []}
+{"test_command": null, "packs": [], "copy_files": [], "pre_review_checks": []}
 ```
 
 ## Candidate contracts

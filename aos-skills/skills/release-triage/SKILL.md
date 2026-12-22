@@ -5,6 +5,10 @@ description: "Release triage for any game in any engine: merges several audit re
 
 # Release triage: many audits in, one fix plan and a go/no-go call out
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- A go or no-go the owner would settle: give your recommendation and what would change it.
+
 ## When this applies and what to read first
 
 Use this skill when there are findings from more than one source and someone has to decide what gets fixed, in what order, by whom, and whether the build can ship. It turns audits into decisions; it does not produce new findings (see "Not your job").

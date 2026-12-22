@@ -291,7 +291,8 @@ wait(e, lambda: done(e, b3))
 n_pids = len(jl(PIDS))
 bid = e.run_batch()
 wait(e, lambda: e.store.get("batches", bid)["status"] in ("done", "error"))
-assert len(jl(PIDS)) == n_pids + 1 and gone(jl(PIDS)[-1]["pid"], jl(PIDS)[-1]["child"]) and not e.dev_servers
+# two runs: the batch, then the base alone (it fails too, so nothing is searched or blamed)
+assert len(jl(PIDS)) == n_pids + 2 and all(gone(p["pid"], p["child"]) for p in jl(PIDS)[n_pids:]) and not e.dev_servers
 cfg = e.cfg.data
 cfg["test_command"] = f'"{PY}" -c "pass"'
 cfg["dev_server"]["for_batch"] = False

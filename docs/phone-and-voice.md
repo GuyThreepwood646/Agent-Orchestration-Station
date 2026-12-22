@@ -24,7 +24,8 @@ With several repos open, start the message with "<repo>: ".
 Other messages carry buttons too: Approve all for proposed items, Retry or Cancel for a failed item,
 Allow and continue or Don't allow for a refused command, Accept for a stuck review, Commit them or
 Stash them for a held batch, Clear and merge or Always clear for untracked files in a batch's way,
-Commit them for VGAC files, and I've signed in for a signed-out provider. A tap is the same as replying with that word; the buttons go away once used. Only your
+Commit them for VGAC files, Approve, Trim and approve or Reject for a proposed rule (then Write this version or
+Discard it for the trimmed rules), and I've signed in for a signed-out provider. A tap is the same as replying with that word; the buttons go away once used. Only your
 paired account's taps count.
 
 Replies to AOS's other messages: to a question, your answer; to proposed items, yes; to a failed
@@ -41,7 +42,7 @@ adding the bot to groups, send /setjoingroups to @BotFather and choose Disable.
 
 ### Workspaces
 
-With a workspace open (several repositories, see the plan in docs/plan-multi-repo-workspaces.md), each card names its member, as "[web in Deck]",
+With a workspace open (several repositories, see [workspaces](workspaces.md)), each card names its member, as "[web in Deck]",
 and a workspace's own cards name the workspace, as "[workspace Deck]". Those cards are the held change set
 cards (Retry, Revert all in Local Mode, Hold) and the push cards (Push or Retry, Dismiss). A tap or a reply
 does what the dashboard's button does. /status first lists the workspace and each member: working, idle,

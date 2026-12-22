@@ -1,4 +1,4 @@
-"""Task loadouts: named snapshots of the routing settings (docs/plan-task-loadouts.md).
+"""Task loadouts: named snapshots of the routing settings.
 
 A loadout holds only how work is routed: each task type's default tier, tiers and skills, the
 orchestrator's and reviewer's provider, model and effort, whether review is on, and which task types plans

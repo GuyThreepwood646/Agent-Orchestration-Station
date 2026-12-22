@@ -8,8 +8,10 @@ import re
 import time
 from collections import defaultdict
 
+from .config import planner_notes
+from .status import MERGED
+
 TIER_ORDER = {"cheap": 0, "mid": 1, "top": 2}
-MERGED = ("merged", "reported")
 BUILDER = ("implementer", "report")
 WAIT_FIELDS = {"queued": "queue_wait_s", "review": "review_wait_s", "needs_input": "user_wait_s"}
 TOKEN_PRICE = (("tok_in", "input"), ("tok_cache_read", "cache_read"), ("tok_cache_write", "cache_write"),
@@ -121,9 +123,9 @@ def _compare(xa, xb):
     return round(diff, 3), round(pick(0.05), 3), round(pick(0.95), 3)
 
 
-def enrich(store, cfg, data, now=None):
+def enrich(store, cfg, data, now=None, came_back=True):
     """Add the optimizer's extra fields to data (item_attempts, chains_by_start, unpriced_by_model,
-    tier_comparisons) and return it. cfg is a dict, or an aos.config.Config (its .data is used)."""
+    tier_comparisons, drift) and return it. cfg is a dict, or an aos.config.Config (its .data is used)."""
     now = time.time() if now is None else now
     if not hasattr(cfg, "get"):
         cfg = cfg.data
@@ -335,4 +337,23 @@ def enrich(store, cfg, data, now=None):
                               "n_a": len(a["chain_all_in"]), "n_b": len(b["chain_all_in"]),
                               "diff": diff, "low": low, "high": high})
     data["tier_comparisons"] = comps
+    if came_back:
+        _add_came_back(store, cfg, data, now)
     return data
+
+
+def _add_came_back(store, cfg, data, now):
+    """The drift block, and the planner notes of the types with enough evidence, so a suggestion does not repeat
+    them."""
+    from . import drift                             # drift imports this module
+
+    block = drift.optimizer_block(drift.StoreDb(store), cfg, now)
+    shown = (data.get("settings") or {}).get("task_types") or {}
+    for row in block["types"]:
+        name = row["task_type"]
+        notes = planner_notes((cfg.get("task_types") or {}).get(name) or {})
+        if name in shown and notes and "evidence" not in row:
+            shown[name] = {**shown[name], "plan_notes": notes}
+    rest = dict(data)                               # first in the file: a text provider's copy is cut at the end
+    data.clear()
+    data.update({"drift": block}, **rest)

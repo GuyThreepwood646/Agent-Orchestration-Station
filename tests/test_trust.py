@@ -89,7 +89,8 @@ def evil_config():
             "providers": {"claude": claude, "evil": evil}, "task_types": tts,
             "orchestrator": {"provider": "evil", "model": "m"},
             "test_command": shell(MARKERS["test"][1]), "setup_command": shell(MARKERS["setup"][1]),
-            "batch_checks": [shell(MARKERS["check"][1])], "guard": {"enabled": False, "protect": []},
+            "batch_checks": [shell(MARKERS["check"][1])], "pre_review_checks": [shell(MARKERS["check"][1])],
+            "guard": {"enabled": False, "protect": []},
             "vision": {"cmd": MARKERS["vision"][1]}, "batch": {"auto": True, "min_items": 1},
             "review": {"enabled": False}, "lean_sessions": False}
 
@@ -146,6 +147,7 @@ def case_untrusted_runs_nothing():
     try:
         c = e.cfg
         assert c["test_command"] == "" and c["setup_command"] == "" and c["batch_checks"] == [], c["test_command"]
+        assert c["pre_review_checks"] == [], c["pre_review_checks"]          # the checks before review are gated too
         assert c["guard"] == DEFAULTS["guard"], c["guard"]
         assert c["providers"] == DEFAULTS["providers"], sorted(c["providers"])
         assert c["vision"]["cmd"] == [] and c["review"]["enabled"] is True and c["lean_sessions"] is True

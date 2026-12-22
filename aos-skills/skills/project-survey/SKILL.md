@@ -54,7 +54,8 @@ Surveyed: <YYYY-MM-DD> at commit <sha>
 - **Build, run and test.** One bullet per command: the exact command in backticks, what it does, and where it is defined as `path:line`.
 - **Conventions.** One bullet per convention: naming, structure, error handling, test style, formatting and lint tools. Each bullet has one example as `path:line`.
 - **Guidance files.** A markdown table with exactly these columns: `| Path | Summary | Read by |`. Path is in backticks. Summary is one line of what the file says. Read by is a comma list of AOS task types: `feature`, `bugfix`, `ui`, `tests`, `docs`, `code-review`; or `all` when every task should read it. Cover README, CLAUDE.md, AGENTS.md, CONTRIBUTING, .cursorrules, docs/, decision records, .editorconfig and lint configs, whichever exist. Leave out a row for a file that does not exist.
-- **Suggested settings.** One fenced `json` block, an object with exactly these keys: `"test_command"` (a string, or `null` when no test command is found), `"packs"` (a list of strings, empty when none), `"copy_files"` (a list of paths the worktree needs and that are not tracked, such as `.env.example`; empty when none).
+- **Suggested settings.** One fenced `json` block, an object with exactly these keys: `"test_command"` (a string, or `null` when no test command is found), `"packs"` (a list of strings, empty when none), `"copy_files"` (a list of paths the worktree needs and that are not tracked, such as `.env.example`; empty when none), `"pre_review_checks"` (a list of commands the repository defines for a build, typecheck or lint, such as `npm run build`; empty when none), `"project_docs"` (a list, empty when none: see the next point).
+- **Project documents**, in `"project_docs"`. The files that settle what the product is or how it looks and is built, so that work is judged against them. Each item is an object with exactly `"path"`, `"kind"` and `"about"` (one line). `kind` is `product` (requirements, PRD, brief), `experience` (screens, flows, UX), `look` (UI guide, style guide, design system), `architecture`, `decisions` (decision records) or `story` (story bible, tone of voice). List only documents written for people that still match the code, at most one or two for each kind and the newest when there are several versions. Leave out README, contributor guides, change logs, reports, old plans and token or code files.
 - **Candidate contracts.** One fenced `json` block: a list. Each item is an object with exactly these keys: `"name"`, `"kind"`, `"owner"`, `"used_by"` (a list), `"files"` (a list of `path` or `path:line`), `"evidence"` (one string, with the file that shows the use), and `"change"`. `kind` is one of `api`, `types`, `schema`, `spec`, `tokens`, `golden`, `env`. `change` is one of `with-users`, `approve`, `free`. Use the default for the kind unless the project clearly says otherwise: `with-users` for api, types, schema and env; `approve` for spec, tokens and golden.
 
 Facts only. No recommendations, no "should", no "consider". If a fact is uncertain, say so in the fact and name what you looked at.
@@ -64,7 +65,8 @@ Facts only. No recommendations, no "should", no "consider". If a fact is uncerta
 Suggested settings:
 
 ```json
-{"test_command": "python -m pytest tests", "packs": [], "copy_files": [".env.example"]}
+{"test_command": "python -m pytest tests", "packs": [], "copy_files": [".env.example"], "pre_review_checks": [],
+ "project_docs": [{"path": "docs/ui-guide.md", "kind": "look", "about": "tokens, shared components and screen states"}]}
 ```
 
 Candidate contracts, one API used by the UI and one design token file:

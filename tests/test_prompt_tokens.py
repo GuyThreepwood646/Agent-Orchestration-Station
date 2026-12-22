@@ -92,8 +92,8 @@ if os.path.exists(WORK):
     shutil.rmtree(WORK, onexc=force)
 repo = os.path.join(WORK, "repo")
 os.makedirs(os.path.join(repo, ".aos"))
-json.dump({"orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
-           "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-5",
+json.dump({"orchestrator": {"provider": "claude", "model": "claude-opus-5-6"},
+           "consult": {"same_as_orchestrator": False, "provider": "claude", "model": "claude-sonnet-5-6",
                        "max_turns": 9}},
           open(os.path.join(repo, ".aos", "config.json"), "w"))
 run = lambda *c: subprocess.run(c, cwd=repo, check=True, capture_output=True)
@@ -241,7 +241,8 @@ follow = new_calls(start, "## Your questions are answered")
 assert len(follow) == 1 and resumed(follow[0]) == f"p{n_next}", follow
 fb = follow[0]["brief"]
 assert "B, please." in fb and "A or B?" in fb and "ask first: split the work" in fb and "unrelated goal" not in fb, fb
-assert "## Routing rules" not in fb and "## Your role" not in fb and len(fb) < 1500 and not PLACEHOLDER.search(fb)
+# Item brief and records paths depend on where the checkout lives: they are not counted.
+assert "## Routing rules" not in fb and "## Your role" not in fb and len(fb.replace(e.cfg.dir, "")) < 1500 and not PLACEHOLDER.search(fb)
 plan_sessions = e.store.query("SELECT DISTINCT chapter_id FROM sessions WHERE reason LIKE 'plan:%'")
 assert [r["chapter_id"] for r in plan_sessions] == [ch1["id"]], plan_sessions
 

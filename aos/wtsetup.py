@@ -162,9 +162,9 @@ def scratch_tmp(wt):
     return d
 
 
-def run_install(argv, wt, env, log_path, timeout_s, cpu, ram):
+def run_install(argv, wt, env, log_path, timeout_s, cpu, ram, on_start=None):
     """Run the install without a shell, its output to log_path. Returns (exit code, seconds). It reserves
-    cpu and ram while it runs."""
+    cpu and ram while it runs. on_start(proc) is called once it runs (so a cancel can kill it)."""
     prog = shutil.which(argv[0])
     if not prog:
         raise SetupError(f"install: '{argv[0]}' was not found on PATH", {"error": f"'{argv[0]}' was not found on PATH"})
@@ -175,6 +175,8 @@ def run_install(argv, wt, env, log_path, timeout_s, cpu, ram):
         log.flush()
         proc = subprocess.Popen([prog, *argv[1:]], cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        if on_start:
+            on_start(proc)
         try:
             code = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:

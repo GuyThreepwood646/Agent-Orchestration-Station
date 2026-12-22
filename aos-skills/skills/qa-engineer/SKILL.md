@@ -7,6 +7,10 @@ description: "Structured and exploratory QA of a software build: web apps, servi
 
 This skill is the role: what a senior QA engineer covers, how they think, and what they hand over. It works for web apps, services, libraries and games. Project-type references are read only when the project needs them, as the list below says.
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- One item is a scoped pass (8 rows by 6 columns) unless it asks for a full one.
+
 ## Which references to read
 
 Read these, and only when the condition holds:

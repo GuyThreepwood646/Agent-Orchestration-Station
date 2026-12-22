@@ -219,7 +219,7 @@ if have("node", _node):
 
 # Reasoning effort: Claude gets --effort before the prompt; CLIs without it get nothing; bad values are ignored.
 _cl = DEFAULTS["providers"]["claude"]
-_c = providers.build_command(_cl, "claude-opus-5-5", "b.md", effort="high")
+_c = providers.build_command(_cl, "claude-opus-5-6", "b.md", effort="high")
 assert _c[_c.index("--effort") + 1] == "high", _c
 assert "--effort" not in providers.build_command(_cl, "m", "b.md", effort="")
 assert "--effort" not in providers.build_command(_cl, "m", "b.md", effort="huge")
@@ -383,6 +383,11 @@ _r = _guard.check_command(_sess, "vgac.py health")
 assert "python -X utf8 <full path>/vgac.py" in _r, _r
 assert "You may still run" not in _guard.check_command(dict(_sess, allow_run=[]), "vgac.py health")
 assert _guard.helper_scripts([VGAC_HELPER, LOOK_HELPER, VGAC_HELPER]) == ["vgac.py", "look.py"]
+# look colors only reads, so a report session may run it; a redirect out of it is still refused.
+_LP = _guard.helper_paths("look.py")[0].replace("\\", "/")
+_lsess = {"role": "report", "worktree": _vr, "allow_run": [LOOK_HELPER]}
+assert _guard.check_command(_lsess, f"python -X utf8 {_LP} colors src --tokens t.json") == ""
+assert _guard.check_command(_lsess, f"python -X utf8 {_LP} colors src > out.txt") != ""
 # The forms sessions s207, s212 and s292 wrote and were refused: the path in a literal variable, or a cd first.
 _V = os.path.dirname(_VP)
 for _c in [f'S="{_V}/vgac.py"; python -X utf8 "$S" projects 2>&1 | head -c 3000',
@@ -430,6 +435,37 @@ _e.store.update("work_items", _e.create_item("make a lamp", task_type="vgac"), s
 assert "2 at a time" in _e._why_waiting(_i, set(), {}), _e._why_waiting(_i, set(), {})
 assert "GPU time" in _e.cfg["task_types"]["vgac"]["plan_notes"] and "Blender" in _e.cfg["task_types"]["asset-3d"]["plan_notes"]
 assert "{type_notes}" in providers.PLAN_BRIEF and "vgac" not in providers.PLAN_BRIEF   # notes go on the types
+
+# Prompt wording: the point of each part is there, in the static part that sessions share.
+from aos import testing as _testing
+from aos.policy import Policy as _Policy
+_plan = providers.PLAN_BRIEF
+_cover = _plan[:_plan.index("Guidance:")]
+for _part in ("caller", "error", "migration", "docs", "removal", "sentence by sentence"):
+    assert _part in _cover, _part                                            # cover the whole change
+assert "10. Questions" in _plan and "11. next:" in _plan                      # numbers others refer to
+_mark = _plan[_plan.index("3. pass_mark"):_plan.index("4. tests")]
+assert "2 to 6" in _mark and "failure" in _mark and "4,000" in _mark, _mark
+assert "comes with a test" in _testing.PLAN_RULES or "has its test" in _testing.PLAN_RULES
+for _text in (providers.PLAN_REQUEST, providers.PLAN_NEXT):
+    assert "cannot see" not in _text and "report's" in _text                   # name the file, copy the findings
+_impl = providers.IMPLEMENTER_RULES
+_how = _impl[:_impl.index("## Rules")]
+for _part in ("neighbour", "user of what you change", "NEEDS_FILE", "docs", "comes with a test", "own diff"):
+    assert _part in _how, _part
+for _text in (providers.IMPLEMENTER_ITEM, providers.REPORT_ITEM, providers.REVIEW_ITEM, providers.REVIEW_ITEM_DONE,
+              providers.RESUME_ITEM):
+    assert "{model}" not in _text and "{tier}" not in _text, _text[:80]
+_rules = _Policy(_e.cfg).review_rules()
+assert len(_rules.splitlines()) <= 15 and "commits" not in _rules and "rounds" not in _rules, _rules
+_review = providers.REVIEW_BRIEF
+assert "model-router" not in _review and "Judge only what is in front of you" not in _review
+_order = [_review.index(_p) for _p in ("pass-mark condition", "other users", "boundary", "Tests:", "left undone")]
+assert _order == sorted(_order), _order
+for _part in ("file and line", "still works is not a finding", 'kind "tests"', "style preferences"):
+    assert _part in _review, _part
+for _name in ("unclear_pass_mark", "rescope"):
+    assert "not drop anything the goal or ticket asks for" in " ".join(providers.CONSULT_OPTIONS[_name].split()), _name
 _srv.shutdown()
 _e.store.close() if hasattr(_e.store, "close") else None
 print("OK vgac task type")
@@ -545,6 +581,9 @@ assert "unity-editor" in _e.cfg["task_types"]["unity-scene"]["plan_notes"] and _
 print("OK unity-editor lane")
 
 # Clearing finished work removes the item worktrees nothing shown needs, leaked ones included.
+# The scheduler thread starts sessions for queued items every 2 s: under load it would start one in the middle of
+# this setup and add a worktree or change a status the count below depends on.
+_e.paused = True
 _root = _e.cfg.worktree_root
 _kept = _e.create_item("still shown")
 _gone = _e.create_item("cleared")
@@ -620,3 +659,20 @@ _steps = "\n".join(json.dumps({"event": "step_update", "step_update": {"step_typ
 _steps += "\n" + json.dumps({"event": "result", "result": {"usage": {"input_tokens": 70000, "cache_read_tokens": 200000}}})
 assert providers.last_context(_steps) == 65000, providers.last_context(_steps)
 print("OK inline prompt and per-call size")
+# Mechanical findings: one diff with the important findings (a skip marker, a secret shown by file and line
+# only, a conflict marker) and one clean diff that gives nothing.
+from aos import hygiene  # noqa: E402
+
+
+def _diff(path, body):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@\n" + body
+
+
+_bad = (_diff("tests/test_app.py", " def t():\n+@pytest.mark.skip(reason='later')\n")
+        + _diff("src/cfg.py", "+KEY = 'AKIA" + "ABCDEFGHIJKLMNOP'\n")
+        + _diff("src/merge.py", "+<<<<<<< HEAD\n+a\n+=======\n+b\n+>>>>>>> branch\n"))
+_notes = "\n".join(hygiene.review_notes(hygiene.parse(_bad), []))
+assert "tests/test_app.py:2" in _notes and "src/cfg.py:1" in _notes and "AKIA" not in _notes, _notes
+assert hygiene.conflict_files(hygiene.parse(_bad)) == [("src/merge.py", 1)]
+assert hygiene.review_notes(hygiene.parse(_diff("src/app.py", " x = 1\n+y = 2\n-z = 3\n+z = 4\n")), []) == []
+print("OK mechanical findings")

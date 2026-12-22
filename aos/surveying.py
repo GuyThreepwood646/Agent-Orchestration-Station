@@ -16,15 +16,15 @@ import os
 import re
 import time
 
-from . import git_ops, packs, survey
+from . import git_ops, packs, projectdocs, survey
 from .policy import cut_section
+from .status import OPEN_STATUSES
 
 SURVEY_TYPE = "survey"
 PLAN_SECTIONS = ("Layout", "Build, run and test", "Conventions")
 CONVENTIONS_LIMIT = 1200
 GUIDANCE_LIMIT = 8
 MAX_MISSING = 2                  # a survey missing more sections than this is sent back
-OPEN_STATUSES = ("queued", "proposed", "running", "needs_input", "failed")
 STATUS_TTL = 60.0
 
 
@@ -156,17 +156,17 @@ class SurveyMixin:
             return ""
 
     def survey_stale_note(self):
-        """'' when the survey is fresh or there is none, else the one-line note survey.stale gives. Cached 60 s."""
+        """'' when the survey is fresh or there is none, else the one-line note survey.stale gives. Cached 60 s,
+        with no git call while it is: every dashboard poll asks twice."""
         meta = self.survey_meta()
         if not meta.get("commit") or self.survey_parsed() is None:
             return ""
-        head = self._survey_head()
         hit = self.__dict__.get("_survey_stale")
-        if hit and hit[0] == (meta["commit"], head) and time.time() - hit[1] < STATUS_TTL:
+        if hit and hit[0] == meta["commit"] and time.time() - hit[1] < STATUS_TTL:
             return hit[2]
         age = int((time.time() - float(meta.get("at") or 0)) // 86400) if meta.get("at") else None
         note = survey.stale(meta["commit"], self._survey_git_count(meta["commit"]), age)
-        self.__dict__["_survey_stale"] = ((meta["commit"], head), time.time(), note)
+        self.__dict__["_survey_stale"] = (meta["commit"], time.time(), note)
         return note
 
     # ---------------------------------------------------------------- running a survey
@@ -230,7 +230,7 @@ class SurveyMixin:
     # ---------------------------------------------------------------- the settings the survey suggests
     def survey_settings_diff(self):
         """[{"key", "label", "now", "suggested", "set"}]: what the survey suggests that the config lacks. test_command
-        replaces; packs and copy_files only add. Nothing for a value the survey left empty."""
+        replaces; packs and copy_files only add; pre_review_checks replaces. Nothing for a value the survey left empty."""
         sug = self._survey_json("survey:settings", None)
         if not isinstance(sug, dict):
             return []
@@ -252,6 +252,16 @@ class SurveyMixin:
         if add:
             out.append({"key": "copy_files", "label": "Worktree setup: files to copy", "now": ", ".join(have) or "(none)",
                         "suggested": "add " + ", ".join(add), "set": have + add})
+        checks = [c.strip() for c in sug.get("pre_review_checks") or [] if isinstance(c, str) and c.strip()]
+        now_checks = [c.strip() for c in self.cfg["pre_review_checks"] or [] if (c or "").strip()]
+        if checks and checks != now_checks:
+            out.append({"key": "pre_review_checks", "label": "Checks before review", "now": ", ".join(now_checks) or "(none)",
+                        "suggested": ", ".join(checks), "set": checks})
+        docs = self.project_docs_new(sug.get("project_docs"))
+        if docs:
+            now_docs = [d["path"] for d in self.project_docs_loaded()[0]]
+            out.append({"key": "project_docs", "label": "Project documents", "now": ", ".join(now_docs) or "(none)",
+                        "suggested": "add " + ", ".join(f"{d['path']} ({d['kind']})" for d in docs), "set": docs})
         return out
 
     def _settings_digest(self, diff):
@@ -272,6 +282,10 @@ class SurveyMixin:
             elif d["key"] == "copy_files":
                 ws = data.get("worktree_setup")
                 data["worktree_setup"] = dict(ws if isinstance(ws, dict) else {}, copy_files=d["set"])
+            elif d["key"] == "pre_review_checks":
+                data["pre_review_checks"] = d["set"]
+            elif d["key"] == "project_docs":            # its own file, beside the config
+                self._project_docs_save(self.project_docs_loaded()[0] + d["set"])
         self.cfg.update(data)
         self.log("survey", "applied the survey's suggested settings: " + ", ".join(d["key"] for d in diff))
         return {"applied": [d["key"] for d in diff]}
@@ -357,7 +371,9 @@ class SurveyMixin:
         if conv:
             lines.append("## Project conventions (from the project survey)\n" + cut_section(conv, CONVENTIONS_LIMIT,
                                                                                             self.survey_path()))
-        rows = survey.guidance_for(parsed, task_type)[:GUIDANCE_LIMIT]
+        given = self.docs_given(task_type)               # its project documents are in the brief already
+        rows = [r for r in survey.guidance_for(parsed, task_type)
+                if projectdocs.clean_path(r["path"]).lower() not in given][:GUIDANCE_LIMIT]
         if rows:
             lines.append("\n".join(f"Read before you start: {r['path']}: {r['summary']}" for r in rows))
         return "\n\n".join(lines)

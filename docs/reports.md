@@ -16,6 +16,8 @@ The Reports tab starts with metrics for the last 24 hours, 3 days, 7 days or 30 
   rates, escalations away from that model, cost per merge, and what failed attempts cost. Use it
   to pick each task type's models.
 - **Reviewers:** send-back rate, and misses (work passed that then failed the batch tests).
+- **Effort watch:** per Claude model and launched effort ("not set" when none was sent), the sessions, replies, and median and mean output tokens per assistant reply, in the window and the one before it. It is a fleet-wide sign only: a fall at the same model and effort may mean a silent effort downgrade; it proves nothing about one session, and AOS takes no action on it. It reads the reply count and output-token sum kept on each session row, not the logs, so sessions that ran in json mode (no assistant records) are not in it.
+- **Wrong model served:** shown only when it happened: per asked model and role, the sessions that were served another model, the mismatches, the corrections and the model served instead (see "Model and effort check" in how-it-works). The optimizer's data has the same rows.
 - **First try by starting tier:** per task type and the tier a chain started on, the chains, how many
   merged, how many merged on the first try, the first-try rate (over chains that merged or were dropped),
   dropped chains, hiccup retries, escalations, and cost per merge. A first try is a merge with no
@@ -34,6 +36,17 @@ escalated or dropped, attempts per item, tokens (and how many went to attempts t
 list price per merged item; every escalation (from which provider and model to which, why, and what
 the lower tier spent first); and every orchestrator consult with its decision and cost. Escalations
 and consults are kept in their own tables, so housekeeping does not erase them.
+
+**Asked and delivered** (under "First try by starting tier") counts, per task type and over all time, the
+landed first items that **came back**: a later item had to make their request true. Landed means merged,
+applied or reported; checks (tests, playtests, reviews, scene checks) are left out, and so are items that
+landed less than a day ago; the page says how many those are. A link is "likely" unless the planner's `corrects` field is present: a later
+item whose title or text names the earlier item by #id and touches one of its files. The number says what
+later work had to redo, not how good the work was. A project that checks more finds more, so compare a
+project with its own past, not with another project.
+The table also gives the cost of the later fixes (from the optimizer's rework rule), and lists up to 5
+items corrected more than once and up to 5 pass marks the orchestrator changed. The code is
+`aos/drift.py`; it reads a copy of the database and writes nothing to it.
 
 Every table sorts by a click on a column heading (again to reverse, a third time for the original
 order) and filters by the box under each heading: text, or a number with `>`, `<`, `>=`, `<=` or `=`
@@ -65,6 +78,10 @@ on a higher tier is charged to the cheap start. On top of that the data carries:
 - time each item spent queued, in review and waiting on you, from a history of its status changes;
 - rework: later bugfix or debugging items (or any naming the item as `#id`) that touched the same
   files within 7 days of a merge, their cost split across the merges they fixed;
+- work that came back, per task type and starting tier (named and likely links apart), the 10 most redone
+  requests and the pass marks changed on the way. A type with fewer than 20 landed items old enough to judge
+  shows "too few" and no rate. From this the optimizer may also suggest up to 2 lines of planner wording for a
+  task type.
 - for each pair of starting tiers, the difference in cost per merge with a 90% bootstrap range, so a
   gap that is only noise is called that;
 - an estimate for sessions whose CLI reports no price, from `optimizer.reference_prices`.
@@ -78,8 +95,15 @@ Three settings tune these measures. They are in `<repo>\.aos\config.json` only, 
 |---|---|---|
 | `optimizer.rework_days` | 7 | How long after a merge a later fix still counts as rework of it (1 to 60) |
 | `optimizer.rework_types` | `["bugfix", "debugging"]` | Task types that count as rework when they touch the same files |
-| `optimizer.reference_prices` | `{}` | USD per million tokens, `{"input", "cache_read", "cache_write", "output"}`, by `"provider/model"`, `"provider/*"` or `"*"`. Used only to estimate sessions whose CLI gives no price (Antigravity); the estimates are labelled as such | "Apply" makes a suggested change in Settings (after you confirm); nothing changes until
-you do. The agent's provider, model, effort and how far back it reads are set in Settings, on the
+| `optimizer.reference_prices` | `{}` | USD per million tokens, `{"input", "cache_read", "cache_write", "output"}`, by `"provider/model"`, `"provider/*"` or `"*"`. Used only to estimate sessions whose CLI gives no price (Antigravity); the estimates are labelled as such |
+
+Each suggestion has Apply and Decline; nothing changes until you press Apply (and confirm), and if a new
+analysis has replaced the list meanwhile, the click is refused. Applying planner wording adds the exact text
+shown to that task type's own notes (`task_types.<type>.added_notes`): the planner reads them after the
+built-in `plan_notes`, an update never overwrites them, and Settings has a "Remove note" button beside each
+(then Save). A declined suggestion (same target, task type and change) is not offered again until its sample
+has doubled. The next run is told what you applied and declined, with the type's landed and came-back counts
+of that day beside today's. The agent's provider, model, effort and how far back it reads are set in Settings, on the
 Optimizer row; by default it uses the orchestrator's. Its sessions show as "Optimization analysis".
 
 ## Workspace totals
@@ -110,5 +134,5 @@ measure of relative cost, not a charge: usage counts toward your plan.
 To save tokens the orchestrator plans one coherent change per item, folds trivial changes into the
 item that touches the same files, and writes complete descriptions so implementers do not explore.
 `review.skip_small` skips review for small changes (default 40 lines) of the listed task types
-(default trivial, docs, copy) that stayed in their files and passed their targeted check (or named
-none).
+(default trivial, docs, copy) that claim files, stayed in them, changed no binary or test file and
+passed their targeted check (or named none).

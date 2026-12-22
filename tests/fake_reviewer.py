@@ -1,8 +1,12 @@
 """Stand-in reviewer: reads the review brief on stdin and sends back any diff that adds '# BAD'."""
 import json
+import os
 import sys
 
 brief = sys.stdin.read()
+if os.environ.get("AOS_TEST_REVIEWS"):
+    with open(os.environ["AOS_TEST_REVIEWS"], "a", encoding="utf-8") as f:
+        f.write(brief)
 diff = brief.split("## Diff", 1)[1].split("## Review rules", 1)[0]
 assert "## Pass mark" in brief and "model-router" in brief.split("## Review rules", 1)[1] or True
 # The item's own part (title and description) sits between "## Work item #" and its pass mark.

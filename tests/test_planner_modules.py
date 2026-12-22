@@ -88,9 +88,9 @@ def test_plain_project_has_no_game_engine_text():
     types = routed(text)
     assert {"feature", "bugfix", "docs"} <= types, types
     assert not types & {"vgac", "asset-3d", "unity-scene", "unity-editor"}, types
-    # The only notes a plain project gets are the software types' (migration, dependency), never a game type's.
+    # The only notes a plain project gets are the software types' (debugging, ui, migration, dependency), never a game type's.
     noted = re.findall(r"(?m)^- ([\w-]+): ", text.split("## Notes on these task types")[1].split("##")[0])
-    assert noted == ["migration", "dependency"], noted
+    assert noted == ["debugging", "ui", "migration", "dependency"], noted
 
 
 def test_unity_and_vgac_project_without_blender():
@@ -233,6 +233,29 @@ def test_intake_logs_a_type_not_in_use():
     msgs = [x["message"] for x in plain.state()["events"]]
     assert any("asset-3d" in m and "not in use" in m for m in msgs), msgs[:10]
     assert any("no-such-type" in m for m in msgs), msgs[:10]
+
+
+def test_no_tests_card_and_accept():
+    """With nothing to run tests, a merged item raises the no-tests card; Accept the risk (dashboard, or the phone's
+    reply) keeps it away until a check is set, and clearing the checks again brings it back."""
+    from aos.telegram import Telegram
+    e = engine(make_repo("no_tests_card", {"a.py": "# a\n"}))
+    kind = next(iter(e.cfg["task_types"]))
+    cards = lambda: [n for n in e.needs_you() if n["kind"] == "no_tests"]
+    assert not cards(), "nothing merged yet: no card"
+    e.create_item("merged one", "d", kind, ["a.py"], [], 5, "merged")
+    assert [a["id"] for a in cards()[0]["acts"]] == ["set", "accept"], cards()
+    assert Telegram._buttons(cards()[0]) == [("Accept the risk", "accept the risk")]
+    reply = Telegram._act(Telegram.__new__(Telegram), e, {"kind": "no_tests", "item": None}, "accept the risk",
+                          "accept the risk")
+    assert "Accepted" in reply and not cards(), reply
+    c = e.cfg.data
+    c["test_command"] = "python -c pass"
+    e.cfg.update(c)
+    assert not cards(), "a test command is set: no card"
+    c["test_command"] = ""
+    e.cfg.update(c)
+    assert len(cards()) == 1, "the risk is forgotten once the checks change"
 
 
 if __name__ == "__main__":

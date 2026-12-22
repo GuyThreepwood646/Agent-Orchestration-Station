@@ -68,8 +68,9 @@ def main():
     i4 = e.create_item("add fc", task_type="t", files=["c.py"])
     i5 = e.create_item("add fd", task_type="t", files=["d.py"])
 
-    # Four run in parallel, the fifth is held by the lock on a.py.
-    wait(e, lambda: len([s for s in e.state()["sessions"] if s["status"] == "running"]) == 4)
+    # Four start, the fifth is held by the lock on a.py. (That starts overlap is in test_start_hardening: on a busy
+    # machine these short sessions may not.)
+    wait(e, lambda: len([s for s in e.state()["sessions"] if s["worktree"]]) == 4)
     it2 = e.store.get("work_items", i2)
     assert it2["status"] == "queued" and "a.py is held by #%d" % i1 in it2["notes"], it2
     wts = {s["worktree"] for s in e.state()["sessions"]}
@@ -78,13 +79,16 @@ def main():
     wait(e, lambda: all(e.store.get("work_items", i)["status"] == "ready" for i in (i1, i3, i4, i5)))
     assert e.store.get("work_items", i2)["status"] == "queued"    # still held: i1 is not merged yet
 
+    # A batch takes items in the order they finished, which varies; with #3 first it needs one test run more.
+    for n, i in enumerate((i1, i3, i4, i5)):
+        e.store.update("work_items", i, ready_at=n + 1)
     bid = e.run_batch()
     wait(e, lambda: e.store.get("batches", bid)["status"] != "running")
     b = e.store.get("batches", bid)
     print("batch", b["status"], "merged", b["merged"], "failed", b["failed"], "test runs", b["test_runs"])
     assert b["status"] == "done", open(b["log_path"]).read()
     assert sorted(b["merged"]) == sorted([i1, i4, i5]) and b["failed"] == [i3], b
-    assert b["test_runs"] <= 5
+    assert b["test_runs"] <= 6          # the base alone and one second run included
     log = subprocess.run(["git", "log", "--oneline", "main"], cwd=repo, capture_output=True, text=True).stdout
     assert "Merge #%d" % i1 in log and "Merge #%d" % i3 not in log
 

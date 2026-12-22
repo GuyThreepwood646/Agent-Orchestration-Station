@@ -216,6 +216,11 @@ cmd = e._guard_hooks(77, ["claude", "-p"], gwt, e.cfg["providers"]["claude"])
 settings = json.load(open(cmd[cmd.index("--settings") + 1], encoding="utf-8"))
 hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
 assert " -I -S " in hook, hook
+# Claude Code sessions may read the reports and records their briefs name; settings and guard files stay closed.
+readable = settings["permissions"]["allow"]
+assert readable and all(r.startswith("Read(//") and "\\" not in r and ":" not in r for r in readable), readable
+assert any(r.endswith("/.aos/reports/**)") for r in readable), readable
+assert not any(r.endswith(("/.aos/**)", "/guard/**)")) for r in readable), readable
 
 
 def hook_says(payload):

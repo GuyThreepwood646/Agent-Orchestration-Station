@@ -76,6 +76,13 @@ IMPLEMENTER_RULES = """You are an implementer agent. You own exactly ONE work it
 on its own branch. Other agents are working on other items in parallel, in other worktrees. The work
 item, its pass mark, the files you are cleared to change and its checks are at the end of this brief.
 
+## How to work
+- Read the files and one neighbour that does the same kind of thing, and follow it.
+- Find every user of what you change. One outside your files that must change too needs NEEDS_FILE (rule 1).
+- Do the whole item: error paths, docs and removal of what it replaces included.
+- A bug fix, or a change to behaviour someone relies on, comes with a test, or your report says why not.
+- Run the nearest check you are allowed to run, then read your own diff as a reviewer would.
+
 ## Rules
 1. Change only the files you are cleared to change. If you must touch another file, do not edit it:
    stop, keep the work you have done, and end your report with one line per file:
@@ -88,8 +95,10 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 4. Do not edit {brief}.
 5. Errors are yours to work through: a failing test or build, a broken script, a wrong path, a
    tool that errors. Read the message, find the cause and fix it or take another way, as many times
-   as it takes. Only a refusal is a stop: if a tool or permission check refuses something, say so in
-   your report and stop that line of work. Do not find a way around it. If what you need is a file put back as it is on the base
+   as it takes. Never change a test, journey or check to get past a defect it caught: fix the defect, or if
+   it is outside your files, name it on a FINDING: line and report the condition as not met.
+   Only a refusal is a stop: if a tool or permission check refuses something, say so in your report
+   and stop that line of work. Do not find a way around it. If what you need is a file put back as it is on the base
    branch (a tool changed it, or you cannot edit it back), add one line to your report:
    RESTORE: <path>. The coordinator restores it before it commits; do not ask the user. If what
    you need is a GPU or a service running on this PC (ComfyUI, a local model server), end your
@@ -104,9 +113,16 @@ item, its pass mark, the files you are cleared to change and its checks are at t
    this conversation stay as they are: the answer comes back to you here. Never ask again something
    listed under "Questions already answered": act on that answer.
 7. If the work is already done and nothing needs to change, change nothing and start your report
-   with ALREADY DONE: and the evidence (file and line).
+   with `STATUS: complete`, then a line ALREADY DONE: and the evidence (file and line).
 
-## Report (about 150 words, plain text, as your final message)
+## Report (about 250 words, plain text, as your final message)
+- First line, exactly one of: `STATUS: complete`, `STATUS: partial - <what is missing>` or
+  `STATUS: blocked - <on what>`. partial: part of the pass mark is not met, and it comes back to you.
+  blocked: you cannot go on until something outside this item changes (a question for the user still
+  takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).
+- Then one line per pass-mark condition: met at file:line, or not met and why.
+- If your brief lists findings from an earlier attempt, numbered: one line per finding, numbered the
+  same, `N. fixed at file:line` or `N. not changed: reason`.
 - What changed, file by file.
 - Tests or checks you ran and their result, or that you ran none.
 - What you did not verify.
@@ -117,25 +133,32 @@ item, its pass mark, the files you are cleared to change and its checks are at t
   `IDEA: <improvement, and where>`. Do not act on them yourself. None: leave this out.
 {writing_tests}{background}"""
 
+# Added to rule 2 only for a session that is barred from Unity in a Unity project.
+NOT_RUN_RULE = ("A check you cannot run for that reason goes under your report's first line as `NOT RUN HERE: "
+                "<what> - <why>; settled by <file or log>: <value or sight>`, then `OTHER GAPS: none` or what you "
+                "could still have done.")
+# Put before the report a reviewer reads, when it names such a check.
+NOT_RUN_NOTE = ("(Not verified: {what}. The session is barred from running it, so that alone is no reason to send "
+                "the work back. Work it could have done and did not still is.)\n")
+
 # What a session that resumes its own conversation is sent instead of the whole brief again: the
 # conversation already holds the rules and the item, so only what happened since goes.
 RESUME_ITEM = """## Work item #{id}: {title} goes on
 You are back in your own conversation, in the same worktree and branch, with your earlier work in
-place. This is attempt {round} on the {tier} tier{renamed}. The rules and the item are as before;
+place. This is attempt {round}{renamed}. The rules and the item are as before;
 the whole brief, updated, is in {brief}.
 
 {latest}
 
 Carry on from where you stopped, using what you already learned and tried. End with the same report
-as before."""
+as before. Its first line is `STATUS: complete`, `STATUS: partial - <what is missing>` or
+`STATUS: blocked - <on what>`, then one line per pass-mark condition: met at file:line, or not met and why."""
 
-IMPLEMENTER_ITEM = """Model: {model} ({tier} tier), because {reason}.
-
-## Work item #{id}: {title}
+IMPLEMENTER_ITEM = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
 
 {description}
-
+{context}
 ## Pass mark (set before you started)
 {pass_mark}
 
@@ -153,6 +176,22 @@ These files belong to other agents' work in flight. Do not edit them:
 {tests}
 
 When you finish, end with the report the rules above describe."""
+
+# Parts of the item text, each there only when there is something to say (never in the cached rules).
+GOAL_SECTION = """
+## The goal this is part of
+{goal}
+"""
+SIBLINGS = """Other items of the same plan:
+{lines}
+{advice}
+"""
+SIBLINGS_IMPLEMENTER = "Build your item so that it fits them; do not do their work."
+SIBLINGS_REVIEWER = "They own the rest: do not send back for work that a listed sibling covers."
+BUILT_SECTION = """
+## Built before you
+{entries}
+"""
 
 # Text-mode agents (Ollama) cannot edit files: how to answer is fixed, the files' contents come last.
 TEXT_MODE_HOW = """## How to answer
@@ -186,6 +225,13 @@ do not edit files.
 ## Project training document
 {training}
 
+Cover the whole change, not its narrowest reading. Where it applies, some item (yours, or one already in
+flight) owns each of: the behaviour; every caller of anything whose signature or meaning changes; error and
+empty paths; each state of a screen; data or config migration; docs; removal of what is replaced; the
+wiring that lets a user reach it. Before replying, read the goal again sentence by sentence, name for
+yourself the item that delivers each one, and add what is missing. This never makes an item bigger than
+rule 1 allows, and never plans beyond the goal.
+
 Guidance:
 1. Size for tokens and for getting it right. Every item is one fresh session: it starts by reading
    about 45k tokens of context, and each turn re-reads the conversation so far, so cost grows with turns.
@@ -197,8 +243,15 @@ Guidance:
      so the implementer starts working instead of searching. Do not ask it to "investigate" what you
      can state.
    - Prefer items with disjoint files, so they run in parallel.
+   - Report types run no scripts beyond their type's own commands: give a script run to an item that may
+     change files, and have it save the output in the repository.
+   - Never queue again unchanged an item that failed twice on a cause outside its files: add the cause's files.
 2. files: every file the item may change, repo-relative. Globs like src/api/*.py are allowed.
-3. pass_mark: what done looks like, written now, before any work: tests green, behaviour shown.
+3. pass_mark: what done looks like, written before any work: 2 to 6 short numbered yes-or-no conditions
+   naming the behaviour, the inputs and the expected result, at least one of them a failure or refusal
+   case. Each can be checked by reading the change or running the named check. Ask for nothing that cannot
+   be met, such as evidence in a folder that gets deleted or in a commit message. A description is cut at
+   4,000 characters.
 4. tests: one targeted command that checks just this item (for example a single test file), or ""
    if there is none. Never the full suite: the coordinator runs it once per batch.
 5. tier: leave it out to use the task type's default tier. To start higher, set tier to "mid" or
@@ -206,12 +259,15 @@ Guidance:
    "complex" or "debugging" is not a reason.
 6. depends_on: titles of other items in your list, or #ids of items already in flight, that must be
    done first. Every item gives either depends_on or "independent": true with a short
-   "independent_reason". An item that uses, imports, places or tests something another item
+   "independent_reason". An item that waits for a report starts even when the check
+   failed: say what it does then. An item that uses, imports, places or tests something another item
    produces depends on that item.
    replaces: the #ids of existing unfinished items (queued, proposed, failed or running) that this item takes
    the place of, when you redo, split or re-wire them. AOS cancels each one and moves what waited on it onto
    the items that replace it. Never queue a copy beside an item that is still queued or running, and do not
    also suggest a retry of an item you replace. Leave it out ([]) otherwise.
+   corrects: the #ids of merged items whose own request this item makes true because their result was
+   missing, wrong or had no effect. Not for new wishes, tests or runs.
 7. priority: 1 is most urgent, 9 least.
 8. Tests:
 {testing}
@@ -258,8 +314,8 @@ List and search the files yourself (Glob, Grep, Read) for the parts the goal con
 
 ## Reports from earlier work items
 Read-only reports (audits, reviews, research) are saved as files. Read the ones the goal concerns
-with your file tools before planning. Implementer sessions cannot see these files, so copy into each
-item's description the findings that item must act on (file, line, what to change).
+with your file tools before planning. Copy the findings an item must act on into its description (file, what to
+change, the line as it is now) and give the report's path for the rest: some agents cannot open it.
 {reports}
 
 ## Work already in flight or queued (do not duplicate it, and keep new items off its files)
@@ -307,8 +363,8 @@ You planned earlier in this conversation. The same rules, task types and reply f
 
 ## Reports from earlier work items
 Reports that are new are listed under what changed. All {total} are in {index}: grep it for older ones, and
-read the ones the goal concerns with your file tools. Implementer sessions cannot see these files, so copy
-into each item's description the findings that item must act on.
+read the ones the goal concerns with your file tools. An implementer can read a file its item names, so
+give the report's path in that item's description and copy in only the findings it must act on.
 
 ## Work already in flight or queued (do not duplicate it, and keep new items off its files)
 {existing}
@@ -327,37 +383,48 @@ the end of this brief, in this git worktree. Decide whether it meets its pass ma
 merged and tested with other work, or must go back to a fresh implementer. You review only: do not
 edit any file. You may read files in this worktree to check the change in context.
 
-## Review rules (from the model-router skill)
+## Review rules
 {rules}
 
+Check in this order:
+1. Each pass-mark condition: find the place that meets it.
+2. The whole change: search the worktree for other users of what the diff changes, docs that now say
+   otherwise, and replaced code left behind.
+3. Error and boundary paths.
+4. Tests: a bug fix, or a change to behaviour someone relies on, comes with a test or the report says why
+   not. When neither is there, send back with kind "tests".
+5. What the report says was left undone or unverified: does the pass mark need it?
+
 Decide:
-- accept: the change meets the pass mark, stays in scope and has no defect you can point to.
-- send_back: it has a defect you can point to in the diff or the files it touches. Give numbered
-  findings, each specific enough for a fresh implementer to act on without asking: the file, what is
-  wrong, what to do instead, and what to re-check.
-Judge only what is in front of you. Do not send back for style preferences.
+- accept: the pass mark is met, the change stays in scope and you found no defect.
+- send_back: you can name a defect. Give numbered findings, each specific enough for a fresh implementer
+  to act on without asking: the file and line, how it breaks, what to do instead and what to re-check.
+  An unchanged caller that still works is not a finding.
+Do not send back for style preferences.
 Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
 implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
-back as its own item. So never send back only because something is unproven or untested. If reading
+back as its own item. So apart from check 4, never send back only because something is unproven or untested. If reading
 finds no defect, accept, and say in the summary what the batch's test run should confirm.
 
 Reply with ONLY a JSON object, no prose and no code fence:
-{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
+{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "incomplete" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
 "kind" is the main reason for a send_back: "tests" (missing or weak tests), "spec" (does not match the brief or spec),
 "bug" (wrong behaviour), "scope" (outside the cleared files, or too much or too little), "style" (naming, structure,
-docs), or "other". It is required when the verdict is send_back and may be left out when it is accept.
+docs), "incomplete" (what is there is right, but part of the pass mark, or a named user of the change, is missing;
+use it rather than "spec", which is for work that does something else than asked), or "other". It is required when the verdict is send_back and may be left out when it is accept.
 """
 
 REVIEW_ITEM = """## Work item #{id}: {title}
-Type: {task_type}. Made by {model} ({tier} tier), attempt {round} on this tier.
+Type: {task_type}. Attempt {round} on this tier.
 
 {description}
-
+{context}
 ## Pass mark (set before the work started)
 {pass_mark}
 
 ## Files the item was cleared to change
 {files}
+{tickets}
 
 ## Targeted tests the coordinator ran after the session
 {tests}
@@ -372,11 +439,11 @@ Renders, screenshots and logs the sessions saved as evidence. They are kept outs
 they are never in the diff: open them at these paths (you can view images). A path in the report
 under .aos-scratch/evidence means the same file here.
 
-## Changed files (stat)
+{hygiene}{earlier}## Changed files (stat){scope}
 {stat}
 
-## Diff
-{diff}
+## Diff{scope}
+{whole}{diff}
 
 Reply with ONLY the JSON verdict described above.
 """
@@ -384,10 +451,10 @@ Reply with ONLY the JSON verdict described above.
 # The item part of a review when the session changed no file and claimed the work was already done:
 # there is no diff, so the reviewer judges the claim against the repository.
 REVIEW_ITEM_DONE = """## Work item #{id}: {title}
-Type: {task_type}. Made by {model} ({tier} tier), attempt {round} on this tier.
+Type: {task_type}. Attempt {round} on this tier.
 
 {description}
-
+{context}
 ## Pass mark (set before the work started)
 {pass_mark}
 
@@ -396,8 +463,8 @@ Type: {task_type}. Made by {model} ({tier} tier), attempt {round} on this tier.
 {tickets}
 
 ## This review is of a claim, not a change
-The session changed no file and reported ALREADY DONE. There is no diff and no "defect in the diff":
-judge the claim. Read-only, in this worktree:
+The session changed no file and reported ALREADY DONE. There is no diff, so the checks of a change do not
+apply: judge the claim. Read-only, in this worktree:
 - For each ALREADY DONE claim in the report, open the file at the file:line it cites and check that it does
   what the claim says. A claim with no file:line, or that does not hold there, is not proven: send_back.
 - Check the pass mark and the ticket (when one is named above) point by point. send_back, kind "spec", if
@@ -572,7 +639,9 @@ relative cost, not a charge. Sessions without a price still count their tokens.
 ## What the settings can change
 Each task type has three tiers (cheap, mid, top), each a provider, a model and an effort, and a default
 tier items start on. Items that fail move up a tier after the set rounds. The reviewer and the
-orchestrator each have one provider, model and effort.
+orchestrator each have one provider, model and effort. Each task type can also get a line of planner
+wording (target "plan_notes"), as the method says.
+The data may list what the user already applied or declined: do not suggest a declined change again.
 Providers configured: {providers}.
 Models seen in the data or settings, per provider: {models}.
 Effort levels a provider accepts: {efforts}.
@@ -585,19 +654,28 @@ Reply with ONLY a JSON object, no code fence, in this shape:
   at $0.04 per merge; mid tier ran 0 times.'"],
  "suggestions": [
   {{"title": "Short plain imperative, shown as a bullet at the top of the page, e.g. 'Start ui items on mid instead of cheap'",
-   "target": "task_type" | "review" | "orchestrator",
+   "target": "task_type" | "review" | "orchestrator" | "plan_notes",
    "task_type": "ui", "tier": "cheap" | "mid" | "top",
-   "change": {{"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}}
-            or {{"default_tier": "mid"}},
+   "change": {{"provider": "claude", "model": "claude-sonnet-5-6", "effort": "medium"}}
+            or {{"default_tier": "mid"}} or, for plan_notes, {{"add": "one or two sentences"}},
    "why": "The reasoning, with the numbers it rests on.",
    "expected": "A few words on what should happen, shown beside the title, e.g. 'about 30% less per merge' or 'fewer escalations'.",
    "confidence": "low" | "medium" | "high",
    "sample": 14}}],
  "data_gaps": ["What more data or a trial would settle, e.g. 'balance has only 2 items: run 5 more on cheap'."]}}
-Leave out task_type and tier when target is review or orchestrator. Leave out effort when the provider
+Leave out task_type and tier when target is review or orchestrator, and tier when it is plan_notes. Leave out effort when the provider
 accepts none. Order suggestions by expected value, best first, and give at most 10. When the data is too
 thin for any change, say so in the summary and return no suggestions rather than guessing.
 """
+
+# Added to the question options when the session reported "STATUS: blocked".
+CONSULT_BLOCKED = """The agent reported itself blocked, so do not send it back unchanged. Besides the options
+below you may use:
+- split: the part that is blocked can be separated; give the smaller items in "items", each
+  {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
+- depend: it must wait for other work items; put their numbers in "depends_on" (a list of integers) and
+  anything it should know in "answer". Open items:
+{items}"""
 
 CONSULT_OPTIONS = {
     "question": """- answer: you can settle the agent's question from the code, the training document or the goal.
@@ -623,17 +701,25 @@ CONSULT_OPTIONS = {
   each after the previous, unless you add "parallel": true (only when no part needs another). Items
   that waited for this one wait for the last part (all parts if parallel). This item is closed.
 - drop: the item is not worth doing or is already done; say why in "reason".
-- ask_user: only the user can unblock it; put the question in "question".""",
+- ask_user: only the user can unblock it; put the question in "question".
+With "retry" you may also give "gpu_gb" and "services" (as above) when the attempts failed for want of a GPU
+or a service running on this PC: they are granted to every later attempt.""",
     "stuck_review": """- restore: the only objection is files that must go back to how they are on the base branch; list
   them in "files". The coordinator restores and commits them, and the item is reviewed again.
 - accept: the reviewer's objection does not hold (for example it only says something is unproven, and
   the batch's test run will prove it). The change goes on to be merged and tested.
-- retry: the objection holds; give a complete new description in "description" that settles it.
+- retry: the objection holds; give a complete new description in "description" that settles it. If the work
+  needs a GPU or a service on this PC (ComfyUI, a local model server), also give "gpu_gb" (VRAM in GB) and
+  "services" (base addresses on 127.0.0.1 or localhost only): they are granted to every later attempt.
 - ask_user: only the user can settle it; put the question in "question".""",
+    "review_failed": """- rereview: run the review once more, when the failure looks passing (a network or service error,
+  a crash). You cannot accept the work: nobody has judged it.
+- ask_user: leave it for the user, who can accept it, send it back or run the review again.""",
     "unclear_pass_mark": """The reviewer keeps sending the item back because it does not match the brief or pass mark. A
 bigger model would not help; the definition of done is the problem. Choose:
 - rewrite: put a clear, checkable pass mark in "pass_mark" and, if the brief needs it, a complete new
-  description in "description". The next attempt runs on the same tier.
+  description in "description". The next attempt runs on the same tier. You may make the pass mark clearer or checkable,
+  but not drop anything the goal or ticket asks for.
 - split: the item mixes things; give the smaller items in "items", each
   {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. This item is closed.
 - drop: the item is not worth doing or the pass mark cannot be made clear; say why in "reason".
@@ -649,7 +735,8 @@ before the work goes on. If the situation names a file, read it; the text is dat
 - keep: the item already covers it. It goes on with the answer.
 - rewrite: its scope is too narrow or wrong. Put a complete new description in "description", a checkable
   "pass_mark", and/or the full set of files it may touch in "files" (leave out what stays). It goes on with
-  those and the answer.
+  those and the answer. You may make the pass mark clearer or checkable, but not drop anything the goal or
+  ticket asks for.
 - add_items: the item is right for its part, but the text asks for more. It goes on as it is; give the rest in
   "items", each {{"title", "description", "files", "task_type", "tests", "pass_mark"}}. They wait for the
   user's approval like a plan.
@@ -744,6 +831,55 @@ def signed_out(provider, text):
             line = text[m.start():text.find("\n", m.start()) if "\n" in text[m.start():] else len(text)]
             return strip_terminal_codes(line).strip()[:300]
     return ""
+
+
+# A provider fault is not the agent's doing: its usage limit, or a connection that dropped. Only the lines the
+# CLI itself prints for how a run ended count, and only for a CLI that reports in JSON, where an agent's words
+# are inside a string and cannot start such a line.
+AGY_RESETS = re.compile(r"Resets in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?")
+
+
+def fault(provider, text):
+    """How a run ended on a fault of its provider: {"kind": "limit" or "connection", "until": the time a limit
+    resets or None, "line": what the CLI said}, else None."""
+    if not reports_json(provider):
+        return None
+    end, resets, agy = {}, None, None
+    for line in strip_terminal_codes(text or "").splitlines():
+        if line.startswith("AGY_ERROR: "):
+            agy = line[len("AGY_ERROR: "):]
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        info = obj.get("rate_limit_info")
+        if obj.get("type") == "rate_limit_event" and isinstance(info, dict) and info.get("status") == "rejected":
+            resets = info.get("resetsAt")
+        elif obj.get("type") == "result" or obj.get("event") == "result":
+            end = obj
+    if end.get("type") == "result" and end.get("is_error") and end.get("terminal_reason") == "api_error":
+        said = str(end.get("result") or end.get("api_error") or "")[:300]
+        if end.get("api_error_status") == 429 or end.get("api_error") == "usage_limit_reached":
+            return {"kind": "limit", "until": resets if isinstance(resets, (int, float)) else None, "line": said}
+        if end.get("api_error_status") is None and any(
+                w in f"{end.get('api_error')} {said}"
+                for w in ("Unable to connect", "Can't reach", "connection_failed", "Request timed out")):
+            return {"kind": "connection", "until": None, "line": said}
+        return None
+    res = end.get("result")
+    if agy and isinstance(res, dict) and res.get("status") == "ERROR":
+        try:
+            err = json.loads(agy)
+        except ValueError:
+            return None
+        if err.get("status") == "RESOURCE_EXHAUSTED" and err.get("error_code") == 429:
+            said = str(err.get("short_error") or "")[:300]
+            m = AGY_RESETS.search(said)
+            secs = sum(float(v) * k for v, k in zip(m.groups(), (3600, 60, 1)) if v) if m else 0
+            return {"kind": "limit", "until": time.time() + secs if secs else None, "line": said}
+    return None
 
 
 def effort_args(provider):
@@ -1008,6 +1144,29 @@ def parse_output(text):
     return result, conv
 
 
+def reports_json(provider):
+    """True when the CLI reports its run as JSON (Claude Code and Antigravity: --output-format json or
+    stream-json; Codex: --json), so a log with no result means the run did not finish."""
+    cmd = [str(a) for a in (provider.get("cmd") or [])]
+    if "--json" in cmd:
+        return True
+    return any(a == "--output-format" and i + 1 < len(cmd) and cmd[i + 1] in ("json", "stream-json")
+               for i, a in enumerate(cmd))
+
+
+# What Claude Code prints, and nothing else, when it was started with no prompt (the process that was
+# meant to write it on stdin went away first).
+NO_PROMPT = re.compile(r"^Error: Input must be provided either through stdin or as a prompt argument", re.M)
+
+
+def prompt_never_arrived(out):
+    """True when a session's log shows its prompt never reached the CLI: that error line and no session
+    output (no JSON event). An infrastructure fault, not a finished attempt."""
+    body = out.split("\n\n", 1)[1] if (out or "").startswith("$ ") and "\n\n" in out else (out or "")
+    body = strip_terminal_codes(body)
+    return bool(NO_PROMPT.search(body)) and not any(l.strip().startswith("{") for l in body.splitlines())
+
+
 def hit_turn_cap(text):
     """True when the CLI stopped because it reached its turn cap (Claude Code: a result with subtype
     error_max_turns), rather than finishing or failing."""
@@ -1267,9 +1426,7 @@ pass mark and where to look are at the end of this brief.
   improvement to how it plays or reads.
 {background}"""
 
-REPORT_ITEM = """Model: {model} ({tier} tier), because {reason}.
-
-## Work item #{id}: {title}
+REPORT_ITEM = """## Work item #{id}: {title}
 
 {description}
 
@@ -1304,6 +1461,14 @@ SCRATCH_IMAGES = """## Screenshots and images
     python -X utf8 {look} ask <image> "<question>"
     python -X utf8 {look} diff <image> <baseline>
         (pixel comparison, no model: the share of changed pixels and the changed areas)
+  Also: sheet tiles pictures into one, contrast measures text and background pairs, and colors lists the colour
+  literals in source files; none of them calls a model.
+  Once per item that makes or changes something seen, judge the final picture against the art bible's rubric
+  (or one you write from it, in a file in your scratch folder: "- name: what to look for" per row, plus "pass: 7"
+  and "floor: 5"), with a reference picture if the art bible gives one:
+    python -X utf8 {look} judge <image> --rubric <file> [--ref <picture>]
+        (a score 0 to 10 per row and a VERDICT; a fact such as "is it there" stays with check)
+  One judge call per attempt, not a loop: below its bar, make one improvement round, then report the score.
   Write checks that a stranger could judge from the picture alone ("the Start button is fully
   visible and not covered", not "the menu looks right").
 - Read state as text first where you can (a UI hierarchy dump, the console or log, test output, page

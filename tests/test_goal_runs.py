@@ -49,6 +49,7 @@ os.environ["AOS_TEST_CALLS"] = CALLS
 
 e = Engine(repo)
 e.goal_run_tick = lambda: None          # the scheduler's tick: off, so the test drives every step
+e.goal_check_tick = lambda: None
 tick = lambda: GoalRunMixin.goal_run_tick(e)
 epics = []
 e.next_epic = lambda name: epics.append(name)
@@ -115,6 +116,8 @@ r = e.goal_run()
 assert r["state"] == "running" and r["wave"] == 2 and r["remaining"] == ["story 3"], r
 w2 = wave_items(r)
 assert [i["title"] for i in w2] == ["story 2"], w2
+# Each item keeps the user's goal, not the wave's wrapping of it.
+assert w2[0]["plan_goal"] == w1[0]["plan_goal"] == "Work through Epic 6, stories 1 to 3, in order", w2
 
 # 4. A send-back's later attempt is part of the wave: the run waits for it.
 merge(w2)
@@ -171,6 +174,19 @@ except ValueError:
     pass
 e.goal_run_action("stop")
 assert e.goal_run()["why"] == "you stopped it"
+e.goal_run_action("dismiss")
+
+# 7b. A wave's plan put off for a held provider is not a failed plan and is not planned again; stopping drops it.
+plan("Work through Epic 9")
+merge(wave_items(e.goal_run()))
+e.store.kv_set("holds", json.dumps({"rec": {"kind": "limit", "until": time.time() + 3600, "what": "x"}}))
+tick()
+tick()
+r = e.goal_run()
+assert r["state"] == "planning" and not r.get("failures") and e._waiting_plan(), r
+e.goal_run_action("stop")
+assert e._waiting_plan() is None
+e.store.kv_set("holds", "")
 e.goal_run_action("dismiss")
 
 # 8. The wave limit, and the switch: off, a run stops planning after its wave.
@@ -361,6 +377,74 @@ for goal in (SHORT, LONG):
         assert goal not in b and "goal-run.md" in b, "a long request without an epic is cut, with the path"
     e.goal_run_action("stop") if e.goal_run()["state"] in ("running", "planning") else None
     e.goal_run_action("dismiss")
+
+# The goal check: a single plan of 3 is checked once (2 is not); not met plans one more wave; met ends the run.
+e.schedule = lambda: None                # the check's item is answered by hand
+c["task_types"]["feature-review"] = dict(c["task_types"]["t"], produces="report")
+e.cfg.update(c)
+check = lambda: GoalRunMixin.goal_check_tick(e)
+checks = lambda: e.store.query("SELECT * FROM work_items WHERE task_type='feature-review' ORDER BY id")
+
+
+def single(pid, n, goal):
+    ids = [e.create_item(f"{pid} {k}", task_type="t", status="merged", plan_of={"plan_id": pid, "plan_goal": goal})
+           for k in range(n)]
+    e._watch_plan(goal, None, pid, ids)
+    check()
+
+
+def answer(verdict):
+    e.store.update("work_items", checks()[-1]["id"], status="reported", review=f"the footer is missing\n{verdict}")
+    check()
+
+
+def next_check():
+    """Drive the run the check started until its next check is out."""
+    n = len(checks())
+    check()                                  # a waiting wave takes the run slot
+    for _ in range(8):
+        merge(e.store.query("SELECT * FROM work_items WHERE status='proposed'"))
+        tick()
+        wait(e, lambda: not e.planning)
+        if len(checks()) > n:
+            return
+    raise AssertionError((e.goal_run(), e._checks()))
+
+
+single("p2", 2, "Two things")
+assert not checks() and not e._checks(), "a plan of 2 is not checked"
+single("p3", 3, "Three things")
+check()
+assert len(checks()) == 1, "checked once"
+answer("GOAL: not met")
+next_check()
+assert any("footer is missing" in x["brief"] for x in calls()), "the wave is planned from the findings"
+answer("GOAL: met")
+tick()
+assert e.goal_run()["state"] == "done" and not e._checks() and len(checks()) == 2, (e.goal_run(), e._checks())
+
+# Not met twice over: the card, and both of its buttons act.
+single("q3", 3, "Other things")
+answer("GOAL: not met")
+for _ in range(2):
+    next_check()
+    answer("GOAL: not met")
+
+
+def card():
+    return [x for x in e.needs_you() if x["kind"] == "goal_unmet"]
+
+
+assert card() and e.goal_run()["state"] == "unmet" and len(checks()) == 5, (e.goal_run(), e._checks())
+tick()
+check()
+assert card() and len(checks()) == 5, "nothing more until you answer"
+e.goal_run_action("another", card()[0]["check"])
+next_check()
+answer("GOAL: not met")
+assert card(), e._checks()
+e.goal_run_action("accept", card()[0]["check"])
+assert not card() and not e._checks() and not e.goal_run(), (e._checks(), e.goal_run())
 
 e.stopped = True
 print("goal runs: ok")

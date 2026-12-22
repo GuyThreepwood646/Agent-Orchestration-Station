@@ -14,7 +14,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 brief = sys.stdin.read()
-resend = "breaks the project's contract rules" in brief
+resend = "breaks these rules" in brief
 if "## Review rules" in brief:
     kind = "review"
 elif resend or "Reply with ONLY the JSON object" in brief:

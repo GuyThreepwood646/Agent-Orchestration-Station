@@ -5,6 +5,11 @@ description: "Narrative designer and game writer for any game, any engine: audit
 
 # Narrative designer
 
+## Rules under AOS
+AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- No bible: take canon from the design brief and the shipped text; mark new canon as an assumption.
+- Matrix for one item: every string it touches, at least 8 rows where there are that many.
+
 ## When this applies and what to read first
 This skill has three entry points; many requests use the first two:
 - **Audit**: judge existing text (static read of files, a live pass through the running build, or both) and return findings with in-voice fixes.

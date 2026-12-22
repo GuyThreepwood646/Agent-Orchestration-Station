@@ -31,6 +31,23 @@ NOT_PROGRAMS = {"playwright"}
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
 
 
+# Unity says so when it ends by itself, whatever the outcome. A failed run whose log has none of these was cut
+# off from outside (its process was killed): it says nothing about the project.
+UNITY_ENDED = re.compile(r"Exiting batchmode|Aborting batchmode|Application will terminate with return code"
+                         r"|Test run completed|Batchmode quit successfully|Cleanup mono"
+                         r"|Scripts have compiler errors|Native Crash|Crash!!!|Obtained \d+ stack frames", re.I)
+UNITY_LOCKED = re.compile(r"another Unity instance is running", re.I)
+
+
+def unity_fault(code, log):
+    """Why a failed Unity run is the machine's fault and not the project's, or ''."""
+    if code == 0:
+        return ""
+    if UNITY_LOCKED.search(log):
+        return "another Unity had the project open"
+    return "" if UNITY_ENDED.search(log) else "Unity was stopped from outside before it finished"
+
+
 def summarize_test_results(path):
     """Totals and failed tests from a Unity (NUnit 3) -testResults file."""
     import xml.etree.ElementTree as ET
@@ -281,10 +298,18 @@ class Tools:
             if gpu is not None:
                 env["CUDA_VISIBLE_DEVICES"] = str(gpu)
             self.log("tools", f"{name}: {' '.join(cmd[1:])[:200]}")
-            p = subprocess.run(cmd, cwd=run_cwd if os.path.isdir(run_cwd) else cwd, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env,
-                               timeout=max(30, deadline - time.time()))
-            return p.returncode, self._digest(name, argv, p.stdout + p.stderr, run_cwd)
+            for again in (True, False):
+                p = subprocess.run(cmd, cwd=run_cwd if os.path.isdir(run_cwd) else cwd, capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env,
+                                   timeout=max(30, deadline - time.time()))
+                full = p.stdout + p.stderr
+                fault = unity_fault(p.returncode, full) if name == "unity" else ""
+                digest = self._digest(name, argv, full, run_cwd)
+                if not fault:
+                    return p.returncode, digest
+                self.log("tools", f"unity: {fault} (exit {p.returncode})" + ("; running it once more" if again else ""))
+            saved = re.search(r"^Full log: .*$", digest, re.M)
+            return -1, f"{fault}, twice in a row" + (f". {saved.group(0)}" if saved else "")
         except subprocess.TimeoutExpired:
             return -1, f"{name} timed out"
         finally:
