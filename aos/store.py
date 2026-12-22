@@ -107,6 +107,18 @@ CREATE TABLE IF NOT EXISTS request_changes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER NOT NULL, root_id INTEGER NOT NULL,
   field TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, who TEXT NOT NULL, why TEXT NOT NULL
 );
+-- One row per goal run (aos/goalrun.py writes it at each wave and when the run ends), keyed by when it started.
+-- Spend counts the run's own sessions (see goalrun.run_totals); unpriced sessions are counted in unpriced, not in
+-- cost_usd. cost_est stays empty until sessions carry an estimate. est is 1 for a row rebuilt from the events:
+-- its numbers are an estimate by time, not by plan.
+CREATE TABLE IF NOT EXISTS goal_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL NOT NULL UNIQUE, ended REAL, goal TEXT NOT NULL DEFAULT '',
+  epic TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', waves INTEGER,
+  plan_ids TEXT NOT NULL DEFAULT '[]', items_planned INTEGER, items_merged INTEGER, items_cancelled INTEGER, came_back INTEGER,
+  sessions INTEGER, tokens INTEGER, cost_usd REAL, cost_est REAL, unpriced INTEGER, hours_elapsed REAL,
+  hours_owner REAL, goal_check TEXT NOT NULL DEFAULT '', last_loop TEXT NOT NULL DEFAULT '', last_fun REAL,
+  open_findings INTEGER, est INTEGER NOT NULL DEFAULT 0, updated REAL
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -139,6 +151,7 @@ class Store:
         self.db.execute("PRAGMA cache_size=-131072")
         self.db.executescript(SCHEMA)
         self._migrate()
+        self._backfill_goal_runs()
         # Indexes come after the migrations: some columns they name are added there on old databases.
         for stmt in INDEXES:
             self.db.execute(stmt)
@@ -216,6 +229,64 @@ class Store:
                     if (table, name) == ("sessions", "about_item"):  # older consults name their item in the reason
                         self.db.execute("UPDATE sessions SET about_item=CAST(substr(reason, 13) AS INTEGER) "
                                         "WHERE role='orchestrator' AND reason LIKE 'consult on #%'")
+
+    def goal_run_save(self, row):
+        """Insert or update the ledger row of the goal run that started at row["started"]."""
+        with self.lock:
+            cols = list(row)
+            self.db.execute(
+                f"INSERT INTO goal_runs ({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) "
+                f"ON CONFLICT(started) DO UPDATE SET {','.join(f'{c}=excluded.{c}' for c in cols if c != 'started')}",
+                [row[c] for c in cols])
+            self.db.commit()
+
+    def _backfill_goal_runs(self):
+        """Once: rows for the goal runs the events record, marked est (spend by time window, not by plan).
+        One pass over the goal-run event lines. Never raises: the ledger must not stop the store opening."""
+        try:
+            if self.kv_get("goal_runs_backfilled"):
+                return
+            import re
+            ev = self.db.execute("SELECT ts, message FROM events WHERE kind='orchestrator' "
+                                 "AND message LIKE 'goal run%' ORDER BY id").fetchall()
+            runs, cur = [], None
+            for ts, msg in ev:
+                if msg.startswith("goal run started:"):
+                    m = re.search(r"with (\d+) item", msg)
+                    cur = {"started": ts, "items": int(m.group(1)) if m else 0, "waves": 1}
+                    runs.append(cur)
+                elif cur and (m := re.match(r"goal run: wave (\d+) planned with (\d+) item", msg)):
+                    cur["items"] += int(m.group(2))
+                    cur["waves"] = max(cur["waves"], int(m.group(1)))
+                elif cur and msg.startswith("goal run for ") and msg.endswith("planned in waves"):
+                    cur.update(ended=ts, state="replaced")
+                    cur = None
+                elif cur and (m := re.match(r"goal run (done|stopped): (.*?)(?:, (\d+) wave\(s\)|, after (\d+) wave"
+                                            r"\(s\): (.*))$", msg, re.S)):
+                    cur.update(ended=ts, state=m.group(1), epic=m.group(2)[:120], why=(m.group(5) or ""))
+                    cur["waves"] = int(m.group(3) or m.group(4) or cur["waves"])
+                    cur = None
+            now = time.time()
+            for r in runs:
+                if "ended" not in r:
+                    continue            # still going, or lost: the live run writes its own row
+                s = self.db.execute("SELECT COUNT(*), COALESCE(SUM(cost_usd),0), SUM(cost_usd IS NULL), "
+                                    "COALESCE(SUM(COALESCE(tok_in,0)+COALESCE(tok_cache_read,0)+COALESCE(tok_cache_write,0)"
+                                    "+COALESCE(tok_out,0)),0) FROM sessions WHERE started>=? AND started<=?",
+                                    (r["started"], r["ended"])).fetchone()
+                self.db.execute(
+                    "INSERT OR IGNORE INTO goal_runs (started, ended, epic, state, why, waves, items_planned, sessions, "
+                    "cost_usd, unpriced, tokens, hours_elapsed, est, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                    (r["started"], r["ended"], r.get("epic", ""), r["state"], r.get("why", ""), r["waves"], r["items"],
+                     s[0], s[1], s[2] or 0, s[3], (r["ended"] - r["started"]) / 3600, now))
+            self.db.execute("INSERT OR REPLACE INTO kv (k, v) VALUES ('goal_runs_backfilled', '1')")
+            self.db.commit()
+        except Exception as ex:
+            try:
+                self.db.rollback()
+                self.event("store", f"goal run ledger: the backfill from the events failed ({ex!r}); it tries again at the next start")
+            except Exception:
+                pass
 
     @staticmethod
     def _row(r):
