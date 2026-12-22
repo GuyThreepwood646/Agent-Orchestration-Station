@@ -8,7 +8,12 @@ description: "Structured and exploratory QA of a software build: web apps, servi
 This skill is the role: what a senior QA engineer covers, how they think, and what they hand over. It works for web apps, services, libraries and games. Project-type references are read only when the project needs them, as the list below says.
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- A bug needs an oracle: name it (the product's own claims, its history, a comparable product, user expectation, a standard, consistency within the product). With no oracle, it is a question, not a bug.
+- Hunt where defects hide: states and boundaries. Multi-step flows, lifecycles, limits, empty and full, interrupt and resume.
+- Three stances per surface: user (the intended path, reading every value), adversary (wrong order, too fast, worst moment), power user (skip steps, repeat a once-only action such as a charge, a grant or a submit).
+- Repro is a fraction of attempts, with exact steps and the build. Severity is impact; leave priority to triage.
+- Every reproducible, deterministic bug leaves an automated check behind.
+- e2e: one user flow per test; stable selectors (role, label, test id); wait for the element or the response, never a fixed sleep; each test makes its own data and needs no order.
 - One item is a scoped pass (8 rows by 6 columns) unless it asks for a full one.
 
 ## Which references to read

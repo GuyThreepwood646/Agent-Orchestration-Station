@@ -19,7 +19,7 @@ Read this file first. Open a reference only when the task reaches it:
 
 Run the helper as `python -X utf8 "<skill dir>/scripts/vgac.py" <command>`. `-h` lists the commands.
 
-## Rules under AOS
+## Rules when unattended
 AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
 - The assets the item names are agreed: build those and no others, without waiting for a yes.
 - VGAC not running, or a check only a person can clear: stop that asset and report it.

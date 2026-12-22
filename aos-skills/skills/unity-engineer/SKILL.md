@@ -6,8 +6,15 @@ description: "Unity 6 engineering facts and practice, mobile first: which Editor
 # Unity engineer (Unity 6, mobile first)
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
-- Licence, store, key or dependency swaps: report options only.
+- Read `ProjectSettings/ProjectVersion.txt` and `Packages/packages-lock.json` before any version, package or API claim. A package's Editor floor and the Editor line are one decision.
+- Put code in the assembly (asmdef) its neighbours use. `UnityEditor` code lives only in Editor-only assemblies or under `#if UNITY_EDITOR`; an Editor compile does not prove the player builds.
+- Public API over reflection on internals, which breaks across patches. Touch Unity objects on the main thread only; tie async work (`Awaitable`, coroutines) to the object that started it. Domain reload may be off: reset statics yourself.
+- Core loop: no per-frame allocations (LINQ, closures, string building, `GetComponent` in `Update`).
+- An exit code is not a verdict: read the results XML for counts and failures, and the log for compile errors.
+- unity-scene: Unity does not run for you. Change serialized values that exist; never invent guids or fileIDs. Name in your report what the batch's Unity run must confirm.
+- unity-editor: generator and audit methods are static, change nothing on a second run, save with `AssetDatabase.SaveAssets` and end with one result line.
+- build-config: CI takes the Editor from ProjectVersion.txt; pin action and package versions. Store targets have fixed dates: check `references/mobile-performance.md` before changing one.
+- Licences, store consoles, signing keys, replacing a dependency: give options and costs, change nothing.
 
 ## When this applies and what to read first
 

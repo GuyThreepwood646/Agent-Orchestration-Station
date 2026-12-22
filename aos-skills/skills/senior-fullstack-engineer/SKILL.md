@@ -5,6 +5,19 @@ description: "Implement stories end to end in any codebase: web apps, APIs and s
 
 # Senior full-stack engineer
 
+## Rules under AOS
+- Trace each pass-mark condition through the layers (input, handler, use case, domain, port, adapter, backend, view). Each boundary crossed (network, auth, storage, thread, third party) is a failure path to handle in real code, not a catch-all.
+- Dependencies point inward: domain code imports no framework, engine or SDK. New code goes where its nearest sibling lives.
+- Async: never block on running work or hold a lock across an await; log failures of fire-and-forget work; return callbacks to the thread that owns the state.
+- The server decides value: currency, unlocks and entitlements are granted only after it checks the provider's signed proof, recorded once on the provider's key. Access rules deny by default; test each as owner, other user and anonymous.
+- Wire what you build: bind the control, register the port, add the route or config key, or report the gap.
+- Inject time and randomness so tests replay. Use the folder's existing test framework; never add a package to make a test compile.
+- bugfix, debugging: reproduce, find the cause, fix it where it starts, not where it shows.
+- refactor: behaviour stays as it was; existing tests pass unchanged.
+- migration: old and new code both read the data during the change; say how to roll back.
+- dependency: read the changelog between the versions for breaking changes and find every caller they touch.
+- code-review: read the item and its tests before the code, design before lines; label minor points `Nit:`.
+
 ## When this applies and what to read first
 Use this skill to turn a planned story into merged-quality code: the client or UI, the service or backend, tests, wiring and records. It also covers reviewing someone else's change and answering "why does this break" questions about async, layering, access rules or payments.
 

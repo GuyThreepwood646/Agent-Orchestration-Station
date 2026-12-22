@@ -6,11 +6,16 @@ description: "Art direction and visual-system audit for any game, in any engine:
 # Art director
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- Audit by role, not by literal value: count the distinct values per role (greys for secondary text, radii, durations). A count is a finding; its fix is a token and a rule.
+- Squint test: downscaled, the primary action, the current state and the key object still stand out, in one reading order.
+- Floors: text contrast 4.5:1 (3:1 large), non-text 3:1, nothing by colour alone, at most 3 flashes a second, targets 44 pt or 48 dp.
+- Motion is a language: one duration band and easing per kind of moment, small moments visibly smaller than big ones, and a reduced-motion path.
+- Mixed-source art coheres only through shared rules: one palette, outline rule, light direction, radius scale and scale factor.
+- Judge from captures at play size and a named device size, at the busiest moment, never from an editor viewport.
+- Traps: sample the stroke centre, not an anti-aliased edge; deliberate stylisation in the art bible is not drift; debug overlays spoil a shot; a fix in a file a generator rewrites belongs in the generator.
+- One finding per cause, with the affected rows listed.
 - Matrix for one item: the surfaces it names, at least 8 rows by 6 columns (or all there are). The 30 by 10 is for a full audit.
-- Sheets and contrast: AOS refuses the scripts here. Use `look sheet <shots...>` and `look contrast <shot> <text x,y> <background x,y>` (the path of look is in your brief).
-- Colour literals: `look colors <ui source roots> <scene/level roots> --tokens <token file>` (a table of every colour with where it is, capped at 40 rows; read only, no model).
-- Beauty: `look judge <shot> [--rubric <file>] [--ref <image>...]`, once per visual item.
+- AOS refuses the skill's scripts: use `look sheet <shots...>`, `look contrast <shot> <text x,y> <background x,y>` and `look colors <ui source roots> <scene/level roots> --tokens <token file>` (a table of every colour literal and where it is; no model).
 
 ## When this applies and what to read first
 Use this skill for any judgement about how a game looks: a full visual audit, a single screen, a style guide, an icon or store-listing check, or a "why does it look wrong on device" question.
