@@ -190,12 +190,15 @@ class DeadlockMixin:
         """Ask the orchestrator about this repository's dead item, once. True when it was asked now."""
         with self.__dict__.setdefault("_deadlock_lock", threading.Lock()):
             st = self._deadlock_state()
-            if dead in st["asked"] or dead in self.consulting or self.paused or self.store.query(
-                    "SELECT 1 FROM consults WHERE root_id=? AND situation='blocked_dependency'",
-                    (self._root(self.store.get("work_items", dead))["id"],)):
+            if dead in st["asked"] or dead in self.consulting or self.paused:
                 return False
             st["asked"].append(dead)
+            consulted = self.store.query(
+                "SELECT 1 FROM consults WHERE root_id=? AND situation='blocked_dependency'",
+                (self._root(self.store.get("work_items", dead))["id"],))
             self._deadlock_save(st)
+            if consulted:                # the root was consulted about another dead item: its card shows, no consult
+                return False
         self._consult(self.store.get("work_items", dead), "blocked_dependency", self.deadlock_detail(dead))
         return True
 
