@@ -197,7 +197,7 @@ print("OK lean sessions")
 cl = '{"type":"assistant"}\n{"type":"result","result":"done","usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50},"total_cost_usd":0.01}'
 assert providers.parse_usage(cl) == {"input": 5, "cache_read": 1000, "cache_write": 200, "output": 50, "cost_usd": 0.01}
 ag = '{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":900,"output_tokens":40,"thinking_tokens":60,"cache_read_tokens":300}}}'
-assert providers.parse_usage(ag) == {"input": 900, "cache_read": 300, "cache_write": 0, "output": 100, "cost_usd": None}
+assert providers.parse_usage(ag) == {"input": 900, "cache_read": 300, "cache_write": 0, "output": 40, "cost_usd": None}
 agj = '{"conversation_id":"x","status":"SUCCESS","response":"","usage":{"input_tokens":10,"output_tokens":2},"denied_actions":[]}'
 assert providers.parse_usage(agj)["input"] == 10
 assert providers.parse_usage("plain ollama text") is None

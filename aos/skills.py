@@ -10,7 +10,8 @@ type is then pointed at them in the way its CLI can use:
                 names each skill (aos-skills:<name> for bundled ones) and says to load it first.
   Antigravity   cannot see Claude's skill folders: AOS copies each skill into the session's
                 worktree (git-ignored) and the brief says to read it.
-  text mode     (Ollama) has no tools: the brief carries the skill's text, shortened.
+  text mode     (Ollama) has no tools: the brief carries the skill's "Rules under AOS" section, or its
+                text shortened when it has none.
 """
 import os
 import re
@@ -68,19 +69,44 @@ def suggested_for(task_type, installed, packs=None):
 
 
 INLINE_CAP = 6000
-# What an inline brief keeps, most valuable to a worker first: heading words for each rank. A heading takes
-# the first rank it matches; one that matches none is only named. Ranks below WORKFLOW_RANK are the craft.
+# A skill's own brief for AOS sessions: craft points only, written for sessions that work under AOS's rules.
+# When a SKILL.md has it, an inline or text-mode brief carries this section alone (and the file's path).
+AOS_SECTION = "Rules under AOS"
+AOS_SECTION_CAP = 1500
+# What an inline brief keeps of a skill without that section, most valuable to a worker first: heading words
+# for each rank. A heading takes the first rank it matches; one that matches none is only named. Ranks below
+# WORKFLOW_RANK are the craft. Who else does what is left out: a session cannot hand work to another skill.
 KEEP_RANKS = (
     ("definition of done", "what you do", "output"),                                  # the job
     ("how to think",),
     ("rules", "never", "always"),
     ("quality bar", "when you are done"),
-    ("not your job", "not for"),
     ("report", "limits to state"),
     ("workflow", "method", "read in this order", "how to find", "size limit"),
     ("when this applies", "references"),
 )
 JOB_RANK, WORKFLOW_RANK = 0, 5
+# A kept "definition of done" heading is shown under this name: the item's pass mark, not the skill, says done.
+DONE_HEADING = "What good looks like for this craft (the item's pass mark decides done)"
+
+
+# Skills whose workflow section is mostly process a brief replaces (trackers and story records, report and plan
+# files, the full gate, store gates, the skill's own scripts, hand-offs to other skills): a brief that adds the
+# workflow to the AOS section (Haiku, local models) leaves theirs out.
+WORKFLOW_SKIP = frozenset({"art-director", "game-playtest-harness", "release-triage", "senior-fullstack-engineer"})
+
+
+def _rank(h):
+    return next((i for i, words in enumerate(KEEP_RANKS) if any(w in h.lower() for w in words)), None)
+
+
+def _shown(h):
+    return DONE_HEADING if "definition of done" in h.lower() else h
+
+
+def aos_section(text):
+    """The skill's 'Rules under AOS' section, or '' when it has none."""
+    return _split_sections(text)[1].get(AOS_SECTION, "")
 
 
 def _split_sections(text):
@@ -122,24 +148,34 @@ def _fit(body, limit):
     return best
 
 
-def inline_text(text, folder):
-    """The part of a SKILL.md an inline brief pastes: the text above the first '## ' heading, then sections
-    by their value to a worker (KEEP_RANKS), at most INLINE_CAP characters. The job goes in whole; the other
+def inline_text(text, folder, workflow=False):
+    """The part of a SKILL.md an inline brief pastes. A skill with a 'Rules under AOS' section: that section
+    alone, and a line naming the file; workflow (Haiku, local models): its first workflow section follows the
+    section, cut to keep the whole within INLINE_CAP, unless the skill is in WORKFLOW_SKIP. Otherwise the text above the first '## ' heading, then sections by
+    their value to a worker (KEEP_RANKS), at most INLINE_CAP characters. The job goes in whole; the other
     craft sections share what is left, the long ones cut, so none of them is pushed out; then the workflow and
     references take what remains. The last lines name what was cut and left out and the file to read for it.
     A file with no '## ' headings is cut at INLINE_CAP."""
     path = f"{folder}/SKILL.md"
     head, secs = _split_sections(text)
+    if secs.get(AOS_SECTION):
+        out = f"## {AOS_SECTION}\n{secs[AOS_SECTION]}"
+        tail = f"\n\nThe whole skill, with its workflow and references, is in {path}."
+        wf = next((h for h in secs if _rank(h) == WORKFLOW_RANK), None)
+        if workflow and wf and folder.rstrip("/").rsplit("/", 1)[-1] not in WORKFLOW_SKIP:
+            title = f"\n\n## {wf}\n"
+            body = _fit(secs[wf], INLINE_CAP - len(out) - len(tail) - len(title))
+            if body:
+                out += title + body
+                if body != secs[wf]:
+                    tail = f"\n\nThe rest of its workflow, and the whole skill with its references, is in {path}."
+        return out + tail
     if not secs:
         if len(text) <= INLINE_CAP:
             return text
         return text[:INLINE_CAP] + f"\n...(shortened; the rest is in {path})"
     head = _fit(head, INLINE_CAP)
-    ranks = {}
-    for h in secs:
-        rank = next((i for i, words in enumerate(KEEP_RANKS) if any(w in h.lower() for w in words)), None)
-        if rank is not None:
-            ranks[h] = rank
+    ranks = {h: _rank(h) for h in secs if _rank(h) is not None}
     order = sorted(ranks, key=ranks.get)        # stable: file order within a rank
     kept, room = {}, INLINE_CAP - len(head)
 
@@ -161,8 +197,8 @@ def inline_text(text, folder):
     for h in order:
         if ranks[h] >= WORKFLOW_RANK:
             take(h, room)
-    body = "\n\n".join(p for p in [head] + [f"## {h}\n{kept[h]}" for h in order if h in kept] if p).strip()
-    short = [h for h in order if h in kept and kept[h] != secs[h]]
+    body = "\n\n".join(p for p in [head] + [f"## {_shown(h)}\n{kept[h]}" for h in order if h in kept] if p).strip()
+    short = [_shown(h) for h in order if h in kept and kept[h] != secs[h]]
     other = [h for h in secs if h not in kept]
     if short:
         body += f"\n\nCut short above (the rest is in {path}): " + ", ".join(short)
@@ -171,10 +207,11 @@ def inline_text(text, folder):
     return body
 
 
-def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):
+def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False, workflow=False):
     """The '## Skills' part of a brief, plus copying skills into the worktree for Antigravity.
     inline: a Claude Code session started without skills (lean_sessions) gets each SKILL.md cut down by
-    inline_text, with its folder, so it reads the files the skill points to from there.
+    inline_text, with its folder, so it reads the files the skill points to from there. workflow: a Haiku
+    session, which also gets the skill's workflow section (inline_text); text mode (local models) always does.
     Returns '' when the task type names no skills that exist."""
     found = discover(repo)
     use = [found[n] for n in names if n in found]
@@ -193,10 +230,14 @@ def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False):
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
             folder = s["dir"].replace("\\", "/")
             lines.append(f"\n### Skill: {s['name']}\nIts folder is {folder}: paths in it such as scripts/ or "
-                         f"references/ are under that folder (the skill dir).\n\n{inline_text(body, folder)}")
+                         f"references/ are under that folder (the skill dir).\n\n{inline_text(body, folder, workflow)}")
         elif text_mode:
             body = open(os.path.join(s["dir"], "SKILL.md"), encoding="utf-8", errors="replace").read()
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
+            if aos_section(body):
+                folder = s["dir"].replace("\\", "/")
+                lines.append(f"\n### Skill: {s['name']}\n{inline_text(body, folder, workflow=True)}")
+                continue
             lines.append(f"\n### Skill: {s['name']}\n{body[:6000]}" + ("\n...(shortened)" if len(body) > 6000 else ""))
         elif hooks_kind == "claude":
             ref = f"{PLUGIN_NAME}:{s['name']}" if s["scope"] == "aos" else s["name"]

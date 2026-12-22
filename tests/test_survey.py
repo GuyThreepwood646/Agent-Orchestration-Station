@@ -1,4 +1,5 @@
 """Checks for the project survey brief and parser (aos/survey.py). No agents, no git. Run: python tests/test_survey.py"""
+import json
 import os
 import sys
 
@@ -147,5 +148,52 @@ for junk in (None, 42, "", "garbage", "```json\n[1\n```", "# Project survey\nSur
     assert set(p) >= {"surveyed_at", "commit", "sections", "guidance", "settings", "contracts", "warnings"}, junk
     assert isinstance(p["warnings"], list), junk
 print("OK parse never raises on junk input")
+
+# Build proposal: a build line in Build, run and test becomes a batch_checks entry (surveying.survey_settings_diff)
+from aos import surveying  # noqa: E402
+
+
+class _Store:
+    def kv_get(self, key):
+        return json.dumps({"test_command": None, "packs": [], "copy_files": [], "pre_review_checks": [],
+                           "project_docs": []}) if key == "survey:settings" else None
+
+
+class _Cfg(dict):
+    def __init__(self, batch):
+        super().__init__(test_command="", batch_checks=list(batch), pre_review_checks=[], worktree_setup={})
+        self.data = self
+
+
+class _Eng(surveying.SurveyMixin):
+    def __init__(self, text, batch=()):
+        self.cfg = _Cfg(batch)
+        self.store, self._text = _Store(), text
+
+    def survey_parsed(self):
+        return survey.parse(self._text)
+
+    def project_docs_new(self, suggested):
+        return []
+
+
+def _batch_entries(eng):
+    return [d for d in eng.survey_settings_diff() if d["key"] == "batch_checks"]
+
+
+BUILD = _replace_once(GOOD, "- Test: `python tests/test_units.py` (defined in `README.md:40`).",
+                      "- Test: `python tests/test_units.py` (defined in `README.md:40`).\n"
+                      "- Build: `npm run build` (defined in `package.json:8`).")
+got = _batch_entries(_Eng(BUILD))
+assert len(got) == 1 and got[0]["set"] == ["npm run build"] and got[0]["suggested"] == "add npm run build", got
+assert _batch_entries(_Eng(GOOD)) == [], "no build script, no proposal"
+assert _batch_entries(_Eng(_replace_once(GOOD, "- Test: `python tests/test_units.py` (defined in `README.md:40`).",
+                                         "- Test: `x` (defined in `y`).\n- Build: `command` (defined in `path:line`)."))) == [], \
+    "the template placeholder is not a command"
+assert _batch_entries(_Eng(BUILD, batch=["npm run build"])) == [], "already in batch_checks"
+assert _batch_entries(_Eng(BUILD, batch=["unity -quit --build"])) == [], "a build already in batch_checks"
+got = _batch_entries(_Eng(BUILD, batch=["unity -quit"]))
+assert got and got[0]["set"] == ["unity -quit", "npm run build"], got
+print("OK build proposal: shown for a build script, not without one or when batch_checks has a build")
 
 print("ALL SURVEY TESTS PASSED")

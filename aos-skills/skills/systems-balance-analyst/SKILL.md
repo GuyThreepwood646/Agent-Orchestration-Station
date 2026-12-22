@@ -6,7 +6,14 @@ description: "Simulates and tunes game systems with numbers: difficulty curves a
 # Systems balance analyst
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
+- Classify first: transitive options get a cost curve; intransitive ones a payoff matrix and pick ratio, never a cost fix; economies a source and sink simulation; progression a clear rate per check.
+- Write the targets before the results, change one thing at a time, and run the simulator on the shipped rules (import them, never copy them).
+- The cost curve names suspects; the simulation convicts. Each upgrade step is slightly less efficient than the last.
+- Call an option dominant or dead only with restricted play (forbid it, re-run) or leave-one-out, beside its pick and win rates.
+- Run bot tiers (random, greedy, planner) on the same seeds: the spread between tiers is how much decisions matter, the spread across seeds is the luck the player feels.
+- Every rate carries n and a Wilson interval. At 50%, about 400 runs give plus or minus 5 points; 2,400 give 2.
+- Every source needs a reachable sink; widen sinks before cutting sources; simulate low, median and high engagement. A cap nobody reaches cannot tune anything.
+- Seed every run and print the seed.
 - One item on one system: at least 6 targets across the families it touches. The 15 rows are for a whole-game pass.
 
 ## When this applies and what to read first

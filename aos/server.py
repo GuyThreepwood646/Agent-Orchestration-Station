@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import drift
+from . import optdata
 from . import wizardapi
 from . import wsreports
 from .app import browse_file, browse_folder
@@ -336,6 +337,15 @@ def make_handler(app, port):
                     except ValueError:
                         hours = 24
                     return self._send(200, app.get(q.get("repo")).metrics(hours))
+                if path == "/api/measures":              # long queries: only when Reports is open
+                    try:
+                        hours = int(q.get("hours") or 168)
+                    except ValueError:
+                        hours = 168
+                    eng = app.get(q.get("repo"))
+                    return self._send(200, optdata.measures(eng.store, eng.cfg, hours))
+                if path == "/api/limits":                # one short lookup for the Machine panel
+                    return self._send(200, optdata.limits(app.get(q.get("repo")).store))
                 if path == "/api/diff":
                     return self._send(200, app.get(q.get("repo")).diff(int(q.get("id", 0))).encode("utf-8"),
                                       "text/plain; charset=utf-8")
@@ -631,6 +641,10 @@ def make_handler(app, port):
                     return self._send(200, eng.guard_update())       # Needs you: Update Claude Code
                 if p == "/api/guard/decline":
                     return self._send(200, eng.guard_decline())      # Needs you: Run without it
+                if p == "/api/codex/move":
+                    return self._send(200, eng.codex_move())         # Needs you: Move these tiers
+                if p == "/api/codex/keep":
+                    return self._send(200, eng.codex_keep())         # Needs you: Keep
                 if p == "/api/no_tests":
                     return self._send(200, eng.accept_no_tests())
                 if p == "/api/checkout/dismiss":
@@ -675,14 +689,17 @@ def make_handler(app, port):
                     elif act == "discard":
                         eng.discard_trim(pid)
                     elif act == "write":            # the trimmed version the user saw, named by its time
-                        eng.decide_proposal(pid, True, trim_ts=float(b.get("trim") or 0))
+                        eng.decide_proposal(pid, True, trim_ts=float(b.get("trim") or 0), keep=bool(b.get("keep")))
                     elif act:
                         raise ValueError(f"unknown action {act!r}")
                     else:
-                        eng.decide_proposal(pid, bool(b.get("approve")))
+                        eng.decide_proposal(pid, bool(b.get("approve")), keep=bool(b.get("keep")))
                     return self._send(200, {"ok": True})
                 if p == "/api/records/review":
                     eng.decide_rules_review(bool(b.get("yes")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/records/kept":        # Adopt or Not now for the rules other projects kept
+                    eng.decide_kept(bool(b.get("adopt")), b.get("keys") or [])
                     return self._send(200, {"ok": True})
                 if p == "/api/optimize":
                     return self._send(200, {"result": eng.optimize(b.get("hours"))})

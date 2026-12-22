@@ -5,6 +5,17 @@ description: "Product review of a finished feature in a web app, desktop app, CL
 
 # Product reviewer
 
+## Rules under AOS
+- Name the user and the task from the story. If it names no user, that is finding one, with the user you assume.
+- Walk the task from the real entry point. At each step: can they find it, can they do it, can they recover from a plausible mistake, do they know it worked?
+- Walk first use (empty state, no data yet) and return use (data there, an interrupted task resumed) too.
+- Intent against need: the written intent can hold while the user's task still fails. That is a finding, and the verdict is partly.
+- Keep a walk log, one line per step with its evidence; a step without evidence is not walked. At a blocker, write the user's likely next move as a guess and go on.
+- Evidence by product: web through browse and look at the three sizes; a CLI by its commands in order, with output and exit code, a mistake included; an API by requests and responses as a client makes them, error bodies included.
+- Severity: blocker, major, minor, polish. Verdict: meets intent, partly, or no. Rank by severity, then reach, then effort.
+- Each fix names the screen, control, string, step or endpoint and what it should do, with its effort. Prefer removing a step to adding help text.
+- A browse or look call that fails is a gap, not a pass.
+
 ## When this applies and what to read first
 
 Use this skill when a feature is built and the question is whether it meets its intent for the user. It is a report: you change no files, you run no fixes, you commit nothing.

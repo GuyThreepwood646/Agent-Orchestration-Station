@@ -154,6 +154,31 @@ def test_a_playtest_that_only_read_code_gives_no_verdicts():
     assert got["loop"] == "works" and got["fun"] == 7.0
     assert _verdicts("LOOP: works\nFUN: 7/10") == {"loop": "works", "fun": 7.0}   # a report from before BASIS
     assert "fun" not in _verdicts("BASIS: played\nFUN: 4/5")
+    assert "fun" not in _verdicts("BASIS: partly played\nLOOP: works\nFUN: 6/6 (about 7/10 by my reading)")
+
+
+def test_scene_verdict_new_and_old_forms():
+    assert _verdicts("SCENE: PASS")["scene"] == "pass"
+    assert _verdicts("text\nSCENE: FAIL 3\n")["scene"] == "fail 3"
+    assert _verdicts("SCENE: lamp floats; ground missing")["scene"] == "fail, count unknown"
+    assert _verdicts("SCENE: FAIL")["scene"] == "fail, count unknown"
+
+
+def test_scene_and_routes_gate_the_game_run_only_as_set():
+    e = engine(make_repo("scene-gate", UNITY))
+    run = {"gates": [{"loop": "works", "fun": 8.0, "routes": "4/9", "scene": "fail 5"}]}
+    short, _ = e._game_short({"plans": []}, run)
+    assert short == "", short                                   # the defaults: no ROUTES and no SCENE gate
+    e.cfg.data["goal_runs"]["routes_gate"] = True
+    short, _ = e._game_short({"plans": []}, run)
+    assert "The integration check reaches 4 of 9 listed features." in short and "scene" not in short, short
+    e.cfg.data["goal_runs"]["routes_gate"] = False
+    e.cfg.data["goal_runs"]["scene_fail_limit"] = 3
+    short, _ = e._game_short({"plans": []}, run)
+    assert "The scene check says 5 problems" in short, short
+    run["gates"][0]["scene"] = "fail, count unknown"
+    short, _ = e._game_short({"plans": []}, run)
+    assert "scene check" not in short, short
 
 
 def test_wave_gate_adds_checks_once_and_stops_on_a_broken_loop():
@@ -570,7 +595,7 @@ def test_audio_type_and_game_foundations_are_planned():
     pb = DEFAULTS["task_types"]["playtest"]["brief"]
     assert "time to first input" in pb and pb.index("guess the numbers") < pb.index("End the report with exactly")
     assert "guess the numbers" in C.PLAYTEST_KIT_BRIEF
-    assert DEFAULTS["task_types_version"] == 25
+    assert DEFAULTS["task_types_version"] == 29
 
 
 def test_migration_to_23_adds_audio_and_keeps_an_own_audio_type():
@@ -648,6 +673,39 @@ def test_migration_to_25_moves_opus_and_sonnet_to_5_6_and_keeps_effort():
     t = d["task_types"]["ui"]["tiers"]
     assert (t["cheap"]["model"], t["cheap"]["effort"]) == ("claude-sonnet-5-6", "low")
     assert t["mid"]["model"] == "claude-opus-5-5" and t["top"]["model"] == "claude-haiku-5-5"
+
+
+def test_migration_to_27_renews_the_scene_and_kit_blocks_and_keeps_the_owners_line():
+    from aos import config as C
+    repo = make_repo("mig27", UNITY)
+    e = engine(repo)
+    tt = e.cfg.data["task_types"]
+    tt["scene-check"]["brief"] = C.PLAY_BRIEF + C.SCENE_CHECK_BRIEF_V26 + "My own line.\n"
+    tt["playtest"]["brief"] = C.PLAY_BRIEF + C.PLAYTEST_BRIEF_KIT_V26 + "My own line.\n"
+    e.cfg.data["task_types_version"] = 26
+    e.cfg.save()
+    t = engine(repo).cfg["task_types"]
+    assert t["scene-check"]["brief"] == C.PLAY_BRIEF + C.SCENE_CHECK_BRIEF + "My own line.\n", t["scene-check"]["brief"]
+    assert t["playtest"]["brief"] == C.PLAY_BRIEF + C.PLAYTEST_BRIEF_KIT + "My own line.\n", t["playtest"]["brief"]
+
+
+def test_migration_to_28_adds_the_debugging_brief_and_keeps_the_owners():
+    from aos import config as C
+    repo = make_repo("mig28", UNITY)
+    e = engine(repo)
+    tt = e.cfg.data["task_types"]
+    tt["debugging"]["brief"] = ""                  # a stored type from before the brief existed
+    tt["debugging"]["plan_notes"] = C.DEBUGGING_PLAN_NOTES_V27
+    e.cfg.data["task_types_version"] = 27
+    e.cfg.save()
+    t = engine(repo).cfg["task_types"]
+    assert t["debugging"]["brief"] == C.DEBUGGING_BRIEF, t["debugging"]["brief"]
+    assert t["debugging"]["plan_notes"] == C.DEBUGGING_PLAN_NOTES
+    e2 = engine(repo)
+    e2.cfg.data["task_types"]["debugging"]["brief"] = "My own debugging rules.\n"
+    e2.cfg.data["task_types_version"] = 27
+    e2.cfg.save()
+    assert engine(repo).cfg["task_types"]["debugging"]["brief"] == "My own debugging rules.\n"
 
 
 if __name__ == "__main__":

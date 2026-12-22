@@ -19,6 +19,16 @@ A run that repeats the previous one unchanged is answered from its saved result 
 the same session, the same arguments, nothing in Assets, Packages or ProjectSettings changed since the last run,
 and the last two runs ended with the same exit code. The answer says Unity was not started; --force runs it.
 
+Several methods in one Unity start: repeat --then Namespace.Class.Method after -executeMethod. They run in
+order inside one start and stop at the first failure (a thrown exception, or a method that exits Unity with a code);
+the exit code is that failure's. Unity itself runs only one -executeMethod per start, so the wrapper puts a
+small Editor script (AosThenRunner, below) in Assets/_AosThen for the length of the run, which calls each method
+by name, and removes it, with its .meta files, when the run ends (also after a stop or a timeout; a leftover from a
+killed wrapper is removed by the next run). The folder is added to the project's .git/info/exclude, so it never
+reaches a commit. Each method must finish inside its own call (no waiting over frames); one that does goes
+in its own call (so does one that calls EditorApplication.Exit, which ends Unity: it goes last, or the wrapper
+returns 3 and names the methods that did not run). --no-quit and -runTests are refused with --then. The output lists each method's result.
+
 To stop a run you started in this lane, and nothing else:
     python -X utf8 <AOS>/aos/unity_cmd.py --stop
 Never stop Unity by name: other sessions, AOS's own checks and the user run it too.
@@ -34,7 +44,63 @@ import time
 
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
 OWN = {"-projectPath": 1, "-batchmode": 0, "-nographics": 0, "-logFile": 1, "-quit": 0}
+EARLY_EXIT = 3            # a --then run that Unity ended with code 0 before every method was ok
 NO_QUIT_MIN = 30          # default hard limit for a --no-quit run
+THEN_LINE = re.compile(r"\[AOS-THEN\] (begin|ok|FAILED) (\d+)/(\d+) (\S+)")
+METHOD_NAME = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$")
+RUNNER_MARK = "// AOS-THEN-RUNNER"
+RUNNER_DIR = os.path.join("Assets", "_AosThen")
+RUNNER_CS = RUNNER_MARK + """: written by aos/unity_cmd.py for one --then run and removed after it. Never commit.
+#if UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+public static class AosThenRunner
+{
+    public static void Run()
+    {
+        var names = new List<string>();
+        var a = Environment.GetCommandLineArgs();
+        for (int i = 0; i < a.Length - 1; i++) if (a[i] == "-aosThen") names.Add(a[i + 1]);
+        for (int n = 0; n < names.Count; n++)
+        {
+            string tag = (n + 1) + "/" + names.Count + " " + names[n];
+            Debug.Log("[AOS-THEN] begin " + tag);
+            string err = Call(names[n]);
+            if (err != null)
+            {
+                Debug.LogError("[AOS-THEN] FAILED " + tag + ": " + err);
+                throw new Exception("[AOS-THEN] FAILED " + tag);
+            }
+            Debug.Log("[AOS-THEN] ok " + tag);
+        }
+    }
+
+    static string Call(string full)
+    {
+        try
+        {
+            int dot = full.LastIndexOf('.');
+            Type type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType(full.Substring(0, dot), false);
+                if (type != null) break;
+            }
+            if (type == null) return "no type " + full.Substring(0, dot);
+            var m = type.GetMethod(full.Substring(dot + 1), BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (m == null || m.GetParameters().Length != 0) return "no static method without parameters " + full;
+            m.Invoke(null, null);
+            return null;
+        }
+        catch (TargetInvocationException e) { return e.InnerException.ToString(); }
+        catch (Exception e) { return e.ToString(); }
+    }
+}
+#endif
+"""
 CRASHED = re.compile(r"Crash!!!|Fatal Error|Access violation|UnhandledException", re.I)
 
 
@@ -99,6 +165,80 @@ def forget(path, pid):
             os.remove(path)
     except OSError:
         pass
+
+
+def remove_runner(project):
+    """Remove AosThenRunner's folder and .meta files, when it is the wrapper's own."""
+    d = os.path.join(project, RUNNER_DIR)
+    try:
+        with open(os.path.join(d, "Editor", "AosThenRunner.cs"), encoding="utf-8") as f:
+            ours = f.readline().startswith(RUNNER_MARK)
+    except OSError:
+        ours = False
+    if ours:
+        shutil.rmtree(d, ignore_errors=True)
+    if ours and os.path.isfile(d + ".meta"):
+        try:
+            os.remove(d + ".meta")
+        except OSError:
+            pass
+
+
+def write_runner(project):
+    """Put AosThenRunner in the project for one run. False when the folder is taken by something else."""
+    remove_runner(project)
+    d = os.path.join(project, RUNNER_DIR)
+    if os.path.exists(d) or os.path.exists(d + ".meta"):
+        return False
+    try:                                       # local ignore (never committed), best effort
+        r = subprocess.run(["git", "-C", project, "rev-parse", "--git-path", "info/exclude"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        path = os.path.join(project, r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
+        if path:
+            have = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+            add = [l for l in ("_AosThen/", "_AosThen.meta") if l not in have.splitlines()]
+            if add:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(("" if not have or have.endswith("\n") else "\n") + "\n".join(add) + "\n")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    os.makedirs(os.path.join(d, "Editor"))
+    with open(os.path.join(d, "Editor", "AosThenRunner.cs"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(RUNNER_CS)
+    return True
+
+
+def then_states(out):
+    """Each method's last runner line in the log: {number: begin | ok | FAILED}."""
+    return {int(m.group(2)): m.group(1) for m in THEN_LINE.finditer(out)}
+
+
+def early_exit(out, names):
+    """For a --then run that Unity ended with code 0: one line naming the method that ended it and those that did not
+    run, or '' when every method reported ok."""
+    state = then_states(out)
+    todo = [n for n in range(1, len(names) + 1) if state.get(n) != "ok"]
+    if not todo:
+        return ""
+    first = todo[0]
+    if todo == [len(names)] and state.get(first) == "begin":
+        return ""                                # the last method ended Unity itself: nothing was left to run
+    rest = [names[n - 1] for n in todo[1:]] if state.get(first) == "begin" else [names[n - 1] for n in todo]
+    who = f"method {first} ({names[first - 1]}) ended Unity itself" if state.get(first) == "begin" else \
+        f"Unity ended before method {first} ({names[first - 1]})"
+    return f"Unity exited with code 0 but {who}; not run: {', '.join(rest) or 'none'}. Put a method that calls EditorApplication.Exit last or in its own call."
+
+
+def then_summary(out, names, code):
+    """One line per method of a --then run: ok, FAILED, or not run, from the runner's lines in the log."""
+    state = then_states(out)
+    lines = []
+    for n, name in enumerate(names, 1):
+        k = state.get(n)
+        lines.append(f"  {n}. {name}: " + {"ok": "ok", "FAILED": "FAILED"}.get(
+            k, "stopped inside it (exit code %s)" % code if k == "begin" else "not run"))
+    return "Methods in this start:\n" + "\n".join(lines)
 
 
 def fingerprint(project):
@@ -214,7 +354,7 @@ def main(argv):
     logs = os.environ.get("AOS_UNITY_LOG_DIR") or project
     if "--stop" in argv:
         return stop(project, logs)
-    args, i, no_quit, own_limit, force = [], 0, False, None, False
+    args, i, no_quit, own_limit, force, then = [], 0, False, None, False, []
     while i < len(argv):                       # the coordinator owns these; drop the session's copies
         a = argv[i]
         if a == "--no-quit":
@@ -222,6 +362,13 @@ def main(argv):
             continue
         if a == "--force":
             force, i = True, i + 1
+            continue
+        if a == "--then":
+            if i + 1 >= len(argv) or not METHOD_NAME.match(argv[i + 1]):
+                print("--then needs Namespace.Class.Method.")
+                return 2
+            then.append(argv[i + 1])
+            i += 2
             continue
         if a == "--timeout-min":
             try:
@@ -242,6 +389,23 @@ def main(argv):
     if no_quit and "-executeMethod" not in args:
         print("--no-quit is only for -executeMethod runs whose method calls EditorApplication.Exit itself.")
         return 2
+    names = []
+    if then and no_quit:
+        print("--no-quit cannot be combined with --then: the later methods would never run. Give the method that needs "
+              "--no-quit its own call.")
+        return 2
+    if then:
+        if args.count("-executeMethod") != 1 or args.index("-executeMethod") + 1 >= len(args) or "-runTests" in args:
+            print("--then needs exactly one -executeMethod Namespace.Class.Method before it, and is not for -runTests.")
+            return 2
+        at = args.index("-executeMethod") + 1
+        names = [args[at]] + then
+        if not all(METHOD_NAME.match(n) for n in names):
+            print("-executeMethod needs Namespace.Class.Method.")
+            return 2
+        args[at] = "AosThenRunner.Run"
+        args += [x for n in names for x in ("-aosThen", n)]
+    remove_runner(project)                     # a leftover of a killed run
     seed = os.environ.get("AOS_UNITY_SEED_FROM", "")
     lib = os.path.join(project, "Library")
     if seed and os.path.isdir(seed) and not os.path.isdir(lib):
@@ -261,6 +425,9 @@ def main(argv):
               + "\nPass --force to run Unity anyway; do so too if you changed anything else the method reads "
               "(an environment variable, or a file outside these folders).")
         return prev["codes"][-1]
+    if names and not write_runner(project):
+        print(f"{RUNNER_DIR} exists in the project and is not the wrapper's: cannot run --then. Call each method alone.")
+        return 2
     saved = os.path.join(logs, f"unity-lane-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log")
     try:
         os.makedirs(logs, exist_ok=True)
@@ -281,7 +448,11 @@ def main(argv):
               flush=True)
     if not graphics:
         print("Unity has no graphics device in this lane (-nographics): rendering and pictures will fail.", flush=True)
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        remove_runner(project)
+        raise
     note = pid_file(project, logs)
     try:
         with open(note, "w", encoding="utf-8") as f:
@@ -298,16 +469,24 @@ def main(argv):
         if no_quit:
             late += " With --no-quit the method must call EditorApplication.Exit when it is done."
     forget(note, p.pid)
+    if names:
+        remove_runner(project)
     try:
         with open(saved, encoding="utf-8", errors="replace") as f:
             out = f.read() + late
     except OSError:
         out, saved = "(Unity wrote no log)" + late, "(not saved)"
+    if names and code == 0 and early_exit(out, names):
+        print(early_exit(out, names))
+        code = EARLY_EXIT
     save_state(state_path, sid, key, pre, fingerprint(project), code, saved, args,
                code != 124 and saved != "(not saved)" and not CRASHED.search(out))
+    summary = then_summary(out, names, code) if names else ""
     errors = list(dict.fromkeys(l.strip() for l in out.splitlines() if ERROR_LINE.search(l)))
     if errors:
         print("Error lines:\n" + "\n".join(errors[:60]))
+    if summary:
+        print("\n" + summary)
     print(f"\nFull log: {saved}\nEnd of output:\n{out[-4000:]}\nUnity exited with code {code}.")
     return code
 

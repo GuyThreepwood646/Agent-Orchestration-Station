@@ -8,9 +8,16 @@ description: "Shared foundation for any hands-on game test, playtest or audit, i
 This skill is the shared bench every audit role stands on. It gets a game running under an agent's control, keeps the run safe and reproducible, and fixes the shape of the evidence and the report, so that a QA pass, a fun pass and an art pass on the same build can be merged, compared and trusted. The role skills (qa-engineer, game-playtester, narrative-designer, art-director, systems-balance-analyst, senior-ux-engineer) say *what* to look for; this one says *how to run, observe and record*.
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
-- No profile: work from the brief and the repo; do not hand one over to be placed. Report it as missing, with the facts it should hold.
-- Matrix for one item: the surfaces it names, at least 12 cells and 2 sizes.
+- Map your driver to six capabilities before planning: open a scene, enter and exit play, act, capture the composited frame, read the console, run tests. A missing one caps what you can claim.
+- Camera renders drop Screen Space-Overlay UI: judge UI only from a capture that shows it.
+- A simulator is layout evidence, not device evidence: performance, multi-touch and platform code stay "Needs device check".
+- Saved state is keyed by product id, not folder, so clones share it. Write a reset recipe for each pass.
+- Code-driven input bypasses raycasts: it reaches states but does not prove a player can press the control. Confirm visibility in the capture and say the input was code-driven.
+- Pin seeds and log the exact action sequence, so a sighting replays.
+- Label evidence: Seen live, Verified by test, Verified in code, Likely, Needs device check. Repro is a fraction of attempts.
+- Write the coverage matrix before play. For one item: the surfaces it names, at least 12 cells and 2 sizes.
+- No profile: work from the brief and the repo; report it missing, with the facts it should hold.
+- Captures go in the `AOS_EVIDENCE` folder (kept with the item); judge them with look, never by opening them.
 
 ## When this applies and what to read first
 

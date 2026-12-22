@@ -9,7 +9,7 @@ import time
 from collections import defaultdict
 
 from .config import planner_notes
-from .status import MERGED
+from .status import FINAL_ITEM, MERGED
 
 TIER_ORDER = {"cheap": 0, "mid": 1, "top": 2}
 BUILDER = ("implementer", "report")
@@ -62,8 +62,19 @@ def _price(cfg, provider, model):
     under "provider/model", "provider/*" or "*". (None, None) when neither has one."""
     prov = (cfg.get("providers") or {}).get(provider)
     own = prov.get("prices") if isinstance(prov, dict) else None
-    p = _as_price(own.get(model)) if isinstance(own, dict) else None
+    model = model or ""
+    key = None
+    if isinstance(own, dict):                       # the exact name, else the longest listed name it starts with
+        key = model if model in own else max((k for k in own if model.startswith(k)), key=len, default=None)
+    row = own.get(key) if key else None
+    if isinstance(row, dict) and "cache_write" not in row and _num(row.get("input")) is not None:
+        row = {**row, "cache_write": row["input"]}      # as the engine prices it: cache writes at the input rate
+    if isinstance(row, dict) and "cache_read" not in row:
+        row = {**row, "cache_read": 0}
+    p = _as_price(row)
     if p:
+        if row.get("est"):                     # a shipped list price: an estimate, dated
+            return p, f"estimate (list price of {prov.get('prices_date') or 'an unknown date'})"
         return p, "provider prices"
     ref = (cfg.get("optimizer") or {}).get("reference_prices") or {}
     for key in (f"{provider}/{model}", f"{provider}/*", "*"):
@@ -141,7 +152,7 @@ def enrich(store, cfg, data, now=None, came_back=True):
     for r in store.query("SELECT item_id, ts, status FROM item_status ORDER BY ts, id"):
         hist[r["item_id"]].append((r["ts"], r["status"]))
     sessions = store.query(
-        "SELECT id, role, work_item_id, about_item, provider, model, started, cost_usd, turns, rate_limits, "
+        "SELECT id, role, work_item_id, about_item, provider, model, started, cost_usd, cost_est, turns, rate_limits, "
         "touched, tok_in, tok_cache_read, tok_cache_write, tok_out FROM sessions")
     rows = data.get("item_attempts") or []
     attempts = {r["id"]: r for r in rows}
@@ -165,6 +176,8 @@ def enrich(store, cfg, data, now=None, came_back=True):
         return price_cache[(p, m)]
 
     def estimate(s):
+        if s["cost_est"] is not None:               # kept when the session ended, at that day's list price
+            return s["cost_est"]
         price, _ = price_of(s["provider"], s["model"])
         if price is None:
             return None
@@ -216,6 +229,10 @@ def enrich(store, cfg, data, now=None, came_back=True):
         unpriced.append({"provider": p, "model": m, "sessions": g["sessions"], "tokens": g["tokens"],
                          "estimated_cost": round(g["estimated"], 6) if price else None, "price_source": source})
     data["unpriced_by_model"] = unpriced
+    data["goal_runs"] = store.query(
+        "SELECT id, started, ended, goal, epic, state, why, waves, items_planned, items_merged, items_cancelled, "
+        "came_back, sessions, tokens, cost_usd, cost_est, unpriced, hours_elapsed, hours_owner, open_findings, est "
+        "FROM goal_runs ORDER BY started DESC LIMIT 200")
 
     def merge_time(iid):
         for ts, st in hist.get(iid, []):
@@ -357,3 +374,264 @@ def _add_came_back(store, cfg, data, now):
     rest = dict(data)                               # first in the file: a text provider's copy is cut at the end
     data.clear()
     data.update({"drift": block}, **rest)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The measures Reports shows besides Engine.metrics: plan limit use, effort, estimated cost, worktree
+# preparation, queue waits, goal runs and planner-raised starts. Each reads columns the engine already writes.
+# Run only when Reports is open (/api/measures), never on the dashboard's poll.
+
+PREP_STEPS = ("move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s")
+WAIT_CODES = ("dependency", "lane", "max_running", "files", "provider_cap", "sessions_cap", "cpu", "ram", "vram",
+              "service", "auth", "contract", "other")
+
+
+def _median(xs):
+    xs = sorted(xs)
+    if not xs:
+        return None
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def _effort_key(v):
+    """Old rows have no effort: they group with "default", as Engine._effort_set does."""
+    v = str(v or "").strip()
+    return v or "default"
+
+
+def _est_price(cfg, provider, model):
+    """The shipped list price (a row marked "est") for a model, matched by the longest listed name it starts with
+    (as Engine._price_of does), and the provider's price date. (None, None) when there is none."""
+    prov = (cfg.get("providers") or {}).get(provider)
+    prices = prov.get("prices") if isinstance(prov, dict) else None
+    model = model or ""
+    if not isinstance(prices, dict):
+        return None, None
+    key = model if model in prices else max((k for k in prices if model.startswith(k)), key=len, default=None)
+    row = prices.get(key) if key else None
+    if isinstance(row, dict) and row.get("est"):
+        return row, str(prov.get("prices_date") or "")
+    return None, None
+
+
+def _limits(store):
+    """The latest plan limit readings: for each window the newest session that has one, as fractions 0 to 1, with
+    the time of the newer reading."""
+    out = {}
+    for key, col in (("five_hour", "util_5h_last"), ("seven_day", "util_7d_last")):
+        r = store.query(f"SELECT {col} v, limit_worst, COALESCE(ended, started) ts FROM sessions "
+                        f"WHERE {col} IS NOT NULL ORDER BY id DESC LIMIT 1")
+        out[key] = r[0] if r else None
+    if not out["five_hour"] and not out["seven_day"]:
+        return None
+    rows = [r for r in out.values() if r]
+    return {"five_hour": out["five_hour"]["v"] if out["five_hour"] else None,
+            "seven_day": out["seven_day"]["v"] if out["seven_day"] else None,
+            "worst": next((r["limit_worst"] for r in rows if r["limit_worst"]), ""),
+            "ts": max(r["ts"] or 0 for r in rows)}
+
+
+def limits(store):
+    return {"now": _limits(store)}
+
+
+def measures(store, cfg, hours=168, now=None):
+    """The seven Reports views over the last `hours`, as one JSON-ready dict. A value with no data is None, never 0."""
+    now = time.time() if now is None else now
+    if not hasattr(cfg, "get"):
+        cfg = cfg.data
+    hours = max(1, min(int(hours or 168), 24 * 120))
+    since = now - hours * 3600
+    sess = store.query(
+        "SELECT s.id, s.role, s.provider, s.model, s.effort, s.work_item_id, s.cost_usd, s.cost_est, s.prep, "
+        "s.util_5h_first, s.util_5h_last, s.util_7d_first, s.util_7d_last, w.task_type, w.parent_id, w.status, "
+        "w.tier_reason FROM sessions s LEFT JOIN work_items w ON w.id = s.work_item_id WHERE s.started >= ?", (since,))
+    out = {"hours": hours, "limits": _limits(store)}
+
+    # Chains of attempts, from every item (a retry may be of an item made before the range). A start is an item with
+    # no parent; a first try is a start that merged with every later attempt a hiccup retry (as Engine.chain_costs).
+    wi = {r["id"]: r for r in store.query("SELECT id, parent_id, status, tier_reason, created FROM work_items")}
+    kids = defaultdict(list)
+    for r in wi.values():
+        if r["parent_id"] is not None:
+            kids[r["parent_id"]].append(r["id"])
+
+    def chain(root):
+        ids, todo = [root], [root]
+        while todo:
+            for c in kids.get(todo.pop(), []):
+                ids.append(c)
+                todo.append(c)
+        return ids
+
+    def outcome(root):
+        """(finished, first_try) of the chain started by item `root`: finished when the start's attempt is over
+        (merged, or in FINAL_ITEM: a send-back counts), first try when a chain item merged and every attempt after
+        the first was a hiccup retry."""
+        ids = chain(root)
+        merged = any(wi[i]["status"] in MERGED for i in ids)
+        first = merged and all(str(wi[i]["tier_reason"] or "").startswith("infra retry") for i in ids if i != root)
+        return merged or wi[root]["status"] in FINAL_ITEM or wi[max(ids)]["status"] in FINAL_ITEM, first
+
+    # 1. How far the account's five-hour window rose while a session ran (last reading less first; a reading that
+    # fell means the window reset, so the last reading is the rise), by task type and model. The reading is the
+    # whole account's, so parallel sessions share each other's rise: a mean and a median, never a sum. A session
+    # without both readings is left out.
+    g = {}
+    for s in sess:
+        if s["role"] not in ("implementer", "report", "reviewer") and s["task_type"] is None:
+            continue
+        k = (s["task_type"] or s["role"], s["provider"], s["model"])
+        r = g.setdefault(k, {"task_type": k[0], "provider": k[1], "model": k[2], "sessions": 0, "_u": []})
+        r["sessions"] += 1
+        a, b = s["util_5h_first"], s["util_5h_last"]
+        if a is not None and b is not None:         # no first reading: the whole account's level is not this session's
+            r["_u"].append(100 * (b - a if b >= a else b))
+    rows = []
+    for r in g.values():
+        u = r.pop("_u")
+        r["with_data"] = len(u)
+        r["mean_pct"] = _mean(u, 2)
+        r["median_pct"] = round(_median(u), 2) if u else None
+        rows.append(r)
+    out["five_hour"] = sorted(rows, key=lambda r: (-(r["mean_pct"] or 0), str(r["task_type"]), str(r["model"])))
+
+    # 2. Effort: task type, model, effort. First try as in Engine.chain_costs, over the finished starts (no
+    # parent) whose first attempt used this model and effort: the chain merged and every later attempt was a hiccup
+    # retry. Cost per landed item is spend over the merged items, priced sessions only.
+    g = {}
+    for s in sess:
+        if s["role"] != "implementer" or s["work_item_id"] is None:
+            continue
+        k = (s["task_type"], s["model"], _effort_key(s["effort"]))
+        r = g.setdefault(k, {"task_type": k[0], "model": k[1], "effort": k[2], "sessions": 0, "unpriced": 0,
+                             "_items": set(), "_merged": set(), "_starts": set(), "cost": 0.0})
+        r["sessions"] += 1
+        r["_items"].add(s["work_item_id"])
+        if s["status"] in MERGED:
+            r["_merged"].add(s["work_item_id"])
+        if s["parent_id"] is None:
+            r["_starts"].add(s["work_item_id"])
+        if s["cost_usd"] is None:
+            r["unpriced"] += 1
+        else:
+            r["cost"] += s["cost_usd"]
+    rows = []
+    for r in g.values():
+        items, merged, starts = r.pop("_items"), r.pop("_merged"), r.pop("_starts")
+        res = [outcome(i) for i in starts if i in wi]
+        done = [f for fin, f in res if fin]
+        r["items"], r["merged"] = len(items), len(merged)
+        r["finished_starts"], r["first_try"] = len(done), sum(done)
+        r["first_try_rate"] = round(sum(done) / len(done), 4) if done else None
+        r["cost"] = round(r["cost"], 4)
+        r["cost_per_landed"] = round(r["cost"] / len(merged), 4) if merged and r["unpriced"] < r["sessions"] else None
+        rows.append(r)
+    out["effort"] = sorted(rows, key=lambda r: (str(r["task_type"]), str(r["model"]), r["effort"]))
+
+    # 3. Estimated cost: sessions the CLI gave no cost for, at the shipped list prices. Never added to cost_usd.
+    g = {}
+    for s in sess:
+        if s["cost_usd"] is not None or s["cost_est"] is None:
+            continue
+        r = g.setdefault((s["provider"], s["model"]), {"provider": s["provider"], "model": s["model"],
+                                                       "sessions": 0, "cost_est": 0.0})
+        r["sessions"] += 1
+        r["cost_est"] += s["cost_est"]
+    rows = []
+    for (p, m), r in sorted(g.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+        price, date = _est_price(cfg, p, m)
+        r["cost_est"] = round(r["cost_est"], 4)
+        r["prices_date"] = date or ""
+        r["price"] = {k: price.get(k) for k in PRICE_KEYS} if price else None
+        rows.append(r)
+    out["estimates"] = rows
+
+    # 4. Worktree preparation: how each start got its worktree, and the median seconds per step.
+    how = {}
+    steps = defaultdict(list)
+    failed = 0
+    seen = 0
+    for s in sess:
+        if not s["prep"]:
+            continue
+        try:
+            wt = (json.loads(s["prep"]) or {}).get("wt_start")
+        except ValueError:
+            continue
+        if not isinstance(wt, dict):
+            continue
+        seen += 1
+        how[wt.get("how") or "unknown"] = how.get(wt.get("how") or "unknown", 0) + 1
+        if wt.get("why"):
+            failed += 1
+        for st_ in PREP_STEPS:
+            v = _num(wt.get(st_))
+            if v is not None:
+                steps[st_].append(v)
+    out["prep"] = {"starts": seen, "how": how, "reuse_failed": failed,
+                   "median_s": {k: round(_median(v), 2) for k, v in steps.items()},
+                   "steps_run": {k: len(v) for k, v in steps.items()}} if seen else None
+
+    # 5. Queue waits: hours between a reason code's row and the next row of the item. The wait that ends in
+    # "started" is counted; an item cancelled while waiting has no end row and ends at its updated time.
+    waits = store.query(
+        "SELECT q.item_id, q.ts, q.reason_code, w.task_type, w.status, w.updated FROM item_waits q "
+        "JOIN work_items w ON w.id = q.item_id WHERE q.item_id IN (SELECT item_id FROM item_waits WHERE ts >= ?) "
+        "ORDER BY q.item_id, q.ts, q.id", (since,))
+    by_item = defaultdict(list)
+    for r in waits:
+        by_item[r["item_id"]].append(r)
+    hrs = {}
+    for rs in by_item.values():
+        for k, r in enumerate(rs):
+            if r["reason_code"] == "started":
+                continue
+            end = rs[k + 1]["ts"] if k + 1 < len(rs) else (now if r["status"] == "queued" else r["updated"])
+            lo = max(r["ts"], since)
+            if end <= lo:
+                continue
+            key = (r["reason_code"], r["task_type"])
+            hrs[key] = hrs.get(key, 0.0) + (end - lo) / 3600
+    out["waits"] = sorted(({"reason": c, "task_type": t, "hours": round(h, 3)} for (c, t), h in hrs.items()),
+                          key=lambda r: (-r["hours"], r["reason"], str(r["task_type"])))
+
+    # 6. Goal runs, one line each, newest first.
+    out["goals"] = store.query(
+        "SELECT id, started, ended, substr(goal, 1, 200) goal, epic, state, why, waves, items_planned, items_merged, items_cancelled, "
+        "came_back, sessions, tokens, cost_usd, cost_est, unpriced, hours_elapsed, hours_owner, open_findings, est "
+        "FROM goal_runs WHERE started >= ? ORDER BY started DESC", (since,))
+
+    # 7. Planner-raised starts against default starts: a chain's root item with a tier reason (the planner's own
+    # words) against one without. Evidence only: the page gives no advice from it.
+    spent = defaultdict(float)
+    unp = defaultdict(int)
+    for r in store.query("SELECT work_item_id, SUM(cost_usd) c, SUM(cost_usd IS NULL) u FROM sessions "
+                         "WHERE work_item_id IS NOT NULL AND started >= ? GROUP BY work_item_id", (since,)):
+        spent[r["work_item_id"]] = r["c"] or 0.0
+        unp[r["work_item_id"]] = r["u"] or 0
+    grp = {"raised": {"starts": 0, "merged": 0, "first_try": 0, "dropped": 0, "cost": 0.0, "unpriced": 0},
+           "default": {"starts": 0, "merged": 0, "first_try": 0, "dropped": 0, "cost": 0.0, "unpriced": 0}}
+    for rid, root in wi.items():
+        if root["parent_id"] is not None or root["created"] < since:
+            continue                                # a start is an item with no parent, made in the range
+        if str(root["tier_reason"] or "").startswith("user override"):
+            continue                                # a tier the owner chose is neither a planner raise nor a default
+        g_ = grp["raised" if str(root["tier_reason"] or "").strip() else "default"]
+        ids = chain(rid)
+        g_["starts"] += 1
+        g_["cost"] += sum(spent[i] for i in ids)
+        g_["unpriced"] += sum(unp[i] for i in ids)
+        fin, first = outcome(rid)
+        if any(wi[i]["status"] in MERGED for i in ids):
+            g_["merged"] += 1
+            g_["first_try"] += first
+        elif wi[max(ids)]["status"] in FINAL_ITEM:
+            g_["dropped"] += 1
+    for g_ in grp.values():
+        done = g_["merged"] + g_["dropped"]
+        g_["first_try_rate"] = round(g_["first_try"] / done, 4) if done else None
+        g_["cost"] = round(g_["cost"], 4)
+    out["raises"] = grp
+    return out

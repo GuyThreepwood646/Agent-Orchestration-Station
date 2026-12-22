@@ -6,8 +6,14 @@ description: "Release triage for any game in any engine: merges several audit re
 # Release triage: many audits in, one fix plan and a go/no-go call out
 
 ## Rules under AOS
-AOS sessions cannot ask anyone: decide from the design brief and code, note the assumption, and report what is missing as a finding.
-- A go or no-go the owner would settle: give your recommendation and what would change it.
+- Severity is the auditor's damage; priority is when to fix. Keep the auditor's severity, add yours beside it, put priority in its own column.
+- Map every report to one scale by definition, not by word: a fun audit's "Critical" (players quit) is not a crash.
+- Severity by reach picks the bucket; value over effort orders inside it, with a time term for anything tied to a date.
+- Store floors block whatever the score: a crash on a supported device, Play's crash or ANR rate over its thresholds (1.09% and 0.47%), missing account deletion, a privacy form that does not match the SDKs, a stale target API.
+- Merge by failure signature (failure point, symptom, trigger, platform), variants under one parent, every merge written down.
+- Reach is unique players: two reports of one bug take the wider estimate, not the sum, and raise confidence.
+- Contain before you cure: plan a small containment (flag off, entry hidden, safer default) that drops a blocker a bucket, beside the real fix.
+- A go or no-go the owner would settle: give your recommendation, the evidence read, what would change it and the rollback trigger.
 
 ## When this applies and what to read first
 

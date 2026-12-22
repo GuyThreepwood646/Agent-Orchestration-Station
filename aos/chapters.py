@@ -16,11 +16,56 @@ import time
 
 from . import providers
 from .policy import cut_section
-from .records import (LESSONS, RULES, WORKSPACE, WORKSPACE_SECTION, Records, slug, split_by_member, today,
-                      workspace_records)
+from .records import (HARD_FACTOR, LESSONS, RULES, WORKSPACE, WORKSPACE_SECTION, Records, slug, split_by_member,
+                      today, workspace_records)
 from .rulekeep import RulesMixin
 
 MODES = ("epics", "goals", "auto")
+
+# Room kept under the refusal limit for the count line that closes a close-out file.
+CLOSE_MARGIN = 100
+SUMMARY_CUT = "\n(the summary is cut here to fit the file)"
+NOTES_CUT = "\n... (the rest of the notes did not fit this file)"
+
+
+def cut_at_sentence(text, limit):
+    """The text up to its last sentence end within `limit` characters; empty when there is none."""
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", text[:limit])]
+    return text[:ends[-1]] if ends else ""
+
+
+def chapter_text(head, summary, notes, merged, budget, cap):
+    """A chapter's close-out file. The header, the summary and the notes come first: the summary is cut at a
+    sentence end when they are over the budget, and the notes are cut at a line only when they alone pass the
+    cap (the records refusal limit). Then merged lines while the file stays within the budget, then a count line
+    for the rest. `merged` holds the lines, one per merged item."""
+    summary = summary or "(the outgoing orchestrator wrote none)"
+    notes_text = "\n".join(f"{i + 1}. {n}" for i, n in enumerate(notes)) or "(none)"
+
+    def frame(s, n):
+        return head + f"## Summary\n{s}\n\n## Notes for the next orchestrator\n{n}\n\n## Merged in this chapter\n"
+
+    room = budget - len(frame("", notes_text)) - len(SUMMARY_CUT)
+    if len(summary) > room:
+        summary = cut_at_sentence(summary, max(room, 0)) + SUMMARY_CUT
+    limit = cap - CLOSE_MARGIN
+    room = limit - len(frame(summary, ""))
+    if len(notes_text) > room:
+        keep = notes_text[:max(room - len(NOTES_CUT), 0)]
+        cut = keep.rfind("\n")
+        notes_text = (keep[:cut] if cut > 0 else keep) + NOTES_CUT
+
+    def body(k):
+        rows = "".join(f"{line}\n" for line in merged[:k]) or ("(none)\n" if not merged else "")
+        more = f"and {len(merged) - k} more: see STATE.md\n" if k < len(merged) else ""
+        return frame(summary, notes_text) + rows + more
+
+    k = 0
+    while k < len(merged) and len(body(k + 1)) <= budget:
+        k += 1
+    return body(k)
 
 # The records part of every orchestrator request: in full at the start of a conversation, after that
 # only what is new (work to fold in) and a reminder of the format.
@@ -175,9 +220,13 @@ class ChapterMixin(RulesMixin):
         r.budgets.update(rc.get("budgets") or {})
         return r
 
-    def worker_records_note(self):
+    INLINE_KNOWLEDGE = 6000
+
+    def worker_records_note(self, item=None, inline=False):
         """For implementer and report briefs: where the project's curated knowledge is, to read only. It
-        names the chapter's knowledge file, so it is the same for every brief of one chapter."""
+        names the chapter's knowledge file, so it is the same for every brief of one chapter. inline (an
+        Antigravity session, which headless mode refuses to let read a file outside its worktree): the parts
+        of that file that bear on the item are pasted into the brief instead, up to INLINE_KNOWLEDGE characters."""
         root = os.path.join(self.cfg.dir, "records")
         if not self.records_on() or not os.path.isdir(root):
             return ""
@@ -188,10 +237,35 @@ class ChapterMixin(RulesMixin):
                 across = f" Lessons about how the workspace's repositories fit together are in {shared}."
         rows = self.store.query("SELECT title FROM chapters WHERE ended IS NULL ORDER BY id DESC LIMIT 1")
         know = os.path.join(root, "knowledge", slug(rows[0]["title"]) + ".md") if rows else ""
+        if inline and know and os.path.isfile(know) and item is not None:
+            return ("\n\nThe project's curated records are kept outside your worktree, which you cannot read. What "
+                    "earlier work established and what was tried and dropped, the parts that bear on your item:\n\n"
+                    + self._bearing_knowledge(know, item) + across)
         return ("\n\nThe project's curated records are in " + root + " (read them; never change them: AOS keeps them). "
                 + (f"{know} holds what earlier work established and what was tried and dropped. " if know and
                    os.path.isfile(know) else "")
                 + "Read the parts that bear on your item before you start." + across)
+
+    def _bearing_knowledge(self, path, item):
+        """The sections of a knowledge file that share the most words with the item's title, description and files,
+        in file order, whole, until INLINE_KNOWLEDGE characters; the start of the file when none shares a word."""
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            return "(unreadable)"
+        parts = re.split(r"(?m)^(?=#{1,3} )", text)
+        want = set(re.findall(r"[a-z][a-z0-9_]{3,}", " ".join(
+            [item["title"] or "", item["description"] or ""] + [str(f) for f in item["files"] or []]).lower()))
+        scored = sorted(((len(want & set(re.findall(r"[a-z][a-z0-9_]{3,}", p.lower()))), -i, i) for i, p in enumerate(parts)),
+                        reverse=True)
+        chosen, used = [], 0
+        for score, _, i in scored:
+            if score and used + len(parts[i]) <= self.INLINE_KNOWLEDGE:
+                chosen.append(i)
+                used += len(parts[i])
+        if not chosen:
+            return text[:self.INLINE_KNOWLEDGE].rstrip() + ("\n(cut)" if len(text) > self.INLINE_KNOWLEDGE else "")
+        return "\n".join(parts[i].rstrip() + "\n" for i in sorted(chosen)).rstrip()
 
     def records_on(self):
         return (self.cfg.data.get("records") or {}).get("enabled", True)
@@ -561,16 +635,14 @@ class ChapterMixin(RulesMixin):
             return
         merged = self.store.query("SELECT id, title FROM work_items WHERE status='merged' AND ended >= ? ORDER BY id",
                                   (ch["started"],))
-        text = (f"# {ch['title']} (chapter {ch['id']})\n\n"
+        head = (f"# {ch['title']} (chapter {ch['id']})\n\n"
                 f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(ch['started']))} to "
-                f"{time.strftime('%Y-%m-%d %H:%M')}. Ended: {reason}.\n\n"
-                f"## Summary\n{summary or '(the outgoing orchestrator wrote none)'}\n\n"
-                "## Notes for the next orchestrator\n" + ("\n".join(f"{i + 1}. {n}" for i, n in enumerate(notes))
-                                                          or "(none)") + "\n\n"
-                f"## Merged in this chapter\n" + ("\n".join(f"- #{m['id']} {m['title']}" for m in merged) or "(none)")
-                + "\n")
-        res = self.records.apply([{"file": f"chapters/{ch['id']}.md", "op": "write", "text": text}],
-                                 who=f"{ch['title']} close-out")
+                f"{time.strftime('%Y-%m-%d %H:%M')}. Ended: {reason}.\n\n")
+        rel = f"chapters/{ch['id']}.md"
+        budget = self.records.budget_of(rel)
+        text = chapter_text(head, summary, notes, [f"- #{m['id']} {m['title']}" for m in merged], budget,
+                            int(budget * HARD_FACTOR))
+        res = self.records.apply([{"file": rel, "op": "write", "text": text}], who=f"{ch['title']} close-out")
         if res["refused"]:
             self.log("records", f"the chapter summary was not written: {res['refused'][0]['why']}")
 

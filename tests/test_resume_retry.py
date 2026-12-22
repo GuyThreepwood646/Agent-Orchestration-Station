@@ -93,6 +93,10 @@ c["task_types"] = {"t": {"default_tier": "cheap", "cpu": 0.5, "ram_gb": 0.1, "vr
                          "tiers": {t: {"provider": f"fake-{t}", "model": f"m-{t}"} for t in ("cheap", "mid", "top")}}}
 c["review"] = {"enabled": True, "provider": "fake-review", "model": "rev", "max_rounds_per_tier": 2,
                "resume_retries": True, "resume_limit": 120000}
+c["providers"]["fake-orch"] = {"kind": "agent", "cmd": [PY, os.path.join(HERE, "fake_orchestrator.py")],
+                                "plan_cmd": [PY, os.path.join(HERE, "fake_orchestrator.py")],
+                                "prompt_via": "stdin", "local": False, "max_concurrent": 10}
+c["orchestrator"] = {"provider": "fake-orch", "model": "m"}      # the consult on "exhausted" asks this, not a real model
 c["batch"]["auto"] = False
 c["test_command"] = f'"{PY}" -c "pass"'
 c["allowed_test_prefixes"] = ["python"]
@@ -190,6 +194,54 @@ asked = [x for x in e.policy.first_pass(e.store)[1] if x[0] == "rule_proposed:t:
 assert asked == [("rule_proposed:t:docs", 3)], asked
 e.store.kv_set(*map(str, asked[0]))
 assert "rule_proposed:t:docs" not in dict(e.policy.first_pass(e.store)[1])
+
+# 8. A lane's worktree is shared and switched between items: its retry never resumes, and says why.
+c = e.cfg.data
+c["review"]["resume_retries"] = True
+e.cfg.update(c)
+lane = os.path.join(WORK, "_lane-1")
+os.makedirs(lane)
+li = e.create_item("lane item", task_type="t", files=["a.py"], status="proposed")
+ls = e.store.insert("sessions", role="implementer", work_item_id=li, provider="fake-cheap", model="m", status="failed",
+                    branch="agent/lane", worktree=lane, conversation_id="conv-lane", touched=["a.py"],
+                    started=time.time())
+rec, why = e._resume_retry(e.store.get("work_items", li), e.store.get("sessions", ls))
+assert rec is None and "a lane's worktree does not keep the branch" in why, (rec, why)
+other = e.store.insert("sessions", role="implementer", work_item_id=li, provider="fake-cheap", model="m", status="failed",
+                       branch="agent/plain", worktree=os.path.join(WORK, "plain"), conversation_id="conv-p",
+                       touched=["a.py"], started=time.time())
+os.makedirs(os.path.join(WORK, "plain"))
+assert e._resume_retry(e.store.get("work_items", li), e.store.get("sessions", other))[0], "a plain worktree still resumes"
+
+# 9. A guard break is the agent's ("attempt") unless a lane is on another branch, which is AOS's ("infra").
+head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+kinds = []
+e._failed = lambda item, why, kind, *a, **k: kinds.append(kind)
+
+
+def guard_kind(name, on, rewrite=False):
+    wt = os.path.join(WORK, name)
+    run("git", "worktree", "add", "-q", "-b", f"agent/{name}", wt, head)
+    if rewrite:                                  # history without the start commit
+        subprocess.run(["git", "checkout", "-q", "--orphan", f"agent/{name}-o"], cwd=wt, check=True, capture_output=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=wt,
+                       check=True, capture_output=True)
+    elif on:
+        subprocess.run(["git", "checkout", "-q", "-b", f"{on}-{name}"], cwd=wt, check=True, capture_output=True)
+    gi = e.create_item(name, task_type="t", files=["a.py"], status="proposed")
+    log = os.path.join(WORK, name + ".log")
+    open(log, "w").write("")
+    r = e.store.insert("sessions", role="implementer", work_item_id=gi, provider="fake-cheap", model="m",
+                       status="running", branch=f"agent/{name}" if not rewrite else f"agent/{name}-o", worktree=wt,
+                       base_commit=head, log_path=log, started=time.time())
+    kinds.clear()
+    e._finish_session(r, 0)
+    return list(kinds)
+
+
+assert guard_kind("_lane-g1", "other") == ["infra"]
+assert guard_kind("_lane-g2", None, rewrite=True) == ["attempt"]
+assert guard_kind("plain-g3", "other") == ["attempt"]
 
 e.stop() if hasattr(e, "stop") else None
 print("test_resume_retry: all passed")

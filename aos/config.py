@@ -81,9 +81,20 @@ grid, greybox blockouts, collision meshes, simple geometric props) and edits to 
 ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES_V23 + """ The pass_mark of a prop the player
 sees asks for a preview render from the distance and eye height it is seen at in the game: a close-up hides
 detail too small to read there."""
-# Before task_types_version 24, debugging and ui had no notes.
-DEBUGGING_PLAN_NOTES = """when the cause is unknown, ask for a logged reason on every silent early return on the
+# Before task_types_version 24, debugging and ui had no notes. Before task_types_version 28, debugging had only
+# the first sentence below: DEBUGGING_PLAN_NOTES_V27 is that text, and a stored copy of it is renewed by the 28 step.
+DEBUGGING_PLAN_NOTES_V27 = """when the cause is unknown, ask for a logged reason on every silent early return on the
 failing path, and the cause named from that log, before any fix."""
+DEBUGGING_PLAN_NOTES = DEBUGGING_PLAN_NOTES_V27 + (
+    " When the failing path needs a running app or engine, plan two items: this one adds the reading, a run item "
+    "(depends_on it) produces it, and only then a bugfix.")
+# The debugging brief (task_types_version 28): the cause is the deliverable, and a fix without a proven cause is
+# not done. A brief the owner wrote stays; an empty one gets this.
+DEBUGGING_BRIEF = """## How debugging work runs here
+- The deliverable is the cause, proven, then the fix. A fix without a proven cause is not done.
+- Proof is a reading: a log line, a failing test or a picture that shows the fault, and the same reading showing it gone or, when you cannot run it here, the exact reading the next run must show.
+- If you cannot run the failing path here, do not guess a fix. Add the logging or the failing test that will name the cause on the next run, and report STATUS: complete with 'CAUSE: not proven; the next run of <what> will show <which line>'. That is a finished item of this type.
+- Report: CAUSE: <one sentence> at file:line, the reading that proves it, why earlier fixes of this fault missed it (or 'none tried'), then the usual lines."""
 UI_PLAN_NOTES = """for a text on screen, list every place it comes from and every state it shows in. A key or button
 it names is read from the input bindings, never typed in."""
 UNITY_SCENE_PLAN_NOTES = """Unity work an agent can do by editing text: C# (game code and editor
@@ -241,6 +252,12 @@ UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + """- Evidence (renders, screenshots, a
 UNITY_NO_QUIT_AFTER = "  Add -runTests -testPlatform EditMode -testResults results.xml for tests.\n"
 PLAY_NO_QUIT_AFTER = "  and probe methods. Unity runs with a graphics device, so cameras can render.\n"
 UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF.replace(UNITY_NO_QUIT_AFTER, UNITY_NO_QUIT_AFTER + UNITY_NO_QUIT)
+# Task_types_version 26: every wrapper call starts the editor again (about 40 s), so runs share one start.
+UNITY_THEN = """- Combine the runs you need into one call with --then: `-executeMethod A.B.Check --then A.B.Capture` runs
+  both in one Unity start, in order, stopping at the first failure. A method that calls EditorApplication.Exit
+  goes last or in its own call. Wait on the wrapper; do not start Unity in the background and poll.
+"""
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
 
 # Play checks: report types that run the built game in the Unity lane (shared with unity-editor, so the
 # Library is imported once) and judge it as a player would. They change no files: what drives the game
@@ -303,6 +320,7 @@ PLAY_BRIEF = PLAY_BRIEF.replace(
     "  after WaitForEndOfFrame. With -nographics that hangs, and in some projects it never resumes in batch mode;\n"
     "  a camera render with the overlay UI drawn over it is then right, not a finding.\n"
     "- A burst shows motion, so it waits for the ready signals only, never for a settled picture.\n")
+PLAY_BRIEF = PLAY_BRIEF.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -333,20 +351,33 @@ assert PLAYTEST_BRIEF.count(PLAYTEST_END_LINES) == 1
 # The playtest brief from task_types_version 23 on: the kit text, then three last lines that say what the
 # verdicts rest on (goalrun reads them). Stored briefs from before (PLAYTEST_BRIEF) move to it only when
 # they were not edited.
-PLAYTEST_BRIEF_KIT = PLAYTEST_BRIEF[:PLAYTEST_BRIEF.index(PLAYTEST_END_LINES)] + PLAYTEST_KIT_BRIEF + \
-    """End the report with exactly these three lines:
+PLAYTEST_KIT_TAIL = """End the report with exactly these three lines:
 BASIS: played | partly played | code only  (code only: you ran no journey)
 LOOP: works | broken  (works: a player can go round the core loop from the boot scene unaided)
 FUN: <0 to 10>/10  (against the design brief's fun bar; name the evidence in the report)
 Score FUN, always out of 10, only when BASIS is played or partly played; otherwise write FUN: not scored.
 """
-SCENE_CHECK_BRIEF = """## What this check proves
+_PLAYTEST_HEAD = PLAYTEST_BRIEF[:PLAYTEST_BRIEF.index(PLAYTEST_END_LINES)] + PLAYTEST_KIT_BRIEF
+# Before task_types_version 27 (renewed by _renew_briefs, as SCENE_CHECK_BRIEF_V26 is).
+PLAYTEST_BRIEF_KIT_V26 = _PLAYTEST_HEAD + PLAYTEST_KIT_TAIL
+PLAYTEST_BRIEF_KIT = _PLAYTEST_HEAD + ("Score against the design brief's fun bar only. If you also use the kit's "
+                                       "own checklist, report it in the body, never on the FUN line.\n") + PLAYTEST_KIT_TAIL
+# The scene-check brief before task_types_version 27, when its last line was a free form. Stored briefs
+# that still hold it are renewed first (_renew_briefs), so the migrations below match the current text.
+SCENE_CHECK_BRIEF_V26 = """## What this check proves
 Does the game look right where the player sees it? Capture the scenes the item lists from the player
 camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
 Judge scale against the player, composition, readability of what matters, lighting and mood against the
 art bible and the design brief's tone, with the art-director skill. Single-asset sheets do not count.
 End the report with exactly this line:
 SCENE: <problems a player would notice>
+"""
+SCENE_CHECK_BRIEF = """## What this check proves
+Does the game look right where the player sees it? Capture the scenes the item lists from the player
+camera at the kit's capture points, with the player (or a player-sized capsule) in frame for scale.
+Judge scale against the player, composition, readability of what matters, lighting and mood against the
+art bible and the design brief's tone, with the art-director skill. Single-asset sheets do not count.
+End the report with exactly this line: `SCENE: PASS` or `SCENE: FAIL <n>` where n is the number of problems a player would notice; list them above it, numbered.
 """
 PILLAR_REVIEW_BRIEF = """## What this check proves
 Does the game still say what the design means it to say? Read the design brief, the GDD's pillars and
@@ -355,6 +386,24 @@ each pillar: held, weakened or broken, with the evidence. Then the tone: where t
 design (copy, names, art, music, pacing). Rank the drifts by how much a player would feel them.
 End the report with exactly this line:
 DRIFT: <pillars weakened or broken>
+"""
+SECURITY_REVIEW_BRIEF = """## What this check proves
+Read-only security review of what the wave added or changed. Do not fix anything. Take the item's files and
+the wave's diff as the scope; read the code each entry point calls.
+List every entry point the wave added or changed: each route, handler, form action, API call, upload,
+webhook, message listener, background job and command-line argument that outside input can reach. For each:
+- who may call it (anonymous, signed-in user, the owner of the record, an admin, another service), and the
+  `file:line` where that is enforced, or "not enforced";
+- what is checked: sign-in, role, that the record belongs to the caller, the size and type of an upload,
+  the shape of the input, and where user text is shown to others (escaped?);
+- what goes out: new calls to outside services and what data they send.
+Raise a finding only with a `file:line` and the caller who can do what they should not. A guess without
+both is not a finding: leave it out. Do not list style, performance or missing tests. Do not print a secret
+you see: name the file, line and kind.
+Report each finding on its own line as `FINDING: file:line, who can do what, what check is missing`.
+End the report with exactly this line:
+SECURITY: <n> findings
+(n is the number of FINDING lines; write `SECURITY: 0 findings` when there are none).
 """
 TRIAGE_BRIEF = """## What this check proves
 Turn the wave's check reports into one fix list. The reports are files under {repo}/.aos/reports; the
@@ -384,7 +433,8 @@ placeholder art where art is not ready. Before breadth, one item each sets up wh
 where the project lacks it: the UI tokens asset, the single Input Actions asset, and a one-page conventions
 file (names, folders). Later items name and use them. Breadth (more systems, content, polish) comes after.
 Every feature, unity-scene and unity-editor item that adds something a player uses says in its pass_mark
-how a player reaches it in PlayMode: from which scene, with which input, and what they see. One that adds
+how a player reaches it from the boot scene: which scene, which input, and what they see (an item that cannot run
+Unity shows it by reading the code, and the next play check confirms it in PlayMode). One that adds
 a player action also says what the player sees, hears and feels at once (within about 100 ms): a visible
 reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
@@ -541,6 +591,14 @@ DEFAULTS = {
                          "-p=Read the request in {brief_file} and answer it exactly as it asks."],
             "resume_args": ["--conversation", "{conv}"],
             "hooks": "agy",
+            # Dated list prices, USD per million tokens, used only to ESTIMATE a session's cost (the CLI reports
+            # none): the estimate goes to sessions.cost_est, never to cost_usd, and "est" marks these rows as
+            # shipped. A price you set here without "est" is treated as a real price and wins. Gemini cache-write
+            # prices change on 2027-01-12, so the input price stands in for them.
+            "prices_date": "2026-12-21",
+            "prices": {"gemini-4-neon": {"input": 3.0, "output": 15.0, "cache_read": 0.15, "est": True},
+                       "gemini-4-carbon": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "est": True},
+                       "gemini-4-hydrogen": {"input": 1.5, "output": 7.5, "cache_read": 0.075, "est": True}},
             "models_cmd": ["agy", "models"],
             "models": [],
             "prompt_via": "arg",
@@ -559,6 +617,14 @@ DEFAULTS = {
             # Codex resumes with a subcommand (`codex exec resume <id>`), not a flag: each run starts fresh.
             "resume_args": [],
             "effort_args": ["-c", "model_reasoning_effort={effort}"],
+            # The level Codex runs at when none is passed (stored as "medium (default)").
+            "default_effort": "medium",
+            # Dated list prices (see antigravity); an estimate only, for sessions.cost_est.
+            "prices_date": "2026-12-21",
+            "prices": {"gpt-6.3-astra": {"input": 8.0, "cache_read": 0.40, "output": 40.0, "est": True},
+                       "gpt-6.2-sol": {"input": 2.0, "cache_read": 0.10, "output": 10.0, "est": True},
+                       "gpt-6.1-terra": {"input": 1.0, "cache_read": 0.05, "output": 5.0, "est": True},
+                       "gpt-6-luna": {"input": 0.10, "cache_read": 0.01, "output": 0.50, "est": True}},
             # Levels AOS offers; each model's own list (from `codex debug models`) narrows it. "ultra" is left
             # out: it hands work to sub-agents of its own, outside AOS's scheduling.
             "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -607,7 +673,9 @@ DEFAULTS = {
     # row that queue nothing before AOS stops asking and tells you. goal_check: one read-only review compares
     # the goal with what was merged before it counts as done.
     "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
-                  "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True},
+                  "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True, "scene_fail_limit": 0,
+                  "routes_gate": False,
+                  "web_gates": False},      # web_gates: the landing checks' findings go to the next wave's plan (off: shown, not planned)
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
     "plan_budgets": {"reports": 6000, "dropped": 2000, "findings": 2500, "changes": 4000,
@@ -701,6 +769,13 @@ DEFAULTS = {
                                 report_commands=[LOOK_HELPER, BROWSE_HELPER]),
         "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
                                 about="Audit one small area for defects, with file:line citations"),
+        "security-review":  _tt("mid", "claude-sonnet-5-6", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
+                                about="Read-only check of what a wave added: every entry point, who may call it "
+                                      "and what is checked; findings with file:line and a named caller",
+                                brief=SECURITY_REVIEW_BRIEF,
+                                plan_notes="once at the end of a goal that adds sign-in, roles, payments, uploads, "
+                                           "user content shown to others or a new outside call: depends on the "
+                                           "items that built them and names their files."),
         "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-6",
                                 report=True, about="Look things up and report, with sources"),
         # The project survey (aos/survey.py): the agent changes no files; its final report is the PROJECT.md
@@ -735,7 +810,7 @@ DEFAULTS = {
                                 plan_notes=VGAC_PLAN_NOTES, plan_needs=["unity_project", "skill:vgac-unity-assets"]),
         "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Find and fix the cause of a failure that is not yet understood",
-                                plan_notes=DEBUGGING_PLAN_NOTES),
+                                brief=DEBUGGING_BRIEF, plan_notes=DEBUGGING_PLAN_NOTES),
         "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
                                 about="Screens and flows; follow with a visual-check item",
                                 allow_commands=[BROWSE_HELPER], plan_notes=UI_PLAN_NOTES),
@@ -810,7 +885,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 25,         # 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 29,         # 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -864,6 +939,10 @@ DEFAULTS = {
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
+    # Run after every landing, beside the Current look pictures (aos/screens.py). commands: each is run in the
+    # merged tree and a non-zero exit is a finding with the last lines of its output. Empty: nothing runs, and
+    # AOS names no scanner. They are commands, so the trust rule covers them (GATED), as batch_checks is.
+    "landing_checks": {"commands": []},
     # Checks run in an item's worktree after its session ends and before its targeted test, for example a build,
     # a typecheck or a lint: the same rules as the targeted test (allowed programs, no shell, the same timeout).
     # A real failure goes back to the same conversation with its output; a check that could not run is noted
@@ -1057,7 +1136,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
@@ -1233,6 +1312,13 @@ def tidy(data):
         gr["max_spend_usd"] = _number(gr.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)
         gr["idle_plan_minutes"] = _number(gr.get("idle_plan_minutes"), base["idle_plan_minutes"], 0, 1440, float)
         gr["idle_plan_limit"] = _number(gr.get("idle_plan_limit"), base["idle_plan_limit"], 1, 100, int)
+        gr["scene_fail_limit"] = _number(gr.get("scene_fail_limit"), base["scene_fail_limit"], 0, 100, int)
+        gr["routes_gate"] = bool(gr.get("routes_gate", base["routes_gate"]))
+        gr["web_gates"] = bool(gr.get("web_gates", base["web_gates"]))
+    lc = data.get("landing_checks")
+    if isinstance(lc, dict):
+        cmds = lc.get("commands")
+        lc["commands"] = [c.strip() for c in cmds if isinstance(c, str) and c.strip()] if isinstance(cmds, list) else []
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:
@@ -1327,6 +1413,18 @@ def _newer_claude_models(data):
                 vision[k] = CLAUDE_MODELS_V24.get(vision[k], vision[k])
 
 
+def _renew_briefs(data):
+    """task_types_version 27: the scene check and the playtest kit give fixed verdict lines. Each old block that
+    a stored brief holds is swapped for the new one, and text the owner added around it stays. Done first, so the
+    migrations below match the briefs as they match the current text."""
+    for tt in (data.get("task_types") or {}).values():
+        br = tt.get("brief") if isinstance(tt, dict) else None
+        if isinstance(br, str):
+            for old, new in ((SCENE_CHECK_BRIEF_V26, SCENE_CHECK_BRIEF), (PLAYTEST_BRIEF_KIT_V26, PLAYTEST_BRIEF_KIT)):
+                br = br.replace(old, new)
+            tt["brief"] = br
+
+
 class Config:
     def __init__(self, repo):
         self._saves = 0
@@ -1365,6 +1463,8 @@ class Config:
         if loaded_version < DEFAULTS["task_types_version"]:
             from . import skills
             installed = skills.discover(self.repo)
+            if loaded_version < 27:         # the scene check and playtest kit say fixed verdict lines
+                _renew_briefs(self.data)
             moved = self._migrated_packs() if loaded_version < 11 and self.data.get("packs") is None else None
             for name, tt in DEFAULTS["task_types"].items():
                 if name not in self.data["task_types"]:
@@ -1502,6 +1602,22 @@ class Config:
                         tt["plan_notes"] = new
             if loaded_version < 25:         # Opus and Sonnet 5.5 became 5.6; effort levels stay as set
                 _newer_claude_models(self.data)
+            if loaded_version < 26:         # one Unity start for several methods
+                for name, tt in self.data["task_types"].items():
+                    br = tt.get("brief") if isinstance(tt, dict) else None
+                    # Only a brief that is still the built-in text (the default, without --then) gets the line;
+                    # a brief the owner edited stays as it is.
+                    stock = (DEFAULTS["task_types"].get(name) or {}).get("brief")
+                    if (isinstance(br, str) and isinstance(stock, str) and "--then" not in br
+                            and br.count(UNITY_NO_QUIT) == 1 and br == stock.replace(UNITY_NO_QUIT + UNITY_THEN, UNITY_NO_QUIT)):
+                        tt["brief"] = br.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
+            if loaded_version < 28:         # debugging: the cause first (an empty brief only; the owner's stays)
+                tt = self.data["task_types"].get("debugging")
+                if isinstance(tt, dict):
+                    if not tt.get("brief"):
+                        tt["brief"] = DEBUGGING_BRIEF
+                    if tt.get("plan_notes") == DEBUGGING_PLAN_NOTES_V27:
+                        tt["plan_notes"] = DEBUGGING_PLAN_NOTES
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved

@@ -144,7 +144,7 @@ ses = lambda cost, **kw: e.store.insert("sessions", role=kw.pop("role", "impleme
 ses(1.25, work_item_id=mine)
 ses(0.5, work_item_id=retry)
 ses(0.25, role="orchestrator", about_item=mine)
-ses(None, work_item_id=mine)
+ses(None, work_item_id=mine, cost_est=0.125)
 ses(9.0, work_item_id=other)
 ses(7.0)
 merge(wave_items(r))
@@ -157,8 +157,8 @@ g = rows[0]
 hand = e.store.query("SELECT SUM(s.cost_usd) c, COUNT(*) n FROM sessions s JOIN work_items w ON s.work_item_id = w.id "
                      "WHERE w.plan_id IN (%s)" % ",".join("?" * len(r["plans"])), tuple(r["plans"]))[0]
 assert abs(g["cost_usd"] - (hand["c"] + 0.25)) < 1e-6 and abs(g["cost_usd"] - 2.0) < 1e-6, (g, hand)
-assert g["unpriced"] == 3 and g["sessions"] == 6 and g["waves"] == 3 and g["cost_est"] is None and not g["est"], g
-assert g["items_merged"] >= 3 and g["items_planned"] == 3, g
+assert g["unpriced"] == 3 and g["sessions"] == 6 and g["waves"] == 3 and abs(g["cost_est"] - 0.125) < 1e-9 and not g["est"], g
+assert abs(e.goal_run_spend(r) - g["cost_usd"]) < 1e-6 and g["items_merged"] >= 3 and g["items_planned"] == 3, g
 # An old database without the table opens and upgrades; its runs come back from the events, as estimates.
 import sqlite3  # noqa: E402
 from aos.store import Store  # noqa: E402
@@ -385,6 +385,27 @@ tick()                                            # both settled: the next wave 
 assert len(asked) == 2 and "Earlier waves are done" in asked[1], asked
 e.plan = real_plan
 
+# 12b. Free slots count per provider: the queued work waits for "rec", whose 2 slots are taken, while "oth" has
+# 3 free. The old total (2 + 3 against 2 running) called that starved; a free slot on "rec" itself is.
+for it in e.store.query("SELECT id FROM work_items WHERE status NOT IN ('merged','cancelled','reported')"):
+    e.store.update("work_items", it["id"], status="cancelled")
+c = e.cfg.data
+c["providers"]["rec"]["max_concurrent"] = 2
+c["providers"]["oth"] = dict(c["providers"]["rec"], max_concurrent=3)
+c["task_types"]["o"] = dict(c["task_types"]["t"], tiers={t: {"provider": "oth", "model": "m"} for t in ("cheap", "mid", "top")})
+e.cfg.update(c)
+sx = e.create_item("slots 1", "", "t", ["sx.py"], status="needs_input")
+sy = e.create_item("slots 1 wired", "", "t", ["sy.py"], status="queued")
+e.store.update("work_items", sy, depends_on=[sx])
+e._save_run = lambda r: None
+starved = lambda: GoalRunMixin._wave_starved(e, {"starved_since": time.time() - goalrun.STARVED_SECONDS - 1},
+                                               [("", e, 0, 0)], "('queued')")
+e._per_provider = lambda: {"rec": 2}
+assert not starved(), "no slot free on the provider the queued work goes to"
+e._per_provider = lambda: {"rec": 1, "oth": 0}
+assert starved(), "a free slot on its own provider"
+del e._save_run, e._per_provider
+
 # 13. The starting request goes to goal-run.md. From wave 2 on, a run with an epic names that file instead of
 # pasting the request; a run without an epic pastes it, cut at 1,500 characters with the file's path.
 if e.goal_run() and e.goal_run()["state"] in ("running", "planning"):
@@ -491,6 +512,82 @@ answer("GOAL: not met")
 assert card(), e._checks()
 e.goal_run_action("accept", card()[0]["check"])
 assert not card() and not e._checks() and not e.goal_run(), (e._checks(), e.goal_run())
+
+# A game project: wave 1 settles, its checks queue behind a busy lane for more than STARVED_SECONDS. No early
+# plan while they are out; once they report, wave 1 is judged once and the next plan reads the verdicts. Wave
+# 2's checks are its own; one failed and one cancelled do not hold the run, and a loop broken twice stops it.
+for it in e.store.query("SELECT id FROM work_items WHERE status NOT IN ('merged','cancelled','reported')"):
+    e.store.update("work_items", it["id"], status="cancelled")
+for t in goalrun.GATE_TYPES:
+    c["task_types"][t] = dict(c["task_types"]["t"], produces="report")
+e.cfg.update(c)
+e.packs_active = lambda: ["software", "game-unity"]
+e.plan_types = lambda status=None: {t: {"in": True} for t in c["task_types"]}
+e._why_waiting = lambda it, merged, per: "the unity lane is in use"
+asked.clear()
+e.plan = lambda goal: asked.append(goal)
+top = e.store.query("SELECT MAX(id) m FROM work_items")[0]["m"]
+f1 = e.create_item("story 14.1", "", "t", ["g1.py"], status="merged")
+e.goal_run_after_plan("Work through Epic 14", {"work_items": [], "next": {"done": False, "epic": "Epic 14",
+                      "remaining": ["14-2", "14-3"], "next_goal": "Story 14-2"}}, [f1], top)
+checked = lambda: [x["message"] for x in e.state()["events"] if " checked" in x["message"] and "Epic" not in x["message"]]
+seen = len(checked())
+
+
+def gate_of(after):
+    rows = e.store.query("SELECT id, task_type FROM work_items WHERE id > ? AND task_type IN "
+                         "('integration-check','playtest','triage') ORDER BY id", (after,))
+    for r in rows:
+        e.store.update("work_items", r["id"], status="queued")
+    return {r["task_type"]: r["id"] for r in rows}
+
+
+tick()
+gate = gate_of(f1)
+assert list(gate) == ["integration-check", "playtest", "triage"] and not asked, (gate, e.goal_run())
+for _ in range(2):
+    r = e.goal_run()
+    r["starved_since"] = time.time() - goalrun.STARVED_SECONDS - 1
+    e._save_run(r)
+    tick()
+assert not asked, "no early plan while the wave's checks are out"
+e.store.update("work_items", gate["integration-check"], status="reported", review="ROUTES: 1/1\nORPHANS: 0")
+e.store.update("work_items", gate["playtest"], status="reported", review="LOOP: broken\nFUN: 4")
+e.store.update("work_items", gate["triage"], status="reported", review="fix list")
+tick()
+assert len(checked()) - seen == 1 and "wave 1 checked" in checked()[0], checked()
+assert len(asked) == 1 and "checked the game after wave 1" in asked[0] and "LOOP: broken" in asked[0], asked
+f2 = e.create_item("story 14.2", "", "t", ["g2.py"], status="merged")
+e.goal_run_after_plan(asked[0], {"work_items": [], "next": {"done": False, "epic": "Epic 14", "remaining": ["14-3"],
+                                                           "next_goal": "Story 14-3"}}, [f2], gate["triage"])
+tick()
+gate2 = gate_of(f2)
+assert list(gate2) == ["integration-check", "playtest", "triage"], "wave 2 gets checks of its own"
+e.store.update("work_items", gate2["playtest"], status="reported", review="LOOP: broken\nFUN: 3")
+e.store.update("work_items", gate2["triage"], status="cancelled")
+e.store.update("work_items", gate2["integration-check"], status="failed")
+tick()
+assert len(checked()) - seen == 2 and "wave 2 checked" in checked()[0], checked()
+r = e.goal_run()
+assert r["state"] == "stopped" and "broken after wave 1 and again after wave 2" in r["why"], r
+assert len(asked) == 1, asked
+e.goal_run_action("dismiss")
+# A wave that planned all three checks itself: they are judged in the tick that plans the next wave.
+asked.clear()
+top = e.store.query("SELECT MAX(id) m FROM work_items")[0]["m"]
+own = [e.create_item("story 15.1", "", "t", ["g3.py"], status="merged")]
+own += [e.create_item(f"wave check {t}", "", t, status="queued") for t in goalrun.GATE_TYPES]
+for i, t in zip(own[1:], goalrun.GATE_TYPES):
+    e.store.update("work_items", i, status="reported", review="LOOP: broken\nFUN: 2" if t == "playtest" else "done")
+e.goal_run_after_plan("Work through Epic 15", {"work_items": [], "next": {"done": False, "epic": "Epic 15",
+                      "remaining": ["15-2"], "next_goal": "Story 15-2"}}, own, top)
+seen = len(checked())
+tick()
+assert len(checked()) - seen == 1 and "wave 1 checked" in checked()[0], checked()
+assert len(asked) == 1 and "checked the game after wave 1" in asked[0] and "LOOP: broken" in asked[0], asked
+e.goal_run_action("stop")
+e.goal_run_action("dismiss")
+e.plan = real_plan
 
 e.stopped = True
 print("goal runs: ok")

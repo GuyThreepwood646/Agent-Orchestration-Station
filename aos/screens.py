@@ -32,7 +32,35 @@ NOT_A_SCREEN = re.compile(r"(?:^|[^a-z])(?:sheets?|bursts?|frames?|diff|crops?|z
 MAX_EDGE = 1600
 HISTORY = 10            # pictures kept per screen
 SCREENS = 60            # screens kept; the one pictured longest ago goes first
+COMMAND_MINUTES = 5     # the most a landing_checks command may run (test_timeout_minutes, if less)
 SETTLE = 1.5            # seconds a page gets after loading before its picture is taken
+
+
+LOCAL_ORIGIN = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+")
+
+
+def _console_problems(out):
+    """[(signature, text)] for the console errors, page errors and failed requests in browse.py console's output.
+    The port of the dev server is left out of the signature: it differs from one landing to the next."""
+    found = []
+    for line in out.splitlines():
+        if line.startswith(("console error:", "page error:", "failed request:")):
+            text = line.strip()[:300]
+            found.append((LOCAL_ORIGIN.sub("", text), text))
+    return found
+
+
+def _a11y_problems(out):
+    """[(signature, text)] for the serious and critical violations in browse.py a11y's output."""
+    found, impact = [], ""
+    for line in out.splitlines():
+        head = re.match(r"([A-Z]+) \(\d+\):", line)
+        if head:
+            impact = head.group(1).lower() if head.group(1) in ("CRITICAL", "SERIOUS") else ""
+        elif impact and line.startswith("  ") and ": " in line:
+            rule = line.strip()
+            found.append((f"{impact}|{rule.split(':', 1)[0]}", f"{impact} accessibility violation {rule}"[:300]))
+    return found
 
 
 class Screens:
@@ -161,10 +189,16 @@ class ScreensMixin:
         dv = self.cfg["dev_server"]
         return bool((dv["command"] or "").strip() and dv["screens"]) and not self.local_mode
 
+    def _landing_wanted(self):
+        """Pictures, or the checks run after a landing (a dev server to look at, or commands to run)."""
+        dv = self.cfg["dev_server"]
+        return bool((dv["command"] or "").strip() or self.cfg["landing_checks"]["commands"]) and not self.local_mode
+
     def capture_screens_soon(self, wait=120):
-        """Picture the configured pages of the merged app, on a thread of its own. It never affects a batch: a
-        failure is only shown on the panel. wait: seconds to wait for the integration worktree to be free."""
-        if not self._screens_wanted() or self.stopped or self._draining or self.screens_busy:
+        """Picture the configured pages of the merged app and run the landing checks, on a thread of its own.
+        It never affects a batch: a failure is only shown on the panel or logged. wait: seconds to wait for
+        the integration worktree to be free."""
+        if not self._landing_wanted() or self.stopped or self._draining or self.screens_busy:
             return False
         self.screens_busy = True
         threading.Thread(target=self._capture_screens, args=(wait,), daemon=True).start()
@@ -186,21 +220,27 @@ class ScreensMixin:
             self.screens_busy = False
 
     def _picture_routes(self):
-        """Run the merged app in the integration worktree and picture each page. Returns what went wrong, or ""."""
+        """Run the merged app in the integration worktree, picture each page and run the landing checks.
+        Returns what went wrong with the pictures, or ""."""
         from .engine import INTEGRATION_BRANCH
         env = {**os.environ, **playwright_env(self.cfg)}
-        if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        dv = self.cfg["dev_server"]
+        routes = list(dv["screens"])
+        has_dev = bool((dv["command"] or "").strip())
+        browsers = bool(env.get("PLAYWRIGHT_BROWSERS_PATH"))
+        if routes and not browsers:
             return "No browsers folder is chosen: install Playwright from Requirements in Settings."
         head = git_ops.rev(self.repo, self.cfg["base_branch"])
         wt = self._integration_wt(head)
         git_ops.git(wt, "checkout", "-q", "-f", "-B", INTEGRATION_BRANCH, head)
         git_ops.git(wt, "clean", "-q", "-fd")
         prep = self._prepare_worktree(wt, "integration", os.path.join(self.logs, "prep-integration.log"), "integration")
-        self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
+        base, bad = None, []
+        if has_dev and browsers:
+            self._start_dev_server(0, wt, prep, os.path.join(self.logs, "dev-integration.log"))
+            base = self._dev_url(prep["info"]["ports"])
         env.update(prep["env"], AOS_DASHBOARD_PORT=str(self.dashboard_port()),
                    AOS_BROWSE_LOG=os.path.join(self.logs, "browse.log"))
-        base, bad = self._dev_url(prep["info"]["ports"]), []
-        routes = list(self.cfg["dev_server"]["screens"])
         os.makedirs(self.screens.folder, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix="tmp-", dir=self.screens.folder)
         try:
@@ -213,10 +253,82 @@ class ScreensMixin:
                     self.screens.add(route, saved.group(1), time.time(), head, "AOS")
                 else:
                     bad.append(f"{route}: {out.strip()[-200:] or 'no picture'}")
+            if not self.stopped:
+                self._landing_checks(base, routes, env, wt, tmp)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        self.log("batch", f"current look: pictured {len(routes) - len(bad)} of {len(routes)} page(s) at {head[:10]}")
+        if routes:
+            self.log("batch", f"current look: pictured {len(routes) - len(bad)} of {len(routes)} page(s) at {head[:10]}")
         return ("Not pictured: " + "; ".join(bad))[:600] if bad else ""
+
+    # ---- checks run by code after a landing (no model)
+    def _landing_checks(self, base, routes, env, wt, tmp):
+        """Console and accessibility checks of each page (/ when none is named), then landing_checks.commands.
+        What they find becomes findings (source "landing check") only when the last landing did not have it
+        (findings.raise_landing). A check that could not run is a log line, and leaves what the last landing
+        had alone. Runs on the capture thread: it never delays a landing or holds the scheduler's lock."""
+        try:
+            if base:
+                pages, found = routes or ["/"], {"console": [], "a11y": []}
+                ran = {"console": True, "a11y": True}
+                for route in pages:
+                    for check, parse in (("console", _console_problems), ("a11y", _a11y_problems)):
+                        if self.stopped:
+                            return
+                        if self._batch_waits():
+                            self.log("batch", "landing checks: a batch is waiting, the rest were skipped")
+                            return
+                        code, out = self._browse(check, urljoin(base, route), tmp, env)
+                        if code not in (0, 1):
+                            ran[check] = False
+                            self.log("batch", f"landing check {check} {route}: could not run: {out.strip()[-160:]}"[:300])
+                            continue
+                        found[check] += [(f"{route}|{sig}", f"{route}: {text}") for sig, text in parse(out)]
+                for check, label in (("console", "console"), ("a11y", "accessibility")):
+                    if ran[check]:
+                        self.raise_landing(label, found[check])
+            cmds = self.cfg["landing_checks"]["commands"]
+            if cmds:
+                failed, all_ran = [], True
+                for c in cmds:
+                    if self.stopped:
+                        return
+                    if self._batch_waits():
+                        self.log("batch", "landing checks: a batch is waiting, the rest were skipped")
+                        return
+                    try:
+                        p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True, encoding="utf-8",
+                                           errors="replace", timeout=min(COMMAND_MINUTES, self.cfg["test_timeout_minutes"]) * 60,
+                                           creationflags=NO_WINDOW, env=env)
+                    except subprocess.TimeoutExpired:
+                        all_ran = False
+                        self.log("batch", f"landing check command timed out: {c}"[:300])
+                        continue
+                    if p.returncode != 0:
+                        tail = " / ".join((p.stdout + p.stderr).strip().splitlines()[-3:])[-240:]
+                        failed.append((f"{c}|{p.returncode}", f"`{c}` exited {p.returncode}: {tail}"))
+                if all_ran:
+                    self.raise_landing("command", failed)
+        except Exception as e:                              # noqa: BLE001
+            self.log("batch", f"landing checks: {e}"[:300])
+
+    def _batch_waits(self):
+        """True when work is ready to merge: the next batch needs the lock these checks hold, so they stop."""
+        try:
+            return bool(self.store.query("SELECT id FROM work_items WHERE status='ready' LIMIT 1"))
+        except Exception:                                   # noqa: BLE001
+            return False
+
+    def _browse(self, cmd, url, cwd, env):
+        """(exit code, output) of one browse.py console or a11y run; code None when it could not start or ran out of time."""
+        argv = [sys.executable, "-X", "utf8", os.path.join(os.path.dirname(os.path.abspath(__file__)), "browse.py"),
+                cmd, url]
+        try:
+            p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=90, creationflags=NO_WINDOW)
+        except subprocess.TimeoutExpired:
+            return None, "the page took too long"
+        return p.returncode, p.stdout + p.stderr
 
     def _shoot(self, url, cwd, env):
         """browse.py's output for one picture of url, saved under cwd."""

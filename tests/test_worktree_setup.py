@@ -116,7 +116,7 @@ i0 = e.create_item("add plain", task_type="t", files=["a.py"])
 wait(e, lambda: e.store.get("work_items", i0)["status"] in ("ready", "review"))
 c0 = call_for("add plain")
 assert c0["env"]["PORT"] is None and c0["env"]["npm_config_cache"] is None and not c0["brief_ports"], c0
-assert not c0["dotenv"] and e.store.get("sessions", e.store.get("work_items", i0)["session_id"])["prep"] == ""
+assert not c0["dotenv"] and set(json.loads(e.store.get("sessions", e.store.get("work_items", i0)["session_id"])["prep"])) == {"wt_start"}
 assert installs() == [] and e.wt_setup_view()["worktrees"] == []
 e._free_worktree(e.store.get("sessions", e.store.get("work_items", i0)["session_id"]), keep_branch=False)
 

@@ -572,6 +572,7 @@
   <section id="machinePanel">
     <h2>Machine <span class="info" tabindex="0" role="img" aria-label="How busy this PC is. AOS starts a new agent only when there is enough free CPU, memory and graphics memory for it. The amber mark on a bar is what running agents have set aside." data-tip="How busy this PC is. AOS starts a new agent only when there is enough free CPU, memory and graphics memory for it. The amber mark on a bar is what running agents have set aside."></span></h2>
     <div class="meters" id="meters"></div>
+    <div id="limitLine" class="muted" style="margin-top:10px;font-size:13px"></div>
     <div id="services" style="margin-top:10px;font-size:13px"></div>
   </section>
 
@@ -743,6 +744,7 @@
     <section><h2>Effort watch</h2>
       <div class="muted" style="font-size:12px;margin-bottom:4px">A fleet-wide sign only. Output tokens per assistant reply, by model and the effort it was launched with, against the window before. A fall at the same model and effort may mean a silent effort downgrade. It proves nothing about one session, and AOS takes no action on it. Only Claude sessions that ran in stream-json mode are counted.</div>
       <div id="metEffortWatch" class="tablewrap"></div></section>
+    <div id="measBody"></div>
     <section><h2>How work went, by task type (all time) <span class="info" tabindex="0" role="img" aria-label="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge." data-tip="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge."></span></h2>
       
       <div id="repSummary" class="tablewrap"></div></section>
@@ -1439,6 +1441,13 @@ function needCard(e) {
       btns = ruleBtns(e.p);
     }
     if (e.kind === "rules_review") btns = `<button class="b primary" onclick="post('/api/records/review', {yes: true}).then(() => toast('The orchestrator is reviewing the rules. Its findings come as proposals.'))">Review the rules</button> <button class="b" onclick="post('/api/records/review', {yes: false})">Not now</button>`;
+    if (e.kind === "kept_rules") {
+      keptKeys[e.key] = e.keys;
+      body = `<div class="muted" style="margin-top:4px">Kept for ${esc(e.packs)}:</div>`
+        + e.rules.map(r => `<div style="margin-top:2px">- ${esc(r.text)} <span class="muted">(${esc(r.project)}, ${esc(r.date)})</span></div>`).join("")
+        + `<div class="muted" style="margin-top:4px">Adopt sends each rule to this project's rule proposals, where you approve or reject it. Nothing enters the rules by itself.</div>`;
+      btns = `<button class="b primary" onclick="keptAnswer('${esc(e.key)}', true)">Adopt</button> <button class="b" onclick="keptAnswer('${esc(e.key)}', false)">Not now</button>`;
+    }
     if (e.kind === "requirement") {
       body = (e.link ? `<div style="margin-top:4px">Get it: <a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.link)}</a></div>` : "")
         + (e.command ? `<div style="margin-top:4px"><span class="mono">${esc(e.command)}</span></div>` : "")
@@ -1459,6 +1468,7 @@ function needCard(e) {
     }
     if (e.kind === "jira_auth") btns = `<button class="b primary" onclick="openSet('jira')">Open Settings</button> <button class="b" onclick="post('/api/jira/dismiss').then(() => toast('Dismissed.'))">Dismiss</button>`;
     if (e.kind === "guard_old_claude") btns = `<button class="b primary" onclick="post('/api/guard/update').then(() => toast('Updating Claude Code in the background.'))">Update Claude Code</button> <button class="b" onclick="post('/api/guard/decline').then(() => toast('Running without it.'))">Run without it</button>`;
+    if (e.kind === "codex_unguarded") btns = `<button class="b primary" onclick="post('/api/codex/move').then(j => toast(j.moved && j.moved.length ? 'Moved: ' + j.moved.join(', ') + '.' : 'No guarded provider to move them to.'))">Move these tiers</button> <button class="b" onclick="post('/api/codex/keep').then(() => toast('Kept. The card stays away for these tiers.'))">Keep</button>`;
     if (e.kind === "provider_missing") btns = `<button class="b primary" onclick="openSet('tools')">Open Settings</button>`;
     if (e.kind === "batch_untracked") {
       const list = (t, xs, n) => xs.length ? `<details style="margin-top:4px"><summary class="muted">${t} (${n})</summary><div class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${xs.map(esc).join("\n")}${n > xs.length ? esc(`\n... and ${n - xs.length} more`) : ""}</div></details>` : "";
@@ -2739,9 +2749,71 @@ async function loadMetrics() {
   $("#metModelChecks").innerHTML = (m.model_checks || []).length ? `<h3>Wrong model served</h3><table><thead><tr><th>Asked model</th><th>Role</th><th class="num">Sessions</th><th class="num">Mismatches</th><th class="num">Corrections</th><th>Served instead</th></tr></thead><tbody>` +
     m.model_checks.map(r => `<tr><td class="mono">${esc(r.model)}</td><td>${esc(r.role)}</td><td class="num">${r.sessions}</td><td class="num">${r.mismatches}</td><td class="num">${r.corrections}</td><td class="mono">${esc(r.served || "")}</td></tr>`).join("") + `</tbody></table>` : "";
 }
-$("#metHours").onchange = loadMetrics;
+// ---- Measures: plan limit use, effort, estimated cost, preparation, waits, goal runs and planner raises
+// (/api/measures, read only while Reports is open). A figure with no data says so; an estimate says so.
+const pct1 = x => x == null ? "" : (Math.round(x * 10) / 10) + "%";
+const hrs1 = x => x == null ? "" : x >= 10 ? Math.round(x) + " h" : (Math.round(x * 100) / 100) + " h";
+function measuresHtml(m) {
+  const money = v => usd(v) || "$0.00";
+  const none = t => `<div class="empty">${t}</div>`;
+  const table = (heads, rows) => `<table><thead><tr>${heads.map(h => `<th${h[1] ? ' class="num"' : ""}>${h[0]}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  const sec = (id, title, note, body) => `<section id="${id}"><h2>${title}</h2>${note ? `<div class="muted" style="font-size:12px;margin-bottom:4px">${note}</div>` : ""}<div class="tablewrap">${body}</div></section>`;
+  const td = (v, c) => `<td${c ? ` class="${c}"` : ""}>${v}</td>`;
+  const lim = m.limits;
+  let h = "";
+  h += sec("measFive", "Plan limit use", "How far the account's five-hour window rose while each session ran (its last reading less its first), from Claude subscription logs. The reading is the whole account's, so sessions running side by side each show the others' use too: read it as the window's rise during a session, not what the session used. A session without both a first and a last reading is counted but left out of the figures." +
+    (lim ? ` Latest reading: five-hour ${pct1(lim.five_hour == null ? null : lim.five_hour * 100) || "no data"}, seven-day ${pct1(lim.seven_day == null ? null : lim.seven_day * 100) || "no data"}.` : " No session has a plan limit reading yet."),
+    m.five_hour.some(r => r.with_data) ? table([["Task type"], ["Provider"], ["Model"], ["Sessions", 1], ["With a reading", 1], ["Mean rise per session", 1], ["Median rise per session", 1]],
+      m.five_hour.filter(r => r.with_data).map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.provider))}${td(esc(r.model), "mono")}${td(r.sessions, "num")}${td(r.with_data, "num")}${td(pct1(r.mean_pct), "num")}${td(pct1(r.median_pct), "num")}</tr>`))
+      : none("No plan limit readings in this time range."));
+  h += sec("measEffort", "Effort by task type and model", "Effort empty or \"default\" means none was set. First-try rate is the same as under \"First try by starting tier\": over finished chains (merged, or a start sent back or dropped), those that merged with every later attempt a hiccup retry; the chain is counted under the model and effort of its first attempt. Items and merged count every attempt. Cost per landed item counts priced sessions only.",
+    m.effort.length ? table([["Task type"], ["Model"], ["Effort"], ["Items", 1], ["Merged", 1], ["Finished starts", 1], ["First-try rate", 1], ["List price", 1], ["Per landed item", 1]],
+      m.effort.map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.model), "mono")}${td(esc(r.effort))}${td(r.items, "num")}${td(r.merged, "num")}${td(r.finished_starts, "num")}${td(rate(r.first_try_rate), "num")}${td(r.unpriced === r.sessions ? '<span class="muted">no price</span>' : money(r.cost) + (r.unpriced ? ` <span class="muted">+${r.unpriced} unpriced</span>` : ""), "num mono")}${td(r.cost_per_landed == null ? "" : money(r.cost_per_landed), "num mono")}</tr>`))
+      : none("No implementer sessions in this time range."));
+  h += sec("measEst", "Estimated cost", "An estimate at the provider's list price of the date shown, for CLIs that report no cost. It is not added to the list price above.",
+    m.estimates.length ? table([["Provider"], ["Model"], ["Sessions", 1], ["Estimated cost", 1], ["List price of"]],
+      m.estimates.map(r => `<tr>${td(esc(r.provider))}${td(esc(r.model), "mono")}${td(r.sessions, "num")}${td("~" + money(r.cost_est) + " (estimate)", "num mono")}${td(esc(r.prices_date) || '<span class="muted">date unknown</span>')}</tr>`))
+      : none("No estimated costs in this time range."));
+  const pr = m.prep, steps = ["move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s"], names = {move_s: "Move", switch_s: "Switch", clean_s: "Clean", lfs_s: "LFS", pristine_s: "Pristine", copy_s: "Copy"};
+  h += sec("measPrep", "Worktree preparation", "Starts that reused a worktree, copied one or took a lane; median seconds per step (a step that did not run is left out).",
+    pr ? `<div style="margin-bottom:6px">${Object.entries(pr.how).map(([k, v]) => `${esc(k)}: <b>${v}</b>`).join(", ")} of ${pr.starts} starts${pr.reuse_failed ? `; ${pr.reuse_failed} failed to reuse` : ""}</div>` +
+      table(steps.map(k => [names[k], 1]), [`<tr>${steps.map(k => td(pr.median_s[k] == null ? '<span class="muted">not run</span>' : pr.median_s[k] + " s (" + pr.steps_run[k] + ")", "num")).join("")}</tr>`])
+      : none("No starts with preparation figures in this time range."));
+  h += sec("measWaits", "Queued hours by reason", "Hours items waited in the queue, by the reason recorded for each stretch, and task type.",
+    m.waits.length ? table([["Reason"], ["Task type"], ["Hours", 1]], m.waits.map(r => `<tr>${td(esc(r.reason))}${td(esc(r.task_type))}${td(hrs1(r.hours), "num")}</tr>`))
+      : none("No queue waits recorded in this time range."));
+  h += sec("measGoals", "Goal runs", "One line per goal run. Rows marked rebuilt were made from the events, so their figures are estimates by time.",
+    m.goals.length ? table([["Started"], ["Goal"], ["State"], ["Waves", 1], ["Planned", 1], ["Merged", 1], ["Came back", 1], ["Sessions", 1], ["List price", 1], ["Estimated cost", 1], ["Hours", 1]],
+      m.goals.map(g => `<tr>${td(when(g.started))}${td(esc(g.goal || g.epic || ""))}${td(esc(g.state) + (g.est ? ' <span class="muted">(rebuilt)</span>' : ""))}${td(g.waves ?? "", "num")}${td(g.items_planned ?? "", "num")}${td(g.items_merged ?? "", "num")}${td(g.came_back ?? "", "num")}${td(g.sessions ?? "", "num")}` +
+        `${td(g.cost_usd == null ? '<span class="muted">no price</span>' : money(g.cost_usd) + (g.unpriced ? ` <span class="muted">+${g.unpriced} unpriced</span>` : ""), "num mono")}${td(g.cost_est == null ? "" : "~" + money(g.cost_est) + " (estimate)", "num mono")}${td(g.hours_elapsed == null ? "" : hrs1(g.hours_elapsed), "num")}</tr>`))
+      : none("No goal runs in this time range."));
+  const rz = m.raises, rl = {raised: "Raised by the planner", default: "Default tier"};
+  h += sec("measRaises", "Planner-raised starts", "Evidence only: chains the planner started above the default tier against chains that started on it. No advice is drawn from it.",
+    rz.raised.starts + rz.default.starts ? table([["Start"], ["Chains", 1], ["Merged", 1], ["First try", 1], ["First-try rate", 1], ["List price", 1]],
+      ["raised", "default"].map(k => `<tr>${td(rl[k])}${td(rz[k].starts, "num")}${td(rz[k].merged, "num")}${td(rz[k].first_try, "num")}${td(rate(rz[k].first_try_rate), "num")}${td(money(rz[k].cost) + (rz[k].unpriced ? ` <span class="muted">+${rz[k].unpriced} unpriced</span>` : ""), "num mono")}</tr>`))
+      : none("No chains started in this time range."));
+  return h;
+}
+async function loadMeasures() {
+  if (!reportsReady()) return;
+  const m = await (await fetch(q("/api/measures") + "&hours=" + $("#metHours").value)).json();
+  setHTML("#measBody", measuresHtml(m));
+}
+// The Machine panel's plan limit line: one short lookup at most once a minute.
+let limitAt = 0;
+async function loadLimits() {
+  if (Date.now() - limitAt < 60000 || !S) return;
+  limitAt = Date.now();
+  try {
+    const l = (await (await fetch(q("/api/limits"))).json()).now;
+    $("#limitLine").textContent = !l ? "Plan limit: no reading yet." :
+      `Plan limit at the last reading (${when(l.ts)}): five-hour ${l.five_hour == null ? "no data" : Math.round(l.five_hour * 100) + "%"}, seven-day ${l.seven_day == null ? "no data" : Math.round(l.seven_day * 100) + "%"}.`;
+  } catch (e) {}
+}
+$("#metHours").onchange = () => { loadMetrics(); loadMeasures(); };
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadMetrics);
-$("#repRefresh").onclick = () => { loadReports(); loadMetrics(); };
+document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadMeasures);
+$("#repRefresh").onclick = () => { loadReports(); loadMetrics(); loadMeasures(); };
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadReports);
 $("#chatSend").onclick = sendChat;
 // Enter sends; Ctrl+Enter (or Shift+Enter) starts a new line.
@@ -2864,6 +2936,7 @@ function renderMeters(h, r, sessions, tail) {
   if (!h.gpus.length) m += `<div class="muted">No NVIDIA GPU found. Local models will run on CPU.</div>`;
   if (tail) m += tail;
   setHTML("#meters", m);
+  loadLimits();
 }
 
 function renderServices() {
@@ -3056,7 +3129,7 @@ function renderWork(full, runningS) {
   // How preparing the worktree went (copied files, install, ports), and its install log.
   const prepLine = i => {
     let p = null; try { p = i.prep ? JSON.parse(i.prep) : null; } catch (e) {}
-    if (!p) return "";
+    if (!p || !Object.keys(p).some(k => k !== "wt_start")) return "";     // a start log alone is no setup
     const bits = [];
     if (p.ran) bits.push(`install ${p.ok ? "passed" : "failed"} in ${p.secs} s`); else if (p.ok) bits.push("install not needed");
     if (p.copied) bits.push(`${p.copied} file(s) copied`);
@@ -3720,7 +3793,7 @@ async function refreshOnce() {
       S.sessions.forEach(s => s.usage = usage[s.id] || null);
     } else S = j;
     render(false);
-    if (reportsPending && curTab === "reports") { reportsPending = false; loadReports(); loadMetrics(); }
+    if (reportsPending && curTab === "reports") { reportsPending = false; loadReports(); loadMetrics(); loadMeasures(); }
     if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
   } catch (e) {
     // No answer at all, or a server error: AOS is down or restarting. A 4xx (say, a repo that is not
@@ -4387,19 +4460,37 @@ function ruleBody(p) {
     + (p.trimming ? `<div class="muted">The orchestrator is folding it in. You see the result before it is written.</div>` : "")
     + (t.error ? `<div class="warn">Trimming failed: ${esc(t.error)}</div>` : "");
 }
+// "Also keep for other projects": off by default. The ticks live in the page (keepTicks), so a card drawn again
+// on a poll keeps them; a proposal's tick is cleared once it is decided.
+const keepTicks = new Set();
+function keepSet(id, on) { if (on) keepTicks.add(id); else keepTicks.delete(id); }
+function keepBox(p) { return `<label class="muted" style="display:block;margin-bottom:4px"><input type="checkbox" data-keep="${p.id}"${keepTicks.has(p.id) ? " checked" : ""} onchange="keepSet(${p.id}, this.checked)"> Also keep for other projects</label>`; }
+function keepTicked(id) { return keepTicks.has(id); }
 function ruleBtns(p) {
-  if (p.trim && p.trim.text) return `<button class="b primary" onclick="ruleAction(${p.id}, 'write', ${p.trim.ts})">Write this version</button> <button class="b" onclick="ruleAction(${p.id}, 'discard')">Discard it</button>`;
+  if (p.trim && p.trim.text) return keepBox(p) + `<button class="b primary" onclick="ruleAction(${p.id}, 'write', ${p.trim.ts})">Write this version</button> <button class="b" onclick="ruleAction(${p.id}, 'discard')">Discard it</button>`;
   const trimFirst = p.over || !p.applies;
-  return (p.applies ? `<button class="b${trimFirst ? "" : " primary"}" onclick="decideProposal(${p.id}, true)">Approve</button> ` : "")
+  return (p.applies ? keepBox(p) : "")
+    + (p.applies ? `<button class="b${trimFirst ? "" : " primary"}" onclick="decideProposal(${p.id}, true)">Approve</button> ` : "")
     + (p.trimming ? "" : `<button class="b${trimFirst ? " primary" : ""}" title="The orchestrator folds it into the existing rules within the size budget. You see the result before it is written." onclick="ruleAction(${p.id}, 'trim')">Trim and approve</button> `)
     + `<button class="b" onclick="decideProposal(${p.id}, false)">Reject</button>`;
 }
 async function ruleAction(id, action, trim) {
-  await post("/api/records/proposal", {id, action, trim});
+  await post("/api/records/proposal", {id, action, trim, keep: keepTicked(id)});
+  if (action === "write" || action === "discard") keepTicks.delete(id);
   if (action === "trim") toast("The orchestrator is folding it in. The result waits in Needs you.");
   if (curTab === "records") loadRecords();
 }
-async function decideProposal(id, approve) { await post("/api/records/proposal", {id, approve}); if (curTab === "records") loadRecords(); }
+async function decideProposal(id, approve) {
+  await post("/api/records/proposal", {id, approve, keep: approve && keepTicked(id)});
+  keepTicks.delete(id);
+  if (curTab === "records") loadRecords();
+}
+// Kept rules from other projects: the card's keys stay here, so the page never puts a rule's text into a button.
+const keptKeys = {};
+async function keptAnswer(card, adopt) {
+  await post("/api/records/kept", {adopt, keys: keptKeys[card] || []});
+  toast(adopt ? "Adopted: each rule waits in Needs you as a proposal for you to approve." : "Set aside: this project will not be asked about these rules again.");
+}
 async function loadRecords() {
   let r;
   try { r = await (await fetch(q("/api/records"))).json(); } catch (e) { return; }

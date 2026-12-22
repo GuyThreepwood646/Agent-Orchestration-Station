@@ -72,7 +72,13 @@ PROVIDER_REQUIREMENTS = {
 WEB_PLAN_NOTES = """Split a screen change into a ui item and a visual-check item that depends on it, so the
 screen is judged in a browser by another session than the one that built it. Put user-flow tests in e2e
 items, one flow each. Route a package change to a dependency item and a schema change to a migration item
-instead of folding them into a feature."""
+instead of folding them into a feature.
+An item that adds sign-in, roles, payments, uploads, user content shown to other users or a new call to an
+outside service says in its pass_mark who may do the action and what proves that others cannot."""
+# Added to the web note only when the project has that task type (plan_notes_text).
+SECURITY_REVIEW_NOTE = """A goal with any of these ends with one security-review item that depends on the items
+that built them."""
+SECURITY_REVIEW_TYPE = "security-review"
 
 from .config import GAME_PLAN_NOTES  # noqa: E402  (config does not import packs at module level)
 
@@ -82,7 +88,7 @@ PACKS = {
         "about": "Ordinary code: features, fixes, tests, refactors, screens, reviews and build files. Always on.",
         "types": ["feature", "bugfix", "tests", "refactor", "design", "docs", "trivial", "debugging",
                   "code-review", "research", "build-config", "ui", "visual-check", "feature-review", "migration",
-                  "dependency", "survey"],
+                  "dependency", "survey", "security-review"],
         "skills": {**{t: ["senior-fullstack-engineer"] for t in
                       ("feature", "bugfix", "refactor", "debugging", "tests", "code-review", "migration",
                        "dependency")},
@@ -300,6 +306,15 @@ def suggested(task_type, active):
                 if s not in out:
                     out.append(s)
     return out
+
+
+def plan_notes_text(name, task_types):
+    """The planner note of one pack, stripped. The web note also tells the planner to end a goal with a
+    security-review item, but only when the project's task types (a dict or a list of names) include that type."""
+    body = (PACKS[name].get("plan_notes") or "").strip()
+    if body and name == "web" and SECURITY_REVIEW_TYPE in task_types:
+        body += "\n" + SECURITY_REVIEW_NOTE
+    return body
 
 
 def generated(active):

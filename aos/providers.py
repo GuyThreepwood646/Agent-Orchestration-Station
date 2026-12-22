@@ -126,7 +126,7 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 - First line, exactly one of: `STATUS: complete`, `STATUS: partial - <what is missing>` or
   `STATUS: blocked - <on what>`. partial: part of the pass mark is not met, and it comes back to you.
   blocked: you cannot go on until something outside this item changes (a question for the user still
-  takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).
+  takes its QUESTION: line, and a file outside your claim its NEEDS_FILE line).{report_extra}
 - Then one line per pass-mark condition: met at file:line, or not met and why.
 - If your brief lists findings from an earlier attempt, numbered: one line per finding, numbered the
   same, `N. fixed at file:line` or `N. not changed: reason`.
@@ -141,6 +141,11 @@ item, its pass mark, the files you are cleared to change and its checks are at t
 {writing_tests}{background}"""
 
 # Added to rule 2 only for a session that is barred from Unity in a Unity project.
+BARRED_STATUS_RULE = "A check you are barred from running never makes the item partial; it goes under NOT RUN HERE."
+RESULT_FAIL_RULE = ("A fourth first line, for run items only: `STATUS: complete - result FAIL: <the first failing check>` "
+                    "when the item asked you to run something and report, you ran it on the final code, and the failure "
+                    "is in the game or in files outside this item. For a run item, a failing result with its evidence "
+                    "meets the pass mark. Name each failure on a FINDING: line.")
 NOT_RUN_RULE = ("A check you cannot run for that reason goes under your report's first line as `NOT RUN HERE: "
                 "<what> - <why>; settled by <file or log>: <value or sight>`, then `OTHER GAPS: none` or what you "
                 "could still have done.")
@@ -408,9 +413,10 @@ Decide:
   to act on without asking: the file and line, how it breaks, what to do instead and what to re-check.
   An unchanged caller that still works is not a finding.
 Do not send back for style preferences.
+A run item that reports result FAIL is judged on whether the run and the evidence are sound, not on the result.
 Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
 implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
-back as its own item. So apart from check 4, never send back only because something is unproven or untested. If reading
+back as its own item. So apart from check 4 and the fix rule in the review rules (a fix with no traced cause and no `CAUSE: not proven` line), never send back only because something is unproven or untested. If reading
 finds no defect, accept, and say in the summary what the batch's test run should confirm.
 
 Reply with ONLY a JSON object, no prose and no code fence:
@@ -457,6 +463,27 @@ Reply with ONLY the JSON verdict described above.
 
 # The item part of a review when the session changed no file and claimed the work was already done:
 # there is no diff, so the reviewer judges the claim against the repository.
+REVIEW_CLAIM_SECTION = """## This review is of a claim, not a change
+The session changed no file and reported ALREADY DONE. There is no diff, so the checks of a change do not
+apply: judge the claim. Read-only, in this worktree:
+- For each ALREADY DONE claim in the report, open the file at the file:line it cites and check that it does
+  what the claim says. A claim with no file:line, or that does not hold there, is not proven: send_back.
+- Check the pass mark and the ticket (when one is named above) point by point. send_back, kind "spec", if
+  either asks for something the report calls not done, left undone, out of scope or a follow-up, or if
+  part of what they ask for is not covered by any claim.
+- send_back with kind "scope" instead when the claim holds but the item's own scope is wrong (the
+  description or pass mark asks for the wrong thing).
+- accept only when every point of the pass mark (and the ticket) is shown to be done at the cited place.
+Findings are numbered, each naming the claim, what is missing and what to do."""
+
+REVIEW_RUN_SECTION = """## This review is of a run, not a change
+The item names no file to change and the session changed none. There is no diff, so the checks of a change do not apply: judge the run. Read-only, in this worktree:
+- Check the pass mark point by point against the report and the evidence kept for this item: what was run, on which code, and what it showed. A point with no result or evidence is not met: send_back.
+- A failing result with its evidence meets the pass mark of a run item: judge whether the run and the evidence are sound, not the result.
+- send_back too when the item asks for a change to a file and none was made.
+Findings are numbered, each naming the point, what is missing and what to do."""
+
+
 REVIEW_ITEM_DONE = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.
 
@@ -469,18 +496,7 @@ Type: {task_type}. Attempt {round} on this tier.
 {files}
 {tickets}
 
-## This review is of a claim, not a change
-The session changed no file and reported ALREADY DONE. There is no diff, so the checks of a change do not
-apply: judge the claim. Read-only, in this worktree:
-- For each ALREADY DONE claim in the report, open the file at the file:line it cites and check that it does
-  what the claim says. A claim with no file:line, or that does not hold there, is not proven: send_back.
-- Check the pass mark and the ticket (when one is named above) point by point. send_back, kind "spec", if
-  either asks for something the report calls not done, left undone, out of scope or a follow-up, or if
-  part of what they ask for is not covered by any claim.
-- send_back with kind "scope" instead when the claim holds but the item's own scope is wrong (the
-  description or pass mark asks for the wrong thing).
-- accept only when every point of the pass mark (and the ticket) is shown to be done at the cited place.
-Findings are numbered, each naming the claim, what is missing and what to do.
+{section}
 
 ## The implementer's report
 {report}
@@ -870,7 +886,10 @@ def fault(provider, text):
         said = str(end.get("result") or end.get("api_error") or "")[:300]
         if end.get("api_error_status") == 429 or end.get("api_error") == "usage_limit_reached":
             return {"kind": "limit", "until": resets if isinstance(resets, (int, float)) else None, "line": said}
-        if end.get("api_error_status") is None and any(
+        status = end.get("api_error_status")
+        if isinstance(status, int) and 500 <= status <= 599:      # the service is down: a connection, held briefly
+            return {"kind": "connection", "until": None, "line": said}
+        if status is None and any(
                 w in f"{end.get('api_error')} {said}"
                 for w in ("Unable to connect", "Can't reach", "connection_failed", "Request timed out")):
             return {"kind": "connection", "until": None, "line": said}
@@ -1172,10 +1191,50 @@ def parse_output(text):
             pass
     if result is None and saw_json:
         # Agent CLIs such as Antigravity may end without a final message; say what they did instead.
-        result = "(no final message from the CLI)" + (" Tools used: " + ", ".join(tools) if tools else "")
+        result = NO_FINAL_MESSAGE + (" Tools used: " + ", ".join(tools) if tools else "")
     if result is None:
         result = text
     return result, conv
+
+
+NO_FINAL_MESSAGE = "(no final message from the CLI)"
+
+
+def no_final_message(result):
+    """True when a parsed result is only the stand-in parse_output writes for a JSON run that ended with no answer."""
+    return (result or "").startswith(NO_FINAL_MESSAGE)
+
+
+def refused_action(text):
+    """What an Antigravity run was refused, as "read_file on <path>", when its result line carries denied_actions
+    and an empty response (headless mode cannot ask, so the run ended with nothing), else "". The path is the one
+    the last failed call of that tool named; none is shown when the log has none."""
+    refused, tool_path = "", {}
+    for line in strip_terminal_codes(text or "").splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        su = obj.get("step_update")
+        if isinstance(su, dict) and su.get("step_type") == "tool" and su.get("state") == "ERROR":
+            params = (su.get("tool_info") or {}).get("parameters") or {}
+            path = next((str(v) for k, v in params.items() if k in ("Path", "AbsolutePath", "path", "file_path")), "")
+            if path:
+                tool_path[su.get("tool_name")] = path
+        res = obj.get("result")
+        if obj.get("event") == "result" and isinstance(res, dict):
+            denied = res.get("denied_actions")
+            if isinstance(denied, list) and denied and isinstance(denied[0], dict) \
+                    and not str(res.get("response") or "").strip():
+                action = str(denied[0].get("action") or denied[0].get("display_name") or "an action")
+                refused = f"{action} on {tool_path[action]}" if action in tool_path else action
+            else:
+                refused = ""
+    return refused
 
 
 def reports_json(provider):
@@ -1233,9 +1292,14 @@ def parse_usage(text):
     Antigravity ends with a result carrying usage (no cost). Text-mode CLIs (Ollama) report nothing.
     Also "turns" (the model turns Claude's result event counts; the key is absent for other CLIs) and
     "rate_limits" (how many rate_limit_event lines reported a status other than "allowed"; the key is absent
-    when there were none). Callers read both with .get()."""
+    when there were none). Callers read both with .get().
+    Plan limit use (Claude on a subscription): "util_5h_first", "util_5h_last", "util_7d_first", "util_7d_last"
+    (fractions 0 to 1, the first and last the rate_limit_event lines gave for the five-hour and seven-day windows)
+    and "limit_worst" (the worst status seen); each key is absent when the log has no such figure.
+    Antigravity's output_tokens already include its thinking, so it is stored as it is."""
     best, codex = None, None
     rate_limits = 0
+    util, worst = {}, None
     for line in strip_terminal_codes(text).splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -1249,6 +1313,16 @@ def parse_usage(text):
             status = info.get("status") if isinstance(info, dict) else None
             if isinstance(status, str) and status and status != "allowed":
                 rate_limits += 1
+            if isinstance(info, dict):
+                wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {}
+                for key, name in (("5h", "five_hour"), ("7d", "seven_day")):
+                    w = wins.get(name)
+                    v = w.get("utilization") if isinstance(w, dict) else None
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        util.setdefault(key, [v, v])[1] = v
+                    for st in (w.get("status") if isinstance(w, dict) else None, status):
+                        if isinstance(st, str) and st and LIMIT_RANK.get(st, 2) > LIMIT_RANK.get(worst, -1):
+                            worst = st
             continue
         if obj.get("type") == "turn.completed" and isinstance(obj.get("usage"), dict):
             # Codex: one per turn; cached_input_tokens is part of input_tokens. No cost is reported.
@@ -1268,7 +1342,7 @@ def parse_usage(text):
             best = {"input": int(u.get("input_tokens") or 0),
                     "cache_read": int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens") or 0),
                     "cache_write": int(u.get("cache_creation_input_tokens") or 0),
-                    "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
+                    "output": int(u.get("output_tokens") or 0),
                     "cost_usd": obj.get("total_cost_usd", res.get("total_cost_usd"))}
             turns = obj.get("num_turns", res.get("num_turns"))
             if isinstance(turns, int) and not isinstance(turns, bool):
@@ -1276,7 +1350,47 @@ def parse_usage(text):
     found = best or codex
     if found and rate_limits:
         found["rate_limits"] = rate_limits
+    if found:
+        for key, (first, last) in util.items():
+            found[f"util_{key}_first"], found[f"util_{key}_last"] = first, last
+        if worst:
+            found["limit_worst"] = worst
     return found
+
+
+# How bad a rate-limit status is, for the worst one a session saw; a status not listed ranks as 2.
+LIMIT_RANK = {"allowed": 0, "allowed_warning": 1, "rejected": 3}
+
+
+def effort_of(provider, cmd):
+    """The effort level a built command asked for, or "" when it carries none: found by the provider's own
+    effort_args template (Claude: --effort X; Codex: -c model_reasoning_effort=X)."""
+    args = effort_args(provider)
+    cmd = [str(a) for a in cmd]
+    for i, a in enumerate(args):
+        if "{effort}" not in a:
+            continue
+        if a == "{effort}" and i:
+            flag = args[i - 1]
+            for j, c in enumerate(cmd[:-1]):
+                if c == flag:
+                    return cmd[j + 1]
+        else:
+            pre = a.split("{effort}")[0]
+            for c in cmd:
+                if c.startswith(pre) and len(c) > len(pre):
+                    return c[len(pre):]
+    return ""
+
+
+def effort_record(provider, cmd):
+    """What to store as a session's effort: the level the command asked for; else the CLI's default by name
+    with " (default)" when the provider entry documents one ("default_effort"); else "default"."""
+    asked = effort_of(provider, cmd)
+    if asked:
+        return asked
+    named = str(provider.get("default_effort") or "").strip()
+    return f"{named} (default)" if named else "default"
 
 
 def api_error(out):

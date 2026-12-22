@@ -152,7 +152,7 @@ i0 = e.create_item("add plain", task_type="ui", files=["a.py"])
 wait(e, lambda: done(e, i0))
 c0 = call_for("add plain")
 assert c0["port"] is None and c0["status"] is None and not jl(PIDS) and not e.dev_servers, c0
-assert e.store.get("sessions", e.store.get("work_items", i0)["session_id"])["prep"] == ""
+assert set(json.loads(e.store.get("sessions", e.store.get("work_items", i0)["session_id"])["prep"])) == {"wt_start"}
 # AOS's own port and the browse log are always given, and the browsers folder when one is chosen
 assert c0["dashboard"] == str(e.dashboard_port()) == "8877", c0
 assert os.path.normcase(c0["browse_log"]) == os.path.normcase(os.path.join(e.logs, "browse.log")), c0
@@ -271,6 +271,7 @@ assert len(ck) == 1 and ck[0]["port"] is not None and ck[0]["status"] is None, c
 cfg = e.cfg.data
 cfg["dev_server"]["for_batch"] = True
 e.cfg.update(cfg)
+wait(e, lambda: not e.screens_busy)                # the landing checks of the last batch (they start a server too)
 n_pids = len(jl(PIDS))
 b2 = e.create_item("add btwo", task_type="feature", files=["d.py"])
 wait(e, lambda: done(e, b2))
@@ -278,9 +279,11 @@ bid = e.run_batch()
 wait(e, lambda: e.store.get("batches", bid)["status"] in ("done", "error"))
 assert e.store.get("batches", bid)["status"] == "done", open(e.store.get("batches", bid)["log_path"]).read()
 ck = jl(CHECK_LOG)
-assert len(ck) == 2 and ck[1]["status"] == 404 and str(ck[1]["port"]) == str(jl(PIDS)[-1]["port"]), ck
-assert len(jl(PIDS)) == n_pids + 1 and os.path.normcase(jl(PIDS)[-1]["cwd"]).endswith("_integration"), jl(PIDS)[-1]
-assert gone(jl(PIDS)[-1]["pid"], jl(PIDS)[-1]["child"]), "the batch's dev server outlived the checks"
+assert len(ck) == 2 and ck[1]["status"] == 404, ck
+wait(e, lambda: not e.screens_busy)
+mine = jl(PIDS)[n_pids:]                    # the batch's server, and maybe one more from the landing checks
+assert 1 <= len(mine) <= 2 and all(os.path.normcase(x["cwd"]).endswith("_integration") for x in mine), mine
+assert all(gone(x["pid"], x["child"]) for x in mine), "the batch's dev server outlived the checks"
 assert not e.dev_servers and e.dev_log(0)
 # the same when the checks fail: the server still stops
 cfg = e.cfg.data

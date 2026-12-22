@@ -184,6 +184,28 @@ def test_tick_waits_then_consults_once_per_root():
     assert {x["item"] for x in e.needs_you() if x["kind"] == "blocked_dependency"} == {b, cc}
 
 
+def test_a_second_dead_item_of_a_consulted_root_gets_a_card():
+    """A (retried) <- A2 (cancelled, consulted) <- A3 (failed): the root was consulted already, so A3 gets its
+    card without a second consult, and the next tick reaches the unasked group behind it (P waits on Q)."""
+    reset()
+    a, a2, b, cc = incident()
+    os.environ["AOS_TEST_BLOCKED"] = json.dumps({"action": "ask_user", "reason": "not sure"})
+    e.deadlock_tick()
+    age()
+    tick_and_wait()                                                # consulted about A2
+    a3 = item("A base", status="failed", parent_id=a2)
+    q = item("Q", status="cancelled")
+    p = item("P waits on Q", [q])
+    e.deadlock_tick()                                              # notes when A3 and P were first seen
+    age()
+    e.deadlock_tick()                                              # root consulted: A3 is asked, no consult
+    assert a3 in e._deadlock_state()["asked"], e._deadlock_state()
+    assert {x["item"] for x in e.needs_you() if x["kind"] == "blocked_dependency"} == {b, cc}
+    tick_and_wait()                                                # the next tick reaches Q's group
+    rows = e.store.query("SELECT * FROM consults WHERE situation='blocked_dependency' AND item_id=?", (q,))
+    assert len(rows) == 1, rows
+
+
 def test_answer_retry_starts_a_new_attempt():
     reset()
     a, a2, b, cc = incident()
