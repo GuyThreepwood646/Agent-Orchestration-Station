@@ -241,6 +241,12 @@ UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF + """- Evidence (renders, screenshots, a
 UNITY_NO_QUIT_AFTER = "  Add -runTests -testPlatform EditMode -testResults results.xml for tests.\n"
 PLAY_NO_QUIT_AFTER = "  and probe methods. Unity runs with a graphics device, so cameras can render.\n"
 UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF.replace(UNITY_NO_QUIT_AFTER, UNITY_NO_QUIT_AFTER + UNITY_NO_QUIT)
+# Task_types_version 26: every wrapper call starts the editor again (about 40 s), so runs share one start.
+UNITY_THEN = """- Combine the runs you need into one call with --then: `-executeMethod A.B.Check --then A.B.Capture` runs
+  both in one Unity start, in order, stopping at the first failure. A method that calls EditorApplication.Exit
+  goes last or in its own call. Wait on the wrapper; do not start Unity in the background and poll.
+"""
+UNITY_EDITOR_BRIEF = UNITY_EDITOR_BRIEF.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
 
 # Play checks: report types that run the built game in the Unity lane (shared with unity-editor, so the
 # Library is imported once) and judge it as a player would. They change no files: what drives the game
@@ -303,6 +309,7 @@ PLAY_BRIEF = PLAY_BRIEF.replace(
     "  after WaitForEndOfFrame. With -nographics that hangs, and in some projects it never resumes in batch mode;\n"
     "  a camera render with the overlay UI drawn over it is then right, not a finding.\n"
     "- A burst shows motion, so it waits for the ready signals only, never for a settled picture.\n")
+PLAY_BRIEF = PLAY_BRIEF.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -810,7 +817,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 25,         # 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 26,         # 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1487,6 +1494,11 @@ class Config:
                         tt["plan_notes"] = new
             if loaded_version < 25:         # Opus and Sonnet 5.5 became 5.6; effort levels stay as set
                 _newer_claude_models(self.data)
+            if loaded_version < 26:         # one Unity start for several methods
+                for tt in self.data["task_types"].values():
+                    br = tt.get("brief") if isinstance(tt, dict) else None
+                    if isinstance(br, str) and "--then" not in br and br.count(UNITY_NO_QUIT) == 1:
+                        tt["brief"] = br.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
