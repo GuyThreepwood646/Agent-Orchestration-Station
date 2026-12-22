@@ -43,7 +43,7 @@ from .surveying import SURVEY_TYPE, SurveyMixin
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
 from .screens import ScreensMixin
-from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
+from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DEFAULTS, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
 from .policy import RULE_ASK, RULE_MARK, Policy, cut_section
@@ -927,6 +927,13 @@ def _hiccup_link(item):
     (restart, git lock, could not start). Its tier_reason says so; a send-back, a failure or an escalation
     gives another reason. A user tier override replaces the reason, so such an item counts as not a hiccup."""
     return str(item["tier_reason"] or "").startswith(INFRA_REASON)
+
+
+def _effort_set(v):
+    """A session's stored effort as a level someone chose: None for no value and for the stored word "default"
+    (the CLI's own default), so old rows (empty) and new ones (default) group together. Display and grouping only:
+    the text stored in sessions.effort is never passed to a CLI (a command takes its level from the settings)."""
+    return None if v in (None, "", "default") else v
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
@@ -3439,6 +3446,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         provider_name, model, tier = route
         prov = self.cfg["providers"][provider_name]
         local = self.local_mode
+        wt_start = None        # how the worktree came about: reused or copied, seconds per step (kept in the prep record)
         if res:                                      # an answered question: carry on where it stopped
             branch, wt = res["branch"], res["worktree"]
             self.store.update("work_items", item["id"], resume=None)
@@ -3468,14 +3476,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self._carry_attempt(item, wt)
             else:
                 reused = False
+                wt_start = {"how": "lane"} if lane else {}
                 if not lane:
                     with self._checkout_turn(item, sid, wt, light=True):
-                        reused, why = git_ops.take_parked(self.repo, self.cfg.worktree_root, wt, branch, base_commit)
+                        reused, why = git_ops.take_parked(self.repo, self.cfg.worktree_root, wt, branch, base_commit,
+                                                          info=wt_start)
                     if why and why != "no parked folder":
                         self.log("engine", f"s{sid}: a parked worktree was not reused ({why}); making a full checkout")
+                    wt_start["how"] = "reused" if reused else "copied"
+                    wt_start.setdefault("pool", "no parked folder")
                 if not reused:
                     with self._checkout_turn(item, sid, wt):
+                        t_copy = time.perf_counter()
                         git_ops.add_worktree(self.repo, wt, branch, base_commit)
+                        wt_start["copy_s"] = round(time.perf_counter() - t_copy, 2)
+                if not lane:
+                    self.log("engine", f"s{sid}: worktree {wt_start['how']} (pool folder: {wt_start['pool']}"
+                             + "".join(f", {k[:-2]} {wt_start[k]} s" for k in
+                                       ("move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s")
+                                       if k in wt_start) + ")")
                 if held:
                     for h in held:
                         br = self.store.get("sessions", h["session_id"])["branch"]
@@ -3498,9 +3517,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except wtsetup.SetupError as e:
                 # Not the agent's fault: the session never starts, the worktree goes (_abort_start), and the
                 # item is retried as an infrastructure failure (the caller does that from this error).
-                self.store.update("sessions", sid, prep=json.dumps(dict(e.info, ok=False, error=str(e))))
+                self.store.update("sessions", sid, prep=json.dumps(dict(e.info, ok=False, error=str(e),
+                                                                        **({"wt_start": wt_start} if wt_start else {}))))
                 raise RuntimeError(str(e)) from e
             prep_env, prep_line = prep["env"], prep["line"]
+            if wt_start:
+                prep["info"]["wt_start"] = wt_start
             if self._dev_wanted(item["task_type"]):
                 try:
                     dev_line = self._start_dev_server(sid, wt, prep, os.path.join(self.logs, f"dev-s{sid}.log"),
@@ -3514,6 +3536,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 prep_line += ("\n" if prep_line else "") + dev_line
                 prep["info"]["dev"] = {"url": self._dev_url(prep["info"]["ports"]), "log": True}
             self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
+        elif wt_start:
+            self.store.update("sessions", sid, prep=json.dumps({"wt_start": wt_start}))   # only the start log: no "at", which _proc_matches reads as the end of a setup
         if stack is not None:
             stack.enter_context(self._critical())
         self._check_start(item, sid)
@@ -4104,24 +4128,42 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if not u:
             return
         lost = json.loads(self.store.kv_get(f"killed_usage:{sid}") or "{}")
-        p = (self.cfg["providers"].get(s["provider"], {}).get("prices") or {}).get(s["model"])
-        extra = ((lost.get("input", 0) * p.get("input", 0) + lost.get("cache_read", 0) * p.get("cache_read", 0)
-                  + lost.get("cache_write", 0) * p.get("cache_write", p.get("input", 0))
-                  + lost.get("output", 0) * p.get("output", 0)) / 1e6) if lost and p else 0.0
+        p, est = self._price_of(s["provider"], s["model"])
+        price = lambda q, t: (t["input"] * q.get("input", 0) + t["cache_read"] * q.get("cache_read", 0)
+                              + t["cache_write"] * q.get("cache_write", q.get("input", 0))
+                              + t["output"] * q.get("output", 0)) / 1e6
+        extra = price(p, lost) if lost and p and not est else 0.0
         for k in ("input", "cache_read", "cache_write", "output"):
             u[k] += lost.get(k, 0)
-        cost = u["cost_usd"]
+        cost, cost_est = u["cost_usd"], None
         if cost is not None:
             cost = self._run_cost(sid, providers.parse_output(out)[1] or s["conversation_id"], cost) + extra
-        else:
-            if p:
-                cost = (u["input"] * p.get("input", 0) + u["cache_read"] * p.get("cache_read", 0)
-                        + u["cache_write"] * p.get("cache_write", p.get("input", 0))
-                        + u["output"] * p.get("output", 0)) / 1e6
+        elif p and est:
+            cost_est = price(p, u)       # a shipped list price: an estimate, never the cost
+        elif p:
+            cost = price(p, u)
         self.store.update("sessions", sid, tok_in=u["input"], tok_cache_read=u["cache_read"],
                           tok_cache_write=u["cache_write"], tok_out=u["output"],
                           cost_usd=round(cost, 5) if cost is not None else None,
-                          turns=u.get("turns"), rate_limits=u.get("rate_limits", 0))
+                          cost_est=round(cost_est, 5) if cost_est is not None else None,
+                          turns=u.get("turns"), rate_limits=u.get("rate_limits", 0),
+                          util_5h_first=u.get("util_5h_first"), util_5h_last=u.get("util_5h_last"),
+                          util_7d_first=u.get("util_7d_first"), util_7d_last=u.get("util_7d_last"),
+                          limit_worst=u.get("limit_worst"))
+
+    def _price_of(self, provider, model):
+        """(prices, is_estimate) for a model: the provider's own prices setting first (a real price), else the
+        shipped dated list price (an estimate, marked "est"), else (None, False). The model matches by name, or
+        by the longest listed name it starts with (gemini-4-neon-high -> gemini-4-neon)."""
+        model = model or ""
+        for src, shipped in ((self.cfg["providers"].get(provider, {}).get("prices"), False),
+                             (DEFAULTS["providers"].get(provider, {}).get("prices"), True)):
+            if not isinstance(src, dict):
+                continue
+            key = model if model in src else max((k for k in src if model.startswith(k)), key=len, default=None)
+            if key and isinstance(src[key], dict):
+                return src[key], shipped or bool(src[key].get("est"))
+        return None, False
 
     def _run_cost(self, sid, conv, cost):
         """The cost of this run alone. On a resumed conversation the Claude CLI's total_cost_usd is the
@@ -4913,9 +4955,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if gpu is not None and prov.get("local"):
             env["CUDA_VISIBLE_DEVICES"] = str(gpu)   # honoured by CLIs that load models in-process
         proc = self._popen(sid, cmd, cwd, env, log_path, stdin_text)
-        if providers._is_claude(prov):
-            # What was sent, or empty when nothing was: a session started with no --effort ran at the CLI's default.
-            self.store.update("sessions", sid, effort=modelcheck.asked_of(cmd)[1] or None)
+        # What the command really asked for; with none, the CLI's default by name where one is documented.
+        self.store.update("sessions", sid, effort=providers.effort_record(prov, cmd))
         if self._model_checked(sid, prov, cmd):
             proc = self._guard_model(sid, proc, cmd, cwd, env, log_path, prov)
         self.procs[sid] = proc
@@ -7216,7 +7257,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "SELECT w.id, w.parent_id, w.task_type, w.status, w.tier, w.provider, w.model, w.round, w.created, "
             "w.title, COUNT(s.id) sessions, SUM(COALESCE(s.tok_in,0)+COALESCE(s.tok_cache_read,0)"
             "+COALESCE(s.tok_cache_write,0)+COALESCE(s.tok_out,0)) tokens, SUM(s.cost_usd) cost, "
-            "SUM(COALESCE(s.ended,0)-COALESCE(s.started,0)) seconds, MAX(s.effort) effort "
+            "SUM(COALESCE(s.ended,0)-COALESCE(s.started,0)) seconds, MAX(NULLIF(s.effort, 'default')) effort "
             "FROM work_items w LEFT JOIN sessions s ON s.work_item_id = w.id AND s.role IN ('implementer','report') "
             "WHERE w.created >= ? GROUP BY w.id ORDER BY w.id DESC LIMIT 600", (m["start"],))
         per, root_of, _ = self._item_costs()
@@ -7320,12 +7361,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 continue
             if x["role"] in ("implementer", "report"):
                 p["impl"] += cost
-                p["effort"] = x["effort"] or p["effort"]
+                p["effort"] = _effort_set(x["effort"]) or p["effort"]
             elif x["role"] == "reviewer":
                 p["review"] += cost
                 p["reviews"] += 1
                 p["review_tok"] += sum(x[k] or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
-                p["reviewer"] = f"{x['provider']}/{x['model']}" + (f" ({x['effort']})" if x["effort"] else "")
+                p["reviewer"] = f"{x['provider']}/{x['model']}" + (f" ({_effort_set(x['effort'])})" if _effort_set(x["effort"]) else "")
                 p["models"][x["model"]] = p["models"].get(x["model"], 0) + 1
             else:
                 continue
@@ -7737,7 +7778,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 k["cost"] += cost or 0
                 k["unpriced"] += cost is None
                 k["run_s"] += t1 - t0
-                m = f"{s['provider']}/{s['model']}" + (f" ({s['effort']})" if s["effort"] else "")
+                m = f"{s['provider']}/{s['model']}" + (f" ({_effort_set(s['effort'])})" if _effort_set(s["effort"]) else "")
                 k["models"][m] = k["models"].get(m, 0) + 1
                 # Spread over the hours the session ran (all in one hour when it has no length).
                 span = t1 - t0
@@ -7807,7 +7848,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         groups = {}
         for r in self.store.query("SELECT model, effort, started, replies, reply_out FROM sessions WHERE replies > 0 "
                                   "AND started >= ? AND started < ?", (start - span, end)):
-            g = groups.setdefault((r["model"], r["effort"] or None), {"now": [], "before": []})
+            g = groups.setdefault((r["model"], _effort_set(r["effort"])), {"now": [], "before": []})
             g["now" if r["started"] >= start else "before"].append((r["replies"], r["reply_out"]))
 
         def stats(rows):
@@ -7839,7 +7880,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 continue
             if s["role"] in ("implementer", "report"):
                 c = impl_cost.setdefault(s["work_item_id"], [0.0, 0, 0, None])
-                c[3] = s["effort"] or c[3]
+                c[3] = _effort_set(s["effort"]) or c[3]
                 c[0] += s["cost_usd"] or 0
                 c[1] += sum(s[k] or 0 for k in ("tok_in", "tok_cache_read", "tok_cache_write", "tok_out"))
                 c[2] += s["cost_usd"] is None
@@ -7899,7 +7940,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if not it or not any(start <= (s["started"] or 0) < end for s in ss):
                 continue
             s = ss[-1]
-            rm = f"{s['provider']}/{s['model']}" + (f" ({s['effort']})" if s["effort"] else "")
+            rm = f"{s['provider']}/{s['model']}" + (f" ({_effort_set(s['effort'])})" if _effort_set(s["effort"]) else "")
             r = reviewers.setdefault(rm, {
                 "model": rm, "reviews": 0, "sent_back": 0, "passed": 0, "missed": 0,
                 "cost": 0.0, "tokens": 0, "unpriced": 0})

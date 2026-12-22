@@ -3045,7 +3045,7 @@ function renderWork(full, runningS) {
   // How preparing the worktree went (copied files, install, ports), and its install log.
   const prepLine = i => {
     let p = null; try { p = i.prep ? JSON.parse(i.prep) : null; } catch (e) {}
-    if (!p) return "";
+    if (!p || !Object.keys(p).some(k => k !== "wt_start")) return "";     // a start log alone is no setup
     const bits = [];
     if (p.ran) bits.push(`install ${p.ok ? "passed" : "failed"} in ${p.secs} s`); else if (p.ok) bits.push("install not needed");
     if (p.copied) bits.push(`${p.copied} file(s) copied`);
