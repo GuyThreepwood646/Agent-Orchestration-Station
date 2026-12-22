@@ -3530,7 +3530,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 prep["info"]["dev"] = {"url": self._dev_url(prep["info"]["ports"]), "log": True}
             self.store.update("sessions", sid, prep=json.dumps(prep["info"]))
         elif wt_start:
-            self.store.update("sessions", sid, prep=json.dumps({"at": time.time(), "ok": True, "wt_start": wt_start}))
+            self.store.update("sessions", sid, prep=json.dumps({"wt_start": wt_start}))   # only the start log: no "at", which _proc_matches reads as the end of a setup
         if stack is not None:
             stack.enter_context(self._critical())
         self._check_start(item, sid)

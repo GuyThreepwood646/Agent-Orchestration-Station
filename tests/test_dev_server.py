@@ -152,7 +152,7 @@ i0 = e.create_item("add plain", task_type="ui", files=["a.py"])
 wait(e, lambda: done(e, i0))
 c0 = call_for("add plain")
 assert c0["port"] is None and c0["status"] is None and not jl(PIDS) and not e.dev_servers, c0
-assert e.store.get("sessions", e.store.get("work_items", i0)["session_id"])["prep"] == ""
+assert set(json.loads(e.store.get("sessions", e.store.get("work_items", i0)["session_id"])["prep"])) == {"wt_start"}
 # AOS's own port and the browse log are always given, and the browsers folder when one is chosen
 assert c0["dashboard"] == str(e.dashboard_port()) == "8877", c0
 assert os.path.normcase(c0["browse_log"]) == os.path.normcase(os.path.join(e.logs, "browse.log")), c0
