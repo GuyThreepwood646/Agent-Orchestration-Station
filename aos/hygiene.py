@@ -13,8 +13,18 @@ SKIP_MARK = re.compile(r"@pytest\.mark\.skip|pytest\.skip\(|@unittest\.skip|skip
                        r"\bxtest\(|\bt\.Skip\(|\[Ignore\b|#\[ignore\]|@Disabled\b|@Ignore\b")
 ONLY_MARK = re.compile(r"\.only\(|\bfit\(|\bfdescribe\(")
 ASSERT_LINE = re.compile(r"\bassert|\bexpect\(|\bAssert\.|\.should\b")
-SECRET = re.compile(r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}|"
-                    r"\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35}")
+SECRET_KINDS = (("AWS access key", r"AKIA[0-9A-Z]{16}"),
+                ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+                ("GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{36,}"),
+                ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+                ("API key (sk-)", r"\bsk-[A-Za-z0-9]{32,}"),
+                ("Google API key", r"AIza[0-9A-Za-z_-]{35}"))
+SECRET = re.compile("|".join(p for _, p in SECRET_KINDS))
+# Files that hold secrets by what they are called. An .example, .sample or .template copy is meant to be shared.
+SECRET_FILE = re.compile(r"^(\.env(\..+)?|.+\.pem|.+\.keystore|google-services\.json)$")
+SECRET_FILE_SAFE = re.compile(r"\.(example|sample|template)$")
+TREE_SCAN_BYTES = 1_000_000   # a larger file is skipped by the whole-tree scan
+TREE_SCAN_LIMIT = 50
 CI_FILE = re.compile(r"^(\.github/workflows/|\.circleci/|\.gitlab-ci\.yml$|Jenkinsfile$|azure-pipelines|\.travis\.yml$|"
                      r"bitbucket-pipelines\.yml$|appveyor\.yml$)")
 TEST_CONFIG = re.compile(r"(^|/)(pytest\.ini|tox\.ini|conftest\.py|\.coveragerc|setup\.cfg|karma\.conf\.js|"
@@ -26,15 +36,21 @@ LARGE_LINES = 800     # added lines in one file nobody claimed
 
 
 def parse(diff):
-    """A unified diff as [{"path", "added": [(line no in the new file, text)], "removed": [text], "binary"}]."""
+    """A unified diff as [{"path", "added": [(line no in the new file, text)], "removed": [text], "binary", "new", "deleted"}]."""
     files, cur, new_no, in_hunk = [], None, 0, False
     for line in (diff or "").splitlines():
         if line.startswith("diff --git "):
-            cur = {"path": line.split(" b/", 1)[-1].strip(), "added": [], "removed": [], "binary": False}
+            cur = {"path": line.split(" b/", 1)[-1].strip(), "added": [], "removed": [], "binary": False, "new": False, "deleted": False}
             files.append(cur)
             in_hunk = False
             continue
         if cur is None:
+            continue
+        if line.startswith("new file mode") and not in_hunk:
+            cur["new"] = True
+            continue
+        if line.startswith("deleted file mode") and not in_hunk:
+            cur["deleted"] = True
             continue
         if line.startswith("Binary files ") or line.startswith("GIT binary patch"):
             cur["binary"] = True
@@ -63,6 +79,48 @@ def conflict_files(files):
         opened = [n for n, t in f["added"] if CONFLICT_OPEN.match(t)]
         if opened and any(CONFLICT_CLOSE.match(t) for _, t in f["added"]):
             out.append((f["path"], opened[0]))
+    return out
+
+
+def secret_file_name(path):
+    """True when a file is called like one that holds secrets (.env, a key, a keystore, google-services.json)."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(SECRET_FILE.match(name)) and not SECRET_FILE_SAFE.search(name)
+
+
+def secret_files(files):
+    """Paths of the files a change adds or writes that are named like secret-bearing files. A file the
+    change only deletes is not one."""
+    return [f["path"] for f in files if secret_file_name(f["path"]) and not f["deleted"] and (f["new"] or f["added"] or f["binary"])]
+
+
+def scan_tree(root, paths, limit=TREE_SCAN_LIMIT):
+    """The secret match over a whole tree, for the end of a goal: ["file:line kind"] for the files in `paths`
+    (relative to `root`; usually git ls-files), and "file (named like a secret file)" for those named so.
+    Never the value. Binary and large files are skipped; the list is cut at `limit`."""
+    import os
+    out = []
+    for p in paths:
+        if len(out) >= limit:
+            break
+        if secret_file_name(p):
+            out.append(f"{p} (named like a secret file)")
+        full = os.path.join(root, p)
+        try:
+            if os.path.getsize(full) > TREE_SCAN_BYTES:
+                continue
+            with open(full, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        if b"\0" in raw[:8192]:
+            continue
+        for n, text in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
+            kinds = [k for k, rx in SECRET_KINDS if re.search(rx, text)]
+            if kinds:
+                out.append(f"{p}:{n} {kinds[0]}")
+                if len(out) >= limit:
+                    break
     return out
 
 
@@ -105,6 +163,7 @@ def review_notes(files, outside):
             big.append(p + (" (binary)" if f["binary"] else f" ({len(f['added'])} added lines)"))
     add("Added skip or only markers in tests", skips + onlys)
     add("Possible secret added (file and line; the value is not shown)", secrets)
+    add("Added or changed files named like secret files (.env, keys, keystores, google-services.json)", secret_files(files))
     add("CI files changed", cis)
     add("Test configuration changed", configs)
     add("Lockfiles changed", locks)
