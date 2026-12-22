@@ -187,6 +187,9 @@ generator and the audit and commits what they make.
   Mode to capture, say) runs with `--no-quit`: Unity stays up until the method exits it, at most 30
   minutes (`--timeout-min N` changes that, never past the task type's own limit). Past the limit the
   wrapper kills Unity and its helper processes and returns 124, so a hung method cannot hold the lane.
+  A repeat of the session's own last run is answered from its saved result without starting Unity when nothing in
+  Assets, Packages or ProjectSettings changed and the last two runs (the first repeat always runs) ended with the same
+  code. The answer says Unity was not started; `--force` runs it. Another session, an edit, a crash or timeout always runs.
   Unity starts with a graphics device (still batch mode, no window), so Editor code can render
   pictures to check with the look command; set the task type's `graphics` to false for `-nographics`.
 - It waits while Unity is not installed or its path is not set, and has a 3 hour time limit.
