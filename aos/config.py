@@ -86,7 +86,7 @@ detail too small to read there."""
 DEBUGGING_PLAN_NOTES_V27 = """when the cause is unknown, ask for a logged reason on every silent early return on the
 failing path, and the cause named from that log, before any fix."""
 DEBUGGING_PLAN_NOTES = DEBUGGING_PLAN_NOTES_V27 + (
-    " When the failing path needs Unity or the running app, plan two items: this one adds the reading, a run item "
+    " When the failing path needs a running app or engine, plan two items: this one adds the reading, a run item "
     "(depends_on it) produces it, and only then a bugfix.")
 # The debugging brief (task_types_version 28): the cause is the deliverable, and a fix without a proven cause is
 # not done. A brief the owner wrote stays; an empty one gets this.
@@ -1567,9 +1567,13 @@ class Config:
             if loaded_version < 25:         # Opus and Sonnet 5.5 became 5.6; effort levels stay as set
                 _newer_claude_models(self.data)
             if loaded_version < 26:         # one Unity start for several methods
-                for tt in self.data["task_types"].values():
+                for name, tt in self.data["task_types"].items():
                     br = tt.get("brief") if isinstance(tt, dict) else None
-                    if isinstance(br, str) and "--then" not in br and br.count(UNITY_NO_QUIT) == 1:
+                    # Only a brief that is still the built-in text (the default, without --then) gets the line;
+                    # a brief the owner edited stays as it is.
+                    stock = (DEFAULTS["task_types"].get(name) or {}).get("brief")
+                    if (isinstance(br, str) and isinstance(stock, str) and "--then" not in br
+                            and br.count(UNITY_NO_QUIT) == 1 and br == stock.replace(UNITY_NO_QUIT + UNITY_THEN, UNITY_NO_QUIT)):
                         tt["brief"] = br.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
             if loaded_version < 28:         # debugging: the cause first (an empty brief only; the owner's stays)
                 tt = self.data["task_types"].get("debugging")
