@@ -1430,6 +1430,13 @@ function needCard(e) {
       btns = ruleBtns(e.p);
     }
     if (e.kind === "rules_review") btns = `<button class="b primary" onclick="post('/api/records/review', {yes: true}).then(() => toast('The orchestrator is reviewing the rules. Its findings come as proposals.'))">Review the rules</button> <button class="b" onclick="post('/api/records/review', {yes: false})">Not now</button>`;
+    if (e.kind === "kept_rules") {
+      keptKeys[e.key] = e.keys;
+      body = `<div class="muted" style="margin-top:4px">Kept for ${esc(e.packs)}:</div>`
+        + e.rules.map(r => `<div style="margin-top:2px">- ${esc(r.text)} <span class="muted">(${esc(r.project)}, ${esc(r.date)})</span></div>`).join("")
+        + `<div class="muted" style="margin-top:4px">Adopt sends each rule to this project's rule proposals, where you approve or reject it. Nothing enters the rules by itself.</div>`;
+      btns = `<button class="b primary" onclick="keptAnswer('${esc(e.key)}', true)">Adopt</button> <button class="b" onclick="keptAnswer('${esc(e.key)}', false)">Not now</button>`;
+    }
     if (e.kind === "requirement") {
       body = (e.link ? `<div style="margin-top:4px">Get it: <a href="${esc(e.link)}" target="_blank" rel="noopener">${esc(e.link)}</a></div>` : "")
         + (e.command ? `<div style="margin-top:4px"><span class="mono">${esc(e.command)}</span></div>` : "")
@@ -4376,19 +4383,37 @@ function ruleBody(p) {
     + (p.trimming ? `<div class="muted">The orchestrator is folding it in. You see the result before it is written.</div>` : "")
     + (t.error ? `<div class="warn">Trimming failed: ${esc(t.error)}</div>` : "");
 }
+// "Also keep for other projects": off by default. The ticks live in the page (keepTicks), so a card drawn again
+// on a poll keeps them; a proposal's tick is cleared once it is decided.
+const keepTicks = new Set();
+function keepSet(id, on) { if (on) keepTicks.add(id); else keepTicks.delete(id); }
+function keepBox(p) { return `<label class="muted" style="display:block;margin-bottom:4px"><input type="checkbox" data-keep="${p.id}"${keepTicks.has(p.id) ? " checked" : ""} onchange="keepSet(${p.id}, this.checked)"> Also keep for other projects</label>`; }
+function keepTicked(id) { return keepTicks.has(id); }
 function ruleBtns(p) {
-  if (p.trim && p.trim.text) return `<button class="b primary" onclick="ruleAction(${p.id}, 'write', ${p.trim.ts})">Write this version</button> <button class="b" onclick="ruleAction(${p.id}, 'discard')">Discard it</button>`;
+  if (p.trim && p.trim.text) return keepBox(p) + `<button class="b primary" onclick="ruleAction(${p.id}, 'write', ${p.trim.ts})">Write this version</button> <button class="b" onclick="ruleAction(${p.id}, 'discard')">Discard it</button>`;
   const trimFirst = p.over || !p.applies;
-  return (p.applies ? `<button class="b${trimFirst ? "" : " primary"}" onclick="decideProposal(${p.id}, true)">Approve</button> ` : "")
+  return (p.applies ? keepBox(p) : "")
+    + (p.applies ? `<button class="b${trimFirst ? "" : " primary"}" onclick="decideProposal(${p.id}, true)">Approve</button> ` : "")
     + (p.trimming ? "" : `<button class="b${trimFirst ? " primary" : ""}" title="The orchestrator folds it into the existing rules within the size budget. You see the result before it is written." onclick="ruleAction(${p.id}, 'trim')">Trim and approve</button> `)
     + `<button class="b" onclick="decideProposal(${p.id}, false)">Reject</button>`;
 }
 async function ruleAction(id, action, trim) {
-  await post("/api/records/proposal", {id, action, trim});
+  await post("/api/records/proposal", {id, action, trim, keep: keepTicked(id)});
+  if (action === "write" || action === "discard") keepTicks.delete(id);
   if (action === "trim") toast("The orchestrator is folding it in. The result waits in Needs you.");
   if (curTab === "records") loadRecords();
 }
-async function decideProposal(id, approve) { await post("/api/records/proposal", {id, approve}); if (curTab === "records") loadRecords(); }
+async function decideProposal(id, approve) {
+  await post("/api/records/proposal", {id, approve, keep: approve && keepTicked(id)});
+  keepTicks.delete(id);
+  if (curTab === "records") loadRecords();
+}
+// Kept rules from other projects: the card's keys stay here, so the page never puts a rule's text into a button.
+const keptKeys = {};
+async function keptAnswer(card, adopt) {
+  await post("/api/records/kept", {adopt, keys: keptKeys[card] || []});
+  toast(adopt ? "Adopted: each rule waits in Needs you as a proposal for you to approve." : "Set aside: this project will not be asked about these rules again.");
+}
 async function loadRecords() {
   let r;
   try { r = await (await fetch(q("/api/records"))).json(); } catch (e) { return; }

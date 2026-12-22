@@ -10,6 +10,7 @@ can be compared and undone. STATE.md is written by AOS from its database for the
 edits it.
 """
 import datetime
+import json
 import os
 import re
 import subprocess
@@ -387,3 +388,97 @@ def knowledge_files(root):
         return []
     paths = [os.path.join(d, n) for n in os.listdir(d) if n.endswith(".md")]
     return sorted(paths, key=os.path.getmtime, reverse=True)
+
+
+# ---------------------------------------------------------------- rules kept for other projects
+# A rule the owner approves with "Also keep for other projects" is appended to the AOS library: one lessons
+# file per pack, in the AOS app folder (aos-library/lessons, beside .aos-app.json). A project with the same
+# pack is offered those rules once; Adopt makes each a proposal in that project, never a rule.
+LESSON = re.compile(r"^- (?P<text>.+) \(from (?P<project>.+), (?P<date>\d{4}-\d{2}-\d{2})\)$")
+
+
+def project_name(repo):
+    return os.path.basename(os.path.normpath(repo))
+
+
+def _norm_rule(text):
+    return " ".join(str(text or "").split()).strip("- ").lower()
+
+
+def read_kept(lessons_dir, pack):
+    """The rules kept for one pack, oldest first: dicts with pack, text, project and date."""
+    try:
+        with open(os.path.join(lessons_dir, f"{pack}.md"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        m = LESSON.match(line)
+        if m:
+            out.append({"pack": pack, "text": m["text"], "project": m["project"], "date": m["date"]})
+    return out
+
+
+def keep_rule(lessons_dir, packs, text, project, today):
+    """Append one rule to the lessons file of each pack, unless that pack already has it (compared without
+    spacing, case or bullet). Returns the packs it was added to."""
+    line = " ".join(str(text or "").split()).strip("- ")
+    if not line:
+        return []
+    added = []
+    os.makedirs(lessons_dir, exist_ok=True)
+    for pack in packs:
+        if any(_norm_rule(r["text"]) == _norm_rule(line) for r in read_kept(lessons_dir, pack)):
+            continue
+        path = os.path.join(lessons_dir, f"{pack}.md")
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            if os.path.getsize(path) == 0:
+                f.write(f"# Rules kept for other projects: {pack}\n\nA rule true for one project can mislead another. "
+                        "Adopting one in a project only proposes it there.\n\n")
+            f.write(f"- {line} (from {project}, {today})\n")
+        added.append(pack)
+    return added
+
+
+def _asked_path(lessons_dir):
+    return os.path.join(os.path.dirname(os.path.normpath(lessons_dir)), "asked.json")
+
+
+def _asked(lessons_dir, repo):
+    try:
+        with open(_asked_path(lessons_dir), encoding="utf-8") as f:
+            return set(json.load(f).get(os.path.normcase(os.path.abspath(repo)), []))
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def kept_offers(lessons_dir, packs, repo):
+    """The kept rules a project has not been offered yet: from its packs, not from this project's own name,
+    each rule once. Each dict has the rule's text, project, date and key."""
+    name, asked, out, seen = project_name(repo), _asked(lessons_dir, repo), [], set()
+    for pack in packs:
+        for r in read_kept(lessons_dir, pack):
+            key = _norm_rule(r["text"])
+            if r["project"] == name or key in asked or key in seen:
+                continue
+            seen.add(key)
+            out.append(dict(r, key=key))
+    return out
+
+
+def mark_offered(lessons_dir, repo, keys):
+    """Remember that this project was offered these rules (Adopt or Not now), so the card does not come back."""
+    data = {}
+    try:
+        with open(_asked_path(lessons_dir), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        pass
+    k = os.path.normcase(os.path.abspath(repo))
+    data[k] = sorted(set(data.get(k, [])) | set(keys))
+    os.makedirs(os.path.dirname(_asked_path(lessons_dir)), exist_ok=True)
+    tmp = _asked_path(lessons_dir) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, _asked_path(lessons_dir))

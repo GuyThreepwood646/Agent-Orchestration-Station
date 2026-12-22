@@ -183,6 +183,7 @@ class Telegram:
                 return [("Write this version", "write"), ("Discard it", "discard")]
             return ([("Approve", "approve")] if p["applies"] else []) + [("Trim and approve", "trim"), ("Reject", "reject")]
         return {"rules_review": [("Review the rules", "review"), ("Not now", "not now")],
+                "kept_rules": [("Adopt", "adopt"), ("Not now", "not now")],
                 "command_blocked": [("Allow and continue", "allow"), ("Don't allow", "deny")],
                 "proposed": [("Approve all", "yes")],
                 "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
@@ -231,6 +232,8 @@ class Telegram:
         if n["kind"] == "records_proposal":
             t = n["p"]["trim"] or {}
             meta.update(proposal=n["proposal"], trim=t["ts"] if t.get("text") else None)
+        if n["kind"] == "kept_rules":
+            meta.update(keys=n["keys"])
         return dict(meta, check=n["check"]) if n.get("check") else meta
 
     def _format_ws(self, ws, n):
@@ -255,6 +258,9 @@ class Telegram:
             return f"{tag}{n['text']}\n\n{self._format_rule(n['p'])}"
         if k == "rules_review":
             return f"{tag}{n['text']}\nReply review, or not now."
+        if k == "kept_rules":
+            rules = "\n".join(f"- {r['text']} ({r['project']}, {r['date']})" for r in n["rules"])
+            return f"{tag}{n['text']}\n{rules}\nReply adopt (each rule becomes a proposal for you to approve), or not now."
         if k == "goal_unmet":
             return f"{tag}{n['text']}\nReply another wave or accept."
         if k == "proposed":
@@ -680,6 +686,14 @@ class Telegram:
                     eng.decide_rules_review(False)
                     return "Left as they are."
                 return "Reply review or not now."
+            if k == "kept_rules":
+                if low in YES or low == "adopt":
+                    eng.decide_kept(True, t.get("keys") or [])
+                    return "Adopted: each rule waits as a proposal for you to approve."
+                if low in ("not now", "no"):
+                    eng.decide_kept(False, t.get("keys") or [])
+                    return "Set aside."
+                return "Reply adopt or not now."
             if k == "goal_unmet":
                 if low in ("another wave", "plan another wave"):
                     eng.goal_run_action("another", t.get("check"))

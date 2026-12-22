@@ -7,6 +7,7 @@ covers, rules a setting could replace, duplicates) come back as ordinary proposa
 
 Part of ChapterMixin (aos/chapters.py); it uses the engine's store, config, log and orchestrator call.
 """
+import datetime
 import difflib
 import hashlib
 import json
@@ -16,7 +17,7 @@ import time
 
 from . import packs, providers
 from .policy import REVIEW_RULES, cut_section
-from .records import RULES
+from .records import RULES, keep_rule, kept_offers, mark_offered, project_name
 
 # Raise this when built-in guidance outside the task types changes enough to make project rules obsolete.
 # A rise here or in task_types_version offers the rules review once in every project.
@@ -150,8 +151,9 @@ class RulesMixin:
                             trimming=p["id"] in busy, trim=t or None))
         return out
 
-    def decide_proposal(self, pid, approve, trim_ts=None):
-        """Approve or reject a proposal. trim_ts: write the trimmed file the user saw (its time) instead."""
+    def decide_proposal(self, pid, approve, trim_ts=None, keep=False):
+        """Approve or reject a proposal. trim_ts: write the trimmed file the user saw (its time) instead.
+        keep: also keep the rule for other projects with the same pack (the card's "Also keep" box)."""
         with self.records.lock:
             p = self._proposal(pid)
             if approve:
@@ -168,6 +170,12 @@ class RulesMixin:
                 if res["refused"]:
                     raise ValueError(f"the change could not be applied: {res['refused'][0]['why']} (edit {RULES} "
                                      "yourself, trim and approve it, or reject the proposal)")
+                if keep and p["text"].strip() and not p.get("whole"):
+                    try:
+                        self._keep_rule(p["text"])
+                    except OSError as e:
+                        # The rules are already written; only the library failed. The proposal is decided anyway.
+                        self.log("error", f"the rule was applied, but it could not be kept for other projects: {e}")
             self._save_proposals([x for x in self.records_proposals() if x["id"] != p["id"]])
         self.log("records", f"you {'approved' if approve else 'rejected'} a change to {RULES}"
                  + (" (trimmed)" if approve and trim_ts is not None else "") + f": {p['why'][:120]}")
@@ -365,6 +373,65 @@ class RulesMixin:
         finally:
             self._rules_reviewing = False
 
+    # ------------------------------------------------------------------ rules kept for other projects
+    # The library (aos-library/lessons/<pack>.md, beside .aos-app.json) holds rules approved with "Also keep for
+    # other projects". A project with the same pack is offered them once: Adopt makes each a proposal here, which
+    # the user approves like any other; nothing enters the rules directly.
+    @staticmethod
+    def _lessons_dir():
+        from .app import library_folder
+        return os.path.join(library_folder(), "lessons")
+
+    def kept_packs(self):
+        """The packs a rule of this project is kept under and offered from: its packs other than software, or
+        software alone when that is all it uses."""
+        return [p for p in self.packs_active() if p != "software"] or ["software"]
+
+    def _keep_rule(self, text):
+        added = keep_rule(self._lessons_dir(), self.kept_packs(), text, project_name(self.repo),
+                          datetime.date.today().isoformat())
+        if added:
+            self.log("records", f"kept for other projects ({', '.join(added)}): {' '.join(text.split())[:120]}")
+
+    def kept_needs(self):
+        """One card for the kept rules this project has not been offered yet: Adopt or Not now."""
+        offers = kept_offers(self._lessons_dir(), self.kept_packs(), self.repo)
+        if not offers:
+            return []
+        labels = ", ".join(sorted({packs.PACKS.get(o["pack"], {}).get("label", o["pack"]) for o in offers}))
+        key = hashlib.sha1(" ".join(sorted(o["key"] for o in offers)).encode("utf-8")).hexdigest()[:12]
+        return [{"who": "orchestrator: kept rules", "key": f"kr{key}", "kind": "kept_rules", "ts": 0,
+                 "packs": labels, "rules": offers, "keys": [o["key"] for o in offers],
+                 "text": f"Other projects that use {labels} kept these rules. A rule that is true for one project "
+                         "can mislead another."}]
+
+    def decide_kept(self, adopt, keys):
+        """Adopt or Not now for the kept rules the card showed (keys). Both remember them, so the card does not come
+        back. Adopt sends each rule through the rule proposal path: it waits in Needs you to be approved."""
+        want = {str(k) for k in keys or []}
+        offers = [o for o in kept_offers(self._lessons_dir(), self.kept_packs(), self.repo) if o["key"] in want]
+        if not offers:
+            raise ValueError("those kept rules are not waiting any more")
+        if adopt:
+            props = [{"text": f"- {o['text']}", "why": f"Kept for other projects by {o['project']} on {o['date']}. A rule "
+                                                "true for that project may not fit this one."} for o in offers]
+            # Chunks of REPLY_PROPOSALS, so the per-reply cap never drops one. _take_proposals still drops a rule
+            # over the size limit (it logs that), and leaves out one already waiting or in the rules (a repeat).
+            for i in range(0, len(props), REPLY_PROPOSALS):
+                self._take_proposals({"proposals": props[i:i + REPLY_PROPOSALS]}, "kept")
+            waiting = {_same(p["text"]) for p in self.records_proposals()} | \
+                {_same(x) for x in self.records.read(RULES).splitlines()}
+            # Only the rules that became a proposal, or are already in the rules, are marked offered; the rest stay
+            # on the card, so a rule AOS refused is not lost.
+            done = [o for o in offers if _same(o["text"]) in waiting]
+            kept_left = len(offers) - len(done)
+            mark_offered(self._lessons_dir(), self.repo, [o["key"] for o in done])
+            self.log("records", f"{len(done)} rule(s) kept by other projects adopted as proposals"
+                     + (f"; {kept_left} could not be taken (see the log above) and stay in Needs you" if kept_left else ""))
+            return
+        mark_offered(self._lessons_dir(), self.repo, [o["key"] for o in offers])
+        self.log("records", f"{len(offers)} rule(s) kept by other projects set aside")
+
     # ------------------------------------------------------------------ Needs you
     def rules_needs(self):
         out = []
@@ -384,4 +451,4 @@ class RulesMixin:
                         + f"The orchestrator can check {RULES} for rules AOS now covers, rules a setting could "
                           "replace, and duplicates. It costs one orchestrator call, and each finding is a proposal "
                           "you approve or reject." + (f" The last try failed: {o['error']}." if o.get("error") else "")})
-        return out
+        return out + self.kept_needs()
