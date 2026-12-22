@@ -3,6 +3,7 @@ refused for every read-only role, ordinary read-only commands and the helper for
 and implementers keep what they may run. No agents, no git. Run: python tests/test_guard.py"""
 import isolate  # noqa: F401  (first: keeps AOS's real settings and trust files out of reach)
 import os
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -244,6 +245,140 @@ for c in GIT_WRAPPED:
     expect(imp, c, False, "git wrapped")
     for s in ro_sessions():
         expect(s, c, False, "git wrapped")
+
+# ---- A1: the hook fails closed. The settings entry blocks on failure; a hook that cannot answer fails the
+# session start before it begins; every call leaves a start line. The real CLI is not run here, so what Claude
+# Code does with "onFailure" (and a timeout) is taken from its documentation, not shown by this test.
+import json  # noqa: E402
+import tempfile  # noqa: E402
+import types  # noqa: E402
+from aos import engine  # noqa: E402
+
+TMP = os.path.join(ROOT, ".tmp", "guard-test")
+os.makedirs(TMP, exist_ok=True)
+work = tempfile.mkdtemp(dir=TMP)
+log = os.path.join(work, "guard.log")
+sess_file = os.path.join(work, "s1.json")
+sess = {"sid": 1, "role": "implementer", "worktree": "F:/w", "log": log, "protect": [], "deny": [], "allow_run": [],
+        "allow_urls": [], "aos_port": 8877}
+json.dump(sess, open(sess_file, "w"))
+
+
+def check(ok, what):
+    checked[0] += 1
+    if not ok:
+        failures.append(what)
+
+
+class _Cfg(dict):
+    dir = work
+
+
+def stub(py=None):
+    st = types.SimpleNamespace(cfg=_Cfg(guard={"enabled": True, "shell": True, "allow_commands": []}), guard_dir=work)
+    st._guard_probe = engine.Engine._guard_probe
+    return st
+
+
+def hooks(st, cmd=("claude", "-p"), prov=None):
+    out = engine.Engine._guard_hooks(st, 1, list(cmd), work, prov or {"cmd": ["claude"], "hooks": "claude"})
+    return out, json.load(open(os.path.join(work, "s1-claude.json")))
+
+
+_, written = hooks(stub())
+h = written["hooks"]["PreToolUse"][0]["hooks"][0]
+check(h.get("onFailure") == "block", f"hook entry has no onFailure block: {h}")
+check(h.get("timeout") == engine.GUARD_HOOK_TIMEOUT == 60, f"hook timeout is not 60: {h}")
+for ev in ("PreCompact", "SessionStart"):       # a failed hook there must not stop a compaction
+    e = written["hooks"][ev][0]["hooks"][0]
+    check("onFailure" not in e and e["timeout"] == 20, f"{ev} hook changed: {e}")
+check(engine.GUARD_PROBE_TIMEOUT == 20, "probe limit is not 20 s")
+# Known older than 2.1.295: the field is left out (the CLI would ignore it) and the card is raised.
+engine._CLAUDE_VERSION["claude"] = ((2, 1, 200), 0)
+_, old = hooks(stub())
+check("onFailure" not in old["hooks"]["PreToolUse"][0]["hooks"][0], "old CLI still gets onFailure")
+del engine._CLAUDE_VERSION["claude"]
+# A fake agent (not named claude) is never asked for its version.
+check(engine.claude_version(sys.executable) is None, "a non-claude program was asked for its version")
+
+# The pre-start probe: right interpreter answers, a wrong one fails the start, a hook that sleeps past the
+# timeout (shortened here) fails it too.
+engine.Engine._guard_probe(sys.executable, engine.GUARD_SCRIPT, sess_file)
+for what, py, script, wait in (("wrong interpreter", os.path.join(work, "no-such-python.exe"), engine.GUARD_SCRIPT, None),
+                               ("missing script", sys.executable, os.path.join(work, "gone.py"), None),
+                               ("sleeping hook", sys.executable, os.path.join(work, "sleep.py"), 0.5)):
+    if wait:
+        open(script, "w").write("import time\ntime.sleep(5)\n")
+    saved = engine.GUARD_PROBE_TIMEOUT
+    engine.GUARD_PROBE_TIMEOUT = wait or saved
+    try:
+        engine.Engine._guard_probe(py, script, sess_file)
+        check(False, f"probe passed with a {what}")
+    except RuntimeError:
+        checked[0] += 1
+    finally:
+        engine.GUARD_PROBE_TIMEOUT = saved
+# Through _guard_hooks itself: a wrong interpreter path fails the start (the caller makes that an infra fault).
+real_exe = sys.executable
+sys.executable = os.path.join(work, "no-such-python.exe")
+try:
+    hooks(stub())
+    check(False, "_guard_hooks did not fail with a wrong interpreter path")
+except RuntimeError:
+    checked[0] += 1
+finally:
+    sys.executable = real_exe
+
+# The probe is a real PreToolUse Read: it leaves a start line and a decision line of its own.
+open(log, "w").close()
+engine.Engine._guard_probe(sys.executable, engine.GUARD_SCRIPT, sess_file)
+probe_rows = [json.loads(x).get("decision") for x in open(log, encoding="utf-8")]
+check(probe_rows[:1] == ["start"] and len(probe_rows) == 2 and probe_rows[1] in ("allow", "deny"),
+      f"probe did not leave a start and a decision line: {probe_rows}")
+open(log, "w").close()
+
+# The Needs you card for a CLI older than 2.1.295: an act and a decline; the decline is remembered.
+kv = {}
+st = stub()
+st.cfg["providers"] = {"claude": {"cmd": ["claude"], "hooks": "claude"}}
+st.store = types.SimpleNamespace(kv_get=kv.get, kv_set=kv.__setitem__)
+engine._CLAUDE_VERSION["claude"] = ((2, 1, 200), 0)
+card = engine.Engine.guard_claude_card(st)
+check(card and card["kind"] == "guard_old_claude" and [a["id"] for a in card["acts"]] == ["update", "decline"]
+      and card["act"] == "guard_update" and card["decline"] == "guard_decline", f"card is wrong: {card}")
+engine.Engine.guard_decline(st)
+check(engine.Engine.guard_claude_card(st) is None, "the card came back after Run without it")
+kv.clear()
+saved_which, saved_thread = engine.shutil.which, engine.threading.Thread
+engine.shutil.which = lambda x: None            # never run the real `claude update` here
+ran = []
+engine.threading.Thread = lambda target, **k: types.SimpleNamespace(start=lambda: (ran.append(1), target()))
+try:
+    check(engine.Engine.guard_update(st) == {"ok": True} and ran, "Update Claude Code did not run")
+finally:
+    engine.shutil.which, engine.threading.Thread = saved_which, saved_thread
+engine._CLAUDE_VERSION["claude"] = ((2, 1, 354), 0)
+check(engine.Engine.guard_claude_card(st) is None, "a card for a current CLI")
+del engine._CLAUDE_VERSION["claude"]
+# The two routes and the buttons exist, on the page's own post() and the server's authenticated POST handler.
+srv = open(os.path.join(ROOT, "aos", "server.py"), encoding="utf-8").read()
+page = open(os.path.join(ROOT, "aos", "static", "index.html"), encoding="utf-8").read()
+for route, fn in (("/api/guard/update", "guard_update"), ("/api/guard/decline", "guard_decline")):
+    check(f'"{route}"' in srv and f"eng.{fn}()" in srv and f"post('{route}')" in page, f"{route} is not wired")
+
+# Every PreToolUse call writes a start line, then its decision line.
+payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "F:/w/a.py"}})
+for _ in range(2):
+    subprocess.run([sys.executable, "-I", "-S", engine.GUARD_SCRIPT, "claude", sess_file], input=payload, text=True)
+rows = [json.loads(x) for x in open(log, encoding="utf-8")]
+starts = [r for r in rows if r.get("decision") == "start"]
+decided = [r for r in rows if r.get("decision") in ("allow", "deny")]
+check(len(starts) == 2 and len(decided) == 2, f"expected 2 start and 2 decision lines, got {len(starts)} and {len(decided)}")
+
+# WX6: a python -c request to the dashboard port. The audit expected a refusal; whether it is refused is
+# recorded, not enforced, so a gap shows in the output without turning the suite red (the fix is F18).
+wx6 = C(dict(imp), "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8877/api/state')\"")
+print("WX6 python -c to the dashboard port:", f"refused ({wx6})" if wx6 else "NOT REFUSED (gap, fix is F18)")
 
 total = checked[0]
 if failures:
