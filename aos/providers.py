@@ -44,6 +44,13 @@ You are AOS's optimization analyst for {repo}. You read AOS's usage and outcome 
 which model and reasoning effort each kind of session should use, to get the work done well for the
 least spend. You read only: you change no files, no settings and no git state, and you start no
 sessions. End with the JSON the brief asks for.""",
+    "planner": """## Your role: planning coach (read first; it holds for the whole session)
+You help the user turn an idea into the planning documents of one stage. AOS builds from these documents
+later, with sessions that have not seen this conversation: write what they need, and nothing for show.
+You talk with the user, one message at a time, and write only the stage's documents, under docs/ in your
+working folder. You run no commands, change no code and no git state, and do not start the build. AOS
+checks the documents, and the user approves them, before they reach the project.
+The project's repository is {repo}; you may read it.""",
 }
 
 # The item-specific half of a role card: which item, worktree and branch this session has.
@@ -945,6 +952,33 @@ def chat_command(provider, model, brief_file, conv=None, effort=None, max_turns=
         for flag in ("--verbose", "--include-partial-messages"):
             if flag not in cmd:
                 cmd.insert(i + 2, flag)
+    return cmd
+
+
+def planner_tools(web=True, read_only=False):
+    """The tools of a planning session: no shell, no skills, no helpers."""
+    return "Read,Glob,Grep" + ("" if read_only else ",Edit,Write") + (",WebSearch,WebFetch" if web else "")
+
+
+def planner_command(provider, model, brief_file, conv=None, effort=None, max_turns=None, web=True, read_only=False):
+    """The command for one turn of a planning stage (aos/planner.py): as chat_command, but it may edit the
+    drafts in its working folder. read_only: for a critic."""
+    if read_only:
+        cmd = chat_command(provider, model, brief_file, conv=conv, effort=effort, max_turns=max_turns)
+    else:
+        cmd = chat_command(dict(provider, plan_cmd=provider["cmd"]), model, brief_file, conv=conv, effort=effort,
+                           max_turns=max_turns)
+    if not _is_claude(provider):
+        return cmd
+    if "--include-partial-messages" not in cmd:
+        cmd.append("--include-partial-messages")
+    # Editing is left to --permission-mode acceptEdits, which covers the working folder only.
+    allow = [t for t in planner_tools(web, True).split(",")]
+    if "--allowedTools" in cmd:
+        i = cmd.index("--allowedTools") + 1
+        cmd[i] = ",".join(dict.fromkeys(cmd[i].split(",") + allow))
+    else:
+        cmd[1:1] = ["--allowedTools", ",".join(allow)]
     return cmd
 
 

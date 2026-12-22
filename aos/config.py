@@ -1032,6 +1032,10 @@ DEFAULTS = {
     # the plugins, hooks and personal CLAUDE.md you set up for yourself. Add "user" to keep them, or set
     # null to let Claude Code decide.
     "session_setting_sources": "project,local",
+    # The New project wizard (aos/wizard.py). web: the planner may search. max_spend_usd and max_turns cap the
+    # planning sessions. stages: {stage: {"provider", "model", "effort"}}, empty takes the stage's default.
+    "planning": {"web": True, "critic": True, "away_epics": True, "max_spend_usd": 20, "max_turns": 40,
+                 "turn_timeout_minutes": 20, "stages": {}},
 }
 # The built-in providers a saved config has been offered. A saved "providers" replaces the built-in list
 # whole, so a provider added to AOS later is added on load unless its name is here: one the user took out
@@ -1103,7 +1107,8 @@ class StaleConfig(ValueError):
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
-GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",)}
+GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",),
+               "planning": ("web", "max_spend_usd", "max_turns", "stages")}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
 UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "
@@ -1293,6 +1298,16 @@ def tidy(data):
     if "jira" in data:
         from .trackers.jira import normalize_project
         data["jira"] = normalize_project(data["jira"])
+    pl = data.get("planning")
+    if not isinstance(pl, dict):
+        data["planning"] = copy.deepcopy(DEFAULTS["planning"])
+    else:
+        base = DEFAULTS["planning"]
+        pl["max_spend_usd"] = _number(pl.get("max_spend_usd"), base["max_spend_usd"], 0, 1_000_000, float)
+        pl["max_turns"] = _number(pl.get("max_turns"), base["max_turns"], 1, 500, int)
+        pl["turn_timeout_minutes"] = _number(pl.get("turn_timeout_minutes"), base["turn_timeout_minutes"], 1, 1440, float)
+        if not isinstance(pl.get("stages"), dict):
+            pl["stages"] = {}
     bt = data.get("batch")
     if isinstance(bt, dict) and "conflict_rounds" in bt:
         bt["conflict_rounds"] = _number(bt["conflict_rounds"], DEFAULTS["batch"]["conflict_rounds"], 0, 20, int)

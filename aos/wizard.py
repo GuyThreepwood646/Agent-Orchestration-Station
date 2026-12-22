@@ -1,0 +1,330 @@
+"""The New project wizard's state in the engine (WizardMixin): the record, what it holds back while the project
+is being planned, its Needs you cards, the register of matters, and the frame its ticks hang on.
+
+The record is kv "wizard" (JSON). The documents are the truth about the project; the record
+only says where you are. What follows Start building is in wizlaunch.py. planform and planstages are imported where they are used."""
+import json
+import os
+import time
+
+from .wizlaunch import LaunchMixin
+
+KV = "wizard"
+ACTIVE = ("planning", "launching", "building")      # the wizard picks the next epic, not the idle plan
+HOLDING = ("planning", "launching")                 # no project yet: nothing starts by itself
+# Cards about a codebase that does not exist yet. Work without me acts only on Needs you, so this holds it too.
+# effort_unset and chapter_mode are about the build's sessions: they wait for the build too.
+HELD_CARDS = frozenset(("packs", "survey_first", "survey_settings", "no_tests", "unity_check", "ui_guide",
+                        "requirement", "effort_unset", "chapter_mode"))
+MATTER_KINDS = ("assumption", "risk", "task", "decision")
+MATTER_STATES = ("open", "done", "assumed", "dropped", "later")
+MATTER_FIELDS = ("topic", "by", "owner", "due", "blocking", "state", "stage", "check")
+DEPTHS = ("quick", "standard", "thorough")
+TOPICS = ("accounts", "payments", "personal-data", "minors", "regulated", "user-content", "multiplayer",
+          "ai-content")
+TEXT_MAX = 8000
+_HEAD = "Written by AOS from the register. Change matters on the Plan tab, not here.\n"
+
+
+def _planstages():
+    try:
+        from . import planstages
+        return planstages
+    except ImportError:
+        return None
+
+
+def _planform():
+    try:
+        from . import planform
+        return planform
+    except ImportError:
+        return None
+
+
+class WizardMixin(LaunchMixin):
+    # ---------------------------------------------------------------- record
+    def wizard_record(self):
+        """The wizard's record, or None for an ordinary project."""
+        raw = self.store.kv_get(KV)
+        return json.loads(raw) if raw else None
+
+    def wizard_save(self, w):
+        self.store.kv_set(KV, json.dumps(w))
+
+    def wizard_update(self, fn):
+        """Read the record, call fn(record), save it and return what fn returned, all under one lock, so two
+        threads cannot drop each other's change. Every change to a record goes through here. fn must not wait
+        for another thread; when it raises, nothing is saved."""
+        with self.store.lock:
+            w = self.wizard_record()
+            if not w:
+                raise ValueError("this project was not made with New project")
+            out = fn(w)
+            self.wizard_save(w)
+            return out
+
+    def wizard_start(self, data):
+        """Begin planning a project just created. data: {name, idea}."""
+        self._need_trust()
+        with self.store.lock:
+            if self.wizard_record():
+                raise ValueError("this project already has a wizard record")
+            w = {"v": 1, "state": "planning", "name": str(data.get("name") or ""),
+                 "idea": str(data.get("idea") or "")[:TEXT_MAX], "path": "", "kind": "", "depth": "", "means": "",
+                 "why": "", "genre": "", "unity": "", "topics": {}, "stages": {}, "stages_extra": [], "epics": {},
+                 "launch": {"step": "", "item": None, "survey": "", "error": ""}, "created": time.time()}
+            self.wizard_save(w)
+        self.log("wizard", f"planning started for {w['name'] or 'a new project'}")
+        return w
+
+    def wizard_stage_rows(self, w):
+        ps = _planstages()
+        if not ps or not w or not w.get("path"):
+            return []
+        return ps.stage_rows(w["path"], w.get("depth") or "standard")
+
+    def wizard_depth_check(self, path, depth):
+        """Refuse a depth whose stages are not all written yet: planning would stop at the first of them."""
+        ready = _planstages().ready_depths(path)
+        if depth in DEPTHS and depth not in ready:
+            raise ValueError(f"{depth.capitalize()} planning is not available yet for this kind of project"
+                             + (f". Available: {', '.join(ready)}" if ready else ""))
+
+    def wizard_basics(self, b):
+        """Save the Basics screen. A change to what the stage texts are built from reopens approved stages."""
+        self._need_trust()
+        return self.wizard_update(lambda w: self._wizard_basics(w, b))
+
+    def _wizard_basics(self, w, b):
+        new = {}
+        if b.get("path") not in ("app", "game"):
+            raise ValueError("path must be app or game")
+        if b.get("depth") not in DEPTHS:
+            raise ValueError("depth must be quick, standard or thorough")
+        new["path"], new["depth"] = b["path"], b["depth"]
+        self.wizard_depth_check(new["path"], new["depth"])
+        for k in ("kind", "means", "why", "genre", "unity"):
+            if k in b:
+                new[k] = str(b[k] or "")[:TEXT_MAX]
+        if "topics" in b:
+            t = b["topics"]
+            if not isinstance(t, dict) or any(k not in TOPICS or v not in ("yes", "no", "unsure")
+                                              for k, v in t.items()):
+                raise ValueError("topics must answer yes, no or unsure to the known questions")
+            new["topics"] = dict(t)
+        started = any(s.get("status") != "todo" for s in w["stages"].values())
+        if started and w["depth"] and DEPTHS.index(new["depth"]) < DEPTHS.index(w["depth"]):
+            raise ValueError("the depth cannot be lowered once planning has started")
+        reopened = []
+        if any(k in new and new[k] != w.get(k) for k in ("path", "kind", "genre", "topics")):
+            for sid, s in w["stages"].items():
+                if s.get("status") == "approved":
+                    s["status"] = "open"
+                    reopened.append(sid)
+        w.update(new)
+        return {"ok": True, "reopened": reopened}
+
+    def wizard_state_action(self, action, value=None):
+        """abandon, resume or raise_limit."""
+        self._need_trust()
+        if action not in ("abandon", "resume", "raise_limit"):
+            raise ValueError(f"unknown action {action}")
+
+        def change(w):
+            if action == "abandon":
+                if w["state"] == "abandoned":
+                    raise ValueError("planning is already abandoned")
+                w["was"], w["state"] = w["state"], "abandoned"
+            elif action == "resume":
+                if w["state"] != "abandoned":
+                    raise ValueError("planning was not abandoned")
+                w["state"] = w.pop("was", "planning")
+            else:
+                limit = self.wizard_limit()
+                new = float(value) if value is not None else limit * 1.5
+                if not new > limit:
+                    raise ValueError(f"the new limit must be above ${limit:g}")
+                data = json.loads(json.dumps(self.cfg.data))
+                data["planning"]["max_spend_usd"] = new
+                self.cfg.update(data)
+
+        self.wizard_update(change)
+        stop = getattr(self, "planner_stop", None)
+        if action == "abandon" and stop:
+            stop()                       # outside the lock: it may wait for a thread that needs the record
+        self.log("wizard", f"planning: {action.replace('_', ' ')}")
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- reading
+    def wizard_spend(self):
+        r = self.store.query("SELECT COALESCE(SUM(cost_usd),0) AS n FROM sessions WHERE role='planner'")
+        return float(r[0]["n"])
+
+    def wizard_limit(self):
+        return float(self.cfg["planning"]["max_spend_usd"])
+
+    def wizard_stage(self, w):
+        """The first stage not approved or skipped, or ""."""
+        ids = [r["id"] for r in self.wizard_stage_rows(w)] or list(w["stages"])
+        for sid in ids:
+            if (w["stages"].get(sid) or {}).get("status", "todo") not in ("approved", "skipped"):
+                return sid
+        return ""
+
+    def _wizard_next_epic(self, w):
+        for eid, e in w["epics"].items():
+            if e.get("state") != "done":
+                return eid
+        return ""
+
+    def wizard_view(self):
+        """What the state poll carries: {state, stage, busy, epic}, or None. Kept small on purpose."""
+        w = self.wizard_record()
+        if not w:
+            return None
+        busy = getattr(self, "planner_busy", None)
+        return {"state": w["state"], "stage": self.wizard_stage(w), "busy": bool(busy and busy()),
+                "epic": self._wizard_next_epic(w)}
+
+    def wizard_docs(self, rows):
+        """{relative path: text} of the planning documents: the draft where there is one, else the repository's."""
+        paths = [p for r in rows for p in r["writes"]]
+        out = {}
+        for rel in dict.fromkeys(paths):
+            for root in (os.path.join(self.cfg.dir, "plan"), self.repo):
+                try:
+                    with open(os.path.join(root, rel), encoding="utf-8") as f:
+                        out[rel] = f.read()
+                    break
+                except OSError:
+                    continue
+        return out
+
+    def wizard_plan_view(self):
+        """GET /api/plan."""
+        w = self.wizard_record()
+        rows = self.wizard_stage_rows(w)
+        docs = self.wizard_docs(rows)
+        pf = _planform()
+        spent = {r["reason"]: r["n"] for r in self.store.query(
+            "SELECT reason, COALESCE(SUM(cost_usd),0) AS n FROM sessions WHERE role='planner' GROUP BY reason")}
+        stages = [{"id": r["id"], "label": r["label"],
+                   "status": (w["stages"].get(r["id"]) or {}).get("status", "todo"),
+                   "open": sum(pf.progress(docs[p])["open"] for p in r["writes"] if p in docs) if pf else 0,
+                   "spend": float(spent.get(f"planning: {r['id']}") or 0), "optional": bool(r["optional"])} for r in rows]
+        record = (w or {}).get("epics") or {}
+        text = docs.get("docs/planning/epics.md")
+        epics = [dict(e, **record.get(e["id"], {})) for e in pf.epics(text)] if pf and text else \
+            [dict(e, id=eid) for eid, e in record.items()]
+        checks = pf.check(docs, w["path"], w.get("depth") or "standard") if pf and docs else []
+        ps = _planstages()
+        return {"wizard": w, "depths": {p: ps.ready_depths(p) for p in ps.PATHS},
+                "later": {s: bool(w and w.get("path")) and ps.later_ready(s, w["path"]) for s in ("epic", "change")},
+                "stages": stages, "epics": epics, "matters": self.matters(),
+                "spend": self.wizard_spend(), "limit": self.wizard_limit(), "checks": checks,
+                "preview": self.wizard_preview(w) if w and w.get("path") and w["state"] == "planning" else None}
+
+    # ---------------------------------------------------------------- hold-back
+    def wizard_owns_next(self):
+        w = self.wizard_record()
+        return bool(w) and w["state"] in ACTIVE
+
+    def wizard_needs_filter(self, cards):
+        w = self.wizard_record()
+        if not w or w["state"] not in HOLDING:
+            return cards
+        return [c for c in cards if c["kind"] not in HELD_CARDS]
+
+    def wizard_needs(self):
+        """The wizard's Needs you cards. Each has an act and a decline."""
+        w = self.wizard_record()
+        if not w or w["state"] not in ACTIVE or not self.cfg.trusted:
+            return []
+
+        def card(kind, key, ts, text, act, decline, **more):
+            return dict({"who": "new project", "key": key, "kind": kind, "ts": ts, "text": text,
+                         "act": act[0], "decline": decline[0],
+                         "acts": [{"id": i, "label": label} for i, label in (act, decline)]}, **more)
+
+        out = []
+        limit = self.wizard_limit()
+        if limit > 0 and self.wizard_spend() >= limit:
+            out.append(card("wizard_spend", f"ws{limit:g}", w["created"], f"Planning reached its limit of ${limit:g}",
+                            ("raise_limit", "Raise by half"), ("abandon", "Stop planning"), limit=limit))
+        error = (w.get("launch") or {}).get("error")
+        if error:
+            out.append(card("wizard_launch", "wl" + str(w["launch"].get("step")), w["created"],
+                            f"A launch step failed: {str(error)[:300]}", ("retry", "Try again"),
+                            ("by_hand", "Do it by hand")))
+        eid = self._wizard_next_epic(w) if w["state"] == "building" else ""
+        if (w["epics"].get(eid) or {}).get("state") in ("planning", "building", "stuck"):
+            eid = ""                     # it has started: what was due before it is no longer a question
+        for m in self.matters(due=eid) if eid else []:
+            if m["state"] in ("open", "later"):
+                out.append(card("wizard_matter", f"wm{m['id']}", m["ts"],
+                                f"A matter is due before {eid} can start: {m['text'][:300]}",
+                                ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),
+                                ("drop", "Does not apply"), matter=m["id"], matter_kind=m["kind"]))
+                out[-1]["acts"].insert(1, {"id": "later", "label": "Remind me at the next epic"})
+        return out
+
+    # ---------------------------------------------------------------- ticks
+    def wizard_tick(self):
+        """From the scheduler loop, every 10 s. The work of a state is its _wizard_tick_<state> method, added by
+        the packages that have any; each must be safe to run twice."""
+        w = self.wizard_record()
+        if not w or w["state"] not in ACTIVE:
+            return
+        step = getattr(self, "_wizard_tick_" + w["state"], None)
+        if step:
+            step(w)
+
+    # ---------------------------------------------------------------- register
+    def matter_add(self, kind, text, **fields):
+        """Add a matter (assumption, risk, task or decision); returns its id."""
+        if kind not in MATTER_KINDS:
+            raise ValueError("a matter is an assumption, risk, task or decision")
+        text = " ".join(str(text or "").split())[:2000]
+        if not text:
+            raise ValueError("a matter needs its text")
+        bad = set(fields) - set(MATTER_FIELDS)
+        if bad or fields.get("state", "open") not in MATTER_STATES:
+            raise ValueError("unknown matter field or state")
+        row = dict({"topic": "", "by": "user", "owner": "you", "due": "", "blocking": 0, "state": "open",
+                    "stage": "", "check": ""}, **fields)
+        row["blocking"] = 1 if row["blocking"] else 0
+        row['"check"'] = row.pop("check")          # a word SQL keeps for itself
+        return self.store.insert("plan_matters", kind=kind, text=text, ts=time.time(), **row)
+
+    def matter_set(self, id, state):
+        if state not in MATTER_STATES:
+            raise ValueError(f"unknown matter state {state}")
+        if not self.store.get("plan_matters", id):
+            raise ValueError(f"there is no matter {id}")
+        self.store.update("plan_matters", id, state=state)
+
+    def matters(self, due=None):
+        """All matters, oldest first; with due, those of that due point."""
+        if due is None:
+            return self.store.query("SELECT * FROM plan_matters ORDER BY id")
+        return self.store.query("SELECT * FROM plan_matters WHERE due=? ORDER BY id", (due,))
+
+    def matter_files(self):
+        """The two documents code writes from the register: {relative path: text}."""
+        rows = self.matters()
+
+        def lines(keep):
+            return "".join(f"- {m['text']}" + (f" (due {m['due']})" if m["due"] and m["state"] != "assumed" else "")
+                           + "\n" for m in rows if keep(m)) or "- None.\n"
+
+        return {
+            "docs/planning/decisions.md":
+                f"# Decisions\n\n{_HEAD}\n## Decided\n\n"
+                + lines(lambda m: m["kind"] == "decision" and m["state"] not in ("dropped", "assumed"))
+                + "\n## Assumed\n\n" + lines(lambda m: m["state"] == "assumed"),
+            "docs/planning/open-matters.md":
+                f"# Open matters\n\n{_HEAD}\n## Open\n\n"
+                + lines(lambda m: m["kind"] != "decision" and m["state"] == "open")
+                + "\n## Later\n\n" + lines(lambda m: m["state"] == "later"),
+        }

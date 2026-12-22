@@ -107,6 +107,18 @@ CREATE TABLE IF NOT EXISTS request_changes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, item_id INTEGER NOT NULL, root_id INTEGER NOT NULL,
   field TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, who TEXT NOT NULL, why TEXT NOT NULL
 );
+-- The New project wizard (aos/wizard.py). The stage conversations as shown (who: you, coach or critic; tail:
+-- the reply's JSON block), and the register of assumptions, risks, tasks and decisions.
+CREATE TABLE IF NOT EXISTS plan_turns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, stage TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL,
+  tail TEXT NOT NULL DEFAULT '', session_id INTEGER, ts REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plan_matters (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, topic TEXT NOT NULL DEFAULT '',
+  by TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', due TEXT NOT NULL DEFAULT '',
+  blocking INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'open', stage TEXT NOT NULL DEFAULT '',
+  "check" TEXT NOT NULL DEFAULT '', ts REAL NOT NULL
+);
 -- One row per goal run (aos/goalrun.py writes it at each wave and when the run ends), keyed by when it started.
 -- Spend counts the run's own sessions (see goalrun.run_totals); unpriced sessions are counted in unpriced, not in
 -- cost_usd. cost_est is the sum of the sessions' list-price estimates (empty when none has one). est is 1 for a row rebuilt from the events:
