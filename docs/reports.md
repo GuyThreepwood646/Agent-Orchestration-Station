@@ -50,6 +50,25 @@ a figure with no data says so instead of showing a zero):
   estimated cost and hours. A row marked "rebuilt" was made from the events and is an estimate by time.
 - **Planner-raised starts:** chains the planner started above the default tier against chains that started on
   it: count, first-try rate and list price. It is evidence only; nothing is advised or blocked from it.
+- **What became of report findings:** for each report task type and model, the FINDING and IDEA lines its reports
+  ended with and what later work items did with them: planned (a later item names the line by its own id, such as
+  #742.2), landed, no change needed, open, stopped, cancelled and dismissed. A line nothing names that way is
+  "not known", never counted as dropped. A finding a triage report passed on under its own line also shows as not known
+  on the report it came from, so the cost per confirmed finding of playtest and integration-check is an upper bound.
+  Items of a report type that only quote a line are not counted as work on it. It says "no price" when lines landed
+  but no session has a price. Cost per confirmed finding is the list price of the reports that have lines
+  over the lines that landed; it says "none confirmed" when none landed, and the report counts sit beside it. It is
+  read from the records when Reports is opened; nothing is changed or advised from it.
+- **Send-backs and rework by maker and reviewer:** per task type, the maker model (the implementer or report session
+  of the chain's first reviewed item) and the reviewer model: chains reviewed, how many the reviewer sent back at that
+  first review (rate over chains), how many chains merged, and how many merged chains were reworked (rate over merged
+  chains). Rework is the optimizer's rule: a later item outside the chain, within `optimizer.rework_days` of the merge,
+  of a rework task type or naming the merged item, touching a file it changed. A chain with no reviewer, no stored
+  verdict (a review that failed or was stopped, or an owner's own accept or send-back) or no maker is left out and
+  counted in one line. This is an upper bound: a later fix that only touches the same file counts too, so files that many items
+  edit show high rates. Use it to compare pairs, not as a rate of faults. Compare pairs only within one task type: a
+  pair's rate also reflects which work it got.
+  Nothing is changed or advised from it.
 
 The optimizer's data also carries the goal runs (`goal_runs`) and each priced-by-estimate session's
 `cost_est`; prices from a shipped list are labelled "estimate (list price of <date>)", not as your own.

@@ -479,7 +479,7 @@ class LaunchMixin:
         return planform.epics(self._plan_text(planstages.EPICS))
 
     def wizard_epic(self, eid, action, lessons=""):
-        """The Plan tab's buttons on an epic. Writing a later epic in full is planlife's job (P7)."""
+        """The Plan tab's buttons on an epic. Writing a later epic in full, and the other cards' buttons, are planlife's."""
         self._need_trust()
         w = self.wizard_record()
         if w["state"] != "building":
@@ -489,15 +489,14 @@ class LaunchMixin:
         elif action == "stop":
             e = w["epics"].get(eid) or {}
             if e.get("state") not in ("planning", "building", "stuck"):
-                raise ValueError(f"{eid} is not being built")
+                return self.life_stop_here()          # not a running epic: the card's "Stop here"
             run = self.goal_run()
             if run and run.get("goal") == e.get("goal") and run["state"] in ("running", "planning"):
                 self.goal_run_action("stop")
             self._epic_set(eid, state="stopped")
             self.log("wizard", f"{eid} stopped: no more work is planned for it; items already made stay")
         else:
-            raise ValueError("a later epic cannot be written in full from here yet; use Start on one that is" if
-                             action == "plan" else "action must be start or stop")
+            return self.life_epic_action(eid, action, lessons)
         return {"ok": True}
 
     def _epic_set(self, eid, **fields):
@@ -526,9 +525,10 @@ class LaunchMixin:
             self.plan(goal)
         except ValueError:
             self._epic_asked = ""
-            self._epic_set(eid, **{"goal": "", "plans": [], **before, "state": before.get("state") if
-                                   before.get("state") != "planning" else "todo"})
+            self._epic_set(eid, **{"goal": "", "plans": [], **before, "state": "todo" if before.get("state") in (
+                None, "planning") else before["state"]})
             raise
+        self.wizard_update(lambda w: w.get("life", {}).update(halt=None, held=""))      # started: unattended work may go on
         self.log("wizard", f"{eid} {epic['name']} given to the planner")
 
     def _planning_waits(self):
@@ -566,6 +566,7 @@ class LaunchMixin:
         self.planner_tick()
         if self._draining:
             return
+        self.life_tick(w)
         eid = next((i for i, e in w["epics"].items() if e.get("state") in ("planning", "building", "stuck")), "")
         if not eid:
             return
@@ -600,8 +601,8 @@ class LaunchMixin:
             if run["state"] in ("running", "planning"):
                 return "building"
             return "done"                            # done, or unmet and its card was accepted
-        if recs:
-            return "building"
+        if recs or any(r.get("goal") == e["goal"] or plans & set(r.get("plans") or []) for r in self._aside()):
+            return "building"                        # an epic's run set aside for another goal is not done
         items = [it for _, _, it in self._plan_items(sorted(plans))]
         if any(it["status"] in IN_FLIGHT and not it["archived"] for it in items):
             return "building"
@@ -631,6 +632,12 @@ class LaunchMixin:
             if e.get("state") in ("planning", "stuck"):
                 e["state"] = "building"
         self.wizard_update(note)
+        with self._check_lock:           # an epic planned again (a change held its items) has one goal check, over both plans
+            recs, plans = self._checks(), set(self.wizard_record()["epics"][eid]["plans"]) - {plan_id}
+            for key in [k for k, r in recs.items() if r.get("state") == "wait" and plans & set(r.get("plans") or [])][:1]:
+                rec = recs.pop(key)
+                recs[plan_id] = dict(rec, plans=[*rec["plans"], plan_id])
+                self._save_checks(recs)
 
     def wizard_next(self, goal, nxt, followup=None):
         """goal_run_after_plan: the plan's "next" without what belongs to other epics. A planner that lists later

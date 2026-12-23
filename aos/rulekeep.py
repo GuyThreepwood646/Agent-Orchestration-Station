@@ -293,7 +293,8 @@ class RulesMixin:
         parts += ["## What an implementer is told\n" + plain(providers.IMPLEMENTER_RULES) + "\n"
                   + plain(providers.NOT_RUN_RULE),
                   "## What a report session is told\n" + plain(providers.REPORT_BRIEF),
-                  "## What the reviewer is told\n" + plain(providers.REVIEW_BRIEF) + "\n" + REVIEW_RULES.strip()]
+                  "## What the reviewer is told\n" + plain(providers.REVIEW_BRIEF) + "\n\n"
+                  + providers.review_checks() + "\n" + REVIEW_RULES.strip()]
         docs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
         for name in ("configuration.md", "safety.md"):
             try:

@@ -1,0 +1,756 @@
+"""After launch (PlanLifeMixin): the next epic written from what was learned, with the user or while they are away,
+changes to the plan with the list of work they leave out of date, drift, and what Stop here and Carry on do.
+
+State is the wizard record's "life" dict:
+  writing  the epic id the "epic" stage is being written for, or the word "change"
+  start    an epic approved and waiting to be started by the tick
+  auto     unattended work in progress: {eid, step: turn|check|commit|start, started, mark, fixes}
+  halt     {eid, why}: unattended work stopped and says why; the card offers Plan it or Stop here
+  affected {ids, sections, items, merged, running}: what the last approved change left out of date
+  ids      every requirement and epic id ever approved: an id is never used again
+  away     what was decided while the user was away, to list on return
+The record changes only through wizard_update."""
+import json
+import os
+import re
+import time
+
+from . import git_ops, planform, planstages, projectdocs
+from .planner import _Wait, _hash, _load, _store
+from .status import IN_FLIGHT
+
+PLAN_DOCS = (planstages.PRODUCT, planstages.UX, planstages.UI_GUIDE, planstages.DESIGN_BRIEF, planstages.ART_BIBLE,
+             planstages.ARCHITECTURE, planstages.EPICS)
+LESSONS_LIMIT = 4000
+FOUND = re.compile(r"\b(?:R-\d+|E\d+)\b")
+AWAY_TEXT = ("The user is away. Do not ask: decide each open choice yourself, say each one in \"decided\" with "
+             "\"by\": \"assumed\", and write the epic in full now. ")
+
+
+def _life(w):
+    return w.setdefault("life", {})
+
+
+class PlanLifeMixin:
+    # ---------------------------------------------------------------- reading
+    def _life_next(self, w):
+        """The first epic of epics.md that was never started (a start that failed leaves it "todo"), or None."""
+        return next((e for e in self.wizard_epics() if (w["epics"].get(e["id"]) or {}).get("state") in (None, "todo")), None)
+
+    def _life_going(self, w):
+        return next((i for i, e in w["epics"].items() if e.get("state") in ("planning", "building", "stuck")), "")
+
+    def _life_last(self, w):
+        """The epic started last (with its id), or None."""
+        rows = [dict(e, id=i) for i, e in w["epics"].items() if e.get("started") and e.get("state") not in (None, "todo")]
+        return max(rows, key=lambda e: e["started"]) if rows else None
+
+    def _life_finished(self, w):
+        """The last epic that ended, or ""."""
+        done = [i for i, e in w["epics"].items() if e.get("state") == "done"]
+        return done[-1] if done else ""
+
+    def _life_build_note(self):
+        """Where the built game is, as a sentence for the epic card, when the Unity lane has a Builds folder; else nothing."""
+        try:
+            path = os.path.join(self.cfg.worktree_root, "_lane-unity-editor", self.tools.unity_project() or "", "Builds")
+        except Exception:                               # noqa: BLE001  (no Unity project, no lane)
+            return ""
+        return f". The built game is in {path}" if os.path.isdir(path) else ""
+
+    def _life_blocking(self, eid):
+        return [m for m in self.matters() if m["blocking"] and m["state"] == "open" and m["due"] in ("design", "launch", eid)]
+
+    def _epic_report(self, eid, w=None):
+        """(path of the goal check's report, its verdict, the ids of the epic's requirements not shown as met)."""
+        w = w or self.wizard_record()
+        e = w["epics"].get(eid) or {}
+        rows = self.store.query("SELECT * FROM work_items WHERE title LIKE 'Check the goal:%' AND created>=? "
+                                "ORDER BY id DESC LIMIT 1", (e.get("started") or 0,))
+        epic = next((x for x in self.wizard_epics() if x["id"] == eid), None)
+        ids = list(epic["requirements"]) if epic else []
+        if not rows:
+            return "", "there was no goal check", ids
+        item = rows[0]
+        text = item["review"] or ""
+        said = re.findall(r"^\W*GOAL\s*:\s*\**\s*(not met|met)\W*$", text, re.M | re.I)
+        verdict = said[-1].lower() if said else "no answer"
+        short = set(re.findall(r"R-\d+", re.sub(r"(?im)^\W*GOAL\s*:.*$", "", text))) if verdict != "met" else set()
+        return self._report_path(item), verdict, [i for i in ids if i in short] if short else (ids if verdict != "met" else [])
+
+    # ---------------------------------------------------------------- the epic stage
+    def life_epic_action(self, eid, action, lessons=""):
+        """The Plan tab's and the cards' buttons that wizard_epic does not do itself."""
+        handler = {"plan": lambda: self.wizard_epic_plan(eid, lessons), "discard": lambda: self.life_discard(eid),
+                   "hold": self.life_hold, "retry": self.life_retry_plan, "leave": lambda: self.life_leave(eid), "epic_for": self.life_epic_for,
+                   "take": lambda: self.life_drift(eid, "take"), "restore": lambda: self.life_drift(eid, "restore")}.get(action)
+        if not handler:
+            raise ValueError("action must be start, stop, plan, discard, hold, leave, epic_for, take or restore")
+        return handler()
+
+    def life_set(self, stage, mid, state):
+        """matter_set for a stage's reply, noting what it was so that putting the draft aside can restore it."""
+        if stage in ("epic", "change"):
+            was = (self.store.get("plan_matters", mid) or {}).get("state")
+            self.wizard_update(lambda w: _life(w).setdefault("journal", {}).setdefault(stage, {"set": {}, "added": []})
+                               ["set"].setdefault(str(mid), was))
+        self.matter_set(mid, state)
+
+    def life_added(self, stage, mid):
+        if stage in ("epic", "change"):
+            self.wizard_update(lambda w: _life(w).setdefault("journal", {}).setdefault(stage, {"set": {}, "added": []})
+                               ["added"].append(mid))
+        return mid
+
+    def _life_undo(self, stage):
+        """What an unapproved draft did to the register is undone: matters it dropped come back, ones it made go."""
+        j = (_life(self.wizard_record()).get("journal") or {}).get(stage)
+        for mid, was in ((j or {}).get("set") or {}).items():
+            if was and self.store.get("plan_matters", int(mid)):
+                self.matter_set(int(mid), was)
+        for mid in (j or {}).get("added") or []:
+            if self.store.get("plan_matters", mid):
+                self.matter_set(mid, "dropped")
+        self.wizard_update(lambda w: (_life(w).get("journal") or {}).pop(stage, None))
+
+    def _life_reset(self, stage, drafts=True):
+        """A new conversation for the stage, its old turns put aside, and the drafts back to what was approved."""
+        self._life_undo(stage)
+        def reset(w):
+            old = w["stages"].get(stage) or {}
+            w["stages"][stage] = {"status": "todo", "hashes": old.get("hashes") or {}}
+        self.wizard_update(reset)
+        n = int(time.time())
+        with self.store.lock:
+            self.store.db.execute("UPDATE plan_turns SET stage=? WHERE stage=?", (f"{stage}:{n}", stage))
+            self.store.db.commit()
+        if drafts:
+            for rel in PLAN_DOCS + ("docs/planning/decisions.md",):
+                mine = _load(self.repo, rel)
+                if mine is not None and _load(self.plan_home, rel) != mine:
+                    _store(self.plan_home, rel, mine)
+
+    def wizard_epic_plan(self, eid, lessons="", away=False):
+        """Plan it: one `epic` turn with the lessons, the goal check's report and the requirement ids. Returns the
+        session id (0 when its provider cannot serve now and the message waits)."""
+        self._need_trust()
+        w = self.wizard_record()
+        if w["state"] != "building":
+            raise ValueError(f"the project is {w['state']}; epics are planned once it is being built")
+        epic = next((e for e in self.wizard_epics() if e["id"] == eid), None)
+        if not epic:
+            raise ValueError(f"there is no epic {eid} in {planstages.EPICS}")
+        if (w["epics"].get(eid) or {}).get("state") not in (None, "todo") or not epic["thin"]:
+            raise ValueError(f"{eid} is written in full already; start it instead")
+        if self._life_going(w):
+            raise ValueError(f"{self._life_going(w)} is still being built")
+        if self._life_blocking(eid):
+            raise ValueError("settle the blocking matters first: " + "; ".join(m["text"][:80] for m in self._life_blocking(eid)[:3]))
+        lessons = " ".join(str(lessons or "").split())[:LESSONS_LIMIT]
+        prev = self._life_finished(w)
+        report, verdict, missing = self._epic_report(prev, w) if prev else ("", "", [])
+        lines = [f"Write {eid} {epic['name']} in full. It is the next epic; {prev or 'the one before it'} has ended."]
+        if lessons:
+            lines.append("What the user learned from the build: " + lessons)
+        if prev and self.life_unseen(prev):
+            lines.append(f"The visual check of {prev} did not see the page, so treat its requirements as not proved.")
+        if prev:
+            lines.append(f"The goal check of {prev} said: {verdict}. Its report is {report or 'not available'}. "
+                         f"Requirements of {prev} not shown as met: {', '.join(missing) or 'none'}.")
+        text = (AWAY_TEXT if away else "") + "\n".join(lines)
+        self._life_reset("epic")
+        mark = max([m["id"] for m in self.matters()] or [0])
+        if lessons:
+            self.life_added("epic", self.matter_add("decision", "Learned: " + lessons, by="user", state="done", stage="epic",
+                                                    topic=f"lessons {prev}"))
+
+        def note(w):
+            life = _life(w)
+            life.update(writing=eid, halt=None, start="", held="")
+            if away:
+                life["auto"] = {"eid": eid, "step": "turn", "started": time.time(), "mark": mark, "fixes": 0, "text": text}
+        self.wizard_update(note)
+        try:
+            sid = self.planner_send("epic", text)
+        except ValueError:
+            self._life_undo("epic")
+            self.wizard_update(lambda w: _life(w).update(writing="", auto=None))
+            raise
+        self.log("wizard", f"{eid} is being written" + (" while the user is away" if away else ""))
+        return {"ok": True, "sid": sid}
+
+    def life_discard(self, stage):
+        """Put aside a draft of the epic or change stage that was not approved."""
+        if stage not in ("epic", "change"):
+            raise ValueError("only the next epic or a change can be put aside")
+        if self.planner_busy():
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        self._life_reset(stage)
+        self.wizard_update(lambda w: _life(w).update(held=_life(w).get("writing") if stage == "epic" else _life(w).get("held"),
+                                                     writing="", auto=None, start=""))   # held: not written again unasked
+        self.log("wizard", f"the draft of {stage} was put aside")
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- the change stage
+    def wizard_change(self, text):
+        """POST /api/plan/change: one `change` conversation over every file. Returns the session id."""
+        self._need_trust()
+        w = self.wizard_record()
+        if not w or w["state"] != "building":
+            raise ValueError("the plan is changed here once the project is being built; before that, use the stage screens")
+        text = str(text or "").strip()
+        if not text:
+            raise ValueError("say what should change")
+        if (w["stages"].get("change") or {}).get("status") == "open" and _life(w).get("writing") == "change":
+            sid = self.planner_send("change", text)       # the conversation goes on
+            return sid
+        self._life_reset("change")
+        self.wizard_update(lambda w: _life(w).update(writing="change", affected=None))
+        try:
+            return self.planner_send("change", text)
+        except ValueError:
+            self.wizard_update(lambda w: _life(w).update(writing=""))
+            raise
+
+    # ---------------------------------------------------------------- checks at approval
+    def life_problems(self, stage, final):
+        """Errors the epic and change stages add to the code checks: the product document stays as it was in an
+        epic; an id used before is never used again."""
+        if stage not in ("epic", "change"):
+            return []
+        out, w = [], self.wizard_record()
+        if stage == "epic":
+            for rel in PLAN_DOCS:
+                if rel != planstages.EPICS and _load(self.plan_home, rel) not in (None, _load(self.repo, rel)):
+                    out.append({"level": "error", "doc": rel, "where": "", "text": "an epic does not change this document; "
+                                "say what must change and use Change the plan"})
+        eid = _life(w).get("writing")
+        if stage == "epic" and eid:
+            text = {**self._planner_docs(), **final}.get(planstages.EPICS) or ""
+            if not self._life_pick(w, text, eid):
+                mine = next((e for e in planform.epics(text) if e["id"] == eid), None)
+                out.append({"level": "error", "doc": planstages.EPICS, "where": eid,
+                            "text": f"{eid} is still an outline: write it in full (Outcome, In, Out, Requirements, Read, Done when)"
+                            if mine else f"{eid} is gone and no epic of the file is written in full that was not started"})
+        held = {rel: _load(self.repo, rel) for rel in (planstages.PRODUCT, planstages.EPICS)}     # as approved
+        was = self._ids_in({**{k: v for k, v in held.items() if v is not None}, **self._planner_approved()})
+        used = set(_life(w).get("ids") or []) | was
+        now = {rel: t for rel, t in {**self._planner_docs(), **final}.items()}
+        for rid in sorted((self._ids_in(now) & used) - was):
+            out.append({"level": "error", "doc": planstages.PRODUCT if rid.startswith("R") else planstages.EPICS,
+                        "where": rid, "text": f"{rid} was used before and is gone; ids are never reused: give it a new id"})
+        return out
+
+    def _life_pick(self, w, text, eid):
+        """The epic to start once the epic stage is approved: the one named if it is written in full; if the turn
+        dropped, split or renumbered it, the first full epic of the file not yet started; else None."""
+        found = planform.epics(text)
+        mine = next((e for e in found if e["id"] == eid), None)
+        if mine:
+            return None if mine["thin"] else eid
+        fresh = [e for e in found if not e["thin"] and (w["epics"].get(e["id"]) or {}).get("state") in (None, "todo")]
+        return fresh[0]["id"] if fresh else None
+
+    @staticmethod
+    def _ids_in(docs):
+        out = set()
+        for rel, text in docs.items():
+            if rel == planstages.PRODUCT:
+                out |= {r["id"] for r in planform.requirements(text)}
+            elif rel == planstages.EPICS:
+                out |= {e["id"] for e in planform.epics(text)}
+        return out
+
+    def life_approved(self, stage, final, before):
+        """After a stage was approved: remember its ids; list what a change left out of date; start an epic."""
+        ids = self._ids_in({**self._planner_approved(), **final})
+
+        def note(w):
+            life = _life(w)
+            life["ids"] = sorted(set(life.get("ids") or []) | ids)
+            if stage == "epic" and life.get("writing"):
+                life.update(start=self._life_pick(w, final.get(planstages.EPICS) or "", life["writing"]) or "", writing="")
+            if stage == "change":
+                life["writing"] = ""
+            (life.get("journal") or {}).pop(stage, None)
+        self.wizard_update(note)
+        if stage == "change":
+            old, new = before.get(planstages.PRODUCT), final.get(planstages.PRODUCT)
+            also = {rel: (before.get(rel) or "", final[rel]) for rel in (planstages.UX, planstages.ARCHITECTURE) if final.get(rel)}
+            affected = self.life_affected(old, new, also) if old and new else None
+            self.wizard_update(lambda w: _life(w).update(affected=affected))
+
+    # ---------------------------------------------------------------- what a change leaves out of date
+    def life_affected(self, old, new, also=None):
+        """Compare requirement lines. Returns None when nothing that matters changed, else the queued or proposed
+        items the change reaches, and the running and merged ones. It reaches an item that names the subject (level 2
+        heading, or any part under it) of a changed requirement, writes its id, or names a section that the same
+        change rewrote in another document (also: {path: (old, new)})."""
+        a, b = ({r["id"]: r for r in planform.requirements(t)} for t in (old, new))
+        changed = sorted(i for i in set(a) | set(b) if (a.get(i) or {}).get("text") != (b.get(i) or {}).get("text")
+                         or (a.get(i) or {}).get("pass") != (b.get(i) or {}).get("pass")
+                         or (a.get(i) or {}).get("section") != (b.get(i) or {}).get("section"))
+        if not changed:
+            return None
+        sections = {projectdocs._key(r["section"]) for i in changed for r in (a.get(i), b.get(i)) if r and r["section"]}
+        for text in (old, new):                       # the parts of a subject split with level 3 headings
+            inside = False
+            for level, name, _, _ in projectdocs.headings(text):
+                inside = projectdocs._key(name) in sections if level <= 2 else inside
+                if inside:
+                    sections.add(projectdocs._key(name))
+        ids = re.compile(r"\b(?:" + "|".join(changed) + r")\b")
+
+        def names(item, also=also):
+            for ref in self.item_docs(item):
+                path, name = projectdocs.split_ref(ref)
+                if path == planstages.PRODUCT and name and projectdocs._key(name) in sections:
+                    return True
+                if name and path in (also or {}):
+                    was, now = (projectdocs.section(t, name)[1] for t in also[path])
+                    if was != now:
+                        return True
+            return bool(ids.search(f"{item['description']}\n{item['pass_mark']}"))
+
+        rows = self.store.query("SELECT * FROM work_items WHERE archived=0")
+        queued = [r for r in rows if r["status"] in ("queued", "proposed") and names(r)]
+        running = [r for r in rows if r["status"] not in ("queued", "proposed") and r["status"] in IN_FLIGHT and names(r)]
+        merged = [r for r in rows if r["status"] in ("merged", "applied") and names(r, None)]     # not for a rewritten screen or design text
+        brief = lambda r: {"id": r["id"], "title": r["title"][:100], "status": r["status"], "plan": r["plan_id"]}  # noqa: E731
+        return {"ids": changed, "sections": sorted({r["section"] for i in changed for r in (a.get(i), b.get(i)) if r}),
+                "items": [brief(r) for r in queued], "running": [brief(r) for r in running],
+                "merged": [brief(r) for r in merged], "ts": time.time()}
+
+    def life_hold(self):
+        """Hold and plan again: the queued or proposed items that name a changed section are cancelled (nothing that
+        runs is touched), and the epic they belong to is planned again from the new documents."""
+        self._need_trust()
+        w = self.wizard_record()
+        aff = _life(w).get("affected")
+        if not aff:
+            raise ValueError("there is nothing to hold")
+        held, epics, first = [], [], set()
+        for it in aff["items"]:
+            row = self.store.get("work_items", it["id"])
+            if row and row["status"] in ("queued", "proposed"):
+                try:
+                    self.item_action(row["id"], "cancel")
+                except ValueError:
+                    continue                          # it began merging in this moment
+                held.append(row["id"])
+                eid = next((i for i, e in w["epics"].items() if row["plan_id"] in (e.get("plans") or [])), "")
+                if eid and eid not in epics:
+                    epics.append(eid)
+                if eid and eid == epics[0]:
+                    first.add(row["id"])          # the one epic planned again below: deadlock.py waits for these meanwhile
+        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, items=[], held=held), waiting=sorted(first)))
+        self.log("wizard", f"held {len(held)} items made out of date by the change: " + ", ".join(f"#{i}" for i in held))
+        again = ""
+        for eid in epics[:1]:
+            again = eid if self._life_replan(eid) else ""
+        return {"ok": True, "held": held, "replanned": again}
+
+    def _life_replan(self, eid):
+        """Plan the epic again from the documents as they are now, and make a running goal run and its goal check
+        follow the new goal text. False, with a card to try again, when the plan cannot be made now."""
+        epic = next((e for e in self.wizard_epics() if e["id"] == eid), None)
+        if not epic or epic["thin"]:
+            self.wizard_update(lambda w: _life(w).update(replan=None))
+            return False
+        w = self.wizard_record()
+        old, goal = (w["epics"].get(eid) or {}).get("goal") or "", planform.epic_goal(epic)
+        self._epic_set(eid, goal=goal)                    # wizard_planned adds the new plan to the epic's own
+        self._life_follow(eid, old, goal)
+        try:
+            self.plan(goal)
+        except ValueError as e:
+            self.wizard_update(lambda w: _life(w).update(replan={"eid": eid, "why": str(e)[:300]}))
+            self.log("wizard", f"{eid} could not be planned again now: {e}")
+            return False
+        self.wizard_update(lambda w: _life(w).update(replan=None))
+        return True
+
+    def _life_follow(self, eid, old, new):
+        """A goal run of the epic, and the goal check waiting for it, judge the new text, not the old."""
+        if not old or old == new:
+            return
+        run = self.goal_run()
+        if run and run.get("goal") == old and run.get("state") in ("running", "planning"):
+            run["goal"] = new
+            self._save_run(run)
+        with self._check_lock:
+            plans = set((self.wizard_record()["epics"].get(eid) or {}).get("plans") or [])
+            recs = self._checks()
+            for rec in recs.values():
+                if plans & set(rec.get("plans") or []) and old in (rec.get("goal") or ""):
+                    rec["goal"] = rec["goal"].replace(old, new)
+            self._save_checks(recs)
+
+    def life_retry_plan(self):
+        r = _life(self.wizard_record()).get("replan")
+        if not r:
+            raise ValueError("there is nothing to plan again")
+        if not self._life_replan(r["eid"]):
+            raise ValueError("it cannot be planned now: " + (_life(self.wizard_record()).get("replan") or {}).get("why", ""))
+        return {"ok": True}
+
+    def life_leave(self, card="affected"):
+        """Leave them: the list is dismissed and the items stay as they are. "replan" dismisses the other card, of an
+        epic that could not be planned again; each leaves the other one standing."""
+        self.wizard_update(lambda w: _life(w).update({"replan" if card == "replan" else "affected": None}))
+        return {"ok": True}
+
+    def life_epic_for(self):
+        """Merged work built to the old text: a matter due at the next epic, so that its plan covers it."""
+        w = self.wizard_record()
+        aff = _life(w).get("affected")
+        if not aff or not aff.get("merged"):
+            raise ValueError("there is no merged work to plan for")
+        nxt = self._life_next(w)
+        self.matter_add("task", "Rebuild to the changed requirements " + ", ".join(aff["ids"]) + " work already merged: "
+                        + ", ".join(f"#{m['id']} {m['title'][:40]}" for m in aff["merged"][:6])
+                        + ". Give it an epic or put it in the next one.", by="aos", owner="aos",
+                        due=nxt["id"] if nxt else "release", stage="change")
+        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, merged=[])))
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- drift
+    def life_drifted(self, w):
+        """[path]: approved documents whose text in the repository is not the approved one. Empty while any approval
+        or turn could be changing both."""
+        if w["state"] != "building" or self.planner_busy():
+            return []
+        if not self._planner_lock.acquire(blocking=False):
+            return []
+        try:
+            return [d for d, h in self._planner_hashes(w).items()
+                    if _load(self.repo, d) is not None and _hash(_load(self.repo, d)) != h]
+        finally:
+            self._planner_lock.release()
+
+    def _life_built(self, w, path):
+        """Whether a look document (the build adds its shared parts there) differs from the approved text only by the
+        commits of merged items: planned and reviewed work, so no question for the user. None: an item is merging,
+        its commit is here a moment before its status, so ask again."""
+        if path not in planstages.LIVING or git_ops.git(self.repo, "status", "--porcelain", "--", path, check=False).stdout.strip():
+            return False
+        known = self._planner_hashes(w).get(path)
+        for line in git_ops.git(self.repo, "log", "-50", "--no-merges", "--format=%H %s", "--", path, check=False).stdout.splitlines():
+            at, _, subject = line.partition(" ")
+            shown = git_ops.git(self.repo, "show", f"{at}:{path}", check=False)
+            if shown.returncode == 0 and _hash(shown.stdout.replace("\r\n", "\n")) == known:
+                return True
+            item = re.match(r"#(\d+) ", subject)
+            status = (self.store.get("work_items", int(item[1])) or {}).get("status") if item else ""
+            if status not in ("merged", "applied"):
+                return None if status == "merging" else False
+        return False
+
+    def _life_approved_text(self, path):
+        """The text last approved: the copy AOS keeps, else the last approval's commit, else HEAD."""
+        text = _load(os.path.join(self.plan_home, "approved"), path)
+        if text is None:
+            at = git_ops.git(self.repo, "log", "-1", "--format=%H", "--grep=^Planning: approve", "--", path,
+                             check=False).stdout.strip() or "HEAD"
+            shown = git_ops.git(self.repo, "show", f"{at}:{path}", check=False)
+            text = shown.stdout.replace("\r\n", "\n") if shown.returncode == 0 else None
+        return text
+
+    def _life_put(self, label, path, text):
+        """Write and commit one document, or say why not now."""
+        if not self._planner_lock.acquire(blocking=False):
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        try:
+            self._planner_land({"label": f"{label} {path.rsplit('/', 1)[-1]}"}, {path: text})
+        except _Wait as e:
+            raise ValueError(f"not now: {e}")
+        finally:
+            self._planner_lock.release()
+
+    def _life_changed_line(self, path):
+        """The first line that differs from the approved text, for the drift card."""
+        old, new = (self._life_approved_text(path) or "").splitlines(), (_load(self.repo, path) or "").splitlines()
+        added, gone = [n for n in new if n.strip() and n not in old], [n for n in old if n.strip() and n not in new]
+        line = (added or gone or [""])[0].strip()
+        return f". {'It now says' if added else 'Gone'}: {line[:160]}" if line else ""
+
+    def life_drift(self, path, action, built=False):
+        """Take the change in (the repository's text becomes the approved one) or put the approved one back.
+        built: merged work made the change, so it is taken in whatever the checks say."""
+        self._need_trust()
+        w = self.wizard_record()
+        if path not in self.life_drifted(w):
+            raise ValueError(f"{path} has not changed since it was approved")
+        home = self.plan_home
+        if action == "take":
+            text = _load(self.repo, path)
+            docs = {rel: _load(self.repo, rel) for rel in PLAN_DOCS}
+            bad = [c for c in planform.check({k: v for k, v in docs.items() if v is not None}, w["path"], w["depth"], "change")
+                   if c["level"] == "error" and c["doc"] == path]
+            if bad and not built:
+                raise ValueError(f"{path} would not pass the checks, so it is not taken in: "
+                                 + "; ".join(f"{c['where']} {c['text']}"[:120] for c in bad[:3]))
+            old = self._life_approved_text(path)
+            if not built:                      # committed, so that work started from now on sees it
+                self._life_put("take in", path, text)
+            if path == planstages.PRODUCT and old:
+                affected = self.life_affected(old, text)
+                self.wizard_update(lambda w: _life(w).update(affected=affected))
+            _store(os.path.join(home, "approved"), path, text)
+            _store(home, path, text)
+
+            def known(w):
+                for st in w["stages"].values():
+                    if path in (st.get("hashes") or {}):
+                        st["hashes"][path] = _hash(text)
+            self.wizard_update(known)
+        else:
+            text = self._life_approved_text(path)
+            if text is None:
+                raise ValueError("the approved text of this document cannot be found; take the change in instead")
+            self._life_put("restore", path, text)
+            _store(home, path, text)
+        self.log("wizard", f"{path}: " + ("what the build added was taken in" if built else
+                                          "the change made outside the plan was taken in" if action == "take"
+                                          else "the approved text was put back"))
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- Needs you
+    def life_needs(self, w, card):
+        """Cards of after the launch. Each has an act and a decline that both work."""
+        out, life = [], _life(w)
+        if w["state"] != "building":
+            return out
+        halt = life.get("halt")
+        for path in self.life_drifted(w):
+            if path in planstages.LIVING and self._life_by_hand.get(path) != _hash(_load(self.repo, path) or ""):
+                continue                     # the tick has yet to look whether the build made this change
+            out.append(card("wizard_drift", "wd" + path, w["created"], f"{path} was changed outside the plan{self._life_changed_line(path)}",
+                            ("take", "Take the change in"), ("restore", "Put the approved one back"), path=path))
+        aff = life.get("affected")
+        if aff and (aff.get("items") or aff.get("merged")):
+            n, m = len(aff["items"]), len(aff["merged"])
+            text = (f"The change touched {', '.join(aff['ids'])}. " + (f"{n} queued items rest on that. " if n else "")
+                    + (f"{m} merged item{' was' if m == 1 else 's were'} built to the old text. " if m else "")
+                    + ("Running items are not stopped. " if aff.get("running") else ""))
+            out.append(card("wizard_affected", f"wa{int(aff['ts'])}", aff["ts"], text.strip(),
+                            ("hold", "Hold and plan again") if n else ("epic_for", "Plan an epic for it"),
+                            ("leave", "Leave them"), items=aff["items"], merged=aff["merged"]))
+            if n and m:
+                out[-1]["acts"].insert(1, {"id": "epic_for", "label": "Plan an epic for the merged work"})
+        rp = life.get("replan")
+        if rp:
+            out.append(card("wizard_affected", "wr" + rp["eid"], w["created"],
+                            f"{rp['eid']} could not be planned again: {rp['why']}", ("retry", "Try again"), ("leave", "Leave it"),
+                            items=[], merged=[], replan=True))
+        writing = life.get("writing")
+        st = (w["stages"].get(writing if writing == "change" else "epic") or {}) if writing else {}
+        if writing and st.get("status") == "open" and not self.planner_busy() and not (life.get("auto")):
+            what = "A change to the plan" if writing == "change" else writing
+            text = f"{what} is written: read it and approve it"
+            if halt and writing != "change":
+                text = f"Planning {halt['eid']}{' while you were away' if halt.get('away', True) else ''} stopped: {halt['why'][:300]} Its draft is kept."
+            out.append(card("wizard_draft", f"wdr{writing}", st.get("last") or w["created"], text, ("open", "Open it"),
+                            ("discard", "Put it aside"), stage="change" if writing == "change" else "epic"))
+        last = self._life_last(w)
+        nxt = self._life_next(w) if last and last.get("state") == "done" else None
+        if nxt and not (writing or life.get("auto") or life.get("start") or self._life_going(w)):
+            text = f"{last['id']} is finished. Next: {nxt['id']} {nxt['name']}" + self._life_build_note()
+            if halt:
+                text = f"Planning {halt['eid']}{' while you were away' if halt.get('away', True) else ''} stopped: {halt['why'][:300]}"
+            act = ("start", "Start it") if not nxt["thin"] else ("plan", "Plan it")
+            out.append(card("wizard_epic", f"we{nxt['id']}", last.get("ended") or w["created"], text, act,
+                            ("stop", "Stop here"), epic=nxt["id"], written=not nxt["thin"]))
+        elif not nxt and last and last.get("state") == "done" and not self._life_going(w) and not self._life_next(w):
+            for m in self.matters():     # the last epic has ended: what waited for the release or an epic is asked again
+                if (m["due"] == "release" or m["due"] in w["epics"]) and m["state"] in ("open", "later"):
+                    out.append(card("wizard_matter", f"wm{m['id']}", m["ts"], f"Before the release: {m['text'][:300]}",
+                                    ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),
+                                    ("drop", "Does not apply"), matter=m["id"], matter_kind=m["kind"]))
+        return out
+
+    # ---------------------------------------------------------------- Stop here, Carry on
+    def life_stop_here(self):
+        """The decline of the epic card: no more epics, and the project goes on as an ordinary one."""
+        self._need_trust()
+
+        def stop(w):
+            if w["state"] != "building":
+                raise ValueError(f"the project is {w['state']}")
+            w["was"], w["state"] = w["state"], "complete"
+        self.wizard_update(stop)
+        self.log("wizard", "no more epics are planned; the project goes on as an ordinary one")
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- the tick
+    def _life_unattended(self):
+        return bool(self.away and self.cfg["planning"].get("away_epics", True))
+
+    def life_tick(self, w):
+        """From the building tick, every 10 s. Starts an approved epic; with Work without me, plans and starts the
+        next one. Safe to run twice."""
+        if w["state"] != "building" or self._draining or self.planner_busy():
+            return
+        for path in self.life_drifted(w):
+            now = _hash(_load(self.repo, path) or "")
+            if self._life_by_hand.get(path) == now:
+                continue                     # looked at before: a card asks
+            built = self._life_built(w, path)
+            if built:
+                self.life_drift(path, "take", built=True)
+            elif built is False:
+                self._life_by_hand[path] = now
+        life = _life(w)
+        eid = life.get("start")
+        if eid:
+            self._life_start(eid)
+            return
+        auto = life.get("auto")
+        if auto and not self._life_unattended():
+            # The user is back (or turned it off): the running turn finishes, and its draft waits for their approval.
+            if auto["step"] != "turn" or self._life_coached(auto) or (w["stages"].get("epic") or {}).get("failed"):
+                self.wizard_update(lambda w: _life(w).update(auto=None, writing=auto["eid"]))
+                return
+        if auto:
+            self._life_auto(w, life)
+        elif self._life_unattended() and not life.get("halt"):
+            self._life_begin(w)
+
+    def _life_coached(self, auto):
+        return bool(self.store.query("SELECT id FROM plan_turns WHERE stage='epic' AND who='coach' AND ts>=?",
+                                     (auto["started"],)))
+
+    def _life_start(self, eid):
+        """Start an approved epic. Waiting (a blocking matter, another plan) keeps it approved; any other refusal
+        halts, so that nothing plans it again by itself."""
+        w = self.wizard_record()
+        if (w["epics"].get(eid) or {}).get("state") not in (None, "todo"):
+            self.wizard_update(lambda w: _life(w).update(start=""))
+            return
+        if self._life_blocking(eid) or self._planning_waits():
+            return
+        try:
+            self.wizard_epic_start(eid)
+        except ValueError as e:
+            if "still being built" in str(e):
+                return
+            self.wizard_update(lambda w: _life(w).update(start=""))
+            return self._life_halt(eid, f"it was approved but did not start: {e}", away=False)
+        self.wizard_update(lambda w: _life(w).update(start=""))
+
+    def _life_halt(self, eid, why, away=True):
+        """Unattended work on an epic stops, and does not begin again by itself. A paid draft stays to be opened."""
+        draft = bool((self.wizard_record()["stages"].get("epic") or {}).get("turns")) and eid != "change"
+
+        def halt(w):
+            life = _life(w)
+            life.update(halt={"eid": eid, "why": why, "away": away}, auto=None)
+            if not draft:
+                life["writing"] = ""
+        self.wizard_update(halt)
+        self.log("wizard", f"unattended planning of {eid} stopped: {why}")
+
+    def _life_begin(self, w):
+        """Start unattended work on the next epic when nothing stands in its way."""
+        life = _life(w)
+        last = self._life_last(w)
+        if (self._life_going(w) or not last or last.get("state") != "done" or life.get("writing") or life.get("start")
+                or self._planning_waits()):
+            return                                    # a stopped epic is not followed by planning on its own
+        nxt = self._life_next(w)
+        if not nxt or self._life_blocking(nxt["id"]) or life.get("held") == nxt["id"]:
+            return
+        limit = self.wizard_limit()
+        if limit > 0 and self.wizard_spend() >= limit:
+            return                                    # the Needs you card for the limit says so
+        accepted = any(self.store.kv_get(f"goal_accepted:{p}") for p in last.get("plans") or [])
+        if self.life_unseen(last["id"]) and not accepted:
+            return self._life_halt(nxt["id"], f"the visual check of {last['id']} saw no page, so the goal check's \"met\" "
+                                   "rests on the code alone")
+        if not nxt["thin"]:
+            self.wizard_update(lambda w: _life(w).update(start=nxt["id"]))
+            return
+        try:
+            self.wizard_epic_plan(nxt["id"], "", away=True)
+        except ValueError as e:
+            self._life_halt(nxt["id"], str(e))
+
+    def _life_send(self, eid, text):
+        """planner_send for the unattended steps: a refusal halts with its reason instead of repeating every tick."""
+        try:
+            self.planner_send("epic", text)
+            return True
+        except ValueError as e:
+            self._life_halt(eid, str(e))
+            return False
+
+    def _life_auto(self, w, life):
+        auto = life["auto"]
+        eid, step = auto["eid"], auto["step"]
+        st = w["stages"].get("epic") or {}
+        limit = self.wizard_limit()
+        if step == "turn":
+            if self._planner_waiting():
+                return
+            if st.get("failed"):
+                return self._life_halt(eid, st["failed"]["reason"])
+            if self._life_coached(auto):
+                self.wizard_update(lambda w: _life(w)["auto"].update(step="check"))
+            elif not self.store.query("SELECT id FROM plan_turns WHERE stage='epic' AND who='you' AND ts>=?", (auto["started"],)):
+                self._life_send(eid, auto.get("text") or AWAY_TEXT + f"Write {eid} in full.")   # AOS stopped before it went
+            else:
+                self._life_halt(eid, "the turn ended without an answer")
+            return
+        if step == "check":
+            self._life_assumed(auto["mark"])
+            docs = self._planner_docs()
+            errors = [c for c in planform.check(docs, w["path"], w["depth"], "epic", self._planner_approved())
+                      if c["level"] == "error"] + self.life_problems("epic", {})
+            if errors:
+                if auto["fixes"] >= 1 or (limit > 0 and self.wizard_spend() >= limit):
+                    return self._life_halt(eid, "the checks found: " + "; ".join(f"{c['where']} {c['text']}"[:100] for c in errors[:3]))
+                fix = "Fix these:\n" + "\n".join(f"- {c['doc']}, {c['where']}: {c['text']}" for c in errors[:8])
+                self.wizard_update(lambda w: _life(w)["auto"].update(step="turn", fixes=1, started=time.time(), text=fix))
+                self._life_send(eid, fix)
+                return
+            self.wizard_update(lambda w: _life(w)["auto"].update(step="commit"))
+            return
+        if step == "commit":
+            if st.get("status") != "approved":
+                try:
+                    r = self.planner_approve("epic")
+                except ValueError as e:
+                    return self._life_halt(eid, str(e))
+                if r.get("waiting") or r.get("ok"):
+                    return                              # a waiting approval is landed by the planner's own tick
+                return self._life_halt(eid, "approval was refused: " + "; ".join(str(c["text"])[:100] for c in r.get("problems", [])[:3]))
+            self.wizard_update(lambda w: _life(w).update(auto=None))      # life_approved has set the epic to start
+            self.log("wizard", f"{eid} was written and approved while the user was away")
+
+    def _life_assumed(self, mark):
+        """What was decided while away is `assumed`, whatever the reply said; listed on return."""
+        said = []
+        for m in self.matters():
+            if m["id"] > mark and m["kind"] == "decision" and m["stage"] == "epic" and not m["text"].startswith("Learned:"):
+                if m["state"] == "done":
+                    self.matter_set(m["id"], "assumed")
+                if m["state"] in ("done", "assumed"):
+                    said.append(m["text"][:200])
+        if said:
+            self.wizard_update(lambda w: _life(w).update(away=(_life(w).get("away") or []) + said))
+
+    # ---------------------------------------------------------------- the plan view
+    def life_view(self):
+        w = self.wizard_record()
+        life = dict((w or {}).get("life") or {})
+        life.pop("ids", None)
+        life["unattended"] = bool(self.away and self.cfg["planning"].get("away_epics", True))
+        return life
+
+    # ---------------------------------------------------------------- a visual check that saw nothing
+    def life_unseen(self, eid):
+        """True when the latest visual check of the epic's plans could not see the page (goalrun.visual_unseen): the
+        goal check's "met" then rests on the code alone."""
+        w = self.wizard_record() or {"epics": {}}
+        plans = (w["epics"].get(eid) or {}).get("plans") or []
+        return bool(plans) and self.visual_unseen(plans)

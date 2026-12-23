@@ -434,13 +434,14 @@ where the project lacks it: the UI tokens asset, the single Input Actions asset,
 file (names, folders). Later items name and use them. Breadth (more systems, content, polish) comes after.
 Every feature, unity-scene and unity-editor item that adds something a player uses says in its pass_mark
 how a player reaches it from the boot scene: which scene, which input, and what they see (an item that cannot run
-Unity shows it by reading the code, and the next play check confirms it in PlayMode). One that adds
+Unity shows it by reading the code, and the next play check confirms it in PlayMode). Depend on the item that wires
+the route, or leave it to that item. One that adds
 a player action also says what the player sees, hears and feels at once (within about 100 ms): a visible
 reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
 Only unity-editor and play-check items can run Unity: never put a run in another item's pass_mark, give it to one of those.
 The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
-that start from the boot scene and drive the loop with simulated input (Input System test fixtures), one of
+that start from the boot scene and drive the loop with simulated input (input test fixtures), one of
 which reads its input script from a file, and the journeys write a telemetry file (time to first input, deaths,
 idle seconds, frames from input to response); and a capture method that takes the finished frame at named
 points, as single pictures and as burst captures of moving moments (numbered frames, so `look sheet --frames`
@@ -451,7 +452,7 @@ never resumes in batch mode, and the kit then renders the camera and draws the o
 pictures, bursts and telemetry go into the AOS_EVIDENCE folder. When the world is random, journeys and captures
 all start from one fixed seed. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
 Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
-it compiles in Unity, not only in the .NET test project; journeys hold the Input System test fixture (in a
+it compiles in Unity, not only in the .NET test project; journeys hold the input test fixture (in a
 small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
 are at the target resolution, wait for the game's own ready signals and, for single pictures but not bursts,
 then a settled picture (about 3 minutes at most, the time logged), and skip the remaining points after the
@@ -514,6 +515,8 @@ DEFAULTS = {
     #     while env uses {port})
     #   env: extra environment per worktree; values may use {port} {port1}.. {worktree} {item} {repo}
     #   install_cpu, install_ram_gb: what the install reserves while it runs
+    #   install_parallel: 1 = one install at a time; 2 = two at a time, only when the install command is pnpm or uv
+    #     (their caches allow it)
     "worktree_setup": {
         "copy_files": [],
         "install_command": "",
@@ -525,6 +528,7 @@ DEFAULTS = {
         "env": {},
         "install_cpu": 1,
         "install_ram_gb": 1.0,
+        "install_parallel": 1,
     },
     # The project's dev server (web pack). AOS starts it in the worktree for the task types in for_types, after
     # the worktree is prepared, waits for url to answer, and stops it when the session ends. With for_batch
@@ -574,6 +578,16 @@ DEFAULTS = {
             "max_turns_args": ["--max-turns", "{turns}"],
             # Hook format for AOS's guard: claude, agy, or "" for none.
             "hooks": "claude",
+            # Implementer, report and reviewer sessions get their role card, rules and report format as the
+            # system prompt (--append-system-prompt-file), which a compaction keeps. False: all on stdin.
+            "rules_in_system_prompt": True,
+            # Prompt-cache write lifetime for review sessions only (CLAUDE_CODE_PROMPT_CACHE_TTL): "" is the
+            # CLI's default, "5m" or "1h". Implementers and the orchestrator never get it.
+            "cache_ttl_review": "",
+            # A43: per model, the token step where the price of a request rises (Haiku 5.5: 100,000). Empty:
+            # nothing changes. A model with a step runs with auto-compaction at that window and resumes up to
+            # 80,000 tokens per call.
+            "price_step_tokens": {},
             # Claude Code has no command that lists models, so the Settings dropdown uses this list.
             "models_cmd": [],
             "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2",
@@ -656,8 +670,10 @@ DEFAULTS = {
     # The orchestrator plans, answers consults (an item stopped with a question, a used-up tier ladder, a
     # stuck review) and the chat, all in one conversation per chapter. max_turns: the most agent turns one
     # consult or chat answer may take, for CLIs that take a cap (Claude Code's --max-turns); 0 for no cap.
-    # Plans have no cap.
-    "orchestrator": {"provider": "claude", "model": "claude-opus-5-6", "max_turns": 15},
+    # Plans have no cap. consult_model: blank keeps every consult in the chapter's conversation; a model
+    # name (on the orchestrator's provider) runs the consults that need no plan history (a stuck review,
+    # scope creep) as fresh calls on it.
+    "orchestrator": {"provider": "claude", "model": "claude-opus-5-6", "max_turns": 15, "consult_model": ""},
     # When a new orchestrator takes over (a new chapter). mode: "epics" (a new chapter per epic you name),
     # "goals" (per goal you plan), "auto" (AOS decides), or "" (not asked yet: AOS decides and asks in Needs
     # you). trigger_weight: in auto mode, the merged-item weight that ends a chapter (an item counts 1, or
@@ -667,14 +683,16 @@ DEFAULTS = {
     # Goals planned in waves (aos/goalrun.py). A plan that says its goal is not done becomes a run: once a
     # wave is merged, AOS plans the next by itself. enabled: off, a run stops after its current wave.
     # max_waves: the most waves one run plans. max_stalled_waves: waves in a row that merged nothing before
-    # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit).
+    # the run stops. max_spend_usd: the spend since the run started at which it stops (0: no limit, the
+    # default; an option you set, never asked for at a run's start), and unpriced sessions count at their list price.
     # idle_plan_minutes: with Work without me on and no run going, how long the queue may sit empty before
     # AOS asks the orchestrator for the project's next work (0: never). idle_plan_limit: such plans in a
     # row that queue nothing before AOS stops asking and tells you. goal_check: one read-only review compares
-    # the goal with what was merged before it counts as done.
+    # the goal with what was merged before it counts as done. build_gate: "end" runs the project's tests once in a
+    # built Windows player when a run is done (a failure becomes findings; "off", and any other value, does nothing).
     "goal_runs": {"enabled": True, "max_waves": 30, "max_stalled_waves": 2, "max_spend_usd": 0,
                   "idle_plan_minutes": 5, "idle_plan_limit": 2, "goal_check": True, "scene_fail_limit": 0,
-                  "routes_gate": False,
+                  "routes_gate": False, "build_gate": "off",
                   "web_gates": False},      # web_gates: the landing checks' findings go to the next wave's plan (off: shown, not planned)
     # plan_budgets: characters per section of the orchestrator's plan prompt (Engine._plan_parts). A section
     # over its budget is cut at a line, with a pointer to the file that holds the rest.
@@ -695,7 +713,10 @@ DEFAULTS = {
     # tokens {input, cache_read, cache_write, output} by "provider/model", "provider/*" or "*", used only to
     # estimate sessions a provider did not price.
     "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-6", "hours": 720,
-                  "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {}},
+                  "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {},
+                  # auto: off by default. When on, the optimizer starts by itself after auto_after_items items
+                  # have landed since its last analysis, and each suggestion becomes a card the owner applies or declines.
+                  "auto": False, "auto_after_items": 100},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
     "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-6",
@@ -724,6 +745,7 @@ DEFAULTS = {
     # Each task type has a ladder of three tiers. Items start on the task type's default tier and
     # move up after repeated failures; the orchestrator must give a reason to start an item higher.
     # Resources are what one session of this type reserves; vram_gb 0 on ollama means "estimate".
+    # A tier may also set max_budget_usd (blank by default: no cap), passed to Claude Code as --max-budget-usd.
     "task_types": {
         "feature":  {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "New behaviour across a few files",
@@ -943,6 +965,15 @@ DEFAULTS = {
     # merged tree and a non-zero exit is a finding with the last lines of its output. Empty: nothing runs, and
     # AOS names no scanner. They are commands, so the trust rule covers them (GATED), as batch_checks is.
     "landing_checks": {"commands": []},
+    # A52 upkeep: off, so nothing new runs and no card appears. On: the built-in checks run on their cadence (the full
+    # test command weekly when nothing merged in the last day, and a model check against the lists in aos/models.py's
+    # providers), then each owner check: name, command (run with no shell, like test_command) and days. Each result is
+    # a Needs you card with "Plan this" and "Not now"; one open card per check. Commands are trusted (GATED).
+    "upkeep": {"on": False, "checks": []},
+    # A53 model trial: a model name in the tiers that has never run gets one card, "Try it" or "Not now". Only on Try it
+    # does `share` (the fraction, by random draw) of the next `items` new items of one cheap, well-tested task type go to
+    # that model, recorded apart; then the trial ends by itself. Nothing starts without the click and no setting changes.
+    "model_trial": {"share": 0.1, "items": 30},
     # Checks run in an item's worktree after its session ends and before its targeted test, for example a build,
     # a typecheck or a lint: the same rules as the targeted test (allowed programs, no shell, the same timeout).
     # A real failure goes back to the same conversation with its output; a check that could not run is noted
@@ -1003,9 +1034,8 @@ DEFAULTS = {
     # else AOS's built-in rules. New test cases an item may add before the reviewer wants a
     # reason (a table of cases in one parameterized test counts once).
     "testing": {"policy_doc": "", "max_new_tests_per_item": 6},
-    # The model-router skill. Its rules are read from here at run time, so edits to the skill apply.
-    # The model-router skill the orchestrator, briefs and reviews follow. "aos:model-router" is the
-    # copy bundled in aos-skills/; a path points at another copy.
+    # A model-router skill folder: "aos:model-router" is the copy bundled in aos-skills/, a path another copy.
+    # No prompt reads it (the planner's routing rules are in providers.PLAN_BRIEF); kept for existing configs.
     "skill_dir": "aos:model-router",
     # The project's orchestrator training document (skill template templates/training.md).
     # Empty means <repo>/.aos/TRAINING.md if it exists. Its "Briefs" section is pasted
@@ -1064,8 +1094,9 @@ DEFAULTS = {
     # null to let Claude Code decide.
     "session_setting_sources": "project,local",
     # The New project wizard (aos/wizard.py). web: the planner may search. max_spend_usd and max_turns cap the
-    # planning sessions. stages: {stage: {"provider", "model", "effort"}}, empty takes the stage's default.
-    "planning": {"web": True, "critic": True, "away_epics": True, "max_spend_usd": 20, "max_turns": 40,
+    # planning sessions; max_spend_usd 0 means no limit, otherwise planning stops and asks at that spend.
+    # stages: {stage: {"provider", "model", "effort"}}, empty takes the stage's default.
+    "planning": {"web": True, "critic": True, "away_epics": True, "max_spend_usd": 0, "max_turns": 40,
                  "turn_timeout_minutes": 20, "stages": {}},
 }
 # The built-in providers a saved config has been offered. A saved "providers" replaces the built-in list
@@ -1136,7 +1167,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
@@ -1225,6 +1256,15 @@ def tidy(data):
             p["max_concurrent"] = _number(p["max_concurrent"], base.get("max_concurrent", 1), 1, 64, int)
         if "efforts" in p:
             p["efforts"] = [e for e in p["efforts"] if e in EFFORTS] if isinstance(p["efforts"], list) else list(EFFORTS)
+    if isinstance(provs, dict) and isinstance(provs.get("claude"), dict):
+        cp = provs["claude"]
+        if "cache_ttl_review" in cp and cp["cache_ttl_review"] not in ("", "5m", "1h"):
+            cp["cache_ttl_review"] = ""
+        if "price_step_tokens" in cp:
+            steps = cp["price_step_tokens"]
+            cp["price_step_tokens"] = {str(m).strip(): int(_number(n, 0, 1, 10_000_000, int))
+                                       for m, n in (steps.items() if isinstance(steps, dict) else [])
+                                       if str(m).strip() and _number(n, 0, 1, 10_000_000, int)}
     for sect in ("orchestrator", "review", "optimizer"):
         s = data.get(sect)
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
@@ -1253,6 +1293,7 @@ def tidy(data):
                        "per_worktree": _number(pt.get("per_worktree"), 1, 1, 50, int)}
         ws["install_cpu"] = _number(ws.get("install_cpu"), 1, 0, 1024)
         ws["install_ram_gb"] = _number(ws.get("install_ram_gb"), 1.0, 0, 1024)
+        ws["install_parallel"] = _number(ws.get("install_parallel"), 1, 1, 2, int)
     dv = data.get("dev_server")
     if isinstance(dv, dict):
         base = DEFAULTS["dev_server"]
@@ -1294,6 +1335,8 @@ def tidy(data):
             if all(x is not None for x in vals.values()):
                 prices[str(name).strip()] = vals
         op["reference_prices"] = prices
+        op["auto"] = op.get("auto") is True
+        op["auto_after_items"] = _number(op.get("auto_after_items"), base["auto_after_items"], 1, 100000, int)
     chs = data.get("chapters")
     if isinstance(chs, dict):
         if chs.get("mode") not in ("", "epics", "goals", "auto"):
@@ -1315,10 +1358,27 @@ def tidy(data):
         gr["scene_fail_limit"] = _number(gr.get("scene_fail_limit"), base["scene_fail_limit"], 0, 100, int)
         gr["routes_gate"] = bool(gr.get("routes_gate", base["routes_gate"]))
         gr["web_gates"] = bool(gr.get("web_gates", base["web_gates"]))
+        gr["build_gate"] = "end" if gr.get("build_gate") == "end" else "off"
     lc = data.get("landing_checks")
     if isinstance(lc, dict):
         cmds = lc.get("commands")
         lc["commands"] = [c.strip() for c in cmds if isinstance(c, str) and c.strip()] if isinstance(cmds, list) else []
+    up = data.get("upkeep")
+    if isinstance(up, dict):
+        up["on"] = up.get("on") is True
+        rows = []
+        for c in up.get("checks") if isinstance(up.get("checks"), list) else []:
+            if not isinstance(c, dict):
+                continue
+            name, cmd = str(c.get("name") or "").strip(), str(c.get("command") or "").strip()
+            if name and cmd and name not in ("optimizer", "tests", "models"):
+                rows.append({"name": name, "command": cmd, "days": _number(c.get("days"), 7, 1, 365, int)})
+        up["checks"] = rows
+    mt = data.get("model_trial")
+    if isinstance(mt, dict):
+        base = DEFAULTS["model_trial"]
+        mt["share"] = _number(mt.get("share"), base["share"], 0.0, 0.5, float)
+        mt["items"] = _number(mt.get("items"), base["items"], 1, 1000, int)
     rec = data.get("records")
     if isinstance(rec, dict):
         if "idle_curate_hours" in rec:
@@ -1372,6 +1432,12 @@ def tidy(data):
         for tier in (tt.get("tiers") or {}).values():
             if isinstance(tier, dict) and "effort" in tier and tier["effort"] not in EFFORTS:
                 tier.pop("effort")
+            if isinstance(tier, dict) and "max_budget_usd" in tier:
+                cap = _number(tier["max_budget_usd"], 0, 0, 1_000_000, float) if tier["max_budget_usd"] not in ("", None) else 0
+                if cap > 0:
+                    tier["max_budget_usd"] = cap
+                else:
+                    tier.pop("max_budget_usd")       # blank or 0: no cap
         if "grants" in tt:
             # Standing grants: the GPU and local services every item of this type may use from its first
             # attempt, so no session has to stop and ask for them. Only addresses on this PC count (engine).

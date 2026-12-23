@@ -4,6 +4,9 @@ An item's NOT RUN HERE text is kept on its row (work_items.open_point) and is op
 landed. Sessions of a type that runs Unity get the open ones in their brief and answer each with a CHECK
 line. "confirmed" closes a point; "not confirmed", or no look by two runs, closes it and lists it for the
 planner as a finding. Nothing here starts a session.
+
+In a Unity project a merged `ui` item gets a point of its own when its session made none: its pass mark names
+the screens and states to look at (checks_ui_merged).
 """
 import re
 
@@ -27,6 +30,20 @@ class OpenChecksMixin:
     def checks_note(self, item, what):
         """Keep what this attempt could not run. Later attempts inherit it (_next_attempt)."""
         self.store.update("work_items", item["id"], open_point={"what": " ".join(what.split())})
+
+    def checks_ui_merged(self, item):
+        """A merged `ui` item in a Unity project, whose session made no NOT RUN HERE point, is owed a look at
+        the screens and states its pass mark names. Called where an item lands; it never fails a merge."""
+        try:
+            row = self.store.get("work_items", item["id"])
+            if (not row or row["task_type"] != "ui" or row["open_point"] or self.tools.unity_project() is None
+                    or "game-unity" not in self.packs_active()):
+                return
+            mark = " ".join((row["pass_mark"] or row["title"] or "").split())[:300]
+            self.checks_note(row, f"look at the screens and states this ui item's pass mark names, as a player "
+                                  f"sees them: {mark}")
+        except Exception as ex:
+            self.log("item", f"#{item['id']}: no look point made: {ex}")
 
     def _checks_here(self, item):
         """Whether this item's sessions can settle open points."""

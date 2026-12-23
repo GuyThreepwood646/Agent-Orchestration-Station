@@ -9,7 +9,7 @@ Back to the [README](../README.md).
 1. **Plan.** Type a goal in the Orchestrator box. The orchestrator model reads the repo (read-only,
    in the main checkout) and returns work items, each with a task type, the files it may change, a
    pass mark set before any work, an optional targeted check, dependencies and a priority. Its prompt
-   carries the model-router skill's routing and splitting rules, the project's training document,
+   carries AOS's routing and splitting rules, the project's training document,
    the work in flight and the "tried and dropped" list. Items arrive as *proposed*; approve them, or
    turn on "Queue orchestrator plans without my approval". You can also add items by hand.
    If the goal names a Jira Cloud ticket, AOS fetches it first and gives the orchestrator its text. See
@@ -48,8 +48,15 @@ Back to the [README](../README.md).
    under way is finished first), starts no session and gives the slot and worktree back; AOS shutting down
    or restarting does the same, and the item is retried by the next process. Pause does not cut a start
    already under way. A failed install or dev server is retried as above.
+   On Claude Code the role card, the rules and the report format (what is the same for every item of a
+   task type) go in as the system prompt, from a file, which survives the CLI summarizing a long
+   conversation; the rest goes in as the first message. Reviewers get theirs the same way. The log window
+   and the `.prompt.md` file beside the log show both, and `.aos-task.md` in the worktree holds the whole
+   brief. A resumed conversation keeps the system prompt the CLI recorded for it, so nothing is doubled.
+   `providers.claude.rules_in_system_prompt: false` sends everything as the first message.
    Its brief follows the skill's standard:
-   pass mark, files to change, files to keep off (those other items hold), shared resources, the
+   pass mark, files to change, files to keep off (those other items hold; where the guard holds the session
+   to its own files, one rule says so instead of the list), shared resources, the
    targeted check, report format and the training document's Briefs section. A session that needs a
    file outside its claim does not edit it: it keeps its work and ends its report with
    `NEEDS_FILE: <path> - <why>` (one line per file); see [When agents need you](#when-agents-need-you).
@@ -85,8 +92,9 @@ Back to the [README](../README.md).
    nothing else with them: a "no" never sends work back or changes a verdict, and a broken field is ignored.
    Implementers never see the list. It stops by itself after 50 reviewed items a type; `quality_trial.enabled`
    turns it off. The answers are in the item's `quality` column, with the list's version.
-   **The whole goal.** An item a plan made carries that plan and its goal (600 characters; in a goal run,
-   your goal, not the wave's text). Its brief and its review show the goal and up to 12 other items of
+   **The plan's other items.** An item a plan made carries that plan and its goal (600 characters; in a goal
+   run, your goal, not the wave's text). The goal text was written to the planner, so its brief and its review
+   do not repeat it. They show up to 12 other items of
    the same plan, those it depends on or that depend on it first: the implementer fits its work to them,
    and the reviewer does not send back for work a listed one covers. Later attempts and split parts keep
    it; an item you made by hand has none. A brief of an item with dependencies also says what each merged
@@ -167,9 +175,8 @@ Back to the [README](../README.md).
    one row to `~/.claude/model-router/routing.log` (setting `routing_log`; empty turns it off), with
    its model and reason.
 
-The model-router skill is read from `skill_dir` (default `aos:model-router`, the copy bundled in
-`aos-skills/`) at run time;
-if it is missing, built-in rules are used. The training document is `training_doc`; if that is
+The plan prompt's routing rules are built into AOS: editing the model-router skill does not change them,
+and the `skill_dir` setting no longer has an effect. The training document is `training_doc`; if that is
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
 
@@ -308,9 +315,11 @@ What the agents get from it:
 - The planner gets the Layout, Build, run and test, and Conventions sections, cut to
   `plan_budgets.survey`, and a note if the survey is stale (its age and the commits since). The planner
   does not get the guidance table.
-- Each implementer and reviewer gets the Conventions section, cut to 1,200 characters, and up to eight
-  guidance files that list its task type (or `all`), each as a `Read before you start` line with the
-  path and the summary. Agents read the files themselves.
+- Each implementer and reviewer gets the Conventions section, cut to 1,200 characters at a line end, and the
+  guidance files that list its task type (or `all`). A file of up to 800 characters (front matter not
+  counted) goes in as text, 2,000 characters in all. Up to three others are named with their summary, as
+  places to look when the item leaves something open. A path that does not exist is skipped, and so is a
+  file that only assigns a persona ("You are a senior ..."), which would contradict the role AOS gives.
 
 Suggested settings: when the survey suggests a different test command, packs or worktree copy files,
 Needs you shows a **Project survey** card with **Apply** and **Dismiss**. Apply replaces the test command
@@ -378,10 +387,17 @@ items** and **Dismiss**. The warning goes away by itself once those items are me
 
 The plan checks beside the contract rules: an empty or very short pass mark (under 15 characters, after the
 game notes are added), a description over 4000 characters, a dependency that matches no item in the plan or in
-flight, and no files on an item that changes code (report types are exempt). They share the same one resend,
-which lists every problem at once. A plan still wrong after it is kept and the problems are logged. An unknown
-task type is not a problem: AOS plans it as the first task type. A plan reply that had to be asked for again
-for being unreadable is not checked again, so one plan is never resent twice.
+flight, and no files on an item that changes code (report types are exempt). In a plan of 8 items or more, while
+session slots are free, more than half of the items waiting (directly or through others) for one item of a type
+that runs one at a time, planned or in flight, is a problem too. They share the same one resend, which lists
+every problem at once. A plan still wrong after it is kept and the problems are logged (not that last one: the
+plan may have a reason). An unknown task type is not a problem: AOS plans it as the first task type. A plan
+reply that had to be asked for again for being unreadable is not checked again, so one plan is never resent
+twice.
+
+The plan request also says how the last settled wave ran (the items one plan made, once none is unfinished):
+the implementer sessions at once on average, the longest dependency chain and its elapsed time, and for the
+types that run one at a time, how long the items waited for their turn and how many waited behind them.
 
 No tests: when neither test command nor batch check is set and work is merging or has merged, Needs you shows
 a card with **Set one** (opens Settings) and **Accept the risk**. On the phone only **Accept the risk** is
@@ -451,6 +467,11 @@ The run ends when a plan says nothing is left. It stops early when:
 
 Each end shows in Needs you, and on Telegram if it is set up, with what is left. A stopped run can carry
 on from there. STATE.md shows the run on its Orchestrator line.
+
+A new goal planned in waves takes the running run's place. When it is for the same epic, the stories the old
+run had left and the new plan does not name stay in what is left, and the next wave's plan is told of them.
+When it is another goal, the old run is set aside with what it had left, and Needs you asks: **Carry on after
+the new goal** or **Drop it**. With "Work without me" on, it carries on by itself once the new goal is done.
 
 ### The goal check
 
@@ -617,7 +638,12 @@ Items that ended with no changes (ALREADY DONE) also give findings: their FINDIN
 Reviewers judge by reading, in a fixed order: each pass-mark condition; the whole change (other users of
 what the diff changes, docs, replaced code left behind); error and boundary paths; tests; and what the
 report says was left undone. A bug fix, or a change to behaviour someone relies on, needs a test or a
-stated reason in the report. The rules are AOS's own, not the model-router skill's. Proof that needs
+stated reason in the report. A review gets only the rules that can apply to its item: the test check and test
+rules when the type writes tests or the change touches a test file, the traced-cause rule for `bugfix` and
+`debugging`, the picture rule for types whose work is seen or an item that kept a picture as evidence, and the
+rule about a failing run for a run item. A project's own text is never filtered. In the same way, a bundled
+skill pasted into a brief loses its bullets written only for other task types.
+The rules are AOS's own, not the model-router skill's. Proof that needs
 running (compiling, tests, timing) is the batch's job, so a reviewer that finds no defect accepts and says what
 the batch's test run should confirm. Apart from a missing test, it never sends back only because something is
 unproven.

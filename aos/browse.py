@@ -14,7 +14,8 @@ console: loads the page and prints console errors, page errors and failed reques
 a11y:    runs axe-core and prints the violations grouped by impact. Exit 1 when there are any. axe-core is
          taken from <cwd>/node_modules/axe-core/axe.min.js, else from the file named in AOS_AXE_PATH; if it
          is in neither, the command says how to get it and exits 2. It is never downloaded here.
-run:     steps from a small JSON file: a list, or {"steps": [...]}, each one of
+run:     steps from a small JSON file, or the JSON itself in single quotes (a report session writes no files):
+         a list, or {"steps": [...]}, each one of
            {"do": "goto", "url": "/settings"}   {"do": "click", "selector": "#save"}
            {"do": "fill", "selector": "#name", "value": "Ada"}   {"do": "press", "key": "Enter", "selector": "#name"}
            {"do": "wait_for", "selector": ".done"}   {"do": "shot", "name": "after-save"}
@@ -31,6 +32,7 @@ Browsers come only from the folder chosen in AOS Settings, passed in PLAYWRIGHT_
 this refuses; it never falls back to Playwright's default folder.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -167,6 +169,16 @@ def browsers_path(env=None):
         raise BrowseError("No browsers folder is chosen. Choose the Playwright browsers folder in AOS Settings "
                           "(Requirements); browse never uses Playwright's default folder.")
     return p
+
+
+def own_python(env=None):
+    """AOS's own Python when this one has no Playwright, else "". A session's "python" is the first on PATH;
+    Playwright is installed in the Python that AOS runs on."""
+    py = (os.environ if env is None else env).get("AOS_PYTHON") or ""
+    if not os.path.isfile(py) or os.path.normcase(py) == os.path.normcase(sys.executable) \
+            or importlib.util.find_spec("playwright"):
+        return ""
+    return py
 
 
 def load_playwright():
@@ -465,6 +477,18 @@ def _watchdog(seconds):
     return t
 
 
+def _closing(code, log):
+    """End with the result after 5 seconds when the browser is still closing."""
+    def leave():
+        log()
+        sys.stdout.flush()
+        os._exit(code)
+    t = threading.Timer(5, leave)
+    t.daemon = True
+    t.start()
+    return t
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="browse", description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", help="the app's port (else AOS_PORT, else PORT)")
@@ -500,10 +524,14 @@ def main(argv=None):
         steps = None
         if a.cmd == "run":
             try:
-                with open(a.script, encoding="utf-8") as f:
-                    steps = validate_steps(json.load(f))
+                if a.script.lstrip()[:1] in ("[", "{"):
+                    steps = validate_steps(json.loads(a.script))
+                else:
+                    with open(a.script, encoding="utf-8") as f:
+                        steps = validate_steps(json.load(f))
             except OSError as e:
-                raise BrowseError(f"Cannot read {a.script}: {e}")
+                raise BrowseError(f"Cannot read {a.script}: {e}. The steps can also be given as they are, in single "
+                                  """quotes: run '[{"do": "goto", "url": "/"}, {"do": "shot", "name": "x"}]'.""")
             except ValueError as e:
                 raise BrowseError(f"{a.script} is not valid JSON: {e}")
             if steps[0]["do"] != "goto":
@@ -532,6 +560,11 @@ def main(argv=None):
                 else:
                     code = cmd_run(s, steps, port, ports)
             finally:
+                if watchdog and code != 2:       # the work is done: a browser slow to close does not undo it
+                    watchdog.cancel()
+                    watchdog = _closing(code, lambda: write_log({
+                        "cmd": a.cmd, "route": route[:200], "result": "ok" if code == 0 else "problems", "exit": code,
+                        "seconds": round(time.time() - started, 1)}))
                 s.close()
         result = "ok" if code == 0 else "problems"
     except BrowseError as e:
@@ -544,10 +577,12 @@ def main(argv=None):
     finally:
         if watchdog:
             watchdog.cancel()
-    write_log({"cmd": a.cmd, "route": route, "result": result, "exit": code,
+    write_log({"cmd": a.cmd, "route": str(route or "")[:200], "result": result, "exit": code,
                "seconds": round(time.time() - started, 1)})
     return code
 
 
 if __name__ == "__main__":
+    if own_python():
+        sys.exit(subprocess.call([own_python(), "-X", "utf8", os.path.abspath(__file__), *sys.argv[1:]]))
     sys.exit(main())

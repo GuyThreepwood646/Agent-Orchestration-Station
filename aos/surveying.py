@@ -23,7 +23,21 @@ from .status import OPEN_STATUSES
 SURVEY_TYPE = "survey"
 PLAN_SECTIONS = ("Layout", "Build, run and test", "Conventions")
 CONVENTIONS_LIMIT = 1200
-GUIDANCE_LIMIT = 8
+# A guidance file this short goes into the brief as text, up to GUIDANCE_INLINE_TOTAL characters in all;
+# longer ones are named, at most GUIDANCE_POINTERS of them.
+GUIDANCE_INLINE = 800
+GUIDANCE_INLINE_TOTAL = 2000
+GUIDANCE_POINTERS = 3
+# A file that only casts the reader in a role contradicts the role AOS gives, so it is left out. Kept narrow:
+# after its headings, one paragraph that opens like this and holds no list, code, table, path or rule word.
+_PERSONA_OPEN = re.compile(r"(you are|you're|act as) (a|an|the) ", re.I)
+_RULE_SIGNS = re.compile(r"`|\||[\w.-]+[/\\][\w.-]*[/\\.]\w|^\s*([-*+]|\d+[.)])\s|\b(must|never|always|do not|don't)\b", re.I | re.M)
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\n.*?\n---[ \t]*(\n|\Z)", re.S)
+
+
+def _persona_only(body):
+    prose = "\n".join(l for l in body.splitlines() if not l.startswith("#")).strip()
+    return bool(_PERSONA_OPEN.match(prose)) and "\n\n" not in prose and not _RULE_SIGNS.search(prose)
 MAX_MISSING = 2                  # a survey missing more sections than this is sent back
 STATUS_TTL = 60.0
 BUILD_LINE_RE = re.compile(r"^\s*[-*]\s*Build\s*:\s*`([^`\n]+)`", re.M)   # "- Build: `cmd` (defined in ...)"
@@ -241,19 +255,20 @@ class SurveyMixin:
         now = (self.cfg["test_command"] or "").strip()
         if isinstance(cmd, str) and cmd.strip() and cmd.strip() != now:
             out.append({"key": "test_command", "label": "Test command", "now": now or "(none)",
-                        "suggested": cmd.strip(), "set": cmd.strip()})
+                        "suggested": cmd.strip(), "set": cmd.strip(), "added": [cmd.strip()]})
         chosen = self.cfg.data.get("packs")
         if isinstance(chosen, list) and sug.get("packs"):
             want = packs.normalize(sug["packs"])
             add = [p for p in want if p not in packs.normalize(chosen)]
             if add:
                 out.append({"key": "packs", "label": "Packs", "now": ", ".join(packs.normalize(chosen)),
-                            "suggested": "add " + ", ".join(add), "set": packs.normalize(list(chosen) + add)})
+                            "suggested": "add " + ", ".join(add), "set": packs.normalize(list(chosen) + add),
+                            "added": add})
         have = list((self.cfg["worktree_setup"] or {}).get("copy_files") or [])
         add = [f for f in dict.fromkeys(sug.get("copy_files") or []) if f not in have]
         if add:
             out.append({"key": "copy_files", "label": "Worktree setup: files to copy", "now": ", ".join(have) or "(none)",
-                        "suggested": "add " + ", ".join(add), "set": have + add})
+                        "suggested": "add " + ", ".join(add), "set": have + add, "added": add})
         checks = [c.strip() for c in sug.get("pre_review_checks") or [] if isinstance(c, str) and c.strip()]
         now_checks = [c.strip() for c in self.cfg["pre_review_checks"] or [] if (c or "").strip()]
         if checks and checks != now_checks:
@@ -264,7 +279,7 @@ class SurveyMixin:
         if build and not any(c == build or BUILD_WORD_RE.search(c) for c in have_batch):
             out.append({"key": "batch_checks", "label": "Batch check: production build",
                         "now": ", ".join(have_batch) or "(none)", "suggested": "add " + build,
-                        "set": have_batch + [build]})
+                        "set": have_batch + [build], "added": [build]})
         docs = self.project_docs_new(sug.get("project_docs"))
         if docs:
             now_docs = [d["path"] for d in self.project_docs_loaded()[0]]
@@ -279,8 +294,29 @@ class SurveyMixin:
         cmd = m.group(1).strip() if m else ""
         return "" if cmd == "command" else cmd           # the template's placeholder, not a command
 
+    def _settings_parts(self, diff):
+        """What the survey suggests, one part at a time: a document by path and kind, a command or pack or file each
+        on its own (order does not matter), the pre-review checks as one list (their order matters). No wording."""
+        out = []
+        for d in diff:
+            if d["key"] == "project_docs":
+                out += [f"project_docs={x['path'].lower()}|{x['kind']}" for x in d["set"]]
+            elif d["key"] == "pre_review_checks":
+                out.append("pre_review_checks=" + json.dumps(d["set"]))
+            else:
+                out += [f"{d['key']}={x}" for x in d["added"]]
+        return out
+
     def _settings_digest(self, diff):
-        return hashlib.sha1(json.dumps([(d["key"], d["set"]) for d in diff], sort_keys=True).encode()).hexdigest()[:10]
+        return hashlib.sha1(json.dumps(sorted(self._settings_parts(diff)), sort_keys=True).encode()).hexdigest()[:10]
+
+    def _settings_dismissed(self):
+        """The parts the user dismissed. An old value (one digest, not a list) reads as none: the card may show once more."""
+        try:
+            raw = json.loads(self.store.kv_get("survey:settings_dismissed") or "[]")
+        except ValueError:
+            return set()
+        return {x for x in raw if isinstance(x, str)} if isinstance(raw, list) else set()
 
     def survey_settings_apply(self):
         """Apply: write the differences through the normal config update."""
@@ -308,7 +344,8 @@ class SurveyMixin:
         return {"applied": [d["key"] for d in diff]}
 
     def survey_settings_dismiss(self):
-        self.store.kv_set("survey:settings_dismissed", self._settings_digest(self.survey_settings_diff()))
+        parts = self._settings_parts(self.survey_settings_diff())
+        self.store.kv_set("survey:settings_dismissed", json.dumps(sorted(self._settings_dismissed() | set(parts))))
         return {"ok": True}
 
     # ---------------------------------------------------------------- Needs you
@@ -346,7 +383,7 @@ class SurveyMixin:
                             "acts": [{"id": "survey", "label": "Survey"}, {"id": "dismiss", "label": "Not now"}],
                             "act": "survey_run", "decline": "survey_dismiss", "text": note})
         diff = self.survey_settings_diff()
-        if diff and self.store.kv_get("survey:settings_dismissed") != self._settings_digest(diff):
+        if diff and any(p not in self._settings_dismissed() for p in self._settings_parts(diff)):
             out.append({"who": "project survey", "key": "ss" + self._settings_digest(diff), "kind": "survey_settings",
                         "ts": float(self.survey_meta().get("at") or time.time()), "diff": diff,
                         "acts": [{"id": "apply", "label": "Apply"}, {"id": "dismiss", "label": "Dismiss"}],
@@ -378,19 +415,50 @@ class SurveyMixin:
         return cut_section(text, budget, self.survey_path())
 
     def survey_brief_text(self, task_type):
-        """For an implementer or reviewer brief: the Conventions (cut to 1200 characters) and the guidance rows
-        for this task type, at most 8, as 'Read before you start' lines. '' when there is no survey."""
+        """For an implementer or reviewer brief: the Conventions (cut to 1200 characters at a line end) and the
+        guidance files for this task type, the short ones as text and a few longer ones by path. '' when there
+        is no survey."""
         parsed = self.survey_parsed()
         if parsed is None or task_type == SURVEY_TYPE:
             return ""
         lines = []
         conv = (parsed["sections"].get("Conventions") or "").strip()
         if conv:
-            lines.append("## Project conventions (from the project survey)\n" + cut_section(conv, CONVENTIONS_LIMIT,
-                                                                                            self.survey_path()))
+            if len(conv) > CONVENTIONS_LIMIT:
+                note = f"\n... cut at {CONVENTIONS_LIMIT} characters; the rest is in {self.survey_path()}"
+                head = conv[:max(0, CONVENTIONS_LIMIT - len(note)) + 1]
+                conv = head[:max(0, head.rfind("\n"))] + note
+            lines.append("## Project conventions (from the project survey)\n" + conv)
         given = self.docs_given(task_type)               # its project documents are in the brief already
         rows = [r for r in survey.guidance_for(parsed, task_type)
-                if projectdocs.clean_path(r["path"]).lower() not in given][:GUIDANCE_LIMIT]
-        if rows:
-            lines.append("\n".join(f"Read before you start: {r['path']}: {r['summary']}" for r in rows))
+                if projectdocs.clean_path(r["path"]).lower() not in given]
+        lines += self._guidance_text(rows)
         return "\n\n".join(lines)
+
+    def _guidance_text(self, rows):
+        """The brief's parts for these guidance rows. A path that is missing or outside the repository is
+        skipped, and so is a file that only assigns a persona."""
+        root = os.path.realpath(self.repo)
+        inline, pointers, used = [], [], 0
+        for r in rows:
+            path = os.path.realpath(os.path.join(root, r["path"]))
+            if not os.path.normcase(path).startswith(os.path.normcase(root) + os.sep) or not os.path.exists(path):
+                continue
+            body = None
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8-sig", errors="replace") as f:
+                    text = f.read(20_000)
+                body = _FRONT_MATTER.sub("", text).strip()
+                if not body or _persona_only(body):
+                    continue
+            if body and len(body) <= GUIDANCE_INLINE and used + len(body) <= GUIDANCE_INLINE_TOTAL:
+                inline.append(f"### {r['path']}\n{body}")
+                used += len(body)
+            elif len(pointers) < GUIDANCE_POINTERS:
+                pointers.append(f"- {r['path']}: {r['summary']}")
+        out = []
+        if inline:
+            out.append("## Project guidance (from the project survey)\n" + "\n\n".join(inline))
+        if pointers:
+            out.append("Where to look when the item leaves something open:\n" + "\n".join(pointers))
+        return out

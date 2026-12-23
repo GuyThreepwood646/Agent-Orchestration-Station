@@ -144,6 +144,47 @@ def signature(wt, patterns):
     return h.hexdigest()
 
 
+# What an install leaves in the worktree, kept while the worktree is parked and its lock files are unchanged.
+KEEP_DIRS = ("node_modules", ".venv")
+# Each package manager's own record of a finished install, inside what it made: a kept folder without one is
+# not trusted (a half-finished or hand-altered install runs again).
+INSTALL_MARKS = ((".package-lock.json", ".yarn-integrity", ".modules.yaml", ".pnp.cjs", ".yarn-state.yml"), ("pyvenv.cfg",))
+# Package managers whose cache is safe for two installs at once.
+PARALLEL_SAFE = {"pnpm", "uv"}
+
+
+def install_slots(ws, argv):
+    """How many installs may run at once: 1, or worktree_setup.install_parallel (at most 2) when the install
+    command is a package manager whose cache allows it."""
+    prog = os.path.splitext(os.path.basename(argv[0]))[0].lower() if argv else ""
+    return 2 if int(ws.get("install_parallel") or 1) >= 2 and prog in PARALLEL_SAFE else 1
+
+
+def kept_record(wt, ws, reg_entry, cmd):
+    """What to keep when wt is parked: {"sig", "cmd", "paths", "installed", "secs"} while the install there
+    succeeded, was made by this command and the lock files are as it saw them; else None."""
+    if not reg_entry.get("installed_ok") or reg_entry.get("cmd") != cmd:
+        return None
+    sig = signature(wt, ws["install_when_changed"])
+    if reg_entry.get("sig") != sig:
+        return None
+    paths = [d for d in KEEP_DIRS if os.path.isdir(os.path.join(wt, d)) and not os.path.islink(os.path.join(wt, d))]
+    if not paths:
+        return None
+    return {"sig": sig, "cmd": cmd, "paths": paths, "installed": reg_entry.get("installed"),
+            "secs": reg_entry.get("secs")}
+
+
+def fast_check(wt, paths):
+    """Whether every kept folder still shows its package manager's finished-install record."""
+    for p in paths:
+        base = os.path.join(wt, p)
+        marks = INSTALL_MARKS[1] if p != "node_modules" else INSTALL_MARKS[0]
+        if not os.path.isdir(base) or not any(os.path.exists(os.path.join(base, m)) for m in marks):
+            return False
+    return bool(paths)
+
+
 def cache_root(cfg, ws):
     d = str(ws.get("cache_dir") or "").strip()
     return os.path.expanduser(d) if d else os.path.join(cfg.worktree_root, "_cache")

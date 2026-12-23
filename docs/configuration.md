@@ -2,6 +2,8 @@
 
 Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings, which shows one category at a time (a **Save** bar appears once you change something); the same keys are in `<repo>\.aos\config.json`.
 
+Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `remote_tests`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics` and `grants`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
+
 Back to the [README](../README.md).
 
 ## Repositories and where AOS keeps things
@@ -17,7 +19,11 @@ sessions from every open repo. A repo must have at least one commit; its base br
 the branch it is on when first opened. A repo with running sessions, a batch or a plan in progress
 cannot be closed. Everything the app stores for a repo is in `<repo>\.aos\`
 (config, SQLite state, logs), which it adds to the repo's local git exclude list. Worktrees go next
-to the repo, in `<repo>.worktrees\`.
+to the repo, in `<repo>.worktrees\`. `worktree_root` (default empty, meaning that folder) moves them to another folder.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `base_branch` | `main` (a new repository gets the branch it is on when first opened) | The branch that accepted work merges into, and that batches are tested on. Change it only when the repository's base branch changes. |
 
 ## Local Mode
 
@@ -110,6 +116,8 @@ program lives. These settings hold the locations:
 | `tools.blender.exe` | empty (find it) | `blender.exe` to use |
 | `vgac.url` | `http://127.0.0.1:8765` | Where VGAC listens; its health check and the `VGAC_URL` given to vgac sessions |
 | `vgac.exe` | empty | VGAC's program, so Settings can offer **Open VGAC** |
+| `vgac.auto_commit` | `true` | Checks in the files each VGAC item made by itself |
+| `vgac.auto_wire` | `true` | Adds an item that wires and tests the VGAC files in the game when the plan has none |
 
 Each requirement shows once in Needs you (and on Telegram) when its pack is turned on, and again only if
 an item is held by it. The provider rows (Claude Code, Antigravity, Codex CLI, Ollama) appear only while
@@ -134,6 +142,7 @@ environment. It is all off until you fill it in. Settings, **Worktrees** has a f
 | `worktree_setup.ports` | `{"enabled": false, "start": 41000, "per_worktree": 1}` |
 | `worktree_setup.env` | `{}` |
 | `worktree_setup.install_cpu`, `install_ram_gb` | `1`, `1.0` |
+| `worktree_setup.install_parallel` | `1` | Installs that run at once. `1` is one at a time; `2` is two, only when `install_command` is pnpm or uv, whose caches allow it |
 
 The older `setup_command` is migrated into `install_command` (for the integration worktree) when it needs
 no shell. What each field does, and the git-ignored rule for copied files, is in
@@ -163,6 +172,34 @@ server does not start, is in [The dev server](web-and-software.md#the-dev-server
 as a Linux laptop, and falls back to this PC when that machine does not answer. The keys, and how to set up
 the laptop, are in [A test machine](test-machine.md).
 
+| Setting | Default | What it does |
+|---|---|---|
+| `remote_tests.enabled` | `false` | Runs the batch's test command on the other machine. Off: the tests run on this PC |
+| `remote_tests.host` | `""` | `user@host`, or a `Host` from `~/.ssh/config`. The login must work with a key and no prompt |
+| `remote_tests.port` | `22` | The SSH port |
+| `remote_tests.identity_file` | `""` | The private key file. Empty uses ssh's default keys |
+| `remote_tests.folder` | `"~/aos-remote"` | Where the projects go on that machine. Kept between runs, so installs survive |
+| `remote_tests.setup_command` | `""` | Run there before each test run, in the project folder, such as `pip install -r requirements.txt` |
+| `remote_tests.test_command` | `""` | The test command run there. Empty uses the repository's `test_command` |
+| `remote_tests.connect_timeout_s` | `5` | Seconds to wait for the machine to answer. If it does not, or anything before the tests fails, the tests run on this PC |
+
+## Batches and tests
+
+| Setting | Default | What it does |
+|---|---|---|
+| `test_timeout_minutes` | `30` | Minutes allowed for a batch's test run, a worktree's install, and a cross-repository landing test, before each is stopped |
+| `targeted_test_timeout_minutes` | `10` | Minutes one targeted test the orchestrator names for an item may take |
+| `allowed_test_prefixes` | `[]` | The programs a targeted test may start with (no shell). Empty: the first word of `test_command`, or the first three words for `python -m <module>`. With no `test_command`, no targeted test runs |
+| `testing.policy_doc` | `""` | The testing rules document. Empty: `.aos\TESTING.md` if the project has one, else AOS's built-in rules |
+| `testing.max_new_tests_per_item` | `6` | New test cases an item may add before the reviewer asks why. A table of cases in one parameterized test counts once |
+| `batch.auto` | `true` | Start a batch by itself when `batch.min_items` items are ready, when the oldest ready item has waited `batch.max_wait_minutes`, when nothing else is queued, running or in review, or when no test command or batch check is set. Off: batches start only while Work without me is on |
+| `batch.min_items` | `3` | Ready items that start a batch (see `batch.auto`) |
+| `batch.max_wait_minutes` | `20` | Minutes the oldest ready item may wait before a batch starts with fewer items |
+| `batch.max_items` | `8` | The most items in one batch |
+| `batch.clear_untracked` | `false` | When untracked files in the main checkout are in a batch's way, delete the ones the merge brings unchanged, stash the rest and go on, instead of waiting for you. Also on while Work without me is on |
+| `enforce_file_locks` | `true` | Do not start an item whose claimed files overlap the files claimed by an active item (running, in review, ready, merging, waiting for input, waiting for VGAC, or held). Report types claim no files |
+| `auto_approve_plans` | `false` | Plans from the orchestrator are queued at once. Off: each waits as "proposed" until you approve it |
+
 ## Providers
 
 Set in Settings. Command templates take `{model}`, `{brief_file}` and `{conv}`; `effort_args` take
@@ -180,6 +217,25 @@ characters, so the agent does not spend a model call reading the file. `"inline_
 | antigravity | `agy --model {model} --mode accept-edits --output-format stream-json -p=Read the task brief in {brief_file}...` | agent |
 | chatgpt | `codex exec --json --model {model} --sandbox workspace-write -c approval_policy=never --skip-git-repo-check -` (brief on stdin) | agent |
 | ollama | `ollama run --nowordwrap --hidethinking {model}` (brief and current file contents on stdin) | text: the app writes the `=== FILE: ... ===` blocks the model returns |
+
+Other fields of a provider entry, as `providers.<name>.<field>`:
+
+| Field | Default | What it does |
+|---|---|---|
+| `kind` | `agent` (claude, antigravity, chatgpt); `text` (ollama) | `agent`: the CLI edits files itself. `text`: AOS applies the `=== FILE` blocks in the reply |
+| `cmd` | the command in the table above | The command for an implementer session |
+| `plan_cmd` | built in, read-only | The command for orchestrator calls (plans, consults and chat), for reviews, and for report sessions with no command of their own |
+| `resume_args` | claude `["--resume", "{conv}"]`; antigravity `["--conversation", "{conv}"]`; others `[]` | How the CLI continues a conversation. `[]`: each call starts fresh |
+| `effort_args` | claude `["--effort", "{effort}"]`; chatgpt `["-c", "model_reasoning_effort={effort}"]`; others `[]` | How the CLI takes a reasoning-effort level. `[]`: no such setting |
+| `max_turns_args` | claude `["--max-turns", "{turns}"]`; others `[]` | How the CLI takes a cap on agent turns for consults and chat. `[]`: no cap |
+| `hooks` | `claude`; `agy`; `""` | The hook format of the guard: `claude` for Claude Code, `agy` for Antigravity, `""` for none |
+| `prompt_via` | `stdin`; `arg` (antigravity) | `stdin`: the brief is piped in. `arg`: the command points the CLI at the brief file |
+| `local` | `true` for ollama, `false` otherwise | The provider runs models on this PC, so each model's VRAM is estimated |
+| `models` | built-in for claude; empty for the others | Model names offered in Settings. The others use `models_cmd` |
+| `models_cmd` | `[]` (claude); `["agy", "models"]`; `["codex", "debug", "models", "--bundled"]`; `["ollama", "list"]` | The command that lists models for the Settings dropdown. `[]` uses `models` |
+| `default_effort` | chatgpt `"medium"` | The label recorded for a session when no effort is passed (shown as "medium (default)"). It does not change the effort Codex runs at |
+| `prices`, `prices_date` | a dated built-in table | List prices in USD per million tokens (`input`, `cache_read`, `output`, `est`) by model, and the date they were set. Used to estimate the cost of sessions a provider does not price |
+| `service.start`, `service.check_port`, `service.host_env` | `["ollama", "serve"]`; `11434`; `"OLLAMA_HOST"` | For ollama: the command AOS runs when you press Start, the port it checks, and the environment variable that changes its address |
 
 A saved `providers` list replaces the built-in one whole. A provider that AOS gains later is still added
 to a repo that saved its list earlier: `providers_known` records the built-in providers the repo has
@@ -246,18 +302,40 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `goal_runs.goal_check` | `true` | Compare the goal with what was merged before it counts as done ([The goal check](how-it-works.md#the-goal-check)) |
 | `goal_runs.max_waves` | `30` | The most waves one run plans |
 | `goal_runs.max_stalled_waves` | `2` | Waves in a row that merged nothing before the run stops |
-| `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit |
+| `goal_runs.max_spend_usd` | `0` | Spend since the run started at which it stops; `0` means no limit. Sessions with no price count at their list-price estimate. An option you set here: it is not set at the start of a run and no question is asked |
+| `task_types.<type>.tiers.<tier>.max_budget_usd` | blank | The most one Claude Code session of that tier may spend, passed as `--max-budget-usd` (Settings, Task types, the box after the effort picker). Blank: no cap. A session that reaches it ends as an infrastructure fault, not a failed attempt, and the item carries on in the same conversation. The cap restarts on a resumed conversation, and on a subscription it is a list-price estimate. Codex and Antigravity have no such flag |
 | `goal_runs.idle_plan_minutes` | `5` | With Work without me on and no run going, minutes the queue may sit empty before AOS asks the orchestrator for the project's next work; `0` means never |
 | `goal_runs.idle_plan_limit` | `2` | Plans for the next work in a row that queue nothing before AOS stops asking and tells you in Needs you |
+| `orchestrator.consult_model` | `""` | Blank keeps every consult in the chapter's conversation. A model name on the orchestrator's provider runs a stuck review or a scope-creep consult as a fresh call on it, given the item, the findings and the chapter's state file; question, chat and read-back stay in the chapter |
 | `goal_runs.game_gates` | `true` | Game projects: after a wave that merged work, check the game (integration-check, playtest, triage) before the next wave ([Game checks](game-dev.md#game-checks-did-it-get-built-is-it-fun-does-it-look-right)) |
 | `goal_runs.fun_drop_stop` | `2` | Stop a game run when the playtest's fun score falls this much from one wave to the next; `0` means never |
 | `goal_runs.routes_gate` | `false` | Game projects: a wave whose integration check reaches fewer features than it lists (ROUTES below listed) is short for the goal check; off means the route count does not gate a run |
+| `goal_runs.build_gate` | `"off"` | `"end"` runs the tests once in a built Windows player when a run is done, for a Unity game project in a trusted repository only. A failed test or a player that does not compile becomes findings. If the run could not happen (Unity could not run, for example), it is only logged. `"off"`, and any other value, does nothing |
 | `goal_runs.web_gates` | `false` | Hand the findings of the landing checks (below) to the next wave's plan. Off: they are kept and written to `.aos/findings.md`, and no plan text changes |
+| `model_trial` | `{"share": 0.1, "items": 30}` | A model named in a tier that has never run here gets one Needs you card, "Try it" or "Not now" (kept). Only on Try it, `share` of the new items of one cheap, well-tested task type are drawn onto that model by chance, recorded apart, with its first-try rate and cost shown beside the set model's; the trial ends by itself once `items` items have been drawn onto it. It pauses (items stay on the set model) while its provider cannot start. No setting changes |
+| `upkeep.on` | `false` | Off: nothing new runs and no card appears. On: the built-in checks run on their cadence (the full test command weekly when nothing merged in the last day; a model check weekly against the model lists in `aos/models.py`), then each check in `upkeep.checks`. Each result is a Needs you card with "Plan this" and "Not now"; one open card per check. The optimizer check runs whether or not this is on, as before (`optimizer.auto` still gates it). A trusted setting |
+| `upkeep.checks` | `[]` | Your own upkeep checks: `{name, command, days}` rows. `command` runs in the repository with no shell, for at most an hour; a zero exit passes, anything else is a finding with the last lines of its output. `days` is the cadence (1 to 365, default 7). The names `optimizer`, `tests` and `models` are taken. A trusted setting, like `landing_checks` |
 | `landing_checks.commands` | `[]` | Commands run in the merged tree after every landing (each for at most 5 minutes, or `test_timeout_minutes` if less; work waiting to merge cuts the checks short, and the rest are skipped until the next landing); a non-zero exit is a finding with the last lines of its output. AOS names no scanner: you list them. A trusted setting, like `batch_checks`: a repository's own config cannot set it until you trust the file |
 | `goal_runs.scene_fail_limit` | `0` | Game projects: a wave whose latest scene check says `SCENE: FAIL <n>` with more than this many problems is short for the goal check; `0` means the scene check does not gate a run |
+| `planning.max_spend_usd` | `0` | New project wizard: planning spend at which planning stops and asks you; `0` means no limit. Set it on the Plan tab (Spend limit), for when you are on a tight budget |
+| `planning.web` | `true` | The New project planner may search the web. A critic pass never searches |
+| `planning.critic` | `true` | A critic pass reviews the planning stages that ask for one. Off: no critic |
+| `planning.away_epics` | `true` | While Work without me is on, AOS plans and starts the next epic by itself. Off: each epic waits for you |
+| `planning.max_turns` | `40` | The most agent turns one planning session may take |
+| `planning.turn_timeout_minutes` | `20` | Minutes one planning turn may take before it is stopped |
+| `planning.stages` | `{}` | For each planning stage, the `provider`, `model` and `effort` the planner uses. Empty: each stage's default |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
 | `art_bible` | `docs/art-bible.md` | Game projects: the one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references); when missing, a plan's first art item writes it |
 | `vision.judge_model` | `claude-sonnet-5-6` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |
+
+Chapters are the orchestrator's conversations. A new chapter starts when a new orchestrator takes over:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `chapters.mode` | `""` | How a new orchestrator takes over: `epics` (a new chapter per epic you name), `goals` (per goal you plan), or `auto` (AOS decides). Blank: not asked yet, so AOS decides and asks you in Needs you |
+| `chapters.trigger_weight` | `15` | In `auto` mode, the merged weight that ends a chapter. An item counts 1, or 2 when its type is in `chapters.heavy_types` or it took more than one round |
+| `chapters.heavy_types` | `[]` | Task types that count double toward `trigger_weight` |
+| `chapters.cost_limit` | `150000` | Input tokens in the conversation's last call above which the chapter ends, in any mode, since each call re-reads it all |
 
 Records and plan prompts. The records folder has a size budget per file, in characters (see
 [Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records)):
@@ -268,6 +346,8 @@ Records and plan prompts. The records folder has a size budget per file, in char
 | `records.budgets.knowledge` | `8000` | Characters for each `knowledge/` file |
 | `records.budgets.lessons` | `4000` | Characters for `LESSONS.md` |
 | `records.budgets.chapter` | `3000` | Characters for each `chapters/<n>.md` |
+| `records.enabled` | `true` | Keeps the curated records in `.aos\records` up to date as work is accepted. Off: they are not kept |
+| `records.idle_curate_hours` | `6` | Hours that accepted work waits, counted from the orchestrator's last call, before AOS asks for a curation call of its own |
 
 `plan_budgets` caps each section of the plan prompt, in characters. A section over its budget is cut to
 its newest entries, and the line after it names the file that holds the rest. The sections are:
@@ -283,6 +363,47 @@ its newest entries, and the line after it names the file that holds the rest. Th
 | `plan_budgets.survey` | `3000` | The project survey's Layout, build and test and Conventions sections | `.aos/records/PROJECT.md` |
 | `plan_budgets.contracts` | `2000` | The contracts list | `.aos/contracts.json` |
 | `plan_budgets.docs` | `4000` | The project documents, their headings and the start of the product document (per member) | the documents themselves |
+
+`providers.<name>.rules_in_system_prompt` is `true` for `claude` as shipped, and a missing setting counts as `true`
+for Claude Code, so a project saved before it existed gets it too. Implementer, report and reviewer
+sessions then get their role card, rules and report format through `--append-system-prompt-file` and the rest
+of the brief on stdin, so a summarized conversation keeps its rules. It applies only to an agent provider with
+Claude Code hooks and `prompt_via: "stdin"`. Set it to `false` to send everything on stdin, for example with a
+Claude Code too old to know the flag.
+
+Settings that ship off. Each one changes nothing until you set it.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `providers.claude.cache_ttl_review` | `""` | Prompt-cache write lifetime for review sessions only: `5m` or `1h` sets `CLAUDE_CODE_PROMPT_CACHE_TTL` in their environment. Blank keeps the CLI's default. Implementers and the orchestrator never get it |
+| `providers.<name>.price_step_tokens` | `{}` | Per model, the prompt-token step above which the provider's price rises (Haiku 5.5: `100000`). A model with a value runs with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to that value and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=85`, and its resume limit becomes 80,000 tokens a call. Models without a value are unchanged |
+| `optimizer.auto` | `false` | When on, the optimizer starts by itself at a quiet point after `optimizer.auto_after_items` items have landed since its last analysis. Each suggestion becomes a Needs you card to apply or decline; nothing is applied without you. Off: one card offers to turn it on, and "Not now" is kept |
+| `optimizer.auto_after_items` | `100` | Items landed since the last analysis that start an automatic one (used only while `optimizer.auto` is on) |
+
+## Orchestrator, reviewer and optimizer
+
+These are set in Settings. Each names a provider and a model.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `orchestrator.provider` | `claude` | The provider that runs the orchestrator: plans, consults and chat |
+| `orchestrator.model` | `claude-opus-5-6` | The orchestrator's model |
+| `orchestrator.max_turns` | `15` | The most agent turns one consult, chat answer, records curation, chapter close or read-back may take (Claude Code's `--max-turns`). `0` means no cap. Plans have no cap |
+| `review.enabled` | `true` | Turns the reviewer on. Each finished item's diff is read against its pass mark before it may merge. Off: finished items go straight to ready, with no review |
+| `review.provider` | `claude` | The provider that runs reviews |
+| `review.model` | `claude-sonnet-5-6` | The reviewer's model |
+| `review.resume_retries` | `true` | A retry on the same tier resumes the session's own conversation in its worktree, so it keeps what it tried and why. Off: every retry starts fresh |
+| `review.resume_limit` | `120000` | Tokens per call above which a retry starts fresh instead of resuming. `0` means no limit. A model with a price step is held to 80,000 tokens even at `0` |
+| `review.skip_small.task_types` | `["trivial", "docs", "copy"]` | Task types whose small changes skip review. An empty list reviews everything |
+| `review.skip_small.max_changed_lines` | `40` | The most changed lines that skip review for those types. The change must also stay inside its files, touch no test file or binary file, and pass its targeted check (or name none) |
+| `quality_trial.enabled` | `true` | The reviewer of ui, bugfix and debugging items answers quality questions, which AOS only records. `false` turns them off. The trial also stops by itself after 50 items of a type |
+| `optimizer.same_as_orchestrator` | `true` | The optimizer uses the orchestrator's provider, model and effort. Off: it uses `optimizer.provider` and `optimizer.model`, unless one of those is blank, in which case it still uses the orchestrator's |
+| `optimizer.provider` | `claude` | The optimizer's provider, when `same_as_orchestrator` is off |
+| `optimizer.model` | `claude-opus-5-6` | The optimizer's model, when `same_as_orchestrator` is off |
+| `optimizer.hours` | `720` | How far back the usage data the optimizer reads goes, in hours |
+| `optimizer.rework_days` | `7` | Days after a merge within which a later fix counts as rework of that merge (1 to 60) |
+| `optimizer.rework_types` | `["bugfix", "debugging"]` | Task types that count as rework, and any item that names the merged item |
+| `optimizer.reference_prices` | `{}` | USD per million tokens (`input`, `cache_read`, `cache_write`, `output`) by `provider/model`, `provider/*` or `*`. Used only to estimate sessions a provider did not price |
 
 ## Review and escalation
 
@@ -330,7 +451,7 @@ work needs:
 2. MCP servers: none, unless the task type names them in `mcp_servers`. Your other servers and
    claude.ai connectors (mail, drive and the like) are never passed on.
 3. Skills: only the task type's own, written into the brief. The rest of your installed skills and
-   slash commands are switched off. The orchestrator gets the model-router rules the same way.
+   slash commands are switched off. The orchestrator gets no skill: its routing rules are part of the plan prompt.
 4. Settings: the project's Claude Code settings and CLAUDE.md load, but your own user settings do
    not, so your personal plugins, hooks and `~/.claude/CLAUDE.md` stay out of AOS sessions. Set
    `session_setting_sources` in config.json to `"user,project,local"` to include them.
@@ -363,7 +484,7 @@ These also ship, for other uses:
 
 | Skill | Used for |
 |---|---|
-| model-router | The orchestrator's planning, routing and briefing rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
+| model-router | Delegating and orchestrating from a session; AOS's own planner does not read it. Its `references/media.md`, once the model-router-media skill, covers image, video, audio and 3D pipelines |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
 | game-playtest-harness, release-triage | Not attached to a check: the play checks' and triage's own briefs hold the method and name the reference files to open when needed (kit pitfalls, ranking methods, fix-list layout). Attach them to an item for a hands-on playtest outside AOS's lane or a release go/no-go |
 | product-reviewer, qa-engineer | Hand-offs the skills above point to |
@@ -376,9 +497,10 @@ is cut between paragraphs or list items rather than pushing the others out, and 
 The headings cut short or left out are named with the path of the SKILL.md file to read on demand.
 A text-mode session still gets up to 6,000
 characters. Standalone workflow (the full gate, records, commits, report formats, audits) sits in the
-skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes whole only to task types that shape what a player
+skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes only to task types that shape what a player
 meets (design, feature, ui, unity-scene, balance, writing, art and the play checks; a task type's own
-`"design_brief": true|false` overrides), and the rest get its path. The look instructions for pictures go
+`"design_brief": true|false` overrides), and the rest get its path; each gets the sections its type can use
+([game development](game-dev.md)). The look instructions for pictures go
 to types with graphics, look or browse commands, or image work (`"images": true|false` overrides).
 
 Claude Code sessions get each skill's text in their brief (with `lean_sessions` off, they get the
@@ -413,6 +535,28 @@ part of the gated `guard` block, so a repo's own config cannot raise it until yo
   or by test count until there are times; derived test classes are included. Results are combined
   into one pass/fail with the failing tests named. Headless tool runs reserve hardware but never take
   a session slot, and Unity runs one at a time per project folder, not one at a time overall.
+
+## Session limits and headless tools
+
+| Setting | Default | What it does |
+|---|---|---|
+| `limits.cpu_headroom_pct` | `15` | CPU share kept free for other programs. Applies only while a session is already running: no new session starts while CPU use is above 100 minus this |
+| `limits.ram_headroom_gb` | `4.0` | RAM kept free for other programs. A session starts only if its reservation fits above this |
+| `limits.vram_headroom_gb` | `1.0` | VRAM kept free for other programs, in the same way |
+| `limits.session_timeout_minutes` | `60` | Minutes a session may run before it is stopped. An implementer or report session uses its task type's `timeout_minutes` instead when set. Planning turns use `planning.turn_timeout_minutes` |
+| `limits.timeout_extend_pct` | `50` | A session still writing to its log at its limit gets this share of the limit once more (at least 10 minutes). `0` stops every session at its limit |
+| `tools.unity.enabled` | `true` | Lets checks run Unity headless |
+| `tools.unity.project_path` | `""` | The Unity project folder, relative to the repository. Empty: AOS finds it |
+| `tools.unity.where` | `"batch"` | Where Unity may run. `batch`: only in the integration worktree. `anywhere`: item checks too |
+| `tools.unity.exclusive` | `true` | One Unity run at a time per project folder |
+| `tools.unity.cpu`, `tools.unity.ram_gb`, `tools.unity.vram_gb` | `4`, `8.0`, `2.0` | What one Unity run reserves while it runs |
+| `tools.unity.timeout_minutes` | `45` | Minutes one Unity run may take |
+| `tools.unity.seed_library` | `false` | Headless runs copy the main checkout's Library into the integration worktree once, instead of importing the project from scratch. Unity lanes copy it on their first run in any case. It can be many GB |
+| `tools.blender.enabled` | `true` | Lets checks run Blender headless |
+| `tools.blender.where` | `"anywhere"` | Where Blender may run. `anywhere`: item checks too. `batch`: only in the integration worktree |
+| `tools.blender.exclusive` | `false` | `true`: one Blender run at a time per project folder |
+| `tools.blender.cpu`, `tools.blender.ram_gb`, `tools.blender.vram_gb` | `2`, `4.0`, `2.0` | What one Blender run reserves while it runs |
+| `tools.blender.timeout_minutes` | `15` | Minutes one Blender run may take |
 
 ## Task loadouts
 
@@ -490,6 +634,66 @@ effort are read from the tier as applied.
 
 Loadouts travel between repositories by export and import, not by a shared file, so one repository's
 config never changes another's.
+
+## Working on its own
+
+| Setting | Default | What it does |
+|---|---|---|
+| `autonomy.retry_failures` | `true` | A failed attempt is retried up the tier ladder. Off: no retry at all, including same-tier retries for hiccups. Goal check items are never retried for ordinary failures |
+| `autonomy.infra_retries` | `3` | Retries on the same tier for a hiccup: an app restart, a git lock, or a session that could not start. Off with `retry_failures`: none |
+| `autonomy.consult_orchestrator` | `true` | When the ladder is used up, a review and its implementer keep disagreeing, or an agent asks a question, the orchestrator is asked first. Off: those come to you directly, but this is ignored while Work without me is on |
+| `autonomy.consults_per_item` | `2` | The most orchestrator consults per item. While Work without me is on, `autonomy.away_consults` more are allowed (default `3`; the key is read from config but is not in the shipped defaults) |
+| `autonomy.answered_question_consults` | `4` | After you answer a question on an item, a new question on it gets this many more consults, so the orchestrator can settle a repeat from your answers |
+| `autonomy.deadlock_minutes` | `10` | Minutes a queued item may be stuck, for example on a dependency that can never finish, before the orchestrator is asked. `0` turns this off |
+
+Housekeeping runs hourly:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `housekeeping.clear_after_days` | `7` | Finished work older than this is cleared (hidden). `0` turns this step off |
+| `housekeeping.delete_files_after_days` | `30` | Cleared work older than this loses its files: logs, prompts, evidence, and any worktree or branch left behind. `0` turns this step off |
+| `housekeeping.delete_after_days` | `120` | Such work's database rows go too, and every activity entry older than this goes, not only that work's. The rows are kept longer than the files, since Reports and the optimizer read them. `0` turns this step off |
+
+## Guard, skills and vision
+
+| Setting | Default | What it does |
+|---|---|---|
+| `guard.enabled` | `true` | Runs AOS's guard in every session. It keeps a session to its role and worktree and refuses git commands that are the orchestrator's job. See [Safety](safety.md) |
+| `guard.shell` | `true` | Sessions may run shell commands, and the guard decides each one. Off: only commands starting with an entry of `allow_commands` run, and the rest are refused |
+| `guard.allow_commands` | the built-in list | Commands a session may run without asking when shell is off. "Allow" on a refused command in Needs you adds to it. See [Safety](safety.md) |
+| `guard.deny_commands` | the built-in list | Commands no session may run: installs, downloads, Unity, system changes, `gh`, `ssh` and `scp`. See [Safety](safety.md) |
+| `guard.protect` | the built-in list | Paths a work item may not change: `.git`, `.aos`, Claude's settings, hooks, skills and agents, and `.mcp.json`. A change to one never merges on its own. See [Safety](safety.md) |
+| `guard.revert_generated` | `[".vscode/settings.json"]` | Files that tools rewrite by themselves. Before a session's work is committed, they are put back as on the base branch, unless the item claims them |
+| `skill_dir` | `"aos:model-router"` | No effect: no plan, brief or review reads this folder. The planner's routing rules are built into AOS. Kept for existing config files |
+| `training_doc` | `""` | The project's orchestrator training document. Empty: `.aos\records\RULES.md` if it exists, else `.aos\TRAINING.md`. Its "Briefs" section goes into every implementer brief |
+| `routing_log` | `"~/.claude/model-router/routing.log"` | One row per session, shared with the model-router skill. Empty turns it off |
+| `vision.model` | `claude-haiku-5-5` | The model the look command calls for factual checks of pictures |
+| `vision.max_edge` | `1280` | The long edge, in pixels, that pictures are shrunk to before the model sees them |
+| `vision.cmd` | `[]` | The command that runs the vision model. Empty: the built-in Claude Code call, limited to the Read tool. A JSON list, with `{model}`, and the prompt on stdin |
+| `vision.redirect_temp` | `true` | Points each session's TEMP and TMP into its scratch folder, which is deleted afterwards |
+
+## Task type fields
+
+Each task type takes these as `task_types.<type>.<field>`. Settings, **Task types** shows most of them.
+
+| Field | Default | What it does |
+|---|---|---|
+| `default_tier` | per type (`cheap`, `mid` or `top`) | The tier an item of the type starts on. It moves up after repeated failures |
+| `about` | one line per type | The description shown in Settings |
+| `cpu`, `ram_gb`, `vram_gb` | `1`, `1.0`, `0` for most types | What one session of the type reserves while it runs, until AOS has measured its real use. Docs, trivial and asset-3d reserve more; the Unity types reserve 4 CPUs and 8 GB |
+| `max_running` | not set | The most sessions of the type running at once. Set on a few types, such as migration, audio and vgac |
+| `timeout_minutes` | not set | Minutes a session of the type may run, in place of `limits.session_timeout_minutes`. Set on the Unity types and vgac |
+| `lane` | not set | `true`: the type works in one persistent worktree of its own, so Unity imports the project once. A name shares another type's lane: the Unity check types share `unity-editor`'s |
+| `needs_tool` | not set (`unity` on the Unity types) | A tool from `tools` the type needs. While it is not found, its items wait |
+| `needs_service` | `{"name": "VGAC"}` on vgac | A local service the type needs. Its health address comes from `vgac.url`. Items wait until it answers |
+| `max_pending_builds` | `6` on vgac | The most builds from waiting VGAC items. Further ones wait |
+| `graphics` | `true` on the Unity types | Unity starts with a graphics device, so Editor code can render pictures. `false` starts it with `-nographics` |
+| `produces` | `"report"` on report types | `report`: the session reads and reports. It changes no files and is never merged |
+| `report_commands` | per type | Commands a report session may run, such as the look and browse helpers |
+| `allow_commands` | per type | Commands this type may run, written as the guard's patterns. Set on the ui, e2e, dependency and unity-editor types |
+| `plan_needs` | per type | What the project must have for the planner to offer the type: `unity_project`, `tool:<name>` or `skill:<name>` |
+| `plan_notes` | built-in text | Notes the planner reads before it writes an item of the type |
+| `brief` | built-in text on some types | Text added to each brief of the type |
 
 ## Jira tickets
 

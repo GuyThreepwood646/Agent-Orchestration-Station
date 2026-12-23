@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -410,6 +411,11 @@ def make_handler(app, port):
                 self._send(404, {"error": "not found"})
             except ValueError as e:
                 self._send(400, {"error": str(e)})
+            except Exception as e:
+                # An AOS fault, not a lost connection: keep the traceback in the log and answer 500, which
+                # the page reads as "No answer from AOS" and not as a crash of its own.
+                traceback.print_exc()
+                self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
         def do_POST(self):
             why = self._refused(api=True)
@@ -625,6 +631,9 @@ def make_handler(app, port):
                 if p == "/api/orchestrator/dismiss":
                     eng.dismiss_orchestrator_questions()
                     return self._send(200, {"ok": True})
+                if p == "/api/orchestrator/dismiss_plan":
+                    eng.dismiss_plan_failed()
+                    return self._send(200, {"ok": True})
                 if p == "/api/orchestrator/reset":
                     eng.reset_orchestrator()
                     return self._send(200, {"ok": True})
@@ -647,6 +656,18 @@ def make_handler(app, port):
                     return self._send(200, eng.codex_keep())         # Needs you: Keep
                 if p == "/api/no_tests":
                     return self._send(200, eng.accept_no_tests())
+                if p == "/api/optimizer/offer":                       # Needs you: Turn it on / Not now
+                    eng.optimizer_offer_answer(str(b.get("choice", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/optimizer/suggestion":                  # Needs you: Apply / Decline one suggestion
+                    return self._send(200, {"result": eng.optimizer_suggestion_answer(
+                        b.get("index"), b.get("ts"), str(b.get("choice", "")))})
+                if p == "/api/upkeep/answer":                         # Needs you: Plan this / Not now (A52)
+                    eng.upkeep_answer(str(b.get("check", "")), str(b.get("choice", "")))
+                    return self._send(200, {"ok": True})
+                if p == "/api/model_trial/answer":                    # Needs you: Try it / Not now (A53)
+                    return self._send(200, {"result": eng.model_trial_answer(
+                        str(b.get("provider", "")), str(b.get("model", "")), str(b.get("choice", "")))})
                 if p == "/api/checkout/dismiss":
                     eng.dismiss_checkout_notice()
                     return self._send(200, {"ok": True})
@@ -679,6 +700,9 @@ def make_handler(app, port):
                     return self._send(200, {"ok": True})
                 if p == "/api/goal_run":
                     return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")), b.get("check"))})
+                if p == "/api/owner_rate":
+                    return self._send(200, eng.owner_rate_answer(str(b.get("action", "")), b.get("overall"),
+                                                                 b.get("parts"), b.get("notes", "")))
                 if p == "/api/chapter/ask":
                     eng.decide_chapter_ask(bool(b.get("yes")))
                     return self._send(200, {"ok": True})

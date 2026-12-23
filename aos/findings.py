@@ -19,6 +19,8 @@ import re
 import threading
 import time
 
+from .status import FINAL_ITEM
+
 KV = "findings_dismissed"
 TAG = re.compile(r"^\W*(FINDING|IDEA)\s*:\s*(.+?)\s*$", re.M | re.I)
 # Report types whose report is itself a finding to act on. vgac and research report what they made or
@@ -26,6 +28,8 @@ TAG = re.compile(r"^\W*(FINDING|IDEA)\s*:\s*(.+?)\s*$", re.M | re.I)
 NOT_FINDINGS = {"vgac", "research"}
 SECTION_CAP = 2500      # characters for the whole Open findings section in the plan prompt
 TEXT_CAP = 160          # characters of text per listed finding
+OWNER_SOURCE = "owner score"   # the source of the findings made from the owner's notes (goalrun.owner_findings)
+OWNER_TEXT_CAP = 300    # characters of text per listed finding of that source: the notes are never cut short
 LANDING_KV = "landing_findings"   # {"seen": {check: [signature]}, "open": [{id, source, text, after, ts}], "n": int}
 LANDING_SOURCE = "landing check"  # findings of this source reach the plan only with goal_runs.web_gates
 LANDING_CAP = 5                   # findings one check raises at one landing; a line says how many more there were
@@ -48,6 +52,116 @@ add "dismissed": [{{"id": "#742.2", "why": "..."}}] to your reply. Ids already d
 def tagged(text):
     """[(kind, text)] for the FINDING: and IDEA: lines of a report, in order."""
     return [(k.upper(), v[:300]) for k, v in TAG.findall(text or "")]
+
+
+# ---- What came of the findings of report-type items (Reports, computed when Reports asks, never on a poll).
+SUB_LINK = re.compile(r"(?<!\w)#(\d+)\.(\d+)(?!\d)")
+LANDED_ITEM = ("merged", "applied")
+OUTCOME_ORDER = ("landed", "open", "no_change", "stopped", "cancelled")   # the best outcome of the items that name a line
+
+
+def _chain_outcome(ids, items):
+    """How the work on one start ended, from the statuses of the start and its retries: landed (an attempt merged or
+    was applied), open (the last attempt is not over), no_change (the last attempt found nothing to change),
+    cancelled, or stopped (failed, conflict, test_failed, sent back with no later attempt)."""
+    if any(items[i]["status"] in LANDED_ITEM for i in ids):
+        return "landed"
+    last = items[max(ids)]["status"]
+    if last == "no_changes":
+        return "no_change"
+    if last == "cancelled":
+        return "cancelled"
+    return "stopped" if last in FINAL_ITEM else "open"
+
+
+def report_outcomes(store, cfg, since=0, dismissed=None):
+    """One row per report task type and model: what became of the FINDING and IDEA lines of its reports.
+
+    Only a link that names the line itself counts: a later work item (not the report, not an attempt at it) whose title
+    or description holds "#<report>.<line>" (an item of a report type is not counted: it only quotes the line). A line nothing names that way is "not known" (a plain "#742" may only
+    mention the report, and the planner may have acted without naming it), never counted as dropped. Reports without
+    any tagged line carry no line id, so they are counted but left out of the findings and the cost. Per line the
+    best outcome of the starts that name it: landed (merged or applied), open, no_change (ALREADY DONE), stopped
+    (failed, conflict, test_failed, sent back), cancelled. A line the planner dismissed by its id is dismissed.
+    cost_per_confirmed is the priced cost of the reports that have lines over their landed lines, None without one."""
+    every = {k for k, v in (cfg.get("task_types") or {}).items() if v.get("produces") == "report"}
+    types = every - NOT_FINDINGS
+    if not types:
+        return []
+    marks = ",".join("?" * len(types))
+    reps = store.query(f"SELECT id, task_type, provider, model, review FROM work_items WHERE status = 'reported' "
+                       f"AND created >= ? AND task_type IN ({marks})", (since, *sorted(types)))
+    if not reps:
+        return []
+    items = {r["id"]: r for r in store.query("SELECT id, parent_id, status FROM work_items")}
+    kids = {}
+    for r in items.values():
+        if r["parent_id"] is not None:
+            kids.setdefault(r["parent_id"], []).append(r["id"])
+
+    def root(i):
+        seen = set()
+        while items[i]["parent_id"] in items and i not in seen:
+            seen.add(i)
+            i = items[i]["parent_id"]
+        return i
+
+    def chain(i):
+        ids, todo = [i], [i]
+        while todo:
+            for c in kids.get(todo.pop(), []):
+                ids.append(c)
+                todo.append(c)
+        return ids
+
+    low = min(r["id"] for r in reps)
+    named = {}
+    for w in store.query("SELECT id, title, description, task_type FROM work_items WHERE id > ?", (low,)):
+        if w["task_type"] in every:      # a report that quotes the line is not work on it: it ends as "reported"
+            continue
+        for m in SUB_LINK.finditer(f"{w['title']}\n{w['description'] or ''}"):
+            if int(m.group(1)) < w["id"]:
+                named.setdefault((int(m.group(1)), int(m.group(2))), set()).add(root(w["id"]))
+    if dismissed is None:
+        dismissed = json.loads(store.kv_get(KV) or "{}")
+    cost = {}
+    for r in store.query(f"SELECT work_item_id, SUM(cost_usd) c, COUNT(*) n, SUM(cost_usd IS NULL) u FROM sessions "
+                         f"WHERE work_item_id IN (SELECT id FROM work_items WHERE status = 'reported' AND created >= ? "
+                         f"AND task_type IN ({marks})) GROUP BY work_item_id", (since, *sorted(types))):
+        cost[r["work_item_id"]] = r
+    rows = {}
+    for r in reps:
+        g = rows.setdefault((r["task_type"], r["model"]), {
+            "task_type": r["task_type"], "provider": r["provider"], "model": r["model"], "reports": 0,
+            "with_lines": 0, "findings": 0, "planned": 0, "landed": 0, "open": 0, "no_change": 0, "stopped": 0,
+            "cancelled": 0, "dismissed": 0, "not_known": 0, "cost": 0.0, "sessions": 0, "unpriced": 0})
+        g["reports"] += 1
+        lines = tagged(r["review"])
+        if not lines:
+            continue
+        g["with_lines"] += 1
+        c = cost.get(r["id"])
+        if c:
+            g["cost"] += c["c"] or 0.0
+            g["sessions"] += c["n"]
+            g["unpriced"] += c["u"] or 0
+        for n in range(1, len(lines) + 1):
+            g["findings"] += 1
+            starts = named.get((r["id"], n))
+            if starts:
+                g["planned"] += 1
+                best = min((_chain_outcome(chain(s), items) for s in starts), key=OUTCOME_ORDER.index)
+                g[best] += 1
+            elif str(r["id"]) in dismissed or f"{r['id']}.{n}" in dismissed:
+                g["dismissed"] += 1
+            else:
+                g["not_known"] += 1
+    out = []
+    for g in rows.values():
+        g["cost"] = round(g["cost"], 4)
+        g["cost_per_confirmed"] = round(g["cost"] / g["landed"], 4) if g["landed"] and g["unpriced"] < g["sessions"] else None
+        out.append(g)
+    return sorted(out, key=lambda g: (str(g["task_type"]), str(g["model"])))
 
 
 class FindingsMixin:
@@ -204,7 +318,8 @@ class FindingsMixin:
         budget = SECTION_CAP - len(PLAN_SECTION.format(lines=""))
         lines = []
         for f in found:
-            line = f"- #{f['id']} {f['kind']}: {_one_line(f['text'])[:TEXT_CAP]}"
+            cap = OWNER_TEXT_CAP if f.get("source") == OWNER_SOURCE else TEXT_CAP
+            line = f"- #{f['id']} {f['kind']}: {_one_line(f['text'])[:cap]}"
             more = f"- and {len(found) - len(lines) - 1} more in {path}"
             if len("\n".join(lines + [line, more])) > budget:
                 break

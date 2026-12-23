@@ -1,6 +1,9 @@
 """The planning stages of the New project wizard: the table, the templates each stage starts from,
 and the instruction text of a stage. Standard library only."""
 import os
+import re
+
+from . import projectdocs
 
 BUNDLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aos-planning")
 
@@ -16,6 +19,7 @@ DESIGN_BRIEF = "docs/design-brief.md"
 ART_BIBLE = "docs/art-bible.md"
 ARCHITECTURE = "docs/planning/architecture.md"
 EPICS = "docs/planning/epics.md"
+LIVING = (UI_GUIDE, ART_BIBLE)     # the build adds to these as it makes shared parts
 
 # A document's template in aos-planning/templates/; {path} is "app" or "game".
 TEMPLATES = {BRIEF: "brief.md", PRODUCT: "product.{path}.md", UX: "ux.md", UI_GUIDE: "ui-guide.md",
@@ -31,15 +35,17 @@ TOPICS_LIMIT = 3000         # characters of the topic blocks together
 _OPUS, _SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 
 
-def _stage(label, needs, depths, writes, reads=(), refs=(), default=_OPUS, turns=15, optional=False, **more):
-    """One row. writes, reads and refs are {path: tuple}; a plain tuple means the same for both paths."""
+def _stage(label, needs, depths, writes, reads=(), refs=(), default=_OPUS, turns=15, optional=False, critic=(), **more):
+    """One row. writes, reads and refs are {path: tuple}; a plain tuple means the same for both paths. critic: the
+    depths at which a critic reads the stage's documents."""
     both = lambda v: v if isinstance(v, dict) else {p: v for p in PATHS}  # noqa: E731
     return {"label": label, "needs": needs, "optional": optional, "depths": depths, "writes": both(writes),
             "reads": both(reads), "refs": both(refs), "default": default, "effort": "medium",
-            "max_user_turns": turns, **more}
+            "max_user_turns": turns, "critic": critic, **more}
 
 
 _GENRE = "gds/game-types/{genre}.md"
+_STORY = "gds/narrative-template.md"
 _PLAN_DOCS = (PRODUCT, UX, ARCHITECTURE)
 
 # In the order the stages are done. "after_launch" rows are not part of the strip of stages.
@@ -52,18 +58,20 @@ STAGES = {
                     default=_SONNET),
     "product": _stage("Design", ("brief",), _FULL, {"app": (PRODUCT,), "game": (PRODUCT, DESIGN_BRIEF)},
                       reads=(BRIEF,),
-                      refs={"app": ("bmod/guidance-method.md",), "game": ("gds/gdd-purpose.md", _GENRE)}, turns=20,
-                      story_refs=("gds/narrative-template.md",)),
+                      refs={"app": ("bmod/guidance-method.md",), "game": ("gds/gdd-purpose.md", _GENRE, _STORY)}, turns=20,
+                      critic=("thorough",)),
     "look": _stage("Look", ("product",), _FULL, {"app": (UX, UI_GUIDE), "game": (UX, ART_BIBLE)},
                    reads=(BRIEF, PRODUCT),
                    refs={"app": ("bmod/design-md-spec.md", "bmod/design-example-shadcn.md"),
                          "game": ("bmod/design-md-spec.md", "gds/design-example-game.md")},
                    default=_SONNET, optional=True),          # skippable for a tool with no screen
     "technical": _stage("Technical", ("product", "look"), _FULL, (ARCHITECTURE,), reads=(BRIEF, PRODUCT, UX),
-                        refs={"app": ("bmod/rubric-architecture.md",), "game": ("gds/unity-engine.md",)}),
+                        refs={"app": ("bmod/rubric-architecture.md",), "game": ("gds/unity-engine.md",)},
+                        critic=("thorough",)),
     "epics": _stage("Epics", ("product", "technical"), _FULL, (EPICS,), reads=_PLAN_DOCS,
                     refs=("bmod/epic-sizing-and-inception.md",), turns=10),
-    "ready": _stage("Readiness", ("epics",), _FULL, (), reads=_PLAN_DOCS + (EPICS,), turns=1),
+    "ready": _stage("Readiness", ("epics",), _FULL, (), turns=5, critic=_FULL,
+                    reads={"app": (BRIEF,) + _PLAN_DOCS + (EPICS,), "game": (BRIEF, DESIGN_BRIEF) + _PLAN_DOCS + (EPICS,)}),
     "epic": _stage("Next epic", ("epics",), DEPTHS, (EPICS,), reads=_PLAN_DOCS, turns=5, after_launch=True),
     "change": _stage("Change the plan", (), DEPTHS, (), reads=_PLAN_DOCS + (EPICS,), turns=10, after_launch=True),
 }
@@ -99,8 +107,8 @@ def _read(*parts):
         return None
 
 
-def template_text(doc, path, depth):
-    """The draft a document starts from, or "" when it has no template."""
+def template_text(doc, path, depth, stage=None):
+    """The draft a document starts from, or "" when it has no template. Explore starts only the brief's Concept."""
     name = TEMPLATES.get(doc)
     text = _read("templates", name.format(path=path)) if name else None
     if text is None:
@@ -108,12 +116,36 @@ def template_text(doc, path, depth):
     out, skip = [], False
     for line in text.split("\n"):
         if line.startswith("## "):
-            skip = depth == "quick" and line[3:].strip() in QUICK_LEAVES_OUT.get(doc, ())
+            name = line[3:].strip()
+            skip = name != "Concept" if stage == "explore" else (
+                depth == "quick" and name in QUICK_LEAVES_OUT.get(doc, ()))
         elif line.startswith("<!-- Add "):          # the hint that follows a left-out section stays
             skip = False
         if not skip:
             out.append(line)
     return "\n".join(out) + "\n"
+
+
+def add_missing(text, doc, path, depth):
+    """The draft with the template's sections it does not have, each in its place and open: a draft begun by Explore
+    or by a Quick plan has fewer than the stage that goes on with it."""
+    parts = re.split(r"^(?=## )", template_text(doc, path, depth), flags=re.M)[1:]
+    names = [p.split("\n", 1)[0][3:].strip() for p in parts]
+    key = lambda s: projectdocs._key(s)  # noqa: E731
+    for i, (name, part) in enumerate(zip(names, parts)):
+        lines = text.split("\n")
+        have = {key(h[1]): h[2] for h in projectdocs.headings(text) if h[0] == 2}
+        if "<" in name or key(name) in have:
+            continue
+        part = "\n".join(x for x in part.rstrip().split("\n") if not x.startswith("<!-- Add ")).rstrip()
+        at = next((have[key(n)] for n in names[i + 1:] if key(n) in have), None)
+        text = text.rstrip() + "\n\n" + part + "\n" if at is None else "\n".join(lines[:at] + [part, ""] + lines[at:])
+    return text
+
+
+def critic_text():
+    """What a critic is asked: it reads the documents of a stage, or of the whole plan, and changes nothing."""
+    return _cut(_read("critic.md") or "", STAGE_LIMIT, os.path.join(BUNDLE, "critic.md"))
 
 
 def _cut(text, limit, where):

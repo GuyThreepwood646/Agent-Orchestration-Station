@@ -99,6 +99,8 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
 - **Jira tickets (optional, off by default).** Turn on Use Jira in Settings, then name a Jira Cloud ticket in
   a goal, by link or key, and AOS fetches it and gives the planner its text. The planner never gets Jira
   access. [Jira tickets](docs/configuration.md#jira-tickets)
+- **A New project wizard.** Describe an idea and AOS asks the questions, writes the plan, checks it, and starts
+  the first epic when you approve. [New project wizard](docs/new-project.md)
 
 ## How it works
 
@@ -294,6 +296,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [How AOS works](docs/how-it-works.md) | The whole flow, orchestrator memory and chapters, review, working on its own, when it asks you, logs and tables |
 | [Configuration](docs/configuration.md) | Repositories, packs, requirements, preparing worktrees, providers and models, reasoning effort, skills and what each session gets, sharing the machine |
 | [Web apps and software projects](docs/web-and-software.md) | Packs and detection, requirements and install prompts, preparing worktrees, the dev server, screenshots of the running app with browse.py, the web task types |
+| [New project wizard](docs/new-project.md) | From the idea to Start building: the depths, the steps, approving the plan and changing it later |
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Workspaces](docs/workspaces.md) | Several repositories as one product: members and roles, MAP.md, cross-member dependencies and contracts, change sets, landing, pushing a set together and Local Mode |

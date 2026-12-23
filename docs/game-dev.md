@@ -224,11 +224,30 @@ itself.
   session read it. When the file is missing, the next plan starts with a `design` item that writes it from
   the game's own design documents.
 - **The art bible.** `art_bible` (default `docs/art-bible.md`) is one page: palette, shapes, lighting, camera,
-  scale, UI tokens and references. When it is missing, a plan's first art item writes it. The whole text goes to
+  scale, UI tokens and references. When it is missing, a plan's first art item writes it. It goes to
   the ui, unity-scene, asset-3d, vgac, storyboard, visual-check, scene-check and art-2d types (a type's own
   `art_bible` setting overrides this); other types get nothing. A reviewer of one of those items gets it, and the
-  design brief, each cut to 3,000 characters under "Judge against these". `look judge` runs once per attempt on
+  design brief, under "Judge against these", the same sections as the implementer. `look judge` runs once per attempt on
   the final picture, not in a loop.
+- **Sections by type.** A session gets the `## ` sections of the two documents its type can use, each whole.
+  Headings are matched by name, whatever their number or case.
+
+  | Document | Type | Sections |
+  |---|---|---|
+  | design brief | feature, balance | pillars, core loop |
+  | design brief | ui, unity-scene, storyboard | pillars, core loop, tone |
+  | design brief | copy, creative-writing | pillars, tone, first ten minutes |
+  | design brief | asset-3d, vgac | pillars, tone |
+  | design brief | every other type that gets it | all |
+  | art bible | ui | palette, shapes, UI tokens |
+  | art bible | asset-3d, vgac | palette, shapes, materials, lighting, camera, scale |
+  | art bible | art-2d | palette, shapes, materials, UI tokens |
+  | art bible | every other type that gets it | all but references |
+
+  A heading that is none of these names is the project's own and always goes. If none of a type's sections is
+  found, it gets them all. Above 8,000 characters, whole sections are dropped from the end. A line names what
+  was left out and the file. A type switched on only by its own `design_brief` or `art_bible` setting gets
+  everything. The planner reads the documents as before.
 - **Planning rules for games.** The core loop is made playable from the boot scene before breadth; every
   item that adds something a player uses says in its pass mark how a player reaches it in PlayMode, and one that
   adds a player action says what the player sees, hears and feels at once (within about 100 ms); numbers
@@ -251,7 +270,20 @@ itself.
   A burst waits for the game's ready signals only, never for a settled picture. When the world is random, every
   journey and capture starts from one fixed seed.
   Add the journeys to `batch_checks` (`unity -runTests -testPlatform PlayMode ...`) so a
-  batch that breaks the loop fails.
+  batch that breaks the loop fails. Batch checks run in the Editor; nothing builds a player unless you turn on
+  the build gate (next item).
+- **The player build gate.** `goal_runs.build_gate` is `off` by default, and any value other than `end` reads
+  as `off`: nothing changes. With `end`, once when a goal run is done AOS runs
+  `unity -runTests -testPlatform StandaloneWindows64` in a worktree of its own (`_player`, beside the other
+  worktrees) at the base branch's head, through the same Unity lane, trust rule and timeout as any batch check.
+  Its first run imports the whole project and takes disk space for a second Library; the worktree is kept so
+  later runs are faster. It runs on a thread of its own so the end of the run waits for nothing. A restart
+  of AOS does not run it again. Three outcomes: the player did not compile or a test failed, which becomes
+  findings (the first errors, source "player build") for the next wave or run; Unity could not run (licence,
+  an Editor open on the project, lane busy, timeout), which is one note in the log and on the run and says
+  nothing about the game; or it passed, one line on the run. Journey code that calls `UnityEditor` outside
+  `#if UNITY_EDITOR` will not compile into a player: that is a finding the gate exists to produce. A full
+  player run can hold the Unity lane for tens of minutes.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project
   never sees Unity's own assemblies, Unity-only types or `internal` members across asmdefs, so code that
   does not compile in Unity can merge. When a trusted Unity project has no batch check that runs Unity,
@@ -299,6 +331,13 @@ itself.
   broken two waves running, or a fun score that falls by `goal_runs.fun_drop_stop`, stops the run and asks
   you. A playtest whose `BASIS` is `code only` counts as none: its LOOP and FUN are not used, and the wave says
   why. A score on a scale other than 10 is no score. `goal_runs.game_gates` false turns the gates off.
+- **Your score.** At the end of a goal run, and at most once a day while one goes on, Needs you shows "Play it
+  and rate it": what was built and what is still open (from the run's records), how to run it, one slider per
+  line of the design brief's fun bar (none without one), an overall 0 to 10 and a notes box. Save score writes it
+  on the run's row in the ledger; Not now closes the card until the next run end or day. Work without me never
+  answers it, and a run never waits for it. Your notes always become findings for the next plan, and the
+  Orchestrator's chat gets the score with the notes in full. If the run has no playtest score yet, or yours is 2 or
+  more from its last, the next playtest is told your number.
 
 The orphan scan also runs by hand: `python -X utf8 aos/unity_orphans.py <Unity project folder>`.
 

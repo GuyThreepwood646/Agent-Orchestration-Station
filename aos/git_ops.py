@@ -1,4 +1,5 @@
 """Thin git helpers: worktrees, commits, merges, changed files."""
+import json
 import os
 import shutil
 import subprocess
@@ -227,6 +228,7 @@ def remove_worktree(repo, path, branch=None, owner=None):
 # that was half parked or half taken has no marker and is never handed out.
 POOL_PREFIX = "_pool-"
 POOL_MARK = "aos-pool-ready"
+KEPT_FILE = "aos-install-kept"      # in the pool folder's git dir: {"sig", "cmd", "paths", ...} of an install kept in it
 _POOL_LOCK = threading.Lock()
 
 
@@ -280,14 +282,33 @@ def pool_dirs(root):
         return []
 
 
-def _tree_stats(path):
+def read_kept(path, remove=False):
+    """The install record kept with a parked folder (see park_worktree), or {}. remove: delete it (the caller has
+    taken it over). Reads files only."""
+    try:
+        f = os.path.join(_read_gitdir(path), KEPT_FILE)
+        with open(f, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        if remove:
+            os.remove(f)
+        return rec if isinstance(rec, dict) and isinstance(rec.get("paths"), list) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _keep_args(paths):
+    """git clean arguments that leave the top-level folders in paths alone."""
+    return [a for p in paths for a in ("-e", "/" + str(p).strip("/\\"))]
+
+
+def _tree_stats(path, skip=()):
     """(bytes, has_link): the size of the files outside .git, and whether any junction or symlink is
     there. Nothing is followed. A link means a cache shared with something else: such a folder is
-    never parked, because a clean could reach through it."""
+    never parked, because a clean could reach through it. skip: kept install folders, which a clean leaves alone."""
     total, link = 0, False
     for d, dirs, files in os.walk(path, followlinks=False):
-        if d == path and ".git" in dirs:
-            dirs.remove(".git")
+        if d == path:
+            dirs[:] = [x for x in dirs if x != ".git" and x not in skip]
         for n in list(dirs) + files:
             full = os.path.join(d, n)
             try:
@@ -302,7 +323,7 @@ def _tree_stats(path):
     return total, link
 
 
-def _pristine(path):
+def _pristine(path, keep=()):
     """Nothing of the last item is left: no change, ignored file, nested repository, submodule, skip-worktree
     or sparse flag, or operation in progress, and no local exclude in the worktree's own git dir."""
     gd = _gitdir(path)
@@ -316,24 +337,33 @@ def _pristine(path):
             return False
     if os.path.exists(os.path.join(path, ".gitmodules")) and git(path, "submodule", "status").strip():
         return False
-    if git(path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-uall", "--ignore-submodules=none"):
+    left = git(path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-uall", "--ignore-submodules=none")
+    for line in left.splitlines():
+        name = line[3:].strip().strip('"').replace("\\", "/")
+        if line[:2] == "!!" and any(name.rstrip("/") == k or name.startswith(k + "/") for k in keep):
+            continue                                        # a kept install folder (it is git-ignored)
         return False
     return not any(x[:1] != "H" for x in git(path, "ls-files", "-v").splitlines())
 
 
-def _scrub(path, ref):
+def _scrub(path, ref, keep=()):
     git(path, "checkout", "-q", "-f", "--detach", ref)
     git(path, "reset", "-q", "--hard", ref)
-    git(path, "clean", "-q", "-ffdx")
+    git(path, "clean", "-q", "-ffdx", *_keep_args(keep))
     if uses_lfs(path):
         git(path, "lfs", "checkout", check=False)
 
 
-def park_worktree(repo, path, root, limit):
+def park_worktree(repo, path, root, limit, kept=None):
     """Keep the finished item worktree at path as a clean pool folder. Returns "" when parked, else the reason it
     was not (the caller removes the folder as before): any failure, a folder not made by this repository, a
-    full pool, a link inside it, or less than 3 copies of room on the disk."""
+    full pool, a link inside it, or less than 3 copies of room on the disk.
+    kept: {"sig", "cmd", "paths", ...}, given when the install there is current: the top-level folders in paths
+    (node_modules, .venv) survive the scrub and the record is written to the pool folder's git dir, for the next
+    start to compare its lock-file signature with."""
     path = os.path.normpath(path)
+    keep = [p for p in (kept or {}).get("paths", []) if os.path.isdir(os.path.join(path, p))
+            and not os.path.islink(os.path.join(path, p)) and not os.path.isjunction(os.path.join(path, p))]
     try:
         if in_local_mode(repo):
             return "Local Mode"
@@ -345,14 +375,21 @@ def park_worktree(repo, path, root, limit):
             return "folder belongs to another repository"
         if len(pool_dirs(root)) >= limit:
             return "the pool is full"
-        size, link = _tree_stats(path)
+        size, link = _tree_stats(path, keep)
         if link:
             return "a junction or symlink inside it"
         if shutil.disk_usage(root).free < 3 * max(size, 1 << 28):
             return "less than 3 copies of room on the disk"
-        _scrub(path, "HEAD")
-        if not _pristine(path):
+        try:
+            os.remove(os.path.join(_gitdir(path), KEPT_FILE))     # a record of an earlier stay is not this one's
+        except OSError:
+            pass
+        _scrub(path, "HEAD", keep)
+        if not _pristine(path, keep):
             return "not clean after the scrub"
+        if keep:
+            with open(os.path.join(_gitdir(path), KEPT_FILE), "w", encoding="utf-8") as f:
+                json.dump(dict(kept, paths=keep), f)
         with _POOL_LOCK:
             have = pool_dirs(root)
             if len(have) >= limit:
@@ -401,6 +438,11 @@ def take_parked(repo, root, path, branch, base, info=None):
             except (OSError, ValueError):
                 continue
             info["pool"] = os.path.basename(pool)
+            try:
+                with open(os.path.join(gd, KEPT_FILE), encoding="utf-8") as fh:
+                    keep = [p for p in json.load(fh).get("paths", []) if isinstance(p, str)]
+            except (OSError, ValueError, AttributeError):
+                keep = []
             t = time.perf_counter()
             try:
                 git(repo, "worktree", "move", pool, path)
@@ -431,14 +473,16 @@ def take_parked(repo, root, path, branch, base, info=None):
             made = True                                   # this call made the branch: it removes it on failure
             info["switch_s"] = round(time.perf_counter() - t, 2)
             t = time.perf_counter()
-            git(path, "clean", "-q", "-ffdx")
+            git(path, "clean", "-q", "-ffdx", *_keep_args(keep))
+            if keep:
+                info["kept"] = keep
             info["clean_s"] = round(time.perf_counter() - t, 2)
             t = time.perf_counter()
             if uses_lfs(path):
                 git(path, "lfs", "checkout", check=False)
             info["lfs_s"] = round(time.perf_counter() - t, 2)
             t = time.perf_counter()
-            if not _pristine(path):
+            if not _pristine(path, keep):
                 raise GitError("not clean after the switch")
             info["pristine_s"] = round(time.perf_counter() - t, 2)
             return True, ""
@@ -458,10 +502,11 @@ def take_parked(repo, root, path, branch, base, info=None):
     return False, why
 
 
-def release_worktree(repo, path, root, limit, branch=None, owner=None):
+def release_worktree(repo, path, root, limit, branch=None, owner=None, kept=None):
     """remove_worktree, except that the folder of an ordinary item is first tried as a pool folder. The branch
-    is deleted either way (the folder is detached before that). Returns "" when parked, else why not."""
-    why = park_worktree(repo, path, root, limit) if path else "no folder"
+    is deleted either way (the folder is detached before that). Returns "" when parked, else why not.
+    kept: see park_worktree."""
+    why = park_worktree(repo, path, root, limit, kept) if path else "no folder"
     if not why:
         if branch:
             git(repo, "branch", "-D", branch, check=False)

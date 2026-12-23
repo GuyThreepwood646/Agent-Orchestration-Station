@@ -30,6 +30,8 @@ _FAILURE = re.compile(r"\b(fail\w*|errors?|cannot|can't|not|no|none|nothing|with
 _TAIL = re.compile(r"^```aos[ \t]*\n(.*?)(?:^```[ \t]*$\n?|\Z)", re.M | re.S)
 _EPIC = re.compile(r"^(E\d+)\b[ \t]*(.*)$")
 _FIELD = re.compile(r"^(Outcome|In|Out|Requirements|Read|Done when):[ \t]*(.*)$")
+_CHECK = re.compile(r"^(tool:[\w.+-]{1,40}|disk:\d{1,5})$")          # what planchecks.py can answer
+FINDINGS_MAX = 8
 _SHELL = re.compile(r"[;&|<>`]|\$\(")
 
 
@@ -50,9 +52,9 @@ def _body(text, name):
 
 # ---------------------------------------------------------------- the coach's reply
 def parse_reply(text):
-    """{"message", "ask", "decided", "matters", "done", "ok"} from a reply that ends in one ```aos block."""
+    """{"message", "ask", "decided", "matters", "settled", "done", "ok"} from a reply that ends in one ```aos block."""
     text = str(text or "").replace("\r\n", "\n")
-    out = {"message": text.strip(), "ask": None, "decided": [], "matters": [], "done": False, "ok": False}
+    out = {"message": text.strip(), "ask": None, "decided": [], "matters": [], "settled": [], "done": False, "ok": False}
     blocks = list(_TAIL.finditer(text))
     if not blocks:
         return out
@@ -79,12 +81,33 @@ def parse_reply(text):
         pick = ask.get("recommend")
         out["ask"] = {"question": word(ask["question"]), "options": options, "why": word(ask.get("why")),
                       "recommend": pick if type(pick) is int and 0 <= pick < len(options) else 0}
+    ids = lambda v: [i for i in v if type(i) is int] if isinstance(v, list) else []  # noqa: E731
     out["decided"] = [{"topic": word(d.get("topic")), "text": word(d["text"]),
-                       "by": "user" if d.get("by") == "user" else "assumed"} for d in dicts(data.get("decided"))]
+                       "by": "user" if d.get("by") == "user" else "assumed", "replaces": ids(d.get("replaces"))}
+                      for d in dicts(data.get("decided"))]
+    out["settled"] = ids(data.get("settled"))
     out["matters"] = [{"kind": d["kind"] if d.get("kind") in ("assumption", "risk", "task") else "assumption",
-                       "text": word(d["text"]), "due": word(d.get("due")), "blocking": d.get("blocking") is True}
+                       "text": word(d["text"]), "due": word(d.get("due")), "blocking": d.get("blocking") is True,
+                       "replaces": ids(d.get("replaces")),
+                       "check": word(d.get("check")) if _CHECK.match(word(d.get("check"))) else ""}
                       for d in dicts(data.get("matters"))]
     return out
+
+
+def parse_findings(text):
+    """{"message", "findings": [{"doc", "where", "problem", "fix"}], "ok"} from a critic's reply."""
+    text = str(text or "").replace("\r\n", "\n")
+    blocks = list(_TAIL.finditer(text))
+    out = {"message": (text[:blocks[-1].start()] if blocks else text).strip(), "findings": [], "ok": False}
+    try:
+        found = json.loads(blocks[-1].group(1))["findings"] if blocks else None
+    except (ValueError, KeyError, TypeError):
+        found = None
+    if not isinstance(found, list):
+        return dict(out, message=text.strip())
+    word = lambda v: " ".join(v.split()) if isinstance(v, str) else ""  # noqa: E731
+    rows = [{k: word(f.get(k)) for k in ("doc", "where", "problem", "fix")} for f in found if isinstance(f, dict)]
+    return dict(out, ok=True, findings=[f for f in rows if f["problem"]][:FINDINGS_MAX])
 
 
 # ---------------------------------------------------------------- documents
@@ -267,7 +290,7 @@ def _check_text(doc, text, path, depth, stage, add):
     lines = text.split("\n")
     for i, line in enumerate(lines):
         where = next((n for _, n, s, _e in reversed(heads) if s <= i), "")
-        if _OPEN.match(line):
+        if _OPEN.match(line) and (stage != "explore" or where == "Concept"):       # the rest is the brief's
             add("error", doc, where, "still marked open")
     for i, line in enumerate(bare.split("\n")):
         where = next((n for _, n, s, _e in reversed(heads) if s <= i), "")
@@ -279,11 +302,15 @@ def _check_text(doc, text, path, depth, stage, add):
         for level, name, _s, _e in projectdocs.headings(_bare(planstages.template_text(doc, path, depth))):
             if level == 2 and "<" not in name and projectdocs._key(name) not in have:
                 add("error", doc, name, "the template's heading is missing")
+    # A look document grows with what the build adds to it: its sizes bind only the stage that writes it.
+    size = "warn" if doc in planstages.LIVING and stage != "look" else "error"
     limit = LIMITS.get(doc)
     if limit:
         limit = limit[0 if depth == "quick" else 1]
         if len(text) > limit:
-            add("error", doc, "", f"{len(text)} characters; the limit is {limit}")
+            # a plan often ends at its limit: a change after launch may go a quarter past it
+            grown = stage in ("change", "epic") and len(text) <= limit * 5 // 4
+            add("warn" if grown else size, doc, "", f"{len(text)} characters; the limit is {limit}")
     if doc not in LISTED:
         return
     seen = set()
@@ -310,7 +337,7 @@ def _check_text(doc, text, path, depth, stage, add):
             chars = len("\n".join(lines[a:b]).strip())
             where = lines[a].lstrip("#").strip()
             if chars > SECTION_MAX:
-                add("error", doc, where, f"{chars} characters; a section holds {SECTION_MAX} at most")
+                add(size, doc, where, f"{chars} characters; a section holds {SECTION_MAX} at most")
             elif chars > SECTION_WARN:
                 add("warn", doc, where, f"{chars} characters; aim for {SECTION_WARN}")
 

@@ -151,6 +151,11 @@ merge it anyway or send it back. Refusals are logged in
 `.aos/logs/guard.log` and in the event list. After a session AOS also checks, for every
 provider, that the worktree is still on its branch and still contains its starting commit.
 
+When a work item names its files, the guard also refuses an implementer's file tool on any other file
+in the worktree (the `.aos-scratch/` folder is always open), and tells it to report the file on a
+`NEEDS_FILE:` line. Shell commands are not held to the list; the check after the session catches what
+they changed.
+
 The guard is a role guardrail, not a sandbox. It keeps honest sessions, and sessions misled by what
 they read, inside their role, but implementers run the project's code as you, so do not open a
 repository or run work you would not trust on your own machine.
@@ -163,7 +168,7 @@ setting turns off) unless the item claims them, and any file the agent names on 
 ask for a restore anyway, the orchestrator's consult can answer `restore` with the files: AOS restores
 and commits them in the item's worktree and sends the item on to review, without asking you.
 
-Each brief opens with a short role card (`providers.ROLE_CARDS`); add project rules for a role in
+Each session is given a short role card (`providers.ROLE_CARDS`); add project rules for a role in
 `.aos/roles/<role>.md`. Claude Code refuses writes under `.claude/` in unattended sessions, so a plan that puts
 such a file in an item is sent back once to be corrected. The project's own committed Claude hooks (`.claude/settings.json`) still
 run in worktrees as well. Turn the guard off with `"guard": {"enabled": false}`.

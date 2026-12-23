@@ -207,10 +207,16 @@ class Hardware:
             try:
                 if p.pid in (me, 0) or p.pid in keep_pids:
                     continue
+                # Most processes are older than the session: skip them before the costly environment read.
+                # Only the time psutil already read when it made the object (_create_time) is used here: asking
+                # create_time() for a process we may not open takes a slow system-wide query (7 s cold here).
+                born = getattr(p, "_create_time", None)
+                if started and born is not None and born < started - 5:
+                    continue
                 if (p.environ() or {}).get("AOS_SESSION_TAG") != tag:
                     continue
                 if started and p.create_time() < started - 5:
-                    continue                    # (create_time first was slower: 3 s cold against 0.16 s here)
+                    continue
                 name = (p.name() or "").lower()
                 cmd = " ".join(p.cmdline()).lower()
                 if name in Hardware._SHARED_NAMES or any(k in cmd for k in Hardware._SHARED_CMD):
