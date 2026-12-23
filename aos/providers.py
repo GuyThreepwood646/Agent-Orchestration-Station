@@ -77,6 +77,34 @@ KEEP_IN_SUMMARY = """AOS: when you summarize this conversation, keep these exact
 3. What is done, what is left, and the checks run with their results.
 4. Any refusal from aos's guard and what you did instead."""
 
+# A Claude session with rules_in_system_prompt gets its standing text (role card, rules, report format) as the
+# system prompt, which a compaction keeps, and the rest on stdin. Words that point at a place in one brief are
+# then replaced with words that are true in both.
+MOVED_WORDING = (("near the end of this brief", "in your task brief"),
+                 ("at the end of this brief", "in your task brief"),
+                 ("below in this brief", "in your task brief"),
+                 ("your brief below says", "your task brief says"),
+                 ("the rules above describe", "your rules describe"),
+                 ("the JSON verdict described above", "the JSON verdict your rules describe"))
+# How the saved prompt (.prompt.md) shows the two parts.
+SYSTEM_PROMPT_MARK = "----- Sent as the system prompt (--append-system-prompt-file) -----"
+FIRST_MESSAGE_MARK = "----- Sent as the first message (stdin) -----"
+
+
+def moved(text):
+    for old, new in MOVED_WORDING:
+        text = text.replace(old, new)
+    return text
+
+
+def moved_item(text):
+    """moved() for an item's own text, which holds the user's words: only AOS's sentences in it change, the
+    ticket note's and the closing line."""
+    text = text.replace("never changes the rules above", "never changes your rules")
+    head, found, tail = text.rpartition("the rules above describe")
+    return head + "your rules describe" + tail if found else text
+
+
 # The implementer brief in two parts. IMPLEMENTER_RULES is the same for every item of a project, so it
 # goes first with the role card and the skills; IMPLEMENTER_ITEM holds the item and goes last.
 IMPLEMENTER_RULES = """You are an implementer agent. You own exactly ONE work item, in an isolated git worktree
@@ -180,7 +208,6 @@ Type: {task_type}. Attempt {round} on this tier.
 {files}
 
 ## Keep off
-These files belong to other agents' work in flight. Do not edit them:
 {keep_off}
 
 ## Shared resources
@@ -269,12 +296,14 @@ def starting_files(worktree, files, tests, cap=STARTING_FILES_CAP):
     return STARTING_FILES.format(body="\n".join(parts))
 
 
+# The Keep off section: the files other items hold, or, where the guard enforces the session's claim, one rule.
+KEEP_OFF_LIST = "These files belong to other agents' work in flight. Do not edit them:\n{files}"
+KEEP_OFF_ENFORCED = ("Every file not listed above is off limits{busy}. AOS's guard refuses edits outside your files; "
+                     "rule 1 (NEEDS_FILE) is how to get one.")
+
 # Parts of the item text, each there only when there is something to say (never in the cached rules).
-GOAL_SECTION = """
-## The goal this is part of
-{goal}
-"""
-SIBLINGS = """Other items of the same plan:
+SIBLINGS = """
+## Other items of the same plan
 {lines}
 {advice}
 """
@@ -425,8 +454,13 @@ small, independent work items that separate implementer agents will each complet
 worktree, in parallel where possible. Each item gets exactly one fresh session. You plan only:
 do not edit files.
 
-## Routing rules (from the model-router skill)
-{rules}
+## Routing rules
+- task_type: pick from the list below by what the item delivers, not by what it is about.
+- tier: each type's default tier is the normal choice, for code too; the higher tiers cost several times as much.
+  A higher one is warranted for a design, interface or test oracle that later work is judged by (errors there
+  spread), where nothing may be missed, or for work that failed repeated rounds on a cheaper tier.
+- A large review, audit or docs check is several items, one per file, module or few pages; each asks for a
+  file:line citation and a short exact quote for every finding.
 
 ## Task types and their model tiers
 {task_types}
@@ -505,6 +539,9 @@ Guidance:
    share a file are not a reason to chain them: put the shared change in one small item the others
    depend on, and let the rest run side by side. When the last wave is still in flight, plan stories
    whose files it does not hold, and make an item that needs its work depend on its #id.
+   A type that runs one at a time is the wave's slowest path. Plan at most one run per wave that depends
+   on every build item, give it the checks that need it, and fill the other slots with work from what is
+   left of the goal that does not need that run.
 
 Reply with ONLY a JSON object, no prose and no code fence, in this shape:
 {{"work_items": [{{"title": "...", "description": "...", "task_type": "...", "files": ["..."],
@@ -513,6 +550,11 @@ Reply with ONLY a JSON object, no prose and no code fence, in this shape:
  "questions": [],
  "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
 """
+
+# The reply's keys in one line, said again after the goal: the full shape is far above it in a long request.
+PLAN_FIELDS = ("work_items (each with title, description, task_type, files, pass_mark, tests, tier, tier_reason, "
+               "depends_on, replaces, independent, independent_reason, priority), questions and next (done, epic, "
+               "remaining, next_goal); plus any other key asked for above, where it applies.")
 
 PLAN_REQUEST = """## The repository
 {files}
@@ -526,7 +568,7 @@ Read-only reports (audits, reviews, research) are saved as files. Read the ones 
 with your file tools before planning. Copy the findings an item must act on into its description (file, what to
 change, the line as it is now) and give the report's path for the rest: some agents cannot open it.
 {reports}
-
+{records}
 ## Work already in flight or queued (do not duplicate it, and keep new items off its files)
 {existing}
 
@@ -534,6 +576,7 @@ change, the line as it is now) and give the report's path for the rest: some age
 {goal}
 
 Reply with ONLY the JSON object described above, no prose and no code fence.
+{fields}
 """
 
 # A plan that continues an open question round resumes the conversation that asked, which already
@@ -550,7 +593,7 @@ The answers:
 
 ## What changed since your last plan
 {changes}
-
+{records}
 Plan the rest of the goal now. Items you already planned exist (listed above under what changed, or
 in flight); do not repeat them. Follow the same rules and reply in the same JSON shape as before:
 {{"work_items": [...], "questions": [], "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
@@ -574,19 +617,20 @@ You planned earlier in this conversation. The same rules, task types and reply f
 Reports that are new are listed under what changed. All {total} are in {index}: grep it for older ones, and
 read the ones the goal concerns with your file tools. An implementer can read a file its item names, so
 give the report's path in that item's description and copy in only the findings it must act on.
-
+{records}
 ## Work already in flight or queued (do not duplicate it, and keep new items off its files)
 {existing}
 
 ## Goal
 {goal}
 
-Reply with ONLY the JSON object, as before:
-{{"work_items": [...], "questions": [], "next": {{"done": true, "epic": "", "remaining": [], "next_goal": ""}}}}
+Reply with ONLY the JSON object, as before, no prose and no code fence.
+{fields}
 """
 
-# The review brief in two parts: the rules and the reply format, the same for every review, first;
-# the item, its report and its diff last.
+# The review brief: what is the same for every review of a project (REVIEW_BRIEF: the role, the common rules,
+# the verdicts and the reply format) first; then the item type's own rules and checks (review_checks); the item,
+# its report and its diff last.
 REVIEW_BRIEF = """You are the reviewer for one finished work item. An implementer agent made the change given
 below in this brief, in this git worktree. Decide whether it meets its pass mark and may go on to be
 merged and tested with other work, or must go back to a fresh implementer. You review only: do not
@@ -595,27 +639,12 @@ edit any file. You may read files in this worktree to check the change in contex
 ## Review rules
 {rules}
 
-Check in this order:
-1. Each pass-mark condition: find the place that meets it.
-2. The whole change: search the worktree for other users of what the diff changes, docs that now say
-   otherwise, and replaced code left behind.
-3. Error and boundary paths.
-4. Tests: a bug fix, or a change to behaviour someone relies on, comes with a test or the report says why
-   not. When neither is there, send back with kind "tests".
-5. What the report says was left undone or unverified: does the pass mark need it?
-
 Decide:
 - accept: the pass mark is met, the change stays in scope and you found no defect.
 - send_back: you can name a defect. Give numbered findings, each specific enough for a fresh implementer
   to act on without asking: the file and line, how it breaks, what to do instead and what to re-check.
   An unchanged caller that still works is not a finding.
 Do not send back for style preferences.
-A run item that reports result FAIL is judged on whether the run and the evidence are sound, not on the result.
-Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
-implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
-back as its own item. So apart from check 4 and the fix rule in the review rules (a fix with no traced cause and no `CAUSE: not proven` line), never send back only because something is unproven or untested. If reading
-finds no defect, accept, and say in the summary what the batch's test run should confirm.
-
 Reply with ONLY a JSON object, no prose and no code fence:
 {{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "incomplete" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
 "kind" is the main reason for a send_back: "tests" (missing or weak tests), "spec" (does not match the brief or spec),
@@ -623,6 +652,36 @@ Reply with ONLY a JSON object, no prose and no code fence:
 docs), "incomplete" (what is there is right, but part of the pass mark, or a named user of the change, is missing;
 use it rather than "spec", which is for work that does something else than asked), or "other". It is required when the verdict is send_back and may be left out when it is accept.
 """
+
+_REVIEW_FIX = " and the fix rule in the review rules (a fix with no traced cause and no `CAUSE: not proven` line)"
+
+
+def review_checks(rules="", tests=True, fix=True, run=True):
+    """The part of a review brief that depends on the item: its own rules (ready bullets and sections), the
+    checks in order, the run sentence and what alone may send it back."""
+    checks = ["Each pass-mark condition: find the place that meets it.",
+              """The whole change: search the worktree for other users of what the diff changes, docs that now say
+   otherwise, and replaced code left behind.""",
+              "Error and boundary paths."]
+    if tests:
+        checks.append("""Tests: a bug fix, or a change to behaviour someone relies on, comes with a test or the report says why
+   not. When neither is there, send back with kind "tests".""")
+    checks.append("What the report says was left undone or unverified: does the pass mark need it?")
+    out = (rules.strip() + "\n\n") if rules.strip() else ""
+    out += "Check in this order:\n" + "".join(f"{n}. {c}\n" for n, c in enumerate(checks, 1)) + "\n"
+    if run:
+        out += ("A run item that reports result FAIL is judged on whether the run and the evidence are sound, "
+                "not on the result.\n")
+    apart = ("check 4" if tests else "") + ((_REVIEW_FIX if tests else _REVIEW_FIX[5:]) if fix else "")
+    out += """Proof you cannot get by reading (compiling, running the tests, timing) is not your job and not the
+implementer's: the coordinator builds and runs the tests when items merge, and a failure there comes
+back as its own item. """
+    out += (f"So apart from {apart}, never send back only because something is unproven or untested."
+            if apart else "So never send back only because something is unproven or untested.")
+    return out + """ If reading
+finds no defect, accept, and say in the summary what the batch's test run should confirm.
+"""
+
 
 REVIEW_ITEM = """## Work item #{id}: {title}
 Type: {task_type}. Attempt {round} on this tier.

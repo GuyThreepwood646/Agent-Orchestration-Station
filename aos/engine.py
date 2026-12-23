@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, testing, wtsetup
+from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -1004,15 +1004,86 @@ KIT_CLAUSE = ("Playtest kit requirements: it compiles in Unity, not only in the 
 # Task types that make or judge pictures by their nature, beyond those with graphics or look/browse commands.
 IMAGE_TYPES = frozenset({"asset-3d", "vgac", "storyboard", "ui", "visual-check", "feature-review"})
 
-# Task types whose work shapes what a player meets get the game's design brief whole; the rest get its path.
+# Task types whose work shapes what a player meets get the game's design brief (DOC_SECTIONS); the rest its path.
 # A task type's own "design_brief": true or false overrides this.
 DESIGN_BRIEF_TYPES = frozenset({"design", "feature", "ui", "unity-scene", "balance", "copy", "creative-writing",
                                 "storyboard", "asset-3d", "vgac", "visual-check", "feature-review", "playtest",
                                 "scene-check", "pillar-review", "triage"})
-# Task types that make or judge what is seen get the art bible whole; the rest get nothing (its own
+# Task types that make or judge what is seen get the art bible; the rest get nothing (its own
 # "art_bible": true or false overrides this).
 ART_BIBLE_TYPES = frozenset({"ui", "unity-scene", "asset-3d", "art-2d", "vgac", "storyboard", "visual-check",
                              "scene-check"})
+
+
+# The headings AOS knows in each game document, matched in a "## " heading whatever its number or case. A
+# heading that matches none is the project's own and always goes.
+DOC_HEADINGS = {
+    "design_brief": {"pillars": r"\bpillars?\b", "core loop": r"\bcore loop\b", "tone": r"\btone\b",
+                     "first ten minutes": r"\bfirst (ten|10) minutes\b", "fun bar": r"\bfun bar\b"},
+    "art_bible": {"palette": r"\bpalette\b", "shapes": r"\bshapes?\b", "materials": r"\bmaterials?\b",
+                  "lighting": r"\blighting\b", "camera": r"\bcamera\b", "scale": r"\bscale\b",
+                  "ui tokens": r"\bui tokens?\b", "references": r"\breferences?\b"},
+}
+# The known sections each type gets. A type of DESIGN_BRIEF_TYPES not listed gets all of the brief; one of
+# ART_BIBLE_TYPES not listed gets all of the art bible but its references; a type the config alone switched
+# on gets everything.
+_LOOP = ("pillars", "core loop")
+_SHAPE = ("palette", "shapes", "materials", "lighting", "camera", "scale")
+DOC_SECTIONS = {
+    "design_brief": {"feature": _LOOP, "balance": _LOOP,
+                     **dict.fromkeys(("ui", "unity-scene", "storyboard"), _LOOP + ("tone",)),
+                     **dict.fromkeys(("copy", "creative-writing"), ("pillars", "tone", "first ten minutes")),
+                     **dict.fromkeys(("asset-3d", "vgac"), ("pillars", "tone"))},
+    "art_bible": {"ui": ("palette", "shapes", "ui tokens"), "asset-3d": _SHAPE, "vgac": _SHAPE,
+                  "art-2d": ("palette", "shapes", "materials", "ui tokens")},
+}
+DOC_LIMIT = 8000        # characters of one game document in a brief; above it, whole sections go from the end
+
+
+def doc_sections(text, key, task_type, path):
+    """The "## " sections of the game document key (its full text) that task_type can use, each whole, the
+    document's name first, then one line naming what was left out. All of them when none of the wanted
+    headings is there; a document with no "## " heading goes as it is, cut at a paragraph end if too long."""
+    title, sections, fence = "", [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        if not fence and line.startswith("## "):
+            sections.append([line])
+        elif sections:
+            sections[-1].append(line)
+        elif not title and line.startswith("# "):
+            title = line
+    if not sections:
+        if len(text) <= DOC_LIMIT:
+            return text
+        head = text[:DOC_LIMIT]
+        end = head.rfind("\n\n")
+        end = end if end > 0 else max(head.rfind("\n"), 0)
+        return f"{head[:end].rstrip()}\n\nThe rest of the document is in {path}."
+    known = DOC_HEADINGS[key]
+    wanted = DOC_SECTIONS[key].get(task_type)
+    if wanted is None and key == "art_bible" and task_type in ART_BIBLE_TYPES:
+        wanted = tuple(k for k in known if k != "references")
+    found = [{k for k, rx in known.items() if re.search(rx, s[0], re.I)} for s in sections]
+    if wanted is not None and not any(f & set(wanted) for f in found):
+        wanted = None
+    keep, left = [], []
+    for s, f in zip(sections, found):
+        if wanted is None or not f or f & set(wanted):
+            keep.append(s)
+        else:
+            left.append(s)
+    blocks = ["\n".join(s).strip() for s in keep]
+    size = len(title) + sum(len(b) + 2 for b in blocks)
+    while blocks and size > DOC_LIMIT:
+        size -= len(blocks.pop()) + 2
+        left.append(keep.pop())
+    out = "\n\n".join(([title] if title else []) + blocks)
+    if left:
+        names = ", ".join(s[0][3:].strip() for s in sections if s in left)
+        out += f"\n\nLeft out here: {names}. The whole document is {path}."
+    return out
 
 
 def split_command(cmd):
@@ -3736,6 +3807,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         report = self.is_report(item)
         tt = self.cfg["task_types"][item["task_type"]]
         role = "report" if report else "implementer"
+        split = self._system_prompt_on(prov)
         # The brief runs from what every session of this task type shares (role, skills, rules, the
         # training document's Briefs section, the task type's own brief) to what only this item has,
         # so parallel sessions of one task type share a long identical prefix in the prompt cache.
@@ -3744,19 +3816,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         scripts = guard.helper_scripts(tt.get("report_commands")) if report else []
         if scripts:
             static_card += "\n" + providers.REPORT_COMMANDS_NOTE.format(scripts=" and ".join(scripts))
+        if split:
+            static_card = providers.moved(static_card)
         card = static_card + "\n\n" + session          # the guard restates both parts
         lean = self._lean_on(prov)
         use = skills.brief_section(tt.get("skills") or [], self.repo, wt,
                                    hook_kind(prov), prov.get("kind") == "text", inline=lean,
-                                   workflow="haiku" in (model or "").lower())
+                                   workflow="haiku" in (model or "").lower(), task_type=item["task_type"])
         if lean and conv:
             use = ""                     # the resumed conversation already holds the skills in its first brief
         tail = ""
+        background = self._background_section(item, prov)
         if report:
-            bg = self.policy.brief_background() + self.worker_records_note(item, hook_kind(prov) == "agy")
-            rules = providers.REPORT_BRIEF.format(
-                task_type=item["task_type"],
-                background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+            rules = providers.REPORT_BRIEF.format(task_type=item["task_type"], background="")
             item_text = providers.REPORT_ITEM.format(
                 id=item["id"], title=item["title"], model=model, tier=tier, reason=reason,
                 description=item["description"] or "(no further description)",
@@ -3764,11 +3836,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 files="\n".join(f"- {f}" for f in item["files"]) or "- (anywhere relevant in the project)")
         else:
             rules, item_text = self._implementer_parts(item, branch or "(none: a detached worktree)", model, tier,
-                                                       reason, gpu, need, prov)
+                                                       reason, gpu, need, prov, with_background=False)
             if prov["kind"] == "text":
-                rules += "\n\n" + providers.TEXT_MODE_HOW
+                rules, background = rules + background + "\n\n" + providers.TEXT_MODE_HOW, ""
                 tail = providers.TEXT_MODE_CONTENTS.format(contents=providers.text_mode_contents(wt, item["files"]))
-        shared = [static_card, rules, use]
+        if split:
+            rules, item_text = providers.moved(rules), providers.moved_item(item_text)
+        shared = [use]
         shared.append(self._design_brief_part(item["task_type"], tt))
         shared.append(self._art_bible_part(item["task_type"], tt))
         docs_shared, docs_own = self.docs_parts(item, "report" if report else "build")
@@ -3807,22 +3881,28 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             external = self.workspace.external_brief(item["depends_on_external"])
             if external:
                 about = (about + "\n\n" if about else "") + external
-        text = ("\n\n".join(p.strip("\n") for p in shared if p) + "\n\n" + (about + "\n\n" if about else "")
-                + session + "\n\n" + item_text)
+        own = (about + "\n\n" if about else "") + session + "\n\n" + item_text
         if not report and not conv and prov["kind"] != "text":      # a resumed conversation already has it
             starting = providers.starting_files(wt, item["files"], item["tests"])
             if starting:
-                text += "\n" + starting.rstrip("\n")
+                own += "\n" + starting.rstrip("\n")
         # A resumed conversation already has the list it was given.
         checks = "" if conv and not report else self.checks_brief(item)
         if checks:
-            text += "\n\n" + checks
+            own += "\n\n" + checks
         if tail:
-            text += "\n\n" + tail
+            own += "\n\n" + tail
+        join = lambda parts: "\n\n".join(p.strip("\n") for p in parts if p)
+        text = join([static_card, rules + background] + shared) + "\n\n" + own     # the whole brief
         if prov.get("kind") == "text" and providers.family(prov) == "ollama":
             self._ollama_context_guard(item, provider_name, model, prov, text)
         with open(brief, "w", encoding="utf-8") as f:
             f.write(text)
+        standing = join([static_card, rules]) if split else ""
+        if split:
+            # What goes on stdin: the brief without the standing text.
+            rest = join([background] + shared)
+            text = (rest + "\n\n" if rest else "") + own
         if conv and not report:
             # The conversation already holds the rules and the item: send only what happened since.
             text = providers.RESUME_ITEM.format(
@@ -3831,7 +3911,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 latest=_latest_section(item["description"]))
         self._guard_session(sid, role, wt, card,
                             allow_run=tt.get("report_commands") if report else tt.get("allow_commands"),
-                            allow_urls=self._grants(item)["services"])
+                            allow_urls=self._grants(item)["services"],
+                            more={"claims": list(item["files"])} if not report and item["files"] else None)
         log_path = os.path.join(self.logs, f"session-{sid}.log")
         if item["task_type"] == VGAC_TYPE and self.store.kv_get(f"vgac_before:{item['id']}") is None:
             # What was already uncommitted there, so the report can tell VGAC's new files from it. A resumed
@@ -3857,6 +3938,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                              tt.get("mcp_servers") or [], skills_off=True)
         elif hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
+        prompt = text
+        if split:
+            cmd = self._system_prompt(cmd, sid, standing)
+            prompt = self._both_parts(standing, text)
         extra_env = self._unity_lane_env(wt, tt) if tt.get("needs_tool") == "unity" else {}
         extra_env.update(prep_env)
         extra_env.update(self._scratch_env(sid, scratch))
@@ -3870,7 +3955,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         # only for rows with a pid.)
         self.store.update("sessions", sid, started=time.time(), prep_s=round(time.time() - t0, 1))
         proc = self._spawn(sid, cmd, wt, log_path, text if prov.get("prompt_via") == "stdin" else None, gpu, prov,
-                           extra_env, prompt=text)
+                           extra_env, prompt=prompt)
         cur = self.store.get("work_items", item["id"])
         if not cur or cur["status"] != "running" or cur["session_id"] != sid:
             self.killed.add(sid)                     # cancelled without finding this session
@@ -3968,7 +4053,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """The implementer's rules and its item, as one text (start_session puts more between them)."""
         return "\n\n".join(self._implementer_parts(item, branch, model, tier, reason, gpu, need, prov))
 
-    def _implementer_parts(self, item, branch, model, tier, reason, gpu, need, prov):
+    def _background_section(self, item, prov):
+        """The end of an implementer's or report's rules: the project's background and curated records."""
+        bg = self.policy.brief_background() + self.worker_records_note(item, hook_kind(prov) == "agy")
+        return f"\n## Project background (from the training document)\n{bg}\n" if bg else ""
+
+    def _implementer_parts(self, item, branch, model, tier, reason, gpu, need, prov, with_background=True):
         """(rules, item): the rules are the same for every item of a task type; the item part is its own."""
         keep_off = sorted({f for claims in self.active_claims(item["id"]).values() for f in claims})
         grants = self._grants(item)
@@ -3999,12 +4089,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             writing = "\n## Writing tests\n" + testing.rules(self.cfg, self.repo, self.packs_active()) + "\n"
             tests += ("\n\n### Existing tests that already touch these files\n"
                       + (inv or "(none found by name; search the test folders before adding one)"))
-        bg = self.policy.brief_background() + self.worker_records_note(item, hook_kind(prov) == "agy")
         template = providers.TEXT_MODE_RULES if prov.get("kind") == "text" else providers.IMPLEMENTER_RULES
         rules = providers.tune_rules(prov, template).format(
             brief=providers.BRIEF_NAME, writing_tests=writing, never_run=self._never_run(self.cfg["task_types"].get(item["task_type"]) or {}),
             report_extra=self._report_extra(item),
-            background=f"\n## Project background (from the training document)\n{bg}\n" if bg else "")
+            background=self._background_section(item, prov) if with_background else "")
         item_text = providers.IMPLEMENTER_ITEM.format(
             id=item["id"], title=item["title"], task_type=item["task_type"], model=model, tier=tier,
             reason=reason, round=item["round"],
@@ -4012,13 +4101,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             description=(item["description"] or "(no further description)") + self.ticket_note(item["id"]),
             pass_mark=item["pass_mark"] or "(none set) Make exactly the change described, small and focused.",
             files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared: keep the change small and focused)",
-            keep_off="\n".join(f"- {f}" for f in keep_off[:60]) or "- (nothing else is in flight)",
+            keep_off=self._keep_off(item, prov, keep_off),
             resources=resources, tests=tests)
         return rules, item_text
 
+    def _keep_off(self, item, prov, held):
+        """The Keep off section. Where the guard holds this session to its claim (guard on, a CLI with hooks,
+        files declared) one rule says it; elsewhere the files other items hold are listed."""
+        if self.cfg["guard"]["enabled"] and hook_kind(prov) in ("claude", "agy") and item["files"]:
+            return providers.KEEP_OFF_ENFORCED.format(busy="; other items are changing some of them now" if held else "")
+        return providers.KEEP_OFF_LIST.format(
+            files="\n".join(f"- {f}" for f in held[:60]) or "- (nothing else is in flight)")
+
     def _goal_section(self, item, advice):
-        """The plan's goal and the plan's other items, so a session fits them in and leaves their work to
-        them. "" for an item no plan made."""
+        """The other items of the item's plan, so a session fits them in and leaves their work to them. The
+        plan's goal text was written to the planner and is not repeated. "" when there are none."""
         if not item.get("plan_id"):
             return ""
         root = self._root(item)["id"]
@@ -4041,12 +4138,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 title = " ".join(str(s["title"]).split())[:80]
                 (linked if dep else other).append(
                     f"- #{s['id']} {role + ': ' if eng is not self else ''}{title} ({s['status']})")
-        out = providers.GOAL_SECTION.format(goal=item["plan_goal"])
         lines = linked + other
-        if lines:
-            more = [f"- and {len(lines) - SIBLING_LINES} more"] if len(lines) > SIBLING_LINES else []
-            out += providers.SIBLINGS.format(lines="\n".join(lines[:SIBLING_LINES] + more), advice=advice)
-        return out
+        if not lines:
+            return ""
+        more = [f"- and {len(lines) - SIBLING_LINES} more"] if len(lines) > SIBLING_LINES else []
+        return providers.SIBLINGS.format(lines="\n".join(lines[:SIBLING_LINES] + more), advice=advice)
 
     def _built_before(self, item):
         """What the item's direct dependencies built: title, changed files and the report, newest first."""
@@ -4110,6 +4206,31 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return bool(tt["writes_tests"])
         return item["task_type"] not in NO_TEST_TYPES and not self.is_report(item)
 
+    def _review_own(self, item, changed):
+        """The review rules and checks for this item alone: test rules when its type writes tests or the change
+        touches a test file, the bugfix rule for bugfix and debugging, the picture rule for work that is seen or
+        kept pictures, and the run sentence for a run item. The project's own text is never filtered."""
+        name = item["task_type"]
+        tests = self._writes_tests(item) or any(testing.is_test_file(p) for p in changed)
+        fix = name in ("bugfix", "debugging")
+        ui = (self._images_likely(name, self.cfg["task_types"].get(name) or {})
+              or self._kept_pictures(item))
+        rules = self.policy.review_type_rules(fix, ui)
+        if rules:
+            rules = "## Rules for this item\n" + rules
+        if tests:
+            rules += "\n\n## Tests\n" + testing.REVIEW_RULES.format(
+                budget=self.cfg["testing"]["max_new_tests_per_item"])
+        return providers.review_checks(rules, tests=tests, fix=fix, run=self._run_only(item))
+
+    def _kept_pictures(self, item):
+        """Whether any attempt at item kept a picture as evidence."""
+        for it in self._chain(self._root(item)["id"]):
+            d = os.path.join(self.evidence_dir, f"item{it['id']}")
+            if os.path.isdir(d) and any(n.lower().endswith(IMAGE_EXT) for n in os.listdir(d)):
+                return True
+        return False
+
     def _role_parts(self, role, **kw):
         """The role card in two parts: the role itself, the same for every session of the role (first in
         every brief, so the CLI's prompt cache can share it), and the "This session" block naming the
@@ -4151,6 +4272,28 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if skills_off:
             extra.append("--disable-slash-commands")
         return cmd[:1] + extra + cmd[1:]
+
+    def _system_prompt_on(self, prov):
+        """Whether an implementer, report or reviewer session's standing text goes in the system prompt: a
+        Claude Code agent that reads its brief on stdin, with the provider's rules_in_system_prompt on. A missing
+        setting counts as on for Claude Code: a saved config's providers replace the defaults whole."""
+        return (hook_kind(prov) == "claude" and prov.get("kind") == "agent" and prov.get("prompt_via") == "stdin"
+                and bool(prov.get("rules_in_system_prompt", providers._is_claude(prov))))
+
+    def _system_prompt(self, cmd, sid, standing):
+        """cmd with standing appended to the CLI's system prompt, from a file (Windows limits a command's
+        length). A resumed conversation replays the system prompt it recorded (--system-prompt-snapshot), so
+        passing the file again never doubles it, and after a compaction the CLI renders it from the file."""
+        os.makedirs(self.guard_dir, exist_ok=True)
+        path = os.path.join(self.guard_dir, f"s{sid}-system.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(standing)
+        return cmd[:1] + ["--append-system-prompt-file", path] + cmd[1:]
+
+    @staticmethod
+    def _both_parts(standing, sent):
+        """What the saved prompt shows for a session given both: the system prompt first, then stdin."""
+        return f"{providers.SYSTEM_PROMPT_MARK}\n\n{standing}\n\n{providers.FIRST_MESSAGE_MARK}\n\n{sent}"
 
     def _guard_session(self, sid, role, cwd, card, allow_run=None, allow_urls=None, more=None):
         """Write the guard's session file. _spawn registers the hooks that read it. more: a planner's own
@@ -4656,26 +4799,30 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             added.append("the playtest kit requirements")
         return out, added
 
+    def _doc_for(self, key, name):
+        """The sections of a game document that type name can use (see doc_sections)."""
+        return doc_sections(self._game_doc(key, None), key, name, self.cfg[key])
+
     def _design_brief_part(self, name, tt):
-        """The game's design brief for a session: whole for work that shapes what a player meets
+        """The game's design brief for a session: the type's sections for work that shapes what a player meets
         (DESIGN_BRIEF_TYPES, or the type's own "design_brief"), else one line with its path. "" for no game."""
         game = self.design_brief_text()
         if not game:
             return ""
         if self._gets(name, tt, "design_brief", DESIGN_BRIEF_TYPES):
-            return (f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: the pillars, the core "
-                    f"loop and the tone it gives decide anything the item leaves open.\n\n{game}")
+            return (f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: what it says decides "
+                    f"anything the item leaves open.\n\n{self._doc_for('design_brief', name)}")
         return (f"The game's design brief is {self.cfg['design_brief']}: read it only if the item leaves open "
                 "something a player will see or feel.")
 
     def _art_bible_part(self, name, tt):
-        """The game's art bible, whole, for the types that make or judge what is seen (ART_BIBLE_TYPES, or the
+        """The game's art bible, the type's sections, for the types that make or judge what is seen (ART_BIBLE_TYPES, or the
         type's own "art_bible"). Every other type gets nothing, not even a line. "" for no game."""
         game = self.art_bible_text()
         if not game or not self._gets(name, tt, "art_bible", ART_BIBLE_TYPES):
             return ""
-        return (f"## The game's art bible ({self.cfg['art_bible']})\nKeep to it: the palette, shapes, lighting, camera, "
-                f"scale and UI tokens decide anything the item leaves open.\n\n{game}")
+        return (f"## The game's art bible ({self.cfg['art_bible']})\nKeep to it: what it says decides anything the "
+                f"item leaves open.\n\n{self._doc_for('art_bible', name)}")
 
     def art_rubric_path(self):
         """The art bible's rubric file, relative to the repository: the art bible's own path with
@@ -4697,20 +4844,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "that the rubric was your own, not the art bible's")
 
     def _judge_against(self, name, tt):
-        """The per-item part a reviewer gets for an item whose type gets the design brief or the art bible: each
-        text cut to 3,000 characters under "Judge against these". "" when neither applies."""
+        """The per-item part a reviewer gets for an item whose type gets the design brief or the art bible: the
+        same sections as the implementer, under "Judge against these". "" when neither applies."""
         parts = []
-        game = self.design_brief_text(limit=3000)
-        if game and self._gets(name, tt, "design_brief", DESIGN_BRIEF_TYPES):
-            parts.append(f"Design brief ({self.cfg['design_brief']}):\n{game}")
-        art = self.art_bible_text(limit=3000)
-        if art and self._gets(name, tt, "art_bible", ART_BIBLE_TYPES):
-            parts.append(f"Art bible ({self.cfg['art_bible']}):\n{art}")
+        if self.design_brief_text() and self._gets(name, tt, "design_brief", DESIGN_BRIEF_TYPES):
+            parts.append(f"Design brief ({self.cfg['design_brief']}):\n{self._doc_for('design_brief', name)}")
+        if self.art_bible_text() and self._gets(name, tt, "art_bible", ART_BIBLE_TYPES):
+            parts.append(f"Art bible ({self.cfg['art_bible']}):\n{self._doc_for('art_bible', name)}")
         return ("\n\n## Judge against these\n" + "\n\n".join(parts) + "\n") if parts else ""
 
     @staticmethod
     def _gets(name, tt, key, types):
-        """Whether a type gets a game document whole: its own true or false under key, else membership of types."""
+        """Whether a type gets a game document: its own true or false under key, else membership of types."""
         own = tt.get(key)
         return own if isinstance(own, bool) else name in types
 
@@ -6421,10 +6566,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # The rules and the reply format first, the same for every review; the item and its diff last.
             static_card, session = self._role_parts("reviewer", id=item["id"], title=item["title"], worktree=wt,
                                                     branch=impl["branch"] or "(none: a detached worktree)")
+            rules = providers.REVIEW_BRIEF.format(rules=self.policy.review_rules())
+            split = self._system_prompt_on(prov)
+            if split:
+                static_card, rules = providers.moved(static_card), providers.moved(rules)
             card = static_card + "\n\n" + session          # the guard restates both parts
-            rules = providers.REVIEW_BRIEF.format(
-                rules=self.policy.review_rules() + "\n\n## Tests\n" + testing.REVIEW_RULES.format(
-                    budget=self.cfg["testing"]["max_new_tests_per_item"]))
+            changed = []                    # paths the change touches; a claim or a run has none
             report = _cut_report(impl["summary"] or "(no report)")
             not_run = self._not_run(item, impl["summary"])
             if not_run:
@@ -6460,7 +6607,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     diff = review_diff(full_diff, item["files"], base=base.strip() or "<base>")
                 earlier = self._earlier_findings(item)
                 # Facts from the diff for the reviewer to judge; a clean change adds no text.
-                found = hygiene.review_notes(hygiene.parse(full_diff), impl["violations"] or [])
+                parsed = hygiene.parse(full_diff)
+                changed = [f["path"] for f in parsed]
+                found = hygiene.review_notes(parsed, impl["violations"] or [])
                 hygiene_text = ("## Mechanical findings\nChecked from the diff. Each is a fact for you to judge, not a "
                                 "verdict; say in your report if one is wrong.\n" + "\n".join(found) + "\n\n") if found else ""
                 item_text = providers.REVIEW_ITEM.format(
@@ -6486,10 +6635,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             contract_text = self.contracts_brief_text(item, "reviewer")
             if contract_text:
                 about = (about + "\n\n" if about else "") + contract_text
+            own = self._review_own(item, changed)
             closing = (providers.REVIEW_CLOSING_RUN if run_only else providers.REVIEW_CLOSING_DONE) if claim else providers.REVIEW_CLOSING
-            text = (static_card + "\n\n" + rules + "\n" + (about + "\n\n" if about else "")
+            if split:
+                item_text, closing = providers.moved_item(item_text), providers.moved(closing)
+            rest = ((about + "\n\n" if about else "") + own + "\n"
                     + (judge.strip("\n") + "\n\n" if judge.strip() else "") + session + "\n\n"
                     + item_text.rstrip("\n") + "\n\n" + closing + "\n")
+            text = static_card + "\n\n" + rules + "\n" + rest                         # the whole brief
             brief = os.path.join(wt, providers.BRIEF_NAME)
             with open(brief, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -6501,10 +6654,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.route_log(pname, model, f"review #{item['id']} {item['title']}", "review before merge")
             if rv.get("effort") and providers.effort_args(prov):
                 self.store.update("sessions", sid, effort=rv["effort"])
-            proc = self._spawn(sid, self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid, READ_TOOLS,
-                                                 skills_off=True), wt, log_path,
-                               text if prov.get("prompt_via") == "stdin" else None, None, prov,
-                               {**self._review_cache_env(pname), **self._price_step_env(pname, model)}, prompt=text)
+            cmd = self._lean(providers.build_command(prov, model, brief, plan=True, effort=rv.get("effort")), prov, sid,
+                             READ_TOOLS, skills_off=True)
+            sent, prompt = text, text
+            if split:
+                standing = static_card.strip("\n") + "\n\n" + rules.strip("\n")
+                cmd = self._system_prompt(cmd, sid, standing)
+                sent, prompt = rest, self._both_parts(standing, rest)
+            proc = self._spawn(sid, cmd, wt, log_path,
+                               sent if prov.get("prompt_via") == "stdin" else None, None, prov,
+                               {**self._review_cache_env(pname), **self._price_step_env(pname, model)}, prompt=prompt)
             code = proc.wait()
             self._sweep_leftovers(sid)
             self.procs.pop(sid, None)
@@ -7566,13 +7725,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _orch_call(self, kind, make_text, reason, max_turns=0, about_item=None, log_name="orchestrator",
                    on_text=None, check=None, resend_text=RESEND_CONTRACTS, about=None, measure=None,
-                   fresh_model=""):
+                   fresh_model="", records_in_text=False):
         """Run one orchestrator request (kind: plan, consult or talk) in the open chapter's conversation.
         The caller holds orch_lock. make_text(resumed, seen) returns (text, snapshot): resumed says the
         conversation goes on (the role card is in it already), seen says it has had a request of this kind
         before (its rules and reply format are in it already). A conversation the CLI no longer has is
         asked again once, fresh. Returns a dict: sid, code, out, result, killed.
         about: the workspace member the request concerns, when this engine holds its conversation.
+        records_in_text: make_text takes records=, the records part, and places it itself (a plan); it is
+        otherwise added at the end.
         check(data) -> problem lines: a readable reply with problems is asked for again once, in the same
         conversation (the second reply is kept if it has a work_items list, else the first).
         on_text(log):
@@ -7604,10 +7765,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if resend:
                 text = resend                          # the same conversation: it holds the request already
             else:
-                body, snap = make_text(bool(conv), bool(conv) and kind in (st.get("kinds") or []))
                 offered = about._fold_list() if about.records_on() else []
                 rec = self.records_section(bool(conv), kind, about)
-                body += rec
+                seen = bool(conv) and kind in (st.get("kinds") or [])
+                if records_in_text:
+                    body, snap = make_text(bool(conv), seen, records=rec)
+                else:
+                    body, snap = make_text(bool(conv), seen)
+                    body += rec
                 text = body if conv else card + "\n\n" + body
                 if measure is not None and "first" not in measure:
                     measure["first"] = dict(measure.get("sizes") or {}, tracker=len(rec),
@@ -10437,6 +10602,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _game_doc(self, key, limit):
         """A game document named by the setting key, while the game-unity pack is on: its text, '' when the file
         is missing or empty (the plan then asks for it), None when this is not a game project or no path is set.
+        Cut at limit characters; None for all of it.
         Only a file inside the repository is read. When the main checkout is on another branch, the base branch's
         text is read, since that is what the sessions get."""
         rel = str(self.cfg.data.get(key) or "").strip()
@@ -10455,6 +10621,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     text = f.read().strip()
             except OSError:
                 return ""
+        if limit is None:
+            return text
         return text[:limit] + ("\n... (shortened)" if len(text) > limit else "")
 
     def lane_name(self, task_type):
@@ -10526,6 +10694,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         busy = sum(1 for s in self.live_sessions() if s["role"] == "implementer")
         return (listed + f"\nAOS can run {self.session_capacity()} implementer sessions at once{self._capacity_split()}; {busy} run now. "
                 "Plan so that many items can start side by side.")
+
+    def _existing_part(self, limit):
+        """The work in flight and the last settled wave's measured lines, within limit: a long list is cut, not the
+        lines. They are left out when they would take more than half of it."""
+        try:
+            lines = waves.last_wave_lines(self.store, waves.one_at_a_time(self.cfg["task_types"], self.lane_name))
+        except Exception as e:          # a measurement never costs a plan
+            self.log("error", f"measuring the last wave: {e}")
+            lines = ""
+        lines = "\n\n" + lines if lines and len(lines) + 2 <= limit // 2 else ""
+        return cut_section(self._plan_existing(), limit - len(lines), self.briefs_dir) + lines
 
     def _capacity_split(self):
         """" (claude 4, antigravity 3)" when the work goes to more than one provider, else ""."""
@@ -10684,17 +10863,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.kv_set("jira_auth", "")
         return {"ok": True}
 
-    def _plan_body(self, goal, tickets="", sizes=None):
+    def _plan_body(self, goal, tickets="", sizes=None, records=""):
         """A whole plan request: the rules, task types, guidance, training document and reply format first
         (the same for every plan of this project, so the prompt cache can share them), then the
         repository overview, what was dropped, the reports, the work in flight and the goal (and the tickets
-        it names, when there are any). sizes, when given, gets the characters of its parts (see _plan_size_line)."""
+        it names, when there are any). sizes, when given, gets the characters of its parts (see _plan_size_line).
+        records: the records part, put before the work in flight so that the goal ends the request."""
         use = [k for k, v in self.plan_types().items() if v["in"]]
         types = {k: self.cfg["task_types"][k] for k in use}
         tts = "\n".join(
             f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
             + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
             for k, v in types.items())
+        single = dict.fromkeys(waves.one_at_a_time(types, self.lane_name).values())
+        if single:
+            tts += "\nThese run one at a time: " + "; ".join(single) + "."
         notes = [f"- {k}: " + "\n  ".join(text.splitlines())
                  for k, text in ((k, planner_notes(v)) for k, v in types.items()) if text]
         type_notes = ("\n## Notes on these task types\nPick a type by what the item delivers, not by what it is "
@@ -10729,13 +10912,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             sizes.update(goal=len(goal + tickets), items=len(parts["existing"]),
                          records=len(dropped) + len(reports), survey=len(repo_part))
         return providers.PLAN_BRIEF.format(
-            task_types=tts, type_notes=type_notes, rules=self.policy.plan_rules(),
+            task_types=tts, type_notes=type_notes,
             training=parts["training"] or "(none: no training document for this project)",
             testing=testing.PLAN_RULES) + "\n" + providers.PLAN_REQUEST.format(
             goal=goal + tickets, existing=parts["existing"],
             files=repo_part,
             dropped=dropped,
-            reports=reports)
+            reports=reports, records=records, fields=providers.PLAN_FIELDS)
 
     def _plan_parts(self, goal):
         """The sections of a whole plan request that vary from plan to plan, each cut to its plan_budgets
@@ -10748,7 +10931,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    os.path.join(self.reports_dir, "INDEX.md")),
             "findings": cut_section(self.findings_section(), b["findings"],
                                     os.path.join(self.cfg.dir, FINDINGS_FILE)),
-            "existing": cut_section(self._plan_existing(), b["existing"], self.briefs_dir),
+            "existing": self._existing_part(b["existing"]),
             "training": self.policy.training(limit=b["training"]),
         }
 
@@ -10766,7 +10949,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "changes": cut_section(self._plan_changes(last) if last else "(not recorded)", b["changes"]),
             "dropped": cut_section(dropped, b["dropped"]),
             "findings": cut_section(found, b["findings"], os.path.join(self.cfg.dir, FINDINGS_FILE)),
-            "existing": cut_section(self._plan_existing(), b["existing"], self.briefs_dir),
+            "existing": self._existing_part(b["existing"]),
         }
 
     def _plan(self, goal, followup=None):
@@ -10778,7 +10961,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             taken = {}
             tickets = self._gather_tickets(goal, followup)      # may wait on Jira (15 s at most): here, in the plan thread
 
-            def make_text(resumed, seen):
+            def make_text(resumed, seen, records=""):
                 # The chapter's conversation goes on from plan to plan. One that has planned before holds the
                 # rules and reply format: an answer to its questions sends the answers and what changed, a
                 # new goal sends what changed, what is in flight, the goal and only the dropped ideas and
@@ -10796,13 +10979,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 if seen and snap["docs"] != (last or {}).get("docs"):
                     docs = self.docs_plan_text()        # added or changed since this conversation last planned
                     ws_part += "\n\n" + docs if docs else ""
+                after_records = records + (ws_part + "\n" if ws_part else "")
                 taken["rules"] = []
                 if seen and followup and followup.get("chapter") == ch["id"]:
                     sizes.update(goal=len(goal + tickets),
                                  records=len(str(followup["answers"])) + len(str(followup["questions"])))
                     return providers.PLAN_FOLLOWUP.format(
                         goal=(followup.get("goal") or goal) + tickets, questions=followup["questions"],
-                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen"))) + ws_part, snap
+                        answers=followup["answers"], changes=self._plan_changes(followup.get("seen")),
+                        records=after_records), snap
                 if seen:
                     index, total = self.write_reports_index()
                     parts = self._next_parts(last)
@@ -10818,9 +11003,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     return providers.PLAN_NEXT.format(
                         changes=parts["changes"], dropped=dropped,
                         findings=found, index=index, total=total,
-                        existing=parts["existing"], goal=goal + tickets) + ws_part, snap
+                        existing=parts["existing"], goal=goal + tickets, records=after_records,
+                        fields=providers.PLAN_FIELDS), snap
                 taken["rules"] = self.policy.first_pass(self.store)[1]
-                return self._plan_body(goal, tickets, sizes=sizes), snap
+                return self._plan_body(goal, tickets, sizes=sizes, records=records), snap
 
             # A conversation that the next prompt would push past the cost limit is handed over first.
             if not self.chapter_before_plan(
@@ -10836,7 +11022,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     ws = self.workspace if self.workspace_role() else None
                     r = self._orch_call("plan", make_text, f"plan: {goal[:200]}", log_name="orchestrator",
                                         check=ws.plan_check if ws else self.plan_check_all,
-                                        resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS, measure=taken)
+                                        resend_text=RESEND_WORKSPACE if ws else RESEND_CONTRACTS, measure=taken,
+                                        records_in_text=True)
                 except _SignedOut:
                     if pname not in self.signed_out_providers():
                         self._plan_later(goal, followup, self.auth_blocked(pname))
@@ -11079,7 +11266,36 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def plan_check_all(self, data):
         """For _orch_call (a repository's own plan): every problem of a parsed plan reply, the contract rules and the
         plan checks together, so one resend lists them all. [] when the plan is fine."""
-        return self.contracts_plan_check(data) + self._plan_general_problems(data or {})
+        return self.contracts_plan_check(data) + self._plan_general_problems(data or {}) + self._plan_queue_problem(data or {})
+
+    QUEUE_CHECK_MIN = 8         # a full wave is about 8 to 12 items; in a smaller plan one chain is normal
+
+    def _plan_queue_problem(self, data):
+        """One problem line when sessions are free and more than half of a full wave's items wait, directly or through
+        others, for one item (planned or in flight) of a type that runs one at a time, else []. Asked once: a plan that
+        comes back the same is kept, so this is not among the problems _plan logs about a kept plan."""
+        items = data.get("work_items")
+        if not isinstance(items, list) or len(items) < self.QUEUE_CHECK_MIN:
+            return []
+        free = self.free_session_slots()
+        if free <= 0:
+            return []
+        types = self.cfg["task_types"]
+        going = {r["id"]: r for r in self.store.query("SELECT id, title, task_type, depends_on, parent_id FROM work_items "
+                                                      f"WHERE archived=0 AND status IN {IN_FLIGHT}")}
+        earlier = {}
+        for n, r in going.items():
+            up = r["parent_id"]
+            while up and up not in earlier and up not in going:
+                earlier[up] = n
+                up = (self.store.get("work_items", up) or {}).get("parent_id")
+        held = waves.held_by_one(items, waves.one_at_a_time(types, self.lane_name), going,
+                                 lambda w: w.get("task_type") if w.get("task_type") in types else next(iter(types)), earlier)
+        if not held or held[0] * 2 <= len(items):
+            return []
+        return [f'{held[0]} of the {len(items)} items wait, directly or through others, for "{held[1]}", of a type that '
+                f"runs one at a time ({held[2]}), while {free} session slot(s) are free. Take off that dependency where "
+                "the item does not need it, or add work that does not; if every one needs it, send the same plan"]
 
     def _plan_general_problems(self, data):
         """Problem lines for a parsed plan's work_items that the contract rules do not cover. Checked as the plan will
@@ -11744,7 +11960,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             files = [p for p in (s["log_path"], s["log_path"] and logview.prompt_path(s["log_path"]),
                                  os.path.join(self.guard_dir, f"s{s['id']}.json"),
                                  os.path.join(self.guard_dir, f"s{s['id']}-claude.json"),
-                                 os.path.join(self.guard_dir, f"s{s['id']}-mcp.json")) if p and os.path.exists(p)]
+                                 os.path.join(self.guard_dir, f"s{s['id']}-mcp.json"),
+                                 os.path.join(self.guard_dir, f"s{s['id']}-system.md")) if p and os.path.exists(p)]
             if not (s["worktree"] or drop_branch or files or s["log_path"]):
                 continue
             if s["worktree"] or drop_branch:

@@ -51,6 +51,12 @@ READ_COMMANDS = {"git", "ls", "dir", "cat", "type", "head", "tail", "rg", "grep"
                  "realpath", "readlink", "jq", "column", "md5sum", "sha256sum", "get-filehash", "fc", "comp"}
 WRITE_TOOL = re.compile(r"write|edit|replace|create|delete|remove|move|rename|notebook|patch|apply", re.I)
 SHELL_TOOL = re.compile(r"^(bash|powershell|run_command|shell|terminal|execute|exec_command)", re.I)
+# The item's file list (claims) is held only against tools known to write one file, read only from the
+# argument that names it: WRITE_TOOL and _paths_in also match other tools and arguments (agy's
+# TargetContent is text, not a path), and a wrong refusal stops paid work.
+FILE_WRITE_TOOLS = PLAN_WRITE | {"notebookedit", "create_file", "edit_file", "apply_patch"}
+FILE_ARGS = {"filepath", "notebookpath", "targetfile", "absolutepath", "path"}        # lower case, no underscores
+SCRATCH = ".aos-scratch/"               # git_ops.SCRATCH_DIR: every session may write here
 
 
 def _norm(p):
@@ -878,8 +884,89 @@ def _command_in(args):
     return ""
 
 
+# ---- the item's own files. The matching is engine.owns, repeated here because this file imports nothing
+# of AOS; tests/test_guard.py runs both on the same cases.
+
+
+def _claim_norm(p):
+    p = re.sub(r"^(\./)+", "", p.strip().replace("\\", "/")).rstrip("/")
+    return p.lower() if os.name == "nt" else p
+
+
+def _static_prefix(p):
+    m = re.search(r"[*?\[]", p)
+    return p if not m else p[:m.start()]
+
+
+def _glob_match(path, pattern):
+    """'*' and '?' stay inside one folder, '**' crosses folders."""
+    out, i = "", 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif c == "*":
+            out, i = out + "[^/]*", i + 1
+        elif c == "?":
+            out, i = out + "[^/]", i + 1
+        elif c == "[":
+            j = pattern.find("]", i + 1)
+            if j == -1:
+                out, i = out + re.escape(c), i + 1
+            else:
+                out, i = out + "[" + pattern[i + 1:j].replace("!", "^", 1) + "]", j + 1
+        else:
+            out, i = out + re.escape(c), i + 1
+    return bool(re.match(out + r"\Z", path))
+
+
+def _overlaps(a, b):
+    a, b = _claim_norm(a), _claim_norm(b)
+    if not a or not b or a == b:
+        return True
+    if _glob_match(a, b) or _glob_match(b, a):
+        return True
+    if a.startswith(b + "/") or b.startswith(a + "/"):
+        return True
+    pa, pb = _static_prefix(a), _static_prefix(b)
+    if pa != a and pb != b:
+        return pa.startswith(pb) or pb.startswith(pa)
+    return False
+
+
+def owns(path, claims):
+    """Whether an item that holds claims may change the repo-relative path: what it claims, the .meta of
+    each, and the .meta of a folder that holds a claim."""
+    if any(_overlaps(path, c) for c in claims):
+        return True
+    if not path.endswith(".meta"):
+        return False
+    stem = _claim_norm(path[:-5])
+    if any(stem == _claim_norm(c) or _glob_match(stem, _claim_norm(c)) for c in claims if c):
+        return True
+    return bool(stem) and any(_static_prefix(_claim_norm(c)).startswith(stem + "/") for c in claims)
+
+
+def _check_claim(sess, path):
+    """Reason to refuse writing `path`, which passed check_write, as not one of the item's files, or ''."""
+    wt = sess.get("worktree") or ""
+    if not wt:
+        return ""
+    full = path if os.path.isabs(path) else os.path.join(wt, path)
+    rel = os.path.relpath(os.path.abspath(full), os.path.abspath(wt)).replace("\\", "/")
+    if rel.casefold().startswith(SCRATCH) or owns(rel, sess["claims"]):
+        return ""
+    return (f"{rel} is not one of this item's files. Leave it as it is, finish what can be done without it, and "
+            f"end your report with the line 'NEEDS_FILE: {rel} - <why>'")
+
+
 def decide(sess, tool, args):
-    """(reason or '') for one tool call, given its name and arguments."""
+    """(reason or '') for one tool call, given its name and arguments.
+
+    A session with "claims" (the item's files) may write only those with its file tools. Shell commands
+    are not held to the list (redirects, scripts, formatters): the check after the session catches those."""
     if sess.get("role") in PLAN_ROLES:
         return check_planner(sess, tool, args)
     cmd = _command_in(args)
@@ -891,6 +978,12 @@ def decide(sess, tool, args):
                 f"you are the {sess.get('role')}: you do not change files" if sess.get("role") in READ_ONLY_ROLES else "")
             if why:
                 return why
+        if sess.get("claims") and (tool or "").lower() in FILE_WRITE_TOOLS:
+            for k, v in (args or {}).items():
+                if k.lower().replace("_", "") in FILE_ARGS and isinstance(v, str) and v.strip():
+                    why = _check_claim(sess, v)
+                    if why:
+                        return why
     return ""
 
 

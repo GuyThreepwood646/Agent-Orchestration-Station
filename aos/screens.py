@@ -22,6 +22,7 @@ import time
 from urllib.parse import urljoin
 
 from . import git_ops, shots
+from .status import ACTIVE_ITEM, DEP_DONE
 from .tools import playwright_env
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -345,7 +346,52 @@ class ScreensMixin:
     def screens_state(self):
         """What every poll carries: a few numbers. The page asks for the list itself when rev changes."""
         al = self.screens.data["screens"].values()
-        return {"n": len(al), "rev": self.screens.rev, "busy": self.screens_busy, "can": self._screens_wanted()}
+        return {"n": len(al), "rev": self.screens.rev, "busy": self.screens_busy, "can": self._screens_wanted(),
+                "next": self._next_check()}
+
+    def _next_check(self):
+        """The open check the next pictures are expected from, and the items it waits for: {"id", "title", "status",
+        "waits": [{"id", "status"}]}, or None. One under way goes first, then the queued one with the least unfinished
+        work before it."""
+        marks = ",".join("?" * len(CHECK_TYPES))
+        checks = self.store.query(f"SELECT id, title, status, depends_on FROM work_items WHERE archived=0 AND task_type IN ({marks}) "
+                                  f"AND status IN {('queued', 'proposed') + ACTIVE_ITEM} ORDER BY priority, id", CHECK_TYPES)
+        if not checks:
+            return None
+        going = next((c for c in checks if c["status"] in ACTIVE_ITEM), None)
+        if going:
+            return {"id": going["id"], "title": going["title"], "status": going["status"], "waits": []}
+        rows, newest = {}, {}
+        for r in self.store.query("SELECT id, parent_id, status, depends_on FROM work_items ORDER BY id"):
+            rows[r["id"]] = r
+            if r["parent_id"]:
+                newest[r["parent_id"]] = r["id"]             # the last attempt that took this one over
+
+        def waits(item):
+            """The items it still waits for, each read as the attempt that decides it."""
+            out = []
+            for d in item["depends_on"]:
+                seen = set()
+                while d in rows and d not in seen and rows[d]["status"] not in DEP_DONE and d in newest:
+                    seen.add(d)
+                    d = newest[d]
+                if d in rows and rows[d]["status"] not in DEP_DONE and d not in out:
+                    out.append(d)
+            return out
+
+        def before(item):
+            """How many unfinished items come before it, however far back."""
+            seen, todo = set(), waits(item)
+            while todo:
+                d = todo.pop()
+                if d not in seen:
+                    seen.add(d)
+                    todo += waits(rows[d])
+            return len(seen)
+
+        c = min(checks, key=lambda x: (x["status"] == "proposed", before(x)))
+        return {"id": c["id"], "title": c["title"], "status": c["status"],
+                "waits": [{"id": d, "status": rows[d]["status"]} for d in waits(c)]}
 
     def _changes_since(self, commit, head):
         """How many changes landed on the base branch after commit, or None when that cannot be told."""

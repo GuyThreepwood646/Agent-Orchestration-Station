@@ -429,6 +429,8 @@
   @media (hover: none) { #screens .hide { opacity: 1; } #screens .shot > span { padding-right: 48px; } }
   #screens .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
   #screens .foot:empty { display: none; }
+  #screensNext { margin-bottom: 16px; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+  #screensNext:empty { display: none; }
   /* The full-size viewer. */
   #shotBox { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; background: var(--bg); color: var(--ink); }
   #shotBox .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -681,7 +683,7 @@
 
     <section id="screensPanel" style="display:none">
       <h2 class="fold" data-fold="screens" data-remember="1" title="Show or hide"><span class="arrow"></span> Current look <span class="info" tabindex="0" role="img" aria-label="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them." data-tip="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them."></span> <span id="screensCount" class="sub"></span></h2>
-      <div id="screensBody"><div id="screens"></div></div>
+      <div id="screensBody"><div id="screensNext" class="muted"></div><div id="screens"></div></div>
     </section>
 
     <section>
@@ -3183,8 +3185,7 @@ function renderWork(full, runningS) {
   const o = S.config.orchestrator;
   const pol = S.policy || {};
   setHTML("#orchInfo", `Runs on <b>${esc(o.provider)}</b> / <span class="mono">${esc(o.model)}</span>, read-only, in the main checkout.`
-    + `<br>Planning rules: ${pol.skill_found ? "model-router skill" : '<span class="warn">model-router skill not found; using built-in rules</span>'}`
-    + ` &middot; Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
+    + `<br>Training document: ${pol.training_found ? `<span class="mono">${esc(pol.training_path)}</span>` : '<span class="muted">none</span>'}`
     + ` &middot; Review: ${S.config.review.enabled ? esc(S.config.review.model) : "off"}`);
 
   const types = Object.keys(S.config.task_types);
@@ -3597,7 +3598,7 @@ function loadCfgForms() {
     + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
     + ". Checks starting with 'unity' or 'blender' run headless; Unity runs one at a time.";
   const pol = S.policy || {};
-  $("#policyNote").textContent = (pol.skill_found ? `Planning rules come from the model-router skill in ${pol.skill_dir}; review rules are AOS's own.` : `The model-router skill was not found in ${pol.skill_dir}; built-in rules are used.`)
+  $("#policyNote").textContent = "Planning and review rules are AOS's own."
     + (pol.training_found ? ` Training document found: ${pol.training_path}.` : ` No training document at ${pol.training_path}.`);
   const ttOpen = new Set([...document.querySelectorAll("#ttBody > [open]")].map(d => d.querySelector('[data-f="name"]').value.trim()));
   $("#ttBody").innerHTML = Object.entries(c.task_types).map(([k, t]) => ttRow(k, t, provs, ttOpen.has(k))).join("");
@@ -4274,10 +4275,20 @@ let screensKey = "", screensData = null, screensHidden = false;
 // A capture is named like a file (biome-the-boil); a page by its route, which stays as it is.
 const screenName = n => { if (n.startsWith("/")) return n; const t = n.replace(/[-_]+/g, " ").trim(); return (t.charAt(0).toUpperCase() + t.slice(1)).replace(/\b(hud|ui|npc|vfx|fps)\b/gi, x => x.toUpperCase()); };
 const sourceName = t => t === "AOS" ? "Pages of the merged app" : screenName(t);
+// Where the next pictures come from, so an old set does not look like a fault. A web app's own pages need no
+// line: they are pictured at every landing.
+function nextPictures(st) {
+  const c = st.next, name = t => esc((STATUS_TEXT[t] || t).replace(/_/g, " "));
+  if (!c) return st.can ? "" : "Next pictures: none coming. No playtest or look check is planned.";
+  const how = c.waits.length ? `waiting on ${c.waits.map(w => `#${w.id} (${name(w.status)})`).join(", ")}`
+    : c.status === "proposed" ? "waiting for your approval" : name(c.status);
+  return `Next pictures: from #${c.id} ${esc(c.title)}, ${how}`;
+}
 async function renderScreens(force) {
   const st = S.screens || {n: 0};
   $("#screensPanel").style.display = st.n || st.can ? "" : "none";
   if (!st.n && !st.can) return;
+  setHTML("#screensNext", nextPictures(st));
   const key = [repo, st.rev, st.busy, st.can, (S.batches.find(b => b.status === "done") || {}).id].join("|");
   if (key === screensKey && !force) return;
   screensKey = key;

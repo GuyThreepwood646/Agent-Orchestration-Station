@@ -22,6 +22,9 @@ from .rulekeep import RulesMixin
 
 MODES = ("epics", "goals", "auto")
 
+# Knowledge-file headings (lowercased) that hold the planner's list of what to do next: no worker gets them.
+PLANNER_HEADINGS = frozenset({"open items in order", "open items", "open", "open items and active findings"})
+
 # Room kept under the refusal limit for the count line that closes a close-out file.
 CLOSE_MARGIN = 100
 SUMMARY_CUT = "\n(the summary is cut here to fit the file)"
@@ -248,12 +251,20 @@ class ChapterMixin(RulesMixin):
 
     def _bearing_knowledge(self, path, item):
         """The sections of a knowledge file that share the most words with the item's title, description and files,
-        in file order, whole, until INLINE_KNOWLEDGE characters; the start of the file when none shares a word."""
+        in file order, whole, until INLINE_KNOWLEDGE characters; the start of the file when none shares a word.
+        The planner's to-do sections (PLANNER_HEADINGS) and their subsections are left out of both."""
         try:
             text = open(path, encoding="utf-8", errors="replace").read()
         except OSError:
             return "(unreadable)"
-        parts = re.split(r"(?m)^(?=#{1,3} )", text)
+        parts, below = [], 0                # below: the level of the to-do heading being left out
+        for part in re.split(r"(?m)^(?=#{1,3} )", text):
+            head = re.match(r"(#{1,3}) +(.*)", part)
+            if head and not (below and len(head.group(1)) > below):
+                below = len(head.group(1)) if head.group(2).strip().lower() in PLANNER_HEADINGS else 0
+            if not below:
+                parts.append(part)
+        text = "".join(parts)
         want = set(re.findall(r"[a-z][a-z0-9_]{3,}", " ".join(
             [item["title"] or "", item["description"] or ""] + [str(f) for f in item["files"] or []]).lower()))
         scored = sorted(((len(want & set(re.findall(r"[a-z][a-z0-9_]{3,}", p.lower()))), -i, i) for i, p in enumerate(parts)),

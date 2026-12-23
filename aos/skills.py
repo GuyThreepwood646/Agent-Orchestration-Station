@@ -207,11 +207,33 @@ def inline_text(text, folder, workflow=False):
     return body
 
 
-def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False, workflow=False):
+def _for_type(body, task_type):
+    """body with the 'Rules under AOS' bullets written for other task types left out. Such a bullet starts with
+    AOS task types and a colon ("- bugfix, debugging: ..."); its indented lines go with it. A task type AOS does
+    not ship keeps every bullet, as does no task type."""
+    from .config import DEFAULTS
+    known = DEFAULTS["task_types"]
+    if task_type not in known:
+        return body
+    out, inside, dropping = [], False, False
+    for line in body.split("\n"):
+        if line.startswith("## "):
+            inside, dropping = line[3:].strip() == AOS_SECTION, False
+        elif inside and not (dropping and line[:1] in (" ", "\t")):
+            m = re.match(r"- ([a-z0-9-]+(?:, *[a-z0-9-]+)*):", line)
+            names = [n.strip() for n in m.group(1).split(",")] if m else []
+            dropping = bool(names) and all(n in known for n in names) and task_type not in names
+        if not dropping:
+            out.append(line)
+    return "\n".join(out)
+
+
+def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False, workflow=False, task_type=None):
     """The '## Skills' part of a brief, plus copying skills into the worktree for Antigravity.
     inline: a Claude Code session started without skills (lean_sessions) gets each SKILL.md cut down by
     inline_text, with its folder, so it reads the files the skill points to from there. workflow: a Haiku
     session, which also gets the skill's workflow section (inline_text); text mode (local models) always does.
+    task_type: a bundled skill pasted here loses the rules written only for other task types (_for_type).
     Returns '' when the task type names no skills that exist."""
     found = discover(repo)
     use = [found[n] for n in names if n in found]
@@ -229,12 +251,16 @@ def brief_section(names, repo, worktree, hooks_kind, text_mode, inline=False, wo
             body = open(os.path.join(s["dir"], "SKILL.md"), encoding="utf-8", errors="replace").read()
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
             folder = s["dir"].replace("\\", "/")
+            if s["scope"] == "aos":
+                body = _for_type(body, task_type)
             lines.append(f"\n### Skill: {s['name']}\nIts folder is {folder}: paths in it such as scripts/ or "
                          f"references/ are under that folder (the skill dir).\n\n{inline_text(body, folder, workflow)}")
         elif text_mode:
             body = open(os.path.join(s["dir"], "SKILL.md"), encoding="utf-8", errors="replace").read()
             body = re.sub(r"^---.*?---\s*", "", body, flags=re.S)
             if aos_section(body):
+                if s["scope"] == "aos":
+                    body = _for_type(body, task_type)
                 folder = s["dir"].replace("\\", "/")
                 lines.append(f"\n### Skill: {s['name']}\n{inline_text(body, folder, workflow=True)}")
                 continue

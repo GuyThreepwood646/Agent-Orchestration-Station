@@ -123,23 +123,34 @@ def test_names(text):
     return [next(g for g in m.groups() if g) for m in TEST_DEF.finditer(text)]
 
 
+# inventory(): the whole text stays within INVENTORY_CHARS; INVENTORY_TAIL is kept free for the closing line.
+INVENTORY_CHARS = 4000
+INVENTORY_TAIL = 200
+INVENTORY_NAMES = 25       # test names shown per close file
+INVENTORY_MENTIONS = 15    # mention-only files listed, as path and count
+
+
 def inventory(repo, files, limit=60):
-    """Existing tests that already touch the item's files: test files named after them or that mention
-    their module or class name, with their test names. So the agent extends instead of duplicating."""
+    """Existing tests that already touch the item's files, so the agent extends instead of duplicating.
+    Close: a test file that is one of the item's files or whose name holds one of their names; listed with
+    its test names. Mention: a test file that only mentions one of their names in its text; listed as path
+    and count, at most 15. Lines are never cut; what does not fit is counted in a closing line."""
     try:
         tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True,
                                  encoding="utf-8", errors="replace").stdout.splitlines()
     except OSError:
         return ""
     tests = [f for f in tracked if is_test_file(f)]
-    stems = set()
+    item = {f.replace("\\", "/") for f in files}
+    stems, labels = set(), []
     for f in files:
         base = os.path.basename(f.replace("\\", "/")).split(".")[0]
         if base and not any(c in base for c in "*?[") and len(base) > 2:
             stems.add(base.lower().removeprefix("test_").removesuffix("tests").removesuffix("test"))
+            labels.append(base)
     if not stems:
         return ""
-    out, total = [], 0
+    close, mention = [], []
     for t in tests:
         p = os.path.join(repo, t)
         try:
@@ -149,17 +160,56 @@ def inventory(repo, files, limit=60):
         except OSError:
             continue
         low_name, low = t.lower(), text.lower()
-        if not any(s in low_name or re.search(r"\b" + re.escape(s) + r"\b", low) for s in stems):
+        in_name = t in item or any(s in low_name for s in stems)
+        if not in_name and not any(re.search(r"\b" + re.escape(s) + r"\b", low) for s in stems):
             continue
         names = test_names(text)
         if not names:
             continue
-        shown = ", ".join(names[:25]) + (f", ... ({len(names)} in all)" if len(names) > 25 else "")
-        out.append(f"- {t}: {shown}")
-        total += 1
-        if total >= limit:
-            out.append("- ... more test files mention these names; search before adding a test")
-            break
+        (close if in_name else mention).append((t, names))
+    out, used, shown, listed_mentions, hidden = [], 0, 0, 0, 0
+    budget = INVENTORY_CHARS - INVENTORY_TAIL
+
+    def take(line, keep=0):
+        # keep: characters that must stay free for the lines still to come
+        nonlocal used
+        if used + len(line) + 1 + keep > budget:
+            return False
+        out.append(line)
+        used += len(line) + 1
+        return True
+
+    # Every close file gets at least its path and count; names are added while the room lasts.
+    short_lines = [f"- {t} ({len(names)} tests)" for t, names in close]
+    later = sum(len(s) + 1 for s in short_lines)
+    for (t, names), short in zip(close, short_lines):
+        later -= len(short) + 1
+        shown_names = ", ".join(names[:INVENTORY_NAMES]) + (
+            f", ... ({len(names)} in all)" if len(names) > INVENTORY_NAMES else "")
+        if shown < limit and (take(f"- {t}: {shown_names}", later) or take(short, later)):
+            shown += 1
+        else:
+            hidden += 1
+    for t, names in mention:
+        if shown < limit and listed_mentions < INVENTORY_MENTIONS and take(f"- {t} ({len(names)} tests)"):
+            shown += 1
+            listed_mentions += 1
+        else:
+            hidden += 1
+    if hidden:
+        # Up to three of the item's names, whole; a name that would push the line past the tail is left out.
+        end = " before adding a test"
+        where = []
+        for name in dict.fromkeys(labels):
+            if len(where) == 3:
+                break
+            trial = where + [name]
+            line = f"- ... {hidden} more test files mention these names; search the test folders for " \
+                   f"{', '.join(trial)}{end}"
+            if len(line) <= INVENTORY_TAIL:
+                where = trial
+        suffix = f" for {', '.join(where)}" if where else ""
+        out.append(f"- ... {hidden} more test files mention these names; search the test folders{suffix}{end}")
     return "\n".join(out)
 
 

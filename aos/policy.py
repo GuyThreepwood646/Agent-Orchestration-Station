@@ -1,7 +1,7 @@
-"""Reads the model-router skill (planning) and the project's training document at run time.
+"""Holds AOS's review rules and reads the project's training document and records at run time.
 
-Only the sections each prompt needs are pasted in, so prompts stay small (skill section 11) and
-edits to the skill or the training document take effect on the next plan, brief or review.
+Only the sections each prompt needs are pasted in, so prompts stay small, and edits to the training
+document take effect on the next plan, brief or review.
 """
 import os
 import re
@@ -9,19 +9,10 @@ import time
 
 from .records import knowledge_files
 
-# Used when the skill is not installed, so AOS still applies the same discipline.
-FALLBACK = {
-    "route": ("Default every item to the cheapest tier. Choose a higher tier only when the task is complex "
-              "enough to need it, and name the specific way the cheaper model would fall short; a label such "
-              "as 'debugging' is not a reason. Designs, interfaces and test oracles that later work is judged "
-              "by warrant a higher tier."),
-    "split": ("Piece size matters more than model choice. One item per small unit: a file, a module, a few "
-              "pages of a doc. For coding, name the targeted test or build command that checks the item."),
-}
-
 # The reviewer's rules are AOS's own, not the skill's: the skill's are written for an orchestrator that runs
-# commands and approves commits, and the reviewer only reads. The order of checks is in REVIEW_BRIEF.
-REVIEW_RULES = """\
+# commands and approves commits, and the reviewer only reads. The order of checks is in
+# providers.review_checks. The bugfix rule and the picture rule go only to the reviews they concern.
+REVIEW_RULES_COMMON = """\
 - Read the changed functions and risky lines in their files, not only the hunks: a clean stat hides wrong logic.
 - Treat the report as claims. Check in the code the ones your verdict rests on, above all surprising ones.
 - Follow the values: wrong conditions, off-by-one limits, swapped arguments, empty or missing input, state
@@ -30,10 +21,13 @@ REVIEW_RULES = """\
 - A test counts when it would fail without the change. One that only restates the code, or takes its
   expected values from the code's own output, proves nothing.
 - A new check, gate or setting must be able to fail, and must change what it says it changes.
-- A limit, tolerance, audit rule or assertion made easier to pass is a defect unless the item asks for it, because a loosened check hides the defect it was written to catch: send back, kind `bug`, naming file:line.
-- For bugfix and debugging: the report either traces the fault from the reading that showed it to the changed line, or says `CAUSE: not proven` and names the reading the next run must show, having changed only logging or tests. A fix with neither is a guess: send back, kind `incomplete`, because guessed fixes of this kind were fixed again a third of the time.
+- A limit, tolerance, audit rule or assertion made easier to pass is a defect unless the item asks for it, because a loosened check hides the defect it was written to catch: send back, kind `bug`, naming file:line."""
+REVIEW_RULE_FIX = """\
+- For bugfix and debugging: the report either traces the fault from the reading that showed it to the changed line, or says `CAUSE: not proven` and names the reading the next run must show, having changed only logging or tests. A fix with neither is a guess: send back, kind `incomplete`, because guessed fixes of this kind were fixed again a third of the time."""
+REVIEW_RULE_UI = """\
 - UI and pictures: open the evidence. The right screen, size and state (empty, loading, error, long text),
   nothing hidden, cut off or overlapping, labels as asked."""
+REVIEW_RULES = "\n".join((REVIEW_RULES_COMMON, REVIEW_RULE_FIX, REVIEW_RULE_UI))
 
 
 def _expand(path):
@@ -54,16 +48,6 @@ def sections(text, level=2):
     if head is not None:
         out[head] = "\n".join(buf).strip()
     return out
-
-
-def _pick(secs, *needles):
-    parts = []
-    for n in needles:
-        for h, body in secs.items():
-            if n.lower() in h.lower():
-                parts.append(f"### {h}\n{body}")
-                break
-    return "\n\n".join(parts)
 
 
 def _read(path):
@@ -145,8 +129,9 @@ class Policy:
 
     @property
     def skill_dir(self):
-        """The model-router skill in use. "aos:<name>", and the old default ~/.claude/skills/model-router
-        that configs made before skills were bundled still hold, mean the copy in aos-skills/."""
+        """The folder skill_dir names; no prompt reads it, only the dashboard state reports it. "aos:<name>", and
+        the old default ~/.claude/skills/model-router that configs made before skills were bundled still hold,
+        mean the copy in aos-skills/."""
         from .skills import BUNDLED
         v = (self.cfg["skill_dir"] or "").strip()
         if v.startswith("aos:"):
@@ -158,22 +143,13 @@ class Policy:
     def skill_found(self):
         return os.path.isfile(os.path.join(self.skill_dir, "SKILL.md"))
 
-    def _skill(self, rel):
-        return _read(os.path.join(self.skill_dir, rel))
-
-    def plan_rules(self):
-        """Routing and splitting rules for the orchestrator's plan prompt."""
-        secs = sections(self._skill("SKILL.md"))
-        text = _pick(secs, "Pick the route", "Split into small pieces")
-        if not text:
-            return FALLBACK["route"] + "\n\n" + FALLBACK["split"]
-        # The skill's tables name Claude Code agent calls; in AOS the tiers stand in for them.
-        return (text + "\n\nIn this application the model tiers are named cheap, mid and top for each task type; "
-                "cheap stands for the skill's Haiku default. Ignore the 'Agent call' column: the app starts "
-                "the sessions.")
-
     def review_rules(self):
-        return REVIEW_RULES
+        """The review rules every review gets."""
+        return REVIEW_RULES_COMMON
+
+    def review_type_rules(self, fix, ui):
+        """The review rules for some items only: the bugfix rule, the picture rule."""
+        return "\n".join(r for r, on in ((REVIEW_RULE_FIX, fix), (REVIEW_RULE_UI, ui)) if on)
 
     # ------------------------------------------------------------------ training document
     def training_path(self):

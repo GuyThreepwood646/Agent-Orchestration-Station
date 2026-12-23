@@ -262,6 +262,9 @@ see it full size: the arrows beside it (or the left and right keys) go to the ne
 **Hide**, shown when you point at a screen, leaves it out. The panel appears once there is a picture or a page to
 take one of.
 
+The line at the top says where the next pictures are expected from: the check that is under way or closest to starting,
+and the items it waits for. When no check is planned, it says so.
+
 Pictures come from merged code only, and they are sent to your browser only, so they cost no tokens:
 
 - **Web apps.** List pages under **Pictured pages**. After a batch lands, AOS starts the dev server from the merged

@@ -23,7 +23,21 @@ from .status import OPEN_STATUSES
 SURVEY_TYPE = "survey"
 PLAN_SECTIONS = ("Layout", "Build, run and test", "Conventions")
 CONVENTIONS_LIMIT = 1200
-GUIDANCE_LIMIT = 8
+# A guidance file this short goes into the brief as text, up to GUIDANCE_INLINE_TOTAL characters in all;
+# longer ones are named, at most GUIDANCE_POINTERS of them.
+GUIDANCE_INLINE = 800
+GUIDANCE_INLINE_TOTAL = 2000
+GUIDANCE_POINTERS = 3
+# A file that only casts the reader in a role contradicts the role AOS gives, so it is left out. Kept narrow:
+# after its headings, one paragraph that opens like this and holds no list, code, table, path or rule word.
+_PERSONA_OPEN = re.compile(r"(you are|you're|act as) (a|an|the) ", re.I)
+_RULE_SIGNS = re.compile(r"`|\||[\w.-]+[/\\][\w.-]*[/\\.]\w|^\s*([-*+]|\d+[.)])\s|\b(must|never|always|do not|don't)\b", re.I | re.M)
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\n.*?\n---[ \t]*(\n|\Z)", re.S)
+
+
+def _persona_only(body):
+    prose = "\n".join(l for l in body.splitlines() if not l.startswith("#")).strip()
+    return bool(_PERSONA_OPEN.match(prose)) and "\n\n" not in prose and not _RULE_SIGNS.search(prose)
 MAX_MISSING = 2                  # a survey missing more sections than this is sent back
 STATUS_TTL = 60.0
 BUILD_LINE_RE = re.compile(r"^\s*[-*]\s*Build\s*:\s*`([^`\n]+)`", re.M)   # "- Build: `cmd` (defined in ...)"
@@ -401,19 +415,50 @@ class SurveyMixin:
         return cut_section(text, budget, self.survey_path())
 
     def survey_brief_text(self, task_type):
-        """For an implementer or reviewer brief: the Conventions (cut to 1200 characters) and the guidance rows
-        for this task type, at most 8, as 'Read before you start' lines. '' when there is no survey."""
+        """For an implementer or reviewer brief: the Conventions (cut to 1200 characters at a line end) and the
+        guidance files for this task type, the short ones as text and a few longer ones by path. '' when there
+        is no survey."""
         parsed = self.survey_parsed()
         if parsed is None or task_type == SURVEY_TYPE:
             return ""
         lines = []
         conv = (parsed["sections"].get("Conventions") or "").strip()
         if conv:
-            lines.append("## Project conventions (from the project survey)\n" + cut_section(conv, CONVENTIONS_LIMIT,
-                                                                                            self.survey_path()))
+            if len(conv) > CONVENTIONS_LIMIT:
+                note = f"\n... cut at {CONVENTIONS_LIMIT} characters; the rest is in {self.survey_path()}"
+                head = conv[:max(0, CONVENTIONS_LIMIT - len(note)) + 1]
+                conv = head[:max(0, head.rfind("\n"))] + note
+            lines.append("## Project conventions (from the project survey)\n" + conv)
         given = self.docs_given(task_type)               # its project documents are in the brief already
         rows = [r for r in survey.guidance_for(parsed, task_type)
-                if projectdocs.clean_path(r["path"]).lower() not in given][:GUIDANCE_LIMIT]
-        if rows:
-            lines.append("\n".join(f"Read before you start: {r['path']}: {r['summary']}" for r in rows))
+                if projectdocs.clean_path(r["path"]).lower() not in given]
+        lines += self._guidance_text(rows)
         return "\n\n".join(lines)
+
+    def _guidance_text(self, rows):
+        """The brief's parts for these guidance rows. A path that is missing or outside the repository is
+        skipped, and so is a file that only assigns a persona."""
+        root = os.path.realpath(self.repo)
+        inline, pointers, used = [], [], 0
+        for r in rows:
+            path = os.path.realpath(os.path.join(root, r["path"]))
+            if not os.path.normcase(path).startswith(os.path.normcase(root) + os.sep) or not os.path.exists(path):
+                continue
+            body = None
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8-sig", errors="replace") as f:
+                    text = f.read(20_000)
+                body = _FRONT_MATTER.sub("", text).strip()
+                if not body or _persona_only(body):
+                    continue
+            if body and len(body) <= GUIDANCE_INLINE and used + len(body) <= GUIDANCE_INLINE_TOTAL:
+                inline.append(f"### {r['path']}\n{body}")
+                used += len(body)
+            elif len(pointers) < GUIDANCE_POINTERS:
+                pointers.append(f"- {r['path']}: {r['summary']}")
+        out = []
+        if inline:
+            out.append("## Project guidance (from the project survey)\n" + "\n\n".join(inline))
+        if pointers:
+            out.append("Where to look when the item leaves something open:\n" + "\n".join(pointers))
+        return out

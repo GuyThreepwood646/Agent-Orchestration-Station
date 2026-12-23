@@ -578,6 +578,9 @@ DEFAULTS = {
             "max_turns_args": ["--max-turns", "{turns}"],
             # Hook format for AOS's guard: claude, agy, or "" for none.
             "hooks": "claude",
+            # Implementer, report and reviewer sessions get their role card, rules and report format as the
+            # system prompt (--append-system-prompt-file), which a compaction keeps. False: all on stdin.
+            "rules_in_system_prompt": True,
             # Prompt-cache write lifetime for review sessions only (CLAUDE_CODE_PROMPT_CACHE_TTL): "" is the
             # CLI's default, "5m" or "1h". Implementers and the orchestrator never get it.
             "cache_ttl_review": "",
@@ -1031,9 +1034,8 @@ DEFAULTS = {
     # else AOS's built-in rules. New test cases an item may add before the reviewer wants a
     # reason (a table of cases in one parameterized test counts once).
     "testing": {"policy_doc": "", "max_new_tests_per_item": 6},
-    # The model-router skill. Its rules are read from here at run time, so edits to the skill apply.
-    # The model-router skill the orchestrator, briefs and reviews follow. "aos:model-router" is the
-    # copy bundled in aos-skills/; a path points at another copy.
+    # A model-router skill folder: "aos:model-router" is the copy bundled in aos-skills/, a path another copy.
+    # No prompt reads it (the planner's routing rules are in providers.PLAN_BRIEF); kept for existing configs.
     "skill_dir": "aos:model-router",
     # The project's orchestrator training document (skill template templates/training.md).
     # Empty means <repo>/.aos/TRAINING.md if it exists. Its "Briefs" section is pasted

@@ -224,11 +224,30 @@ itself.
   session read it. When the file is missing, the next plan starts with a `design` item that writes it from
   the game's own design documents.
 - **The art bible.** `art_bible` (default `docs/art-bible.md`) is one page: palette, shapes, lighting, camera,
-  scale, UI tokens and references. When it is missing, a plan's first art item writes it. The whole text goes to
+  scale, UI tokens and references. When it is missing, a plan's first art item writes it. It goes to
   the ui, unity-scene, asset-3d, vgac, storyboard, visual-check, scene-check and art-2d types (a type's own
   `art_bible` setting overrides this); other types get nothing. A reviewer of one of those items gets it, and the
-  design brief, each cut to 3,000 characters under "Judge against these". `look judge` runs once per attempt on
+  design brief, under "Judge against these", the same sections as the implementer. `look judge` runs once per attempt on
   the final picture, not in a loop.
+- **Sections by type.** A session gets the `## ` sections of the two documents its type can use, each whole.
+  Headings are matched by name, whatever their number or case.
+
+  | Document | Type | Sections |
+  |---|---|---|
+  | design brief | feature, balance | pillars, core loop |
+  | design brief | ui, unity-scene, storyboard | pillars, core loop, tone |
+  | design brief | copy, creative-writing | pillars, tone, first ten minutes |
+  | design brief | asset-3d, vgac | pillars, tone |
+  | design brief | every other type that gets it | all |
+  | art bible | ui | palette, shapes, UI tokens |
+  | art bible | asset-3d, vgac | palette, shapes, materials, lighting, camera, scale |
+  | art bible | art-2d | palette, shapes, materials, UI tokens |
+  | art bible | every other type that gets it | all but references |
+
+  A heading that is none of these names is the project's own and always goes. If none of a type's sections is
+  found, it gets them all. Above 8,000 characters, whole sections are dropped from the end. A line names what
+  was left out and the file. A type switched on only by its own `design_brief` or `art_bible` setting gets
+  everything. The planner reads the documents as before.
 - **Planning rules for games.** The core loop is made playable from the boot scene before breadth; every
   item that adds something a player uses says in its pass mark how a player reaches it in PlayMode, and one that
   adds a player action says what the player sees, hears and feels at once (within about 100 ms); numbers

@@ -364,6 +364,13 @@ its newest entries, and the line after it names the file that holds the rest. Th
 | `plan_budgets.contracts` | `2000` | The contracts list | `.aos/contracts.json` |
 | `plan_budgets.docs` | `4000` | The project documents, their headings and the start of the product document (per member) | the documents themselves |
 
+`providers.<name>.rules_in_system_prompt` is `true` for `claude` as shipped, and a missing setting counts as `true`
+for Claude Code, so a project saved before it existed gets it too. Implementer, report and reviewer
+sessions then get their role card, rules and report format through `--append-system-prompt-file` and the rest
+of the brief on stdin, so a summarized conversation keeps its rules. It applies only to an agent provider with
+Claude Code hooks and `prompt_via: "stdin"`. Set it to `false` to send everything on stdin, for example with a
+Claude Code too old to know the flag.
+
 Settings that ship off. Each one changes nothing until you set it.
 
 | Setting | Default | What it does |
@@ -444,7 +451,7 @@ work needs:
 2. MCP servers: none, unless the task type names them in `mcp_servers`. Your other servers and
    claude.ai connectors (mail, drive and the like) are never passed on.
 3. Skills: only the task type's own, written into the brief. The rest of your installed skills and
-   slash commands are switched off. The orchestrator gets the model-router rules the same way.
+   slash commands are switched off. The orchestrator gets no skill: its routing rules are part of the plan prompt.
 4. Settings: the project's Claude Code settings and CLAUDE.md load, but your own user settings do
    not, so your personal plugins, hooks and `~/.claude/CLAUDE.md` stay out of AOS sessions. Set
    `session_setting_sources` in config.json to `"user,project,local"` to include them.
@@ -477,7 +484,7 @@ These also ship, for other uses:
 
 | Skill | Used for |
 |---|---|
-| model-router | The orchestrator's planning, routing and briefing rules (its `references/media.md`, once the model-router-media skill, adds the rules for image, video, audio and 3D pipelines) |
+| model-router | Delegating and orchestrating from a session; AOS's own planner does not read it. Its `references/media.md`, once the model-router-media skill, covers image, video, audio and 3D pipelines |
 | model-optimizer | The optimizer agent (Reports, "Draw inferences and suggest optimizations") |
 | game-playtest-harness, release-triage | Not attached to a check: the play checks' and triage's own briefs hold the method and name the reference files to open when needed (kit pitfalls, ranking methods, fix-list layout). Attach them to an item for a hands-on playtest outside AOS's lane or a release go/no-go |
 | product-reviewer, qa-engineer | Hand-offs the skills above point to |
@@ -490,9 +497,10 @@ is cut between paragraphs or list items rather than pushing the others out, and 
 The headings cut short or left out are named with the path of the SKILL.md file to read on demand.
 A text-mode session still gets up to 6,000
 characters. Standalone workflow (the full gate, records, commits, report formats, audits) sits in the
-skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes whole only to task types that shape what a player
+skill's `references/` files, read on demand, and the brief says AOS's own rules win over a skill's process. The game's design brief goes only to task types that shape what a player
 meets (design, feature, ui, unity-scene, balance, writing, art and the play checks; a task type's own
-`"design_brief": true|false` overrides), and the rest get its path. The look instructions for pictures go
+`"design_brief": true|false` overrides), and the rest get its path; each gets the sections its type can use
+([game development](game-dev.md)). The look instructions for pictures go
 to types with graphics, look or browse commands, or image work (`"images": true|false` overrides).
 
 Claude Code sessions get each skill's text in their brief (with `lean_sessions` off, they get the
@@ -656,7 +664,7 @@ Housekeeping runs hourly:
 | `guard.deny_commands` | the built-in list | Commands no session may run: installs, downloads, Unity, system changes, `gh`, `ssh` and `scp`. See [Safety](safety.md) |
 | `guard.protect` | the built-in list | Paths a work item may not change: `.git`, `.aos`, Claude's settings, hooks, skills and agents, and `.mcp.json`. A change to one never merges on its own. See [Safety](safety.md) |
 | `guard.revert_generated` | `[".vscode/settings.json"]` | Files that tools rewrite by themselves. Before a session's work is committed, they are put back as on the base branch, unless the item claims them |
-| `skill_dir` | `"aos:model-router"` | The model-router skill that the orchestrator, briefs and reviews follow. `aos:model-router` is the copy bundled with AOS; a path points at another copy |
+| `skill_dir` | `"aos:model-router"` | No effect: no plan, brief or review reads this folder. The planner's routing rules are built into AOS. Kept for existing config files |
 | `training_doc` | `""` | The project's orchestrator training document. Empty: `.aos\records\RULES.md` if it exists, else `.aos\TRAINING.md`. Its "Briefs" section goes into every implementer brief |
 | `routing_log` | `"~/.claude/model-router/routing.log"` | One row per session, shared with the model-router skill. Empty turns it off |
 | `vision.model` | `claude-haiku-5-5` | The model the look command calls for factual checks of pictures |
