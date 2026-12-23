@@ -6,6 +6,8 @@ import subprocess
 import threading
 import time
 
+import psutil
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IDENT = ["-c", "user.name=aos", "-c", "user.email=aos@localhost"]
 
@@ -517,8 +519,9 @@ def release_worktree(repo, path, root, limit, branch=None, owner=None, kept=None
 
 def sweep_pool(repo, root, older_than=600):
     """Remove pool folders that are not ready (half parked or half taken) and were last touched more than
-    older_than seconds ago; a folder being parked right now is younger than that."""
-    n = 0
+    older_than seconds ago; a folder being parked right now is younger than that. Spare folders whose maker
+    is gone are removed too (sweep_spares)."""
+    n = sweep_spares(repo, root)
     for d in pool_dirs(root):
         try:
             with WT_ADMIN_LOCK:                     # files only, no child process: see take_parked
@@ -530,6 +533,194 @@ def sweep_pool(repo, root, older_than=600):
         shutil.rmtree(d, ignore_errors=True)
         n += 1
     return n
+
+
+# Spare folders: a ready pool folder made in the background from a fresh checkout, so a start seldom waits for a
+# full copy. It is built as _spare-<n>, a name that pool_dirs, take_parked and the pool limit never see, and is
+# moved to a _pool-<n> name and marked ready only when complete. _spare-<n>.lock beside it holds the maker's
+# pid and that of its git child; while either lives, sweep_spares leaves the folder alone however old it is.
+SPARE_PREFIX = "_spare-"
+
+
+def ready_count(repo, root):
+    """This repository's pool folders that carry the ready marker. Reads files only (and one rev-parse in repo)."""
+    mine, n = _common(repo), 0
+    for d in pool_dirs(root):
+        try:
+            gd = _read_gitdir(d)
+            n += os.path.exists(os.path.join(gd, POOL_MARK)) and _read_common(gd) == mine
+        except (OSError, ValueError):
+            pass
+    return n
+
+
+def _proc_id(pid):
+    try:
+        return {"pid": pid, "created": psutil.Process(pid).create_time()}
+    except (psutil.Error, TypeError, ValueError):
+        return {"pid": pid, "created": 0}
+
+
+def _alive(rec):
+    try:
+        return bool(rec.get("pid")) and abs(psutil.Process(rec["pid"]).create_time() - rec["created"]) < 1
+    except (psutil.Error, TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
+def _spare_live(lock):
+    """Whether the maker of a spare folder (or its git child) still runs. A lock file still being written is live."""
+    try:
+        with open(lock, encoding="utf-8") as f:
+            rec = json.load(f)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        try:
+            return time.time() - os.path.getmtime(lock) < 60
+        except OSError:
+            return False
+    return isinstance(rec, dict) and any(_alive(rec.get(k) or {}) for k in ("maker", "git"))
+
+
+def _drop_spare(repo, path):
+    """Remove a spare folder and its worktree entry, also one git left locked ("initializing") when it was cut."""
+    git(repo, "worktree", "remove", "-f", "-f", path, check=False)
+    shutil.rmtree(path, ignore_errors=True)
+    git(repo, "worktree", "unlock", path, check=False)
+    prune(repo)
+
+
+def sweep_spares(repo, root):
+    """Remove spare folders (and their lock files) whose maker and git child are both gone: an AOS that died or
+    restarted while making one. Returns how many folders went."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    n = 0
+    for name in names:
+        if not name.startswith(SPARE_PREFIX) or name.endswith(".lock"):
+            continue
+        path = os.path.join(root, name)
+        if _spare_live(path + ".lock"):
+            continue
+        _drop_spare(repo, path)
+        if not os.path.exists(path):
+            try:
+                os.remove(path + ".lock")
+            except OSError:
+                pass
+        n += 1
+    for name in names:                                   # a lock file whose folder never came
+        base = os.path.join(root, name[:-len(".lock")])
+        if name.startswith(SPARE_PREFIX) and name.endswith(".lock") and not os.path.exists(base) \
+                and not _spare_live(base + ".lock"):
+            try:
+                os.remove(base + ".lock")
+            except OSError:
+                pass
+    return n
+
+
+def _spare_copy(repo, path, ref, on_proc=None):
+    """The full checkout, detached. on_proc(p) gets the git process at once, so a shutdown can kill it."""
+    p = subprocess.Popen(["git", "worktree", "add", "-q", "--detach", path, ref], cwd=repo, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+    if on_proc:
+        on_proc(p)
+    out, err = p.communicate()
+    if p.returncode:
+        raise GitError(f"git worktree add failed in {repo}:\n{err.strip() or out.strip()}")
+
+
+def _tracked_size(repo, ref):
+    total = 0
+    for line in git(repo, "ls-tree", "-r", "-l", ref).splitlines():
+        size = line.split("\t", 1)[0].split()[-1]
+        total += int(size) if size.isdigit() else 0
+    return total
+
+
+def make_spare(repo, root, limit, ref="HEAD", on_proc=None):
+    """Add one ready pool folder made from a full checkout of ref. Returns (name, "") when one was added, else
+    ("", why) with nothing left behind: no folder, no worktree entry, no branch (the checkout is detached).
+    Refused as park_worktree is: Local Mode, no session limit, a full pool, less than 3 copies of room on the disk.
+    No lock is held during the copy; the move into the pool and the marker, written last, run under
+    _POOL_LOCK and WT_ADMIN_LOCK. on_proc: see _spare_copy."""
+    if in_local_mode(repo):
+        return "", "Local Mode"
+    if limit < 1:
+        return "", "the pool is off (no session limit)"
+    if len(pool_dirs(root)) >= limit:
+        return "", "the pool is full"
+    path = lock = None
+    try:
+        sweep_spares(repo, root)
+        if shutil.disk_usage(root).free < 3 * max(_tracked_size(repo, ref), 1 << 28):
+            return "", "less than 3 copies of room on the disk"
+        for i in range(1000):                            # the claim: the lock file is made only if it is not there
+            cand = os.path.join(root, SPARE_PREFIX + str(i))
+            if os.path.exists(cand):
+                continue
+            try:
+                fd = os.open(cand + ".lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                continue
+            path, lock = cand, cand + ".lock"
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"maker": _proc_id(os.getpid())}, f)
+            break
+        if not path:
+            return "", "no free spare folder name"
+
+        def started(p):
+            with open(lock, "w", encoding="utf-8") as f:
+                json.dump({"maker": _proc_id(os.getpid()), "git": _proc_id(p.pid)}, f)
+            if on_proc:
+                on_proc(p)
+        _spare_copy(repo, path, ref, started)
+        if _common(path) != _common(repo):
+            raise GitError("the new folder belongs to another repository")
+        if uses_lfs(path):
+            git(path, "lfs", "checkout", check=False)
+            if lfs_placeholders(path):
+                raise GitError("Git LFS files are missing from the checkout")
+        if git(path, "symbolic-ref", "-q", "HEAD", check=False).returncode == 0:
+            raise GitError("the checkout is on a branch, not detached")
+        if not _pristine(path):
+            raise GitError("not clean after the checkout")
+        size, link = _tree_stats(path)
+        if link:
+            raise GitError("a junction or symlink inside it")
+        if shutil.disk_usage(root).free < 3 * max(size, 1 << 28):
+            raise GitError("less than 3 copies of room on the disk")
+        with _POOL_LOCK:
+            have = pool_dirs(root)
+            if len(have) >= limit:
+                raise GitError("the pool filled while it was made")
+            used = {int(os.path.basename(d)[len(POOL_PREFIX):]) for d in have
+                    if os.path.basename(d)[len(POOL_PREFIX):].isdigit()}
+            dest = os.path.join(root, POOL_PREFIX + str(next(i for i in range(len(used) + 2) if i not in used)))
+            if os.path.exists(dest):
+                raise GitError("pool name taken")
+            with WT_ADMIN_LOCK:
+                git(repo, "worktree", "move", path, dest)
+                path = dest                              # a failure from here removes it under its new name
+                with open(os.path.join(_read_gitdir(dest), POOL_MARK), "w") as f:
+                    f.write("ready")
+        path = None
+        return os.path.basename(dest), ""
+    except (GitError, OSError, ValueError, StopIteration) as e:
+        return "", f"{type(e).__name__}: {str(e).strip()[:300]}"
+    finally:
+        if path:
+            _drop_spare(repo, path)
+        if lock and (not path or not os.path.exists(path)):
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
 
 
 def status_files(wt):

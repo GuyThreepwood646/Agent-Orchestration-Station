@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, testing, waves, wtsetup
+from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -71,6 +71,11 @@ SCHED_LOCK = threading.RLock()
 # New worktrees made at once, over every open repo: each can be a copy of gigabytes, and they share the disk.
 MAX_CHECKOUTS = 2
 CHECKOUT_TURNS = threading.BoundedSemaphore(MAX_CHECKOUTS)
+# Starts inside _checkout_turn (waiting for a turn or making their worktree), over every open repo. A spare
+# folder (spare_tick) is begun only while this is 0, and it never takes a turn, so a start never waits for it.
+_IN_CHECKOUT = [0]
+_IN_CHECKOUT_LOCK = threading.Lock()
+SPARE_RETRY_S = 600              # a spare folder that failed is tried again after this long, not at once
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 GUARD_HOOK_TIMEOUT = 60          # seconds Claude Code waits for the guard hook before it counts as failed
 GUARD_PROBE_TIMEOUT = 20         # seconds the one harmless call before a session start may take (a loaded machine)
@@ -1273,6 +1278,14 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self._handover = False
         self._crit_n = 0
         self._crit_lock = threading.Lock()
+        # Spare pool folders made in the background (spare_tick): one maker thread at a time, never counted in
+        # _critical(), so a restart does not wait for one; stop() kills its git child.
+        self._spare_lock = threading.Lock()    # the checks and the start of the maker thread, as one step
+        self._spare_thread = None
+        self._spare_proc = None
+        self._spare_retry_at = 0.0
+        self._spare_last_why = ""
+        self._last_spare_tick = 0.0
         self._closed = False       # stop() ended a run with work live or in flight: no new process may start
         self._feeds = {}           # prompts still being written to a CLI: token -> when to stop waiting for it
         self._finishing = set()    # session ids whose finish is running now (see unattended.orphan_tick)
@@ -1590,8 +1603,11 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             self.workspace.detach(self)
         self.stopped = True
         self._cancel_prep(None, "shutdown")    # starts still installing: killed, then given back and retried
+        spare = self._spare_proc
+        if spare is not None and spare.poll() is None:
+            Hardware.kill_tree(spare.pid)      # a spare folder's copy: its maker removes the half-made folder
         end = time.time() + 10
-        while self._prep and time.time() < end:
+        while (self._prep or (self._spare_thread and self._spare_thread.is_alive())) and time.time() < end:
             time.sleep(0.1)                    # they give back their worktree and row before the process ends
         self._stop_dev_servers()               # AOS's own children: they never outlive it
         if kill_sessions:
@@ -1651,6 +1667,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     self._last_autopilot = time.time()
                     self.autopilot()
                 self.maybe_auto_batch()
+                if time.time() - self._last_spare_tick > 10:
+                    self._last_spare_tick = time.time()
+                    self.spare_tick()
                 self._enforce_timeouts()
                 if time.time() - self._last_housekeeping > 3600:
                     self._last_housekeeping = time.time()
@@ -3638,15 +3657,21 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         changed. Nor does a parked folder (light=True): it is switched, not copied. Waiting is cancellable; the
         checkout itself is not, and what is no longer wanted once it is done goes no further."""
         turn = None if git_ops.is_lane(wt) or light else CHECKOUT_TURNS
-        while turn and not turn.acquire(timeout=0.3):
-            self._check_start(item, sid)
+        with _IN_CHECKOUT_LOCK:
+            _IN_CHECKOUT[0] += 1
         try:
-            with self._critical():
+            while turn and not turn.acquire(timeout=0.3):
                 self._check_start(item, sid)
-                yield
+            try:
+                with self._critical():
+                    self._check_start(item, sid)
+                    yield
+            finally:
+                if turn:
+                    turn.release()
         finally:
-            if turn:
-                turn.release()
+            with _IN_CHECKOUT_LOCK:
+                _IN_CHECKOUT[0] -= 1
         self._check_start(item, sid)
 
     @contextlib.contextmanager
@@ -3739,7 +3764,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 reused = False
                 wt_start = {"how": "lane"} if lane else {}
                 if not lane:
-                    with self._checkout_turn(item, sid, wt, light=True):
+                    with self._checkout_turn(item, sid, wt, light=True), self._slow("reuse", f"s{sid}"):
                         reused, why = git_ops.take_parked(self.repo, self.cfg.worktree_root, wt, branch, base_commit,
                                                           info=wt_start)
                     if why and why != "no parked folder":
@@ -3747,7 +3772,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     wt_start["how"] = "reused" if reused else "copied"
                     wt_start.setdefault("pool", "no parked folder")
                 if not reused:
-                    with self._checkout_turn(item, sid, wt):
+                    with self._checkout_turn(item, sid, wt), self._slow("copy", f"s{sid}"):
                         t_copy = time.perf_counter()
                         git_ops.add_worktree(self.repo, wt, branch, base_commit)
                         wt_start["copy_s"] = round(time.perf_counter() - t_copy, 2)
@@ -11896,6 +11921,79 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         except Exception as e:
             self.log("error", f"parking {path}: {e}")
         git_ops.remove_worktree(self.repo, path, branch, owner)
+
+    def spare_tick(self):
+        """Keep limits.spare_folders ready pool folders for this repository, made one at a time on a thread of
+        their own (git_ops.make_spare), so a start seldom waits for a full copy. Nothing is made while a start
+        is copying or waiting for its turn, while no item is queued or running, or after a failure until
+        SPARE_RETRY_S has passed. Returns why nothing was begun, or "" when a maker thread was started."""
+        if not self._spare_lock.acquire(blocking=False):
+            return "one is being made"
+        try:
+            return self._spare_check()
+        finally:
+            self._spare_lock.release()
+
+    def _spare_check(self):
+        want = int(self.cfg["limits"].get("spare_folders", 2) or 0)
+        lim = int(self.cfg["limits"].get("max_sessions") or 0)
+        if want < 1:
+            return "off"
+        if self.local_mode:
+            return "Local Mode"
+        if lim < 1:
+            return "the pool is off (no session limit)"
+        if self.stopped or self._draining or not self.cfg.trusted:
+            return "not open for work"
+        if self._spare_thread is not None and self._spare_thread.is_alive():
+            return "one is being made"
+        if time.time() < self._spare_retry_at:
+            return "waiting after a failure"
+        if _IN_CHECKOUT[0]:
+            return "a start is making its worktree"
+        if not self.store.query("SELECT 1 FROM work_items WHERE archived=0 AND status IN ('queued','running') LIMIT 1"):
+            return "no work queued or running"
+        root = self.cfg.worktree_root
+        if len(git_ops.pool_dirs(root)) >= lim:
+            return "the pool is full"
+        if git_ops.ready_count(self.repo, root) >= min(want, lim):
+            return "enough ready"
+        self._spare_thread = threading.Thread(target=self._make_spare, args=(root, lim), daemon=True,
+                                              name="spare-folder")
+        self._spare_thread.start()
+        return ""
+
+    def _make_spare(self, root, lim):
+        t = time.time()
+        base = self.cfg["base_branch"]
+        ref = base if git_ops.git(self.repo, "rev-parse", "-q", "--verify", f"{base}^{{commit}}",
+                                  check=False).returncode == 0 else "HEAD"
+        def keep(p):
+            self._spare_proc = p
+            if self.stopped:
+                Hardware.kill_tree(p.pid)          # stop() came first: no copy goes on past it
+        try:
+            with self._slow("spare", "spare"):
+                name, why = git_ops.make_spare(self.repo, root, lim, ref, on_proc=keep)
+        except Exception as e:
+            name, why = "", f"{type(e).__name__}: {e}"
+        self._spare_proc = None
+        if name:
+            self._spare_last_why = ""
+            self.log("engine", f"spare worktree folder {name} is ready ({round(time.time() - t)} s)")
+            return
+        self._spare_retry_at = time.time() + SPARE_RETRY_S
+        if why != self._spare_last_why and not self.stopped:
+            self._spare_last_why = why
+            self.log("engine", f"a spare worktree folder could not be made, tried again in "
+                               f"{SPARE_RETRY_S // 60} minutes: {why}")
+
+    def _slow(self, kind, who):
+        """TEMPORARY (aos/slowlog.py says what to remove): a snapshot of the PC when making a worktree is slow."""
+        return slowlog.watch(self.logs, kind, who, on=bool(self.cfg["slow_copy_log"]), log=lambda m: self.log("error", m),
+                             state=lambda: {"aos_sessions_running": len(self.procs),
+                                            "starts_making_worktrees": _IN_CHECKOUT[0],
+                                            "spare_running": bool(self._spare_thread and self._spare_thread.is_alive())})
 
     def _free_worktree(self, session, keep_branch):
         if session and session["worktree"]:
