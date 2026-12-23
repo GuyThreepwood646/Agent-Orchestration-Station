@@ -498,6 +498,8 @@ DEFAULTS = {
     "remote": {"name": "origin", "push": "off", "sync": "off"},
     # Where implementer worktrees go. Empty means "<repo parent>/<repo name>.worktrees".
     "worktree_root": "",
+    # TEMPORARY (aos/slowlog.py): record what the PC is doing when making a worktree takes over 2 minutes.
+    "slow_copy_log": True,
     # Run once per batch in the integration worktree. Empty means "no tests, merge directly".
     "test_command": "",
     # The old name of worktree_setup.install_command. Still read, so an older saved config works; a
@@ -1049,6 +1051,9 @@ DEFAULTS = {
     "targeted_test_timeout_minutes": 10,
     "limits": {
         "max_sessions": 6,
+        # Ready pool folders (_pool-<n>) kept in stock by making them in the background while work is queued or
+        # running, so a start seldom waits for a full copy. 0 turns it off. Counts within max_sessions.
+        "spare_folders": 2,
         "cpu_headroom_pct": 15,
         "ram_headroom_gb": 4.0,
         "vram_headroom_gb": 1.0,
@@ -1404,6 +1409,9 @@ def tidy(data):
         pl["turn_timeout_minutes"] = _number(pl.get("turn_timeout_minutes"), base["turn_timeout_minutes"], 1, 1440, float)
         if not isinstance(pl.get("stages"), dict):
             pl["stages"] = {}
+    lm = data.get("limits")
+    if isinstance(lm, dict) and "spare_folders" in lm:
+        lm["spare_folders"] = _number(lm["spare_folders"], DEFAULTS["limits"]["spare_folders"], 0, 64, int)
     bt = data.get("batch")
     if isinstance(bt, dict) and "conflict_rounds" in bt:
         bt["conflict_rounds"] = _number(bt["conflict_rounds"], DEFAULTS["batch"]["conflict_rounds"], 0, 20, int)

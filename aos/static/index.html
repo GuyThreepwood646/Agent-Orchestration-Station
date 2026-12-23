@@ -874,6 +874,7 @@
         <div class="gh"><h3>Sessions at once</h3><p>Your plans' rate limits and spend are the real ceiling.</p></div>
         <div class="gb">
           <div class="sf"><label class="sk" for="maxSess" title="Implementer sessions at once across all open repos. At 0, free CPU and RAM decide, within each provider's own limit">Max sessions</label><div class="sc"><input id="maxSess" class="n" type="number" min="0" max="64"><span class="su">0 lets the hardware decide</span></div></div>
+          <div class="sf"><label class="sk" for="spareFolders" title="Ready worktree folders made in the background while work is queued or running, so a new session seldom waits for a full copy of the project. They count within Max sessions">Spare folders</label><div class="sc"><input id="spareFolders" class="n" type="number" min="0" max="64"><span class="su">0 turns it off</span></div></div>
           <div class="sf"><label class="sk" for="revSlots" title="Reviews run in their own slots, so they never hold back implementer sessions">Review slots</label><div class="sc"><input id="revSlots" class="n" type="number" min="1" max="20"></div></div>
           <div class="sf top"><span class="sk" title="Sessions of one provider at once, across all repos">Per provider</span><div id="provCaps"></div></div>
         </div>
@@ -3569,6 +3570,7 @@ function loadCfgForms() {
   $("#revSpecRounds").value = c.review.spec_rounds ?? 2;
   setDirty(false); loadoutsView();
   $("#maxSess").value = c.limits.max_sessions;
+  $("#spareFolders").value = c.limits.spare_folders ?? 2;
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
     `<label>${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
   $("#revProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
@@ -4801,7 +4803,8 @@ $("#saveSimple").onclick = async () => {
                resume_retries: $("#revResume").checked, resume_limit: Math.max(0, +$("#revResumeLimit").value || 0),
                escalate_on: $("#revEscOn").value.split(",").map(x => x.trim().toLowerCase()).filter(Boolean),
                spec_rounds: Math.max(1, +$("#revSpecRounds").value || 2)};
-  c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0)};
+  c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0),
+              spare_folders: Math.max(0, Math.min(64, Math.round(+$("#spareFolders").value || 0)))};
   c.providers = structuredClone(c.providers);
   document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
   if (packsTouched) c.packs = [...document.querySelectorAll(".packSet")].filter(b => b.checked).map(b => b.value);

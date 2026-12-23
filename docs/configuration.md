@@ -524,6 +524,19 @@ part of the gated `guard` block, so a repo's own config cannot raise it until yo
   holds back implementer sessions. Provider limits (`providers.<name>.max_concurrent`) and
   `limits.max_sessions` count implementer sessions only. `max_sessions: 0` means no fixed cap: free
   CPU and RAM decide, within each provider's limit. Both are in Settings.
+- **Spare worktree folders** (`limits.spare_folders`, default 2, Settings: "Spare folders"). While any
+  item is queued or running, AOS keeps this many ready pool folders (`_pool-<n>`) by making a full
+  checkout in the background, one at a time per repository, so a new session switches a ready folder
+  (seconds) instead of waiting for a copy of the whole project. A spare is never begun while a start
+  is making its worktree or waiting for its turn, and a start never waits for a spare. It counts
+  within `max_sessions`, like a parked folder, and is refused as parking is: Local Mode, no session
+  limit, a full pool, or less than 3 copies of room on the disk. A failed spare is logged once and
+  tried again after 10 minutes. An idle project makes none. `0` turns it off.
+- **Slow copy log** (`slow_copy_log`, default on; temporary). When making a worktree (a full copy, a
+  reuse of a parked folder or a spare folder) is still running after 2 minutes, AOS records once what
+  the PC is doing: CPU, free memory, disk speed and latency, the busiest processes by name, Defender's
+  CPU and how long `git --version` takes. At most one record every 10 minutes, the newest 50 kept in
+  `.aos/logs/slow-copies.jsonl`, never sent anywhere. `false` turns it off.
 - **Reservations follow measured use.** Every few seconds AOS samples each session's CPU and RAM
   (including the tests and builds it runs). After 3 sessions of a provider and task type, new sessions
   reserve the measured average CPU x 1.5 and peak RAM x 1.25 instead of the task type's guess. The

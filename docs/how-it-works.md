@@ -43,6 +43,9 @@ Back to the [README](../README.md).
    to its own path and branch (a few seconds, no turn of the checkout limit) instead of a full checkout. A folder that is not
    perfectly clean afterwards, or any failure, means the old way: remove it and check out in full. Items sent back, resumed, failed or
    cancelled keep their own folder as before.
+   While work is queued or running, AOS also keeps `limits.spare_folders` (default 2) ready pool folders by making a full
+   checkout in the background, one at a time, never while a start is making its worktree; it is built under a `_spare-<n>`
+   name that no start takes and joins the pool only when complete ([Configuration](configuration.md#using-the-whole-machine)).
    At most two new worktrees are made at once over all open repositories, and only one worktree install runs at a
    time (a dev server's wait does not hold that turn). Cancel or Stop during it kills the install (a checkout
    under way is finished first), starts no session and gives the slot and worktree back; AOS shutting down
