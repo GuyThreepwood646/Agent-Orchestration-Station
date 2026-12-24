@@ -103,6 +103,11 @@ class App:
         from .telegram import Telegram
         self.telegram = Telegram(self)
 
+    def start_phone_dash(self, port):
+        """The dashboard on the owner's phone over Meshnet (off until it is turned on in Settings)."""
+        from .phonedash import PhoneDash
+        self.phone_dash = PhoneDash(self, port)
+
     def reopen_last(self):
         """Open the repos that were open when the app last stopped. Returns any that failed."""
         failed = []
@@ -257,6 +262,8 @@ class App:
         """Stop every repo's sessions and the services AOS started, so nothing is left running.
         handover=True (a dev reload): sessions and services keep running for the next worker to take
         over; the services are written to services.json for it."""
+        if getattr(self, "phone_dash", None):
+            self.phone_dash.stop()          # first, so the phone starts nothing while the rest stops
         for eng in list(self.engines.values()):
             try:
                 eng.stop(kill_sessions=not handover)

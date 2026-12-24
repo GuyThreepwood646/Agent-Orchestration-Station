@@ -41,6 +41,10 @@ def worker(a):
             print(f"AOS: could not open {a.repo}: {e}", file=sys.stderr)
     if not a.no_browser:
         webbrowser.open(f"http://127.0.0.1:{a.port}")
+    try:                        # last: the phone reaches nothing before the repos are open
+        app.start_phone_dash(a.port)
+    except Exception as e:      # this dashboard never depends on the phone's
+        print(f"AOS: the dashboard on the phone did not start: {e}", file=sys.stderr)
     handover = False
     try:
         serve(httpd, a.port)

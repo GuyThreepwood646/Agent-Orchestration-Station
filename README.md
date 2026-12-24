@@ -42,6 +42,8 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   [When agents need you](docs/how-it-works.md#when-agents-need-you)
 - **Phone control.** Pair a Telegram bot and approve plans, answer agents and run batches from anywhere.
   [Phone and voice](docs/phone-and-voice.md)
+- **Dashboard on your phone.** Open the full dashboard on your phone over NordVPN Meshnet, paired with a
+  code and reachable only from that phone. [Dashboard on your phone](docs/phone-and-voice.md#dashboard-on-your-phone-nordvpn-meshnet)
 - **Work without me.** One switch lets the orchestrator stand in for you while you are away: plans
   queue, batches merge, and failed items get another try.
   [Working on its own](docs/how-it-works.md#working-on-its-own)
@@ -300,7 +302,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Workspaces](docs/workspaces.md) | Several repositories as one product: members and roles, MAP.md, cross-member dependencies and contracts, change sets, landing, pushing a set together and Local Mode |
-| [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
+| [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, the dashboard on your phone over NordVPN Meshnet, read aloud, dictation and cloned voices |
 | [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
 | [Contributing](docs/contributing.md) | Dev mode and the terms for contributions |
