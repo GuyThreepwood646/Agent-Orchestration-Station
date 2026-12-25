@@ -164,6 +164,19 @@ AOS makes the firewall rule for you to run. It never runs it itself.
    (incognito) tab. It must not load. The private tab keeps the pairing out of this test.
 3. Close the private tab and turn Meshnet back on. The dashboard loads again.
 
+### How it looks on a phone
+
+On a narrow screen the dashboard has the same functions in a different arrangement:
+
+1. A sentence at the top says how many agents work, what waits, and how many things need you.
+2. The project's other controls (Repositories, Work without me, Merge and test, Clear finished, Restart AOS and
+   the rest) are under "More", each with a line saying what it does.
+3. Needs you comes first, each card under a plain heading. Suggestions you can ignore are folded under
+   "Show optional suggestions".
+4. Tables are lists of cards. "Details" or "All figures" opens the rest of a row, "Filter this list" shows the
+   filters, and "Show all" lists every row.
+5. Settings pages are picked from a list, and each setting's explanation is written under it.
+
 ### Add it to your home screen
 
 Use the browser's own option. In Chrome on Android, open the menu and choose "Add to Home screen".

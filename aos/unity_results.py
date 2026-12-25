@@ -29,6 +29,7 @@ MANIFEST = "entry.json"                      # written last inside an entry
 MAX_AGE_DAYS = 7
 MAX_BYTES = 3 * 1024 ** 3                    # all entries together; a full run with its pictures is about 0.5 GB
 BIG_FILE = 64 * 1024 ** 2                    # a named file above this counts by size and time, not content
+SHOWN = 5                                    # changed files named when a passing run is not kept
 LFS_HEAD = b"version https://git-lfs.github.com/spec/v1"
 
 # Environment variables that do not count. Anything not listed counts: a new one costs a rerun, never a wrong reuse.
@@ -228,17 +229,28 @@ def environment(project, worktree):
 
 
 def run_key(project, exe, graphics, args, worktree):
-    """The key of a run. Raises NoKey when this run cannot be compared."""
+    """(the key of a run, the project's content_ids). Raises NoKey when this run cannot be compared."""
     try:
         ref = outside_packages(project)
         if ref:
             raise NoKey(f"the package {ref} is outside the project's Packages folder")
         st = os.stat(exe)
+        ids = content_ids(project)
         parts = [VERSION, os.path.normcase(os.path.abspath(exe)), st.st_size, st.st_mtime_ns, bool(graphics),
-                 arguments(args, project), environment(project, worktree), sorted(content_ids(project).items())]
+                 arguments(args, project), environment(project, worktree), sorted(ids.items())]
     except (OSError, ValueError) as e:
         raise NoKey(f"something could not be read ({type(e).__name__}: {e})")
-    return hashlib.sha256(json.dumps(parts).encode("utf-8", "surrogatepass")).hexdigest()
+    return hashlib.sha256(json.dumps(parts).encode("utf-8", "surrogatepass")).hexdigest(), ids
+
+
+def changes(old, new):
+    """What differs between two content_ids, for the output: the first few files and how many more."""
+    names = [f"{p} ({'new' if p not in old else 'removed' if p not in new else 'changed'})"
+             for p in sorted(old.keys() | new.keys()) if old.get(p) != new.get(p)]
+    if not names:
+        return "a file that an argument or a variable names, or the Unity build, changed during the run"
+    more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
+    return "the project's files changed during the run: " + ", ".join(names[:SHOWN]) + more
 
 
 # ------------------------------------------------------------------ results and evidence
@@ -312,7 +324,7 @@ class Share:
         if any(inside(project, d) for d in (self.scratch, self.evidence)):
             raise NoKey("the project is inside the scratch folder")
         self.store = os.path.join(os.path.dirname(os.path.abspath(logs)), STORE)
-        self.key = self.make_key()
+        self.key, self.ids = self.make_key()
         self.dir = os.path.join(self.store, self.key)
 
     def make_key(self):
@@ -377,9 +389,10 @@ class Share:
             self.drop()
             return ""
         try:
-            if self.make_key() != self.key:
+            key, ids = self.make_key()
+            if key != self.key:
                 self.drop()
-                return "Not kept for other sessions: the project's files changed during the run."
+                return f"Not kept for other sessions: {changes(self.ids, ids)}."
             return self.save(base, counts, log)
         except (NoKey, OSError, ValueError) as e:
             self.drop()

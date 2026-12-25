@@ -45,8 +45,7 @@ function wzStartHtml(st) {
 }
 
 function wzDrivesHtml(drives, need) {
-  return (drives || []).map(d => wzBtn(`${d.path} ${d.free_gb} GB free${d.system ? " (system drive)" : ""}`, "drive", {path: d.path})
-    + (d.free_gb < need ? ` <span class="warn">low space</span>` : "")).join(" ");
+  return (drives || []).map(d => wzBtn(`${d.path} ${d.free_gb} GB free${d.system ? " (system drive)" : ""}${d.free_gb < need ? ", low space" : ""}`, "drive", {path: d.path})).join(" ");
 }
 
 /* ---- Basics ---- */
@@ -132,12 +131,17 @@ function wzTurnsHtml(d, state) {
 // The status line and the actions above the composer.
 function wzStageBarHtml(d, state, result) {
   const id = d.id;
-  let h = `<div class="wzRow"><b role="status">${WZ_STATUS[state]}</b>`;
+  const checks = (result && result.problems && result.problems.length ? result.problems : d.checks) || [];
+  // What still has to be fixed is said before the button that approves the stage.
+  const wrong = checks.some(c => c && c.level === "error");
+  const said = wzChecksHtml(checks, result && result.warnings)
+    + (wrong && state !== "working" ? `<div class="muted">The stage cannot be approved while an error is left.</div><div>${wzBtn("Ask it to fix these", "fix", {}, true)}</div>` : "");
+  let h = `<div class="wzRow"><b role="status">${WZ_STATUS[state]}</b>${wrong ? `</div>${said}<div class="wzRow">` : ""}`;
   if (state === "working") h += wzBtn("Stop", "stop");
   else if (state === "approved" || state === "skipped") h += wzBtn("Reopen", "reopen", {stage: id});
   else {
     if (state === "todo") h += wzBtn("Start this stage", "start", {}, true);
-    else h += wzBtn("Approve", "approve", {stage: id}, state === "ready");
+    else h += wzBtn("Approve this stage", "approve", {stage: id}, state === "ready");
     if (d.capped) h += wzBtn("Continue", "say", {text: "Continue."}, true);
     if (d.optional) h += wzBtn("Skip this stage", "skip", {stage: id});
   }
@@ -151,11 +155,9 @@ function wzStageBarHtml(d, state, result) {
     h += `<div class="warn">${esc(p.why || p.reason || "The provider is not available now.")} Your message is kept and sent by itself.</div>`
       + (p.text ? `<div class="muted">Kept: ${esc(p.text)}</div>` : "");
   }
-  const checks = (result && result.problems && result.problems.length ? result.problems : d.checks) || [];
-  h += wzChecksHtml(checks, result && result.warnings);
+  if (!wrong) h += said;
   if (result && result.conflict) h += `<div class="warn">You edited this file and the plan has a newer draft. Which do you keep?</div>`
     + `<div class="wzRow">${wzBtn("Keep the draft", "keep", {stage: id, keep: "draft"}, true)}${wzBtn("Keep my edit", "keep", {stage: id, keep: "mine"})}</div>`;
-  if (checks.some(c => c && c.level === "error") && state !== "working") h += `<div>${wzBtn("Ask it to fix these", "fix", {}, true)}</div>`;
   return h;
 }
 function wzCheckLine(c) { return typeof c === "string" ? c : `${c.level}: ${[c.doc, c.where].filter(Boolean).join(" ")}: ${c.text}`; }
@@ -380,7 +382,7 @@ function wzDraw() {
     if (WZ.built !== view) {
       WZ.built = view; main._html = null;
       main.innerHTML = `<div class="wzStage"><section><h2>Conversation</h2><div id="wzTurns"></div><div id="wzBar"></div>
-        <label class="wzField">Your message<textarea id="wzSay" rows="3" placeholder="Type your answer. Ctrl+Enter sends."></textarea></label>
+        <label class="wzField">Your message<textarea id="wzSay" rows="3" placeholder="Type your answer${PHONE.matches ? "" : ". Ctrl+Enter sends"}."></textarea></label>
         <div class="wzRow"><button type="button" class="b primary" data-wz="send" id="wzSend">Send</button><label>Attach files <input type="file" id="wzAttach" multiple></label></div></section>
         <section><h2>Draft</h2><div id="wzDocs"></div></section></div>`;
     }
