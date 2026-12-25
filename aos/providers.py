@@ -962,6 +962,11 @@ below you may use:
 {items}"""
 
 CONSULT_OPTIONS = {
+    "contract": """- approve: the item may change the contract it is held for: the description calls for the change, or
+  its files only happen to include the contract's, and the parts that use the contract will still work or are
+  covered by other items. Say in "reason" what you checked.
+- ask_user: the change goes against something the user decided or agreed (their plan documents included),
+  breaks parts that no item covers, or you cannot tell. The item then waits for the user; say why in "reason".""",
     "question": """- answer: you can settle the agent's question from the code, the training document or the goal.
   Put the answer in "answer", as an instruction the agent can act on.
 - restore: the agent is held up only because files must go back to how they are on the base branch

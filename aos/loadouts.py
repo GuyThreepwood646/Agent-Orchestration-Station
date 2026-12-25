@@ -1,9 +1,9 @@
 """Task loadouts: named snapshots of the routing settings.
 
-A loadout holds only how work is routed: each task type's default tier, tiers and skills, the
-orchestrator's and reviewer's provider, model and effort, whether review is on, and which task types plans
-use. Everything that goes in or out passes through clean(), so a hand-edited config or pasted JSON can
-never set anything else.
+A loadout holds only how work is routed: each task type's default tier, tiers and skills, the provider,
+model and effort of the orchestrator, reviewer, optimizer and planning stages, whether review is on, and
+which task types plans use. Everything that goes in or out passes through clean(), so a hand-edited config
+or pasted JSON can never set anything else.
 """
 import unicodedata
 
@@ -32,6 +32,14 @@ def _route(v):
     return out
 
 
+def _stage(v):
+    """A planning stage's own choice. It may name only some of the keys: the stage's defaults fill the rest."""
+    out = {k: v[k] for k in ("provider", "model") if isinstance(v.get(k), str) and v[k]} if isinstance(v, dict) else {}
+    if isinstance(v, dict) and v.get("effort") in EFFORTS:
+        out["effort"] = v["effort"]
+    return out
+
+
 def clean(settings):
     """settings reduced to the fields a loadout holds, each of the right type. A field that is missing or
     malformed is left out, and apply leaves what it would have set alone."""
@@ -56,6 +64,8 @@ def clean(settings):
         out["task_types"] = types
     if _route(s.get("orchestrator")):
         out["orchestrator"] = _route(s["orchestrator"])
+        if isinstance(s["orchestrator"].get("consult_model"), str):
+            out["orchestrator"]["consult_model"] = s["orchestrator"]["consult_model"]
     rv = s.get("review")
     if isinstance(rv, dict):
         r = _route(rv)
@@ -63,6 +73,16 @@ def clean(settings):
             r = dict(enabled=rv["enabled"], **r)
         if r:
             out["review"] = r
+    op = s.get("optimizer")
+    if isinstance(op, dict):
+        r = _route(op)
+        if isinstance(op.get("same_as_orchestrator"), bool):
+            r = dict(same_as_orchestrator=op["same_as_orchestrator"], **r)
+        if r:
+            out["optimizer"] = r
+    pl = s.get("planning")
+    if isinstance(pl, dict) and isinstance(pl.get("stages"), dict):
+        out["planning"] = {"stages": {k: _stage(v) for k, v in pl["stages"].items() if _stage(v)}}
     pt = s.get("plan_types")
     if isinstance(pt, dict):
         p = {k: _strings(pt.get(k)) for k in ("include", "exclude") if _strings(pt.get(k)) is not None}
@@ -88,6 +108,118 @@ def dropped_fields(settings, prefix="settings"):
     return walk(settings, clean(settings), prefix)
 
 
+def _routes(settings):
+    """(path, route) of every model choice in settings, cleaned or not."""
+    def sub(v, k):
+        v = v.get(k) if isinstance(v, dict) else None
+        return v if isinstance(v, dict) else {}
+    for name in sub(settings, "task_types"):
+        for t, r in sub(sub(sub(settings, "task_types"), name), "tiers").items():
+            yield f"task_types.{name}.tiers.{t}", r
+    for sect in ("orchestrator", "review", "optimizer"):
+        yield sect, sub(settings, sect)
+    for name, r in sub(sub(settings, "planning"), "stages").items():
+        yield f"planning.stages.{name}", dict({"provider": "claude"}, **r) if isinstance(r, dict) else r
+
+
+def check(settings, data, offered=None):
+    """ValueError when settings name an effort that does not exist, or a model its provider does not offer.
+    offered: {provider: {"models": [{"id", "efforts"}], "error"}} as ModelCatalog.get returns it. A model this
+    config already uses is accepted. Returns warnings for providers whose list could not be read; a provider that
+    is not configured is left to apply(), which skips it."""
+    used = {(r.get("provider"), r.get("model")) for _, r in _routes(data) if isinstance(r, dict)}
+    wrong, unread = [], {}
+    for path, r in _routes(settings):
+        if not isinstance(r, dict):
+            continue
+        name, model, effort = r.get("provider"), r.get("model"), r.get("effort")
+        if effort not in (None, "", *EFFORTS):
+            wrong.append(f"{path}: there is no effort '{effort}'")
+        prov = data["providers"].get(name) if isinstance(name, str) else None
+        if not prov or not isinstance(model, str) or not model:
+            continue
+        got = (offered or {}).get(name) or {}
+        listed = {m["id"]: m.get("efforts") for m in got.get("models") or []}
+        for m in (prov.get("models") or []) + (DEFAULTS["providers"].get(name, {}).get("models") or []):
+            listed.setdefault(m, None)
+        live = prov.get("models_cmd", DEFAULTS["providers"].get(name, {}).get("models_cmd"))
+        if model in listed:
+            if listed[model] and effort in EFFORTS and effort not in listed[model]:
+                wrong.append(f"{path}: {model} does not take the effort '{effort}'")
+        elif (name, model) in used:
+            pass
+        elif not listed or (live and (got.get("error") or not got.get("models"))):
+            if offered is not None:
+                unread[name] = got.get("error") or "it lists none"
+        else:
+            wrong.append(f"{path}: {name} does not offer the model '{model}'")
+    if wrong:
+        more = f"; and {len(wrong) - 5} more" if len(wrong) > 5 else ""
+        raise ValueError("nothing was changed: " + "; ".join(wrong[:5]) + more)
+    return [f"the {n} models could not be checked ({why}): they are used as written" for n, why in unread.items()]
+
+
+# AOS: Researched. The model and effort chosen for each tier (cheap, mid, top) from benchmarks, prices, user
+# reports and AOS's own records, on the date below; docs/configuration.md has the reasons. "sonnet medium" is
+# a Claude model and its effort; an Antigravity model's name already carries its level.
+RESEARCHED_ON = "2026-12-24"
+_CLAUDE = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6", "opus": "claude-opus-5-6",
+           "opus-5.5": "claude-opus-5-5"}
+RESEARCHED = {
+    "feature":           ("haiku high", "sonnet medium", "opus high"),
+    "bugfix":            ("haiku medium", "sonnet medium", "opus high"),
+    "tests":             ("haiku high", "sonnet medium", "opus high"),
+    "refactor":          ("sonnet low", "opus low", "opus high"),
+    "design":            ("sonnet medium", "opus medium", "opus xhigh"),
+    "docs":              ("haiku medium", "sonnet low", "opus low"),
+    "trivial":           ("haiku medium", "sonnet low", "opus low"),
+    "visual-check":      ("gemini-4-neon-medium", "opus low", "opus high"),
+    "feature-review":    ("sonnet medium", "opus low", "opus high"),
+    "code-review":       ("haiku medium", "sonnet medium", "opus high"),
+    "security-review":   ("sonnet medium", "opus low", "opus high"),
+    "research":          ("gemini-helium-high", "gemini-4-neon-high", "opus low"),
+    "survey":            ("haiku high", "sonnet medium", "opus low"),
+    "creative-writing":  ("gemini-4-neon-high", "opus-5.5 medium", "opus-5.5 high"),
+    "storyboard":        ("sonnet medium", "gemini-4-neon-high", "opus high"),
+    "audio":             ("sonnet medium", "opus low", "opus high"),
+    "asset-3d":          ("sonnet medium", "opus medium", "opus high"),
+    "vgac":              ("haiku medium", "sonnet medium", "opus high"),
+    "debugging":         ("sonnet low", "sonnet medium", "opus xhigh"),
+    "ui":                ("haiku high", "sonnet medium", "opus high"),
+    "e2e":               ("haiku high", "sonnet medium", "opus high"),
+    "migration":         ("sonnet medium", "opus low", "opus high"),
+    "dependency":        ("haiku medium", "sonnet medium", "opus high"),
+    "unity-scene":       ("sonnet medium", "opus medium", "opus high"),
+    "unity-editor":      ("sonnet medium", "opus medium", "opus high"),
+    "build-config":      ("haiku medium", "sonnet medium", "opus high"),
+    "balance":           ("sonnet medium", "opus medium", "opus high"),
+    "copy":              ("haiku medium", "sonnet medium", "opus-5.5 medium"),
+    "integration-check": ("sonnet medium", "opus low", "opus high"),
+    "playtest":          ("sonnet medium", "opus medium", "opus high"),
+    "scene-check":       ("sonnet medium", "opus low", "opus high"),
+    "pillar-review":     ("sonnet medium", "opus low", "opus high"),
+    "triage":            ("sonnet medium", "opus low", "opus high"),
+}
+RESEARCHED_STAGES = {"quick": "opus medium", "explore": "sonnet medium", "brief": "sonnet medium",
+                     "product": "opus medium", "look": "opus medium", "technical": "opus medium",
+                     "epics": "opus medium", "ready": "opus medium", "epic": "opus medium", "change": "opus medium"}
+
+
+def _pick(text):
+    model, _, effort = text.partition(" ")
+    if not effort:
+        return {"provider": "antigravity", "model": model}
+    return {"provider": "claude", "model": _CLAUDE[model], "effort": effort}
+
+
+def _researched():
+    """Models and efforts only: it names no default tier, skills, review switch or plan types, so those stay."""
+    return {"task_types": {n: {"tiers": {t: _pick(x) for t, x in zip(TIERS, row)}} for n, row in RESEARCHED.items()},
+            "orchestrator": _pick("opus medium"), "review": _pick("sonnet medium"),
+            "optimizer": dict(same_as_orchestrator=True, **_pick("opus medium")),
+            "planning": {"stages": {n: _pick(x) for n, x in RESEARCHED_STAGES.items()}}}
+
+
 def _builtins():
     """Computed from DEFAULTS each time, never stored."""
     takes_effort = {n for n, p in DEFAULTS["providers"].items() if p.get("effort_args")}
@@ -102,6 +234,8 @@ def _builtins():
         return s
 
     return {
+        "AOS: Researched": (f"The model and effort that suited each kind of work best on {RESEARCHED_ON}, from benchmarks, "
+                            "prices, user reports and AOS's own records. Changes models and efforts only", _researched()),
         "AOS: Defaults": ("The shipped routing", make(lambda t: t, None)),
         "AOS: Budget": ("Every task type starts on its cheap tier, at low effort",
                         make(lambda t: "cheap", "low")),
@@ -140,6 +274,20 @@ def check_name(name):
 def same_name(stored, name):
     """The stored name equal to name ignoring case, or None."""
     return next((n for n in stored if n.casefold() == name.casefold()), None)
+
+
+def before_apply(data, name):
+    """(name, settings) to keep the current choices under before loadout name replaces them, or None when one of
+    the user's loadouts already holds exactly these."""
+    now, stored = capture(data), data.get("loadouts") or {}
+    if any(isinstance(e, dict) and clean(e.get("settings")) == now for e in stored.values()):
+        return None
+    base = "Before " + name.removeprefix(BUILTIN_PREFIX)
+    out, n = base[:MAX_NAME].strip(), 1
+    while same_name(stored, out):
+        n += 1
+        out = f"{base[:MAX_NAME - len(str(n)) - 1].strip()} {n}"
+    return out, now
 
 
 def parse_import(obj, name=None):
@@ -182,6 +330,7 @@ def apply(data, settings, installed_skills, providers):
             return
         for k in ROUTE_KEYS:
             put(target, k, route.get(k), f"{path}.{k}")
+        return True
 
     types = dict(data.get("task_types") or {})
     for name, want in settings.get("task_types", {}).items():
@@ -203,14 +352,26 @@ def apply(data, settings, installed_skills, providers):
             put(tt, "skills", [s for s in want["skills"] if s in installed_skills], f"task_types.{name}.skills")
     new["task_types"] = types
 
-    for sect in ("orchestrator", "review"):
+    for sect in ("orchestrator", "review", "optimizer"):
         want = settings.get(sect)
         if not want:
             continue
         cur = new[sect] = dict(data.get(sect) or {})
-        if "enabled" in want:
-            put(cur, "enabled", want["enabled"], f"{sect}.enabled")
-        put_route(cur, _route(want), sect)
+        for k in ("enabled", "same_as_orchestrator"):
+            if k in want:
+                put(cur, k, want[k], f"{sect}.{k}")
+        if put_route(cur, _route(want), sect) and "consult_model" in want:
+            put(cur, "consult_model", want["consult_model"], f"{sect}.consult_model")
+    if "planning" in settings:                      # the whole table: a stage it does not name goes back to its default
+        cur = new["planning"] = dict(data.get("planning") or {})
+        want, stages = settings["planning"]["stages"], dict(cur.get("stages") or {})
+        cur["stages"] = stages
+        for k in sorted(set(stages) | set(want)):
+            pname = (want.get(k) or {}).get("provider")
+            if pname and pname not in providers:
+                warnings.append(f"planning.stages.{k}: provider '{pname}' is not configured, so it is left as it is")
+            else:
+                put(stages, k, want.get(k), f"planning.stages.{k}")
     if "plan_types" in settings:
         cur = new["plan_types"] = dict(data.get("plan_types") or {})
         for k, v in settings["plan_types"].items():

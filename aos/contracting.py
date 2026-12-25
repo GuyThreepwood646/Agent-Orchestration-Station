@@ -6,7 +6,7 @@ What is stored, and where:
 - <repo>/.aos/contracts.json: the contracts (contracts.load / save), read again only when the file changed.
 - <repo>/.aos/records/contracts/<slug>.md: each contract's doc, committed with the records.
 - kv contracts:dropped: JSON list of candidate names the user dropped (the survey's kv survey:candidates stays as is).
-- kv contract_ok:<item id>: JSON list of contract names the user approved a change to for that item.
+- kv contract_ok:<item id>: JSON list of contract names approved for a change by that item and its later attempts.
 - kv contracts:plan_warning: JSON {"ts", "items", "problems"} for the latest plan that still broke the contracts.
 - kv plan_sid:<item id>: the orchestrator session that planned the item (only written when contracts exist), so a
   reviewer is told about the other items of the same plan.
@@ -336,11 +336,18 @@ class ContractMixin:
 
     # ---------------------------------------------------------------- approval
     def _approve_needed(self, item):
-        """The names of the approve contracts the item's claim touches that the user has not approved for it."""
+        """The names of the approve contracts the item's claim touches that are not approved for it. A report item
+        changes no files, so it needs none. An approval holds for every later attempt at the same work: a retry
+        asks only about a contract its earlier attempts were not approved for."""
+        if self.is_report(item):
+            return []
         items = self.contracts_list() + self._workspace_views()[0]
         if not items:
             return []
-        ok = set(self._kv_json(f"contract_ok:{item['id']}", []))
+        ok, at = set(), item
+        while at:
+            ok.update(self._kv_json(f"contract_ok:{at['id']}", []))
+            at = self.store.get("work_items", at["parent_id"]) if at["parent_id"] else None
         return [c["name"] for c in C.needs_approval(items, item["files"] or []) if c["name"] not in ok]
 
     def contract_hold(self, item):
@@ -348,14 +355,16 @@ class ContractMixin:
         need = self._approve_needed(item)
         return ("your approval to change contract " + ", ".join(need) + " (Needs you)") if need else ""
 
-    def contract_approve(self, iid):
+    def contract_approve(self, iid, names=None, by=""):
+        """names: only these contracts (None: every one the item is held for). by: who approved, when not you."""
         item = self.store.get("work_items", iid)
         if not item:
             raise ValueError("no such item")
         have = self._kv_json(f"contract_ok:{iid}", [])
-        self.store.kv_set(f"contract_ok:{iid}", json.dumps(list(dict.fromkeys(have + self._approve_needed(item)))))
-        self.store.update("work_items", iid, notes="Contract change approved.")
-        self.log("contracts", f"#{iid}: change to its contracts approved")
+        self.store.kv_set(f"contract_ok:{iid}", json.dumps(list(dict.fromkeys(
+            have + (self._approve_needed(item) if names is None else names)))))
+        self.store.update("work_items", iid, notes=f"Contract change approved{' by ' + by if by else ''}."[:500])
+        self.log("contracts", f"#{iid}: change to its contracts approved{' by ' + by if by else ''}"[:400])
         return {"ok": True}
 
     def contract_refuse(self, iid):
@@ -386,7 +395,7 @@ class ContractMixin:
         items = self.contracts_list() + self._workspace_views()[0]
         if items:
             for it in self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY id"):
-                need = self._approve_needed(it)
+                need = self._approve_needed(it) if it["id"] not in self.consulting else []
                 if need:
                     kinds = {c["name"]: c["kind"] for c in items}
                     out.append({"who": f"#{it['id']} {it['title']}", "key": f"ca{it['id']}", "kind": "contract_approve",

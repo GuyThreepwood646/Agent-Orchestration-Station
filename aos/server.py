@@ -733,16 +733,17 @@ def make_handler(app, port, phone=None, address=""):
                 m = re.match(r"^/api/loadouts/(save|apply|rename|delete|import)$", p)
                 if m:
                     cfg, rev, act = eng.cfg, b.get("_base_rev"), m.group(1)
+                    catalog = app.models.get if hasattr(app, "models") else None     # what each provider offers
                     if act == "save":
                         r = cfg.loadout_save(b.get("name"), b.get("about", ""), bool(b.get("overwrite")), rev)
                     elif act == "apply":
-                        r = cfg.loadout_apply(b.get("name"), bool(b.get("dry_run")), rev)
+                        r = cfg.loadout_apply(b.get("name"), bool(b.get("dry_run")), rev, catalog)
                     elif act == "rename":
                         r = cfg.loadout_rename(b.get("name"), b.get("new_name"), rev)
                     elif act == "delete":
                         r = cfg.loadout_delete(b.get("name"), rev)
                     else:
-                        r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev)
+                        r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev, catalog)
                     return self._send(200, dict(r or {}, ok=True))
                 if p == "/api/plan":
                     eng.plan(b["goal"])

@@ -872,7 +872,7 @@
         </div>
       </div>
       <div class="grp" id="loadoutSec">
-        <div class="gh"><h3>Loadouts <span class="info" tabindex="0" role="img" aria-label="A loadout holds the provider, model, effort and skills of each task type, and the orchestrator and review settings. AOS: loadouts are built in and read-only." data-tip="A loadout holds the provider, model, effort and skills of each task type, and the orchestrator and review settings. AOS: loadouts are built in and read-only."></span></h3><p>Saved sets of model choices. Apply shows what would change before it switches.</p></div>
+        <div class="gh"><h3>Loadouts <span class="info" tabindex="0" role="img" aria-label="A loadout holds the provider, model, effort and skills of each task type, and the models of the orchestrator, reviewer, optimizer and planning stages. AOS: loadouts are built in and read-only." data-tip="A loadout holds the provider, model, effort and skills of each task type, and the models of the orchestrator, reviewer, optimizer and planning stages. AOS: loadouts are built in and read-only."></span></h3><p>Saved sets of model choices. Apply shows what would change before it switches, and keeps your current choices as a loadout so you can go back.</p></div>
         <div class="gb">
           <div class="sf top"><label class="sk" for="loPick">Loadout</label>
             <div class="stack"><div class="sc"><select id="loPick"></select><button class="b" id="loApply" title="See what this loadout would change, then switch to it">Apply</button></div>
@@ -5073,10 +5073,11 @@ async function loApply() {
     ? `<table><tr><th>Setting</th><th>Now</th><th>After</th></tr>${ch.map(c => `<tr><td class="mono">${esc(c.path)}</td><td class="mono">${esc(loFmt(c.before))}</td><td class="mono">${esc(loFmt(c.after))}</td></tr>`).join("")}</table>`
     : `<div class="muted">Applying it changes nothing: the settings already match.</div>`;
   const warn = w.length ? `<div><b>Not applied, or changed differently</b><ul>${w.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
-  if (!(await loDialog(`Apply "${name}"`, table + warn, ch.length ? "Apply" : ""))) return;
+  const kept = ch.length && j.previous ? `<div class="muted">Your current choices are kept as the loadout "${esc(j.previous)}". Apply that one to go back.</div>` : "";
+  if (!(await loDialog(`Apply "${name}"`, kept + table + warn, ch.length ? "Apply" : ""))) return;
   try {
     const r = await loPost("/api/loadouts/apply", {name, dry_run: false});
-    loShowNote(`Applied ${name}.`, r.warnings || w); toast(`Applied ${name}.`);
+    loShowNote(`Applied ${name}.${r.previous ? ` The choices before it are kept as "${r.previous}".` : ""}`, r.warnings || w); toast(`Applied ${name}.`);
   } catch (e) {}
 }
 async function loSaveAs() {

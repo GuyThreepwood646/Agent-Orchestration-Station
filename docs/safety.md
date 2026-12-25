@@ -94,7 +94,8 @@ Pushing is off in Local Mode. See [Pushing and syncing](how-it-works.md#pushing-
   to the file asks again.
 - **Work without me** (top bar, or /away on the phone) lets the orchestrator decide for you; see
   [Working on its own](how-it-works.md#working-on-its-own).
-- A contract marked `approve` holds its items until you approve them, in Work without me too.
+- A contract marked `approve` holds its items until you approve them. In Work without me the orchestrator may
+  approve them for you, and leaves to you what goes against something you decided. Protected files stay yours.
 - **Pause** (top bar) lets running sessions finish but starts no new session, review or automatic
   batch. **Approve all proposed**, **Edit** (proposed or queued items), **Diff** and **Review again**
   (items in review) are on the Work tab; **New orchestrator** (a handover to a fresh orchestrator) is

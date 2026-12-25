@@ -474,9 +474,21 @@ class PlanLifeMixin:
         line = (added or gone or [""])[0].strip()
         return f". {'It now says' if added else 'Gone'}: {line[:160]}" if line else ""
 
+    def _life_unfit(self, w, path):
+        """What the checks find wrong with the repository's text of a document, for the drift card; "" when nothing.
+        It never stops Take the change in: the text is in the repository already, and the user decides."""
+        docs = {rel: _load(self.repo, rel) for rel in PLAN_DOCS}
+        bad = [c for c in planform.check({k: v for k, v in docs.items() if v is not None}, w["path"], w["depth"], "change")
+               if c["level"] == "error" and c["doc"] == path]
+        if not bad:
+            return ""
+        more = f" (and {len(bad) - 2} more)" if len(bad) > 2 else ""
+        return (" The plan checks find: " + "; ".join(f"{c['where']} {c['text']}".strip()[:120] for c in bad[:2]) + more
+                + ". You can still take it in; the next change to the plan has to put that right.")
+
     def life_drift(self, path, action, built=False):
         """Take the change in (the repository's text becomes the approved one) or put the approved one back.
-        built: merged work made the change, so it is taken in whatever the checks say."""
+        built: merged work made the change."""
         self._need_trust()
         w = self.wizard_record()
         if path not in self.life_drifted(w):
@@ -484,14 +496,10 @@ class PlanLifeMixin:
         home = self.plan_home
         if action == "take":
             text = _load(self.repo, path)
-            docs = {rel: _load(self.repo, rel) for rel in PLAN_DOCS}
-            bad = [c for c in planform.check({k: v for k, v in docs.items() if v is not None}, w["path"], w["depth"], "change")
-                   if c["level"] == "error" and c["doc"] == path]
-            if bad and not built:
-                raise ValueError(f"{path} would not pass the checks, so it is not taken in: "
-                                 + "; ".join(f"{c['where']} {c['text']}"[:120] for c in bad[:3]))
             old = self._life_approved_text(path)
-            if not built:                      # committed, so that work started from now on sees it
+            # Committed, so that work started from now on sees it. A change that is committed already needs no
+            # turn in the main checkout, so a running batch does not refuse it.
+            if git_ops.git(self.repo, "status", "--porcelain", "--", path, check=False).stdout.strip():
                 self._life_put("take in", path, text)
             if path == planstages.PRODUCT and old:
                 affected = self.life_affected(old, text)
@@ -525,7 +533,8 @@ class PlanLifeMixin:
         for path in self.life_drifted(w):
             if path in planstages.LIVING and self._life_by_hand.get(path) != _hash(_load(self.repo, path) or ""):
                 continue                     # the tick has yet to look whether the build made this change
-            out.append(card("wizard_drift", "wd" + path, w["created"], f"{path} was changed outside the plan{self._life_changed_line(path)}",
+            out.append(card("wizard_drift", "wd" + path, w["created"], f"{path} was changed outside the plan{self._life_changed_line(path)}"
+                            + self._life_unfit(w, path),
                             ("take", "Take the change in"), ("restore", "Put the approved one back"), path=path))
         aff = life.get("affected")
         if aff and (aff.get("items") or aff.get("merged")):
