@@ -1920,8 +1920,12 @@ class Config:
         from . import loadouts, skills
         return loadouts.apply(self.data, settings, skills.discover(self.repo), self.data["providers"])
 
-    def _store_loadout(self, name, about, settings, overwrite, active, base_rev):
+    @staticmethod
+    def _loadout_entry(about, settings):
         import time
+        return {"about": about, "saved": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "settings": settings}
+
+    def _store_loadout(self, name, about, settings, overwrite, active, base_rev):
         from . import loadouts
         data = copy.deepcopy(self.data)
         old = loadouts.same_name(data["loadouts"], name)
@@ -1931,8 +1935,7 @@ class Config:
             del data["loadouts"][old]
             if data["loadout_active"] == old:
                 data["loadout_active"] = name
-        data["loadouts"][name] = {"about": about, "saved": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                                  "settings": settings}
+        data["loadouts"][name] = self._loadout_entry(about, settings)
         if active:
             data["loadout_active"] = name
         self.update(data, base_rev=base_rev)
@@ -1946,21 +1949,40 @@ class Config:
             self._store_loadout(name, about, loadouts.capture(self.data), overwrite, True, base_rev)
             return {"name": name}
 
-    def loadout_import(self, loadout, name=None, overwrite=False, base_rev=None):
+    def _offered(self, settings, catalog):
+        """The model lists of the providers settings name, asked before the save lock is taken: a CLI can be slow."""
+        if catalog is None or not self.trusted:
+            return None
         from . import loadouts
+        named = [r.get("provider") for _, r in loadouts._routes(settings) if isinstance(r, dict)]
+        return catalog({n: p for n, p in self.data["providers"].items() if n in named})
+
+    def loadout_import(self, loadout, name=None, overwrite=False, base_rev=None, catalog=None):
+        from . import loadouts
+        raw = loadout.get("settings") if isinstance(loadout, dict) else None
+        offered = self._offered(raw, catalog)
         with _SAVE_LOCK:
             self._check_loadout_call(base_rev)
             name, about, settings, ignored = loadouts.parse_import(loadout, name)
-            warnings = [f"ignored: {p} (a loadout does not hold it)" for p in ignored]
+            warnings = loadouts.check(raw, self.data, offered)
+            warnings += [f"ignored: {p} (a loadout does not hold it)" for p in ignored]
             warnings += self._resolve(settings)[2]
             self._store_loadout(name, about, settings, overwrite, False, base_rev)
             return {"name": name, "warnings": warnings}
 
-    def loadout_apply(self, name, dry_run=False, base_rev=None):
-        """{changes, warnings, backup}. A dry run writes nothing; backup is then ""."""
+    def loadout_apply(self, name, dry_run=False, base_rev=None, catalog=None):
+        """{changes, warnings, backup, previous}. previous: the loadout the choices it replaces are kept under, ""
+        when nothing changes or a loadout already holds them. A dry run writes nothing; backup is then ""."""
+        from . import loadouts
+        built = loadouts.builtin(name) if isinstance(name, str) else None
+        # The user's own loadouts were checked on import, or saved from settings in use here: going back always works.
+        offered = self._offered(built[1], catalog) if built else None
         with _SAVE_LOCK:
             self._check_loadout_call(base_rev)
             new, changes, warnings = self._resolve(self._loadout_settings(name))
+            if built:
+                warnings = loadouts.check(built[1], self.data, offered) + warnings
+            keep = loadouts.before_apply(self.data, name) if changes else None
             backup = ""
             if not dry_run:
                 try:
@@ -1971,8 +1993,12 @@ class Config:
                 if original is not None:
                     backup = self._keep_copy(original, self.LOADOUT_BACKUP_NAME)
                 new["loadout_active"] = name
+                if keep:
+                    new["loadouts"] = dict(new.get("loadouts") or {}, **{keep[0]: self._loadout_entry(
+                        f"The choices in use before {name} was applied", keep[1])})
                 self.update(copy.deepcopy(new), base_rev=base_rev)
-            return {"changes": copy.deepcopy(changes), "warnings": warnings, "backup": backup}
+            return {"changes": copy.deepcopy(changes), "warnings": warnings, "backup": backup,
+                    "previous": keep[0] if keep else ""}
 
     def loadout_rename(self, name, new_name, base_rev=None):
         from . import loadouts

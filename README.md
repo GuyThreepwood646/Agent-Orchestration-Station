@@ -42,6 +42,8 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   [When agents need you](docs/how-it-works.md#when-agents-need-you)
 - **Phone control.** Pair a Telegram bot and approve plans, answer agents and run batches from anywhere.
   [Phone and voice](docs/phone-and-voice.md)
+- **Dashboard on your phone.** Open the full dashboard on your phone over NordVPN Meshnet, paired with a
+  code and reachable only from that phone. [Dashboard on your phone](docs/phone-and-voice.md#dashboard-on-your-phone-nordvpn-meshnet)
 - **Work without me.** One switch lets the orchestrator stand in for you while you are away: plans
   queue, batches merge, and failed items get another try.
   [Working on its own](docs/how-it-works.md#working-on-its-own)
@@ -69,8 +71,9 @@ game's Unity checks, comes in project packs that AOS suggests when you open the 
   each task type should use, with the numbers behind it. Reports also show the first-try rate per task
   type and starting tier, with restarts and other hiccup retries left out, and record why each failed
   batch failed. [Reports and cost](docs/reports.md)
-- **Task loadouts.** Save the routing of every task type, the orchestrator and the reviewer as a named
-  loadout, and switch between them in one step, after a preview of what changes.
+- **Task loadouts.** Save the models used for every task type, the orchestrator, the reviewer and planning
+  as a named loadout, and switch between them in one step, after a preview of what changes. One loadout ships
+  with a researched model and effort for each kind of work.
   [Task loadouts](docs/configuration.md#task-loadouts)
 - **Role skills included.** General engineering, UX, QA and product review for any project, plus game
   design, balance, art direction, narrative and Unity practice, handed to each agent for its kind of
@@ -300,7 +303,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Safety](docs/safety.md) | Trusting a repository's config, dashboard security, the guard and running commands |
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Workspaces](docs/workspaces.md) | Several repositories as one product: members and roles, MAP.md, cross-member dependencies and contracts, change sets, landing, pushing a set together and Local Mode |
-| [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, read aloud, dictation and cloned voices |
+| [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, the dashboard on your phone over NordVPN Meshnet, read aloud, dictation and cloned voices |
 | [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
 | [Contributing](docs/contributing.md) | Dev mode and the terms for contributions |

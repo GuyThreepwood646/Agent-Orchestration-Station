@@ -195,7 +195,20 @@ generator and the audit and commits what they make.
   wrapper kills Unity and its helper processes and returns 124, so a hung method cannot hold the lane.
   A repeat of the session's own last run is answered from its saved result without starting Unity when nothing in
   Assets, Packages or ProjectSettings changed and the last two runs (the first repeat always runs) ended with the same
-  code. The answer says Unity was not started; `--force` runs it. Another session, an edit, a crash or timeout always runs.
+  code. The answer says Unity was not started; `--force` runs it. An edit, a crash or a timeout always runs.
+  **A passing test run is shared between sessions.** When a `-runTests` run passes, the wrapper keeps its result file,
+  its log and the files it wrote to the session's evidence and scratch folders in `.aos/unity-results`. A later session
+  that asks for the same tests gets copies, at its own `-testResults` path and in its own evidence folder, and Unity is
+  not started; the output says so, with the session that ran it, when, and the test counts. Everything known to decide
+  the result must be the same: the content of Assets, Packages and ProjectSettings (compared as git would store it, so
+  testing uncommitted work, committing it and checking it out elsewhere still match), the arguments, the files that
+  arguments and environment variables name, the environment variables (all but a short list of per-session ones in
+  `aos/unity_results.py`), the graphics setting and the Unity build. Unity always runs when anything cannot be compared:
+  the project is not in git, holds links or takes a package from a folder outside Packages. Failures, crashes,
+  timeouts, runs without `-testResults`, and `-executeMethod`, `--then` and `--no-quit` runs are never shared, and a
+  failure removes an earlier pass of the same content. Entries go after 7 days, or oldest first above 3 GB together;
+  the folder may be deleted at any time. The wrapper cannot see other things a test reads (a file outside those folders,
+  a server, saved player data, the date): use `--force` when one of them changed.
   **Several methods in one start.** Every call starts the editor again (about 40 seconds before the method
   runs), so the sessions are told to combine the runs they need: `-executeMethod A.B.Check --then A.B.Capture
   --then A.B.Run` runs the methods in order in one start and stops at the first failure; the exit code is

@@ -410,7 +410,10 @@ check card.
 
 The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
 reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**
-and **Details**. Approve lets it start. Refuse cancels it. Work without me does not approve these.
+and **Details**. Approve lets it start, and holds for later attempts at the same item. Refuse cancels it.
+An item of a report type (a review or a check) changes no files, so it is never held. In Work
+without me the orchestrator is asked once: it approves the change, with its reason in the activity log, or
+leaves the card for you.
 
 Briefs: an implementer whose item touches a contract gets a block with each contract's kind, owner,
 users, change rule and doc. An item that only uses a contract (its files match `used_by`) is told to

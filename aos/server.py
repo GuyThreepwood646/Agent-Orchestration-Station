@@ -1,4 +1,5 @@
-"""Local HTTP API and dashboard. Binds to 127.0.0.1 only.
+"""Local HTTP API and dashboard. Binds to 127.0.0.1, and to a Meshnet address for one paired phone when the
+owner turns that on (aos/phonedash.py).
 
 Repo-specific calls take the repository path in the `repo` query parameter.
 """
@@ -8,6 +9,10 @@ import json
 import os
 import re
 import secrets
+import socket
+import socketserver
+import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -194,11 +199,29 @@ def log_stamp(p):
     return f"{s.st_size}-{s.st_mtime_ns}"
 
 
-def make_handler(app, port):
-    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+PHONE_READ_S = 30             # a phone request that stalls longer than this is dropped
+PHONE_REPLY_S = 600           # sending may take longer: a slow link, or a voice reply the phone has paused
+PHONE_BODY_S = 120            # for a whole request body, however slowly it comes
+PHONE_BODY_MAX = 100_000_000
+PHONE_CONNS = 64              # open connections; more are closed with no reply
+PAIR_BODY_MAX = 1000
+# Refused from the phone: these open a window on the PC. So is every /api/phone change but unpair.
+PC_ONLY = ("/api/browse", "/api/browse_file", "/api/providers/signin", "/api/requirements/open_vgac")
+
+
+class Answered(Exception):
+    """The reply has gone out already; nothing else may happen for this request."""
+
+
+def make_handler(app, port, phone=None, address=""):
+    """With phone (aos/phonedash.py), the handler for the phone listener on address: every request needs the
+    paired phone's cookie before anything else is served."""
+    allowed_hosts = {f"{address}:{port}"} if phone else {f"127.0.0.1:{port}", f"localhost:{port}"}
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = PHONE_READ_S if phone else None
+
         def log_message(self, *a):
             pass
 
@@ -216,14 +239,140 @@ def make_handler(app, port):
                 self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
                 self.end_headers()
                 self.wfile.write(data)
-            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError):
                 # The page gave up on this request (it cancels read-aloud when speech is stopped or
                 # replaced, and a closed tab drops its polls). Nobody is left to answer.
                 self.close_connection = True
 
         def _body(self):
+            if phone:
+                n = self._length()
+                if n > PHONE_BODY_MAX:
+                    raise ValueError("the request is too large")
+                data = self._read(n)
+                # The body may have come long after the headers were let in: the phone may be unpaired by now.
+                if not self._paired():
+                    self._send(401, {"error": "not paired", "pair": True})
+                    raise Answered
+                self.connection.settimeout(PHONE_REPLY_S)
+                return json.loads(data or b"{}")
             n = int(self.headers.get("Content-Length") or 0)
             return json.loads(self.rfile.read(n) or b"{}")
+
+        # ---- the phone listener only
+        def _length(self):
+            got = set(self.headers.get_all("Content-Length") or ["0"])
+            n = got.pop().strip()
+            if got or not re.fullmatch(r"[0-9]{1,15}", n):
+                raise ValueError("bad Content-Length")
+            return int(n)
+
+        def _read(self, n):
+            """Exactly n bytes of the body, all within PHONE_BODY_S."""
+            end, parts = time.monotonic() + PHONE_BODY_S, []
+            while n:
+                left = end - time.monotonic()
+                try:
+                    if left <= 0:
+                        raise TimeoutError
+                    self.connection.settimeout(min(left, self.timeout))
+                    part = self.rfile.read1(min(n, 65536))
+                except OSError:             # too slow, or gone
+                    part = b""
+                if not part:
+                    self.close_connection = True
+                    self._send(400, {"error": "the request is not complete"})
+                    raise Answered
+                parts.append(part)
+                n -= len(part)
+            return b"".join(parts)
+
+        def _paired(self):
+            return phone.allowed(self.client_address[0], self._phone_cookie())
+
+        def _refuse(self, code, body):
+            """Answer without reading the request's body. What the phone still sends is thrown away for a
+            moment first: closing on unread data would reset the connection and lose the answer."""
+            self._send(code, body)
+            self.close_connection = True
+            if self.command == "GET":
+                return
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                end = time.monotonic() + 2
+                while time.monotonic() < end and self.rfile.read1(65536):
+                    pass
+            except OSError:
+                pass
+
+        def _phone_cookie(self):
+            for part in "; ".join(self.headers.get_all("Cookie") or []).split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == "aos_phone":
+                    return value
+            return ""
+
+        def _phone_answered(self, path):
+            """True when the request ends here: wrong Host or Origin, not paired, or only for the PC."""
+            why = self._refused(api=False)
+            if why:
+                self._refuse(403, {"error": why})
+            elif not self._paired():
+                if self.command == "GET" and path in ("/", "/index.html"):
+                    with open(os.path.join(STATIC, "pair.html"), "rb") as f:
+                        self._send(200, f.read(), "text/html; charset=utf-8")
+                elif self.command == "POST" and path == "/pair":
+                    self._pair()
+                else:
+                    self._refuse(401, {"error": "not paired", "pair": True})
+            elif self.command == "POST" and (path in PC_ONLY or path == "/api/phone" or (
+                    path.startswith("/api/phone/") and path != "/api/phone/unpair")):
+                self._refuse(403, {"error": "Do this on the PC."})
+            else:
+                try:
+                    self._length()
+                except ValueError as e:
+                    self._refuse(400, {"error": str(e)})
+                    return True
+                if self.command == "GET":
+                    self.connection.settimeout(PHONE_REPLY_S)
+                return False
+            return True
+
+        def _pair(self):
+            try:
+                n = self._length()
+            except ValueError as e:
+                return self._refuse(400, {"error": str(e)})
+            if self.headers.get("Origin") not in allowed_origins:
+                return self._refuse(403, {"error": "bad origin"})
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                return self._refuse(403, {"error": "send the code as JSON"})
+            if n > PAIR_BODY_MAX:
+                return self._refuse(403, {"error": "the request is too large"})
+            try:
+                b = json.loads(self._read(n))
+                secret = phone.try_pair(self.client_address[0], b.get("code") if isinstance(b, dict) else None)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return self._send(403, {"error": "send the code as JSON"})
+            except ValueError as e:
+                return self._send(403, {"error": str(e)})
+            except Answered:
+                return
+            self._send(200, {"ok": True}, headers={
+                "Set-Cookie": f"aos_phone={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"})
+
+        def _other_method(self):
+            if not self._phone_answered(self._parse()[0]):
+                self._refuse(404, {"error": "not found"})
+
+        def _phone_status(self, dash):
+            st = dash.status()
+            if phone:
+                st.pop("code")
+                st["phone"] = True
+            return st
 
         def _parse(self):
             u = urlsplit(self.path)
@@ -242,6 +391,8 @@ def make_handler(app, port):
 
         def do_GET(self):
             path, q = self._parse()
+            if phone and self._phone_answered(path):
+                return
             # /api/voice/stream authenticates with a single-use cryptographic stream id created by
             # POST /api/voice/stream (which requires X-AOS-Token), because <audio src=...> cannot
             # send custom headers.
@@ -252,7 +403,9 @@ def make_handler(app, port):
             if is_stream:
                 try:
                     it = app.voice.iter_stream(q.get("id", ""))
-                    first = next(it, b"")
+                    first = next(it, b"")   # may take a while: the phone may be unpaired by now
+                    if phone and not self._paired():
+                        return self._send(401, {"error": "not paired", "pair": True})
                     self.send_response(200)
                     self.send_header("Content-Type", "audio/wav")
                     self.send_header("Cache-Control", "no-store")
@@ -262,10 +415,12 @@ def make_handler(app, port):
                         self.wfile.write(first)
                         self.wfile.flush()
                     for chunk in it:
+                        if phone and not self._paired():
+                            break
                         self.wfile.write(chunk)
                         self.wfile.flush()
                     self.close_connection = True
-                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError):
                     self.close_connection = True
                 except ValueError as e:
                     self._send(404, {"error": str(e)})
@@ -291,6 +446,9 @@ def make_handler(app, port):
                 if path == "/api/telegram":
                     tg = getattr(app, "telegram", None)
                     return self._send(200, tg.status() if tg else {"off": True})
+                if path == "/api/phone":
+                    dash = getattr(app, "phone_dash", None)
+                    return self._send(200, self._phone_status(dash) if dash else {"off": True})
                 if path == "/api/app":
                     # The page polls this even with no repo open, so it carries the restart signals too.
                     return self._send(200, dict(app.summary(), boot_id=BOOT_ID, dev=dev_status(app)))
@@ -418,6 +576,8 @@ def make_handler(app, port):
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
         def do_POST(self):
+            if phone and self._phone_answered(self._parse()[0]):
+                return
             why = self._refused(api=True)
             if why:
                 return self._send(403, {"error": why})
@@ -498,6 +658,17 @@ def make_handler(app, port):
                     else:
                         raise ValueError("unknown phone action")
                     return self._send(200, tg.status())
+                if p in ("/api/phone/save", "/api/phone/pair", "/api/phone/unpair"):
+                    dash = getattr(app, "phone_dash", None)
+                    if not dash:
+                        raise ValueError("the phone dashboard is not running")
+                    if p == "/api/phone/save":
+                        dash.save(b.get("on"), b.get("address"), b.get("phone_ip"))
+                    elif p == "/api/phone/pair":
+                        dash.start_pairing()
+                    else:
+                        dash.unpair()
+                    return self._send(200, self._phone_status(dash))
                 if p == "/api/reload":
                     # Dev mode: drain the engines and let the supervisor start a new process. 409 when
                     # AOS is not supervised (or a reload is already under way and refuses).
@@ -562,16 +733,17 @@ def make_handler(app, port):
                 m = re.match(r"^/api/loadouts/(save|apply|rename|delete|import)$", p)
                 if m:
                     cfg, rev, act = eng.cfg, b.get("_base_rev"), m.group(1)
+                    catalog = app.models.get if hasattr(app, "models") else None     # what each provider offers
                     if act == "save":
                         r = cfg.loadout_save(b.get("name"), b.get("about", ""), bool(b.get("overwrite")), rev)
                     elif act == "apply":
-                        r = cfg.loadout_apply(b.get("name"), bool(b.get("dry_run")), rev)
+                        r = cfg.loadout_apply(b.get("name"), bool(b.get("dry_run")), rev, catalog)
                     elif act == "rename":
                         r = cfg.loadout_rename(b.get("name"), b.get("new_name"), rev)
                     elif act == "delete":
                         r = cfg.loadout_delete(b.get("name"), rev)
                     else:
-                        r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev)
+                        r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev, catalog)
                     return self._send(200, dict(r or {}, ok=True))
                 if p == "/api/plan":
                     eng.plan(b["goal"])
@@ -795,11 +967,16 @@ def make_handler(app, port):
                 if p == "/api/batch":
                     return self._send(200, {"id": eng.run_batch_now()})
                 self._send(404, {"error": "not found"})
+            except Answered:
+                pass
             except (ValueError, KeyError) as e:
                 self._send(400, {"error": str(e)})
             except Exception as e:
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
+    if phone:                 # any other method needs the cookie too
+        for m in ("HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            setattr(Handler, "do_" + m, Handler._other_method)
     return Handler
 
 
@@ -809,10 +986,66 @@ class ExclusiveServer(ThreadingHTTPServer):
     allow_reuse_address = False
 
     def server_bind(self):
-        import socket
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+
+class PhoneServer(ExclusiveServer):
+    """The listener on this PC's Meshnet address. A peer that is not the owner's phone gets no bytes at all."""
+
+    def __init__(self, app, phone, address, port):
+        self.phone, self._conns, self._conns_lock = phone, {}, threading.Lock()
+        super().__init__((address, port), make_handler(app, port, phone, address))
+
+    def server_bind(self):
+        # Not HTTPServer's: that one looks the address up in DNS, which can take seconds here.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def verify_request(self, request, client_address):
+        return self.phone.peer_ok(client_address[0], self.server_address[0]) and len(self._conns) < PHONE_CONNS
+
+    def process_request(self, request, client_address):
+        with self._conns_lock:
+            self._conns[request] = None     # then the id of the thread that answers it
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        with self._conns_lock:
+            self._conns[request] = threading.get_ident()
+        super().process_request_thread(request, client_address)
+
+    def shutdown_request(self, request):
+        with self._conns_lock:
+            self._conns.pop(request, None)
+        super().shutdown_request(request)
+
+    def server_close(self):
+        """Ends open connections too: off means off, and an open one would keep the port from the next worker."""
+        super().server_close()
+        self.drop()
+
+    def drop(self):
+        """Close every open connection but the one this thread is answering (the phone that unpairs itself, or
+        that has just paired, still gets its reply)."""
+        me = threading.get_ident()
+        with self._conns_lock:
+            conns = [c for c, thread in self._conns.items() if thread != me]
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def handle_error(self, request, client_address):
+        pass                  # a phone that lost its connection is not worth a traceback
+
+
+def bind_phone(app, phone, address, port):
+    return PhoneServer(app, phone, address, port)
 
 
 def bind(app, port):

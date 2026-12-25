@@ -69,7 +69,7 @@ Planned items wait for your approval, so you must come back and approve them, or
 - **Setup cards.** A first project may ask a few setup questions, such as effort or breaks between orchestrators. You can leave them alone. None of them stops the build.
 - **End of an epic.** A card says the epic is finished, names the next one and, for a Unity game, where the built game is. Before you press anything, write under **What did you learn?**. It shapes the next epic.
 - **Change the plan.** Write the change in one sentence and use **Change the plan**. The answer says what changed, what it left alone and what it costs. Read the cost. If the plan is refused, press **Ask it to fix these**. A card then lists the work that rests on the changed text. **Hold and plan again** cancels the waiting work so it is planned anew; work already running goes on. **Leave them** keeps the old text.
-- **A document you changed by hand.** A card shows the first changed line. **Take the change in** makes your edit the approved text. **Put the approved one back** undoes it.
+- **A document you changed by hand.** A card shows the first changed line. **Take the change in** makes your edit the approved text. **Put the approved one back** undoes it. If the plan checks find fault with the text, such as a line past its limit, the card says so. You can still take it in; the next change to the plan has to put it right.
 - **Before the release.** After the last epic, each open task, risk and assumption is asked again as "Before the release: ...". Most of them take a yes.
 
 ## Limits

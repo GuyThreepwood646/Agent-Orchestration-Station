@@ -19,6 +19,14 @@ A run that repeats the previous one unchanged is answered from its saved result 
 the same session, the same arguments, nothing in Assets, Packages or ProjectSettings changed since the last run,
 and the last two runs ended with the same exit code. The answer says Unity was not started; --force runs it.
 
+A -runTests run that passed is also kept for other sessions (see unity_results.py). When a later session asks for the
+same tests on the same content (Assets, Packages and ProjectSettings, compared by content, so a commit and a new
+checkout do not matter) with the same arguments, environment variables, graphics setting and Unity build, Unity is
+not started: the session gets copies of that run's result file (at its own -testResults path), log and evidence files,
+and the output says which session ran it and when. Only passes are shared, never a failure, a crash or a timeout, and
+never an -executeMethod, --then or --no-quit run. Such runs need -testResults. --force always runs Unity; use it when
+the tests read something outside those folders that changed.
+
 Several methods in one Unity start: repeat --then Namespace.Class.Method after -executeMethod. They run in
 order inside one start and stop at the first failure (a thrown exception, or a method that exits Unity with a code);
 the exit code is that failure's. Unity itself runs only one -executeMethod per start, so the wrapper puts a
@@ -41,6 +49,11 @@ import shutil
 import subprocess
 import sys
 import time
+
+try:
+    import unity_results                       # run as a script, from this folder
+except ImportError:
+    from aos import unity_results
 
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
 OWN = {"-projectPath": 1, "-batchmode": 0, "-nographics": 0, "-logFile": 1, "-quit": 0}
@@ -425,6 +438,16 @@ def main(argv):
               + "\nPass --force to run Unity anyway; do so too if you changed anything else the method reads "
               "(an environment variable, or a file outside these folders).")
         return prev["codes"][-1]
+    share = None                               # passing test runs are shared with other sessions
+    if "-runTests" in args and "-executeMethod" not in args:
+        try:
+            share = unity_results.Share(project, exe, graphics, args, logs)
+        except unity_results.NoKey as e:
+            print(f"This run is not shared with other sessions: {e}.", flush=True)
+        answer = share.reuse() if share and not force else ""
+        if answer:
+            print(answer)
+            return 0
     if names and not write_runner(project):
         print(f"{RUNNER_DIR} exists in the project and is not the wrapper's: cannot run --then. Call each method alone.")
         return 2
@@ -448,6 +471,8 @@ def main(argv):
               flush=True)
     if not graphics:
         print("Unity has no graphics device in this lane (-nographics): rendering and pictures will fail.", flush=True)
+    if share:
+        share.before()
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
@@ -479,15 +504,17 @@ def main(argv):
     if names and code == 0 and early_exit(out, names):
         print(early_exit(out, names))
         code = EARLY_EXIT
-    save_state(state_path, sid, key, pre, fingerprint(project), code, saved, args,
-               code != 124 and saved != "(not saved)" and not CRASHED.search(out))
+    clean = code != 124 and saved != "(not saved)" and not CRASHED.search(out)
+    save_state(state_path, sid, key, pre, fingerprint(project), code, saved, args, clean)
+    kept = share.finish(code, saved, clean) if share else ""
     summary = then_summary(out, names, code) if names else ""
     errors = list(dict.fromkeys(l.strip() for l in out.splitlines() if ERROR_LINE.search(l)))
     if errors:
         print("Error lines:\n" + "\n".join(errors[:60]))
     if summary:
         print("\n" + summary)
-    print(f"\nFull log: {saved}\nEnd of output:\n{out[-4000:]}\nUnity exited with code {code}.")
+    print(f"\nFull log: {saved}\nEnd of output:\n{out[-4000:]}\n" + (kept + "\n" if kept else "")
+          + f"Unity exited with code {code}.")
     return code
 
 

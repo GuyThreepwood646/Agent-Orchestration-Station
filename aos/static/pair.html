@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair with AOS</title>
+<style>
+:root { color-scheme: light dark; --bg: #ffffff; --ink: #1d1f23; --muted: #5b6069; --line: #8a8f99; --accent: #1f5fbf; --on-accent: #ffffff; --err: #b3261e; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #17181c; --ink: #eceef2; --muted: #a9aeb8; --line: #6f7580; --accent: #8ab4ff; --on-accent: #10131a; --err: #ff8a80; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { width: 100%; max-width: 360px; }
+h1 { font-size: 1.35rem; line-height: 1.3; margin: 0 0 10px; }
+p { margin: 0 0 12px; }
+.muted { color: var(--muted); }
+label { display: block; font-weight: 600; margin: 18px 0 6px; }
+input { display: block; width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; font-size: 16px; letter-spacing: 0.15em; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 8px; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { display: block; width: 100%; min-height: 44px; margin-top: 14px; padding: 8px 12px; font: inherit; font-weight: 600; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+#err { min-height: 1.5em; margin: 10px 0 0; color: var(--err); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pair this phone with AOS</h1>
+  <p>On the PC, open AOS, go to Settings, Phone, and press Get a pairing code. Type the 8 digits here within 10 minutes.</p>
+  <form id="pairForm" autocomplete="off">
+    <label for="code">Pairing code</label>
+    <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="12345678" maxlength="12" required>
+    <button id="go" type="submit">Pair</button>
+    <p id="err" role="alert"></p>
+  </form>
+</main>
+<script>
+const form = document.getElementById("pairForm"), input = document.getElementById("code"), err = document.getElementById("err"), go = document.getElementById("go");
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  const code = input.value.replace(/\D/g, "");
+  err.textContent = "";
+  if (code.length !== 8) { err.textContent = "Type the 8 digits shown on the PC."; return; }
+  go.disabled = true;
+  try {
+    const r = await fetch("/pair", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code})});
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok) { location.replace("/"); return; }
+    err.textContent = j.error || "Could not pair. Try again.";
+  } catch (x) {
+    err.textContent = "Could not reach AOS. Check that the NordVPN Meshnet is on.";
+  }
+  go.disabled = false;
+};
+</script>
+</body>
+</html>

@@ -85,15 +85,17 @@ Pushing is off in Local Mode. See [Pushing and syncing](how-it-works.md#pushing-
 
 - The dashboard is served with a secret made at launch (dev mode keeps one in `.tmp\dev\token`, so
   an open page survives restarts). Every API call must carry it and come from the dashboard's own
-  address and host name, so other web pages, including other local dev servers, cannot change
-  settings or start batches.
+  address and host name, or, with phone access on, from the paired phone (see
+  [Phone access](#phone-access)), so other web pages, including other local dev servers, cannot
+  change settings or start batches.
 - A repository's own `.aos\config.json` is used only once you trust it (see [Trusting a repository's config](#trusting-a-repositorys-config)). Until then AOS
   uses its own defaults for providers, commands, the guard, tools, skills, MCP servers and plan
   approval, and starts nothing. Trust is recorded as a hash in `.aos-trust.json`, so any outside edit
   to the file asks again.
 - **Work without me** (top bar, or /away on the phone) lets the orchestrator decide for you; see
   [Working on its own](how-it-works.md#working-on-its-own).
-- A contract marked `approve` holds its items until you approve them, in Work without me too.
+- A contract marked `approve` holds its items until you approve them. In Work without me the orchestrator may
+  approve them for you, and leaves to you what goes against something you decided. Protected files stay yours.
 - **Pause** (top bar) lets running sessions finish but starts no new session, review or automatic
   batch. **Approve all proposed**, **Edit** (proposed or queued items), **Diff** and **Review again**
   (items in review) are on the Work tab; **New orchestrator** (a handover to a fresh orchestrator) is
@@ -101,6 +103,32 @@ Pushing is off in Local Mode. See [Pushing and syncing](how-it-works.md#pushing-
 - A batch will not start while the main checkout has uncommitted changes to tracked files on the base
   branch; after a failed batch, automatic batches wait 10 minutes or until you run one yourself.
 - Closing AOS (Ctrl+C) stops the sessions it started.
+
+## Phone access
+
+The dashboard on your phone (see [Dashboard on your phone](phone-and-voice.md#dashboard-on-your-phone-nordvpn-meshnet))
+is off by default. When it is on, AOS listens on one address only: this PC's NordVPN Meshnet address,
+on the dashboard's port. It never listens on all addresses or on your home network.
+
+- **Who can connect.** A connection is closed with no reply unless it comes from the one phone
+  address you saved. Then the request must carry the right Host and Origin (this PC's Meshnet
+  address and port), a cookie with the phone's secret, and, for the API, the dashboard's token.
+- **Pairing.** The phone gets a code of 8 digits from the PC, valid for 10 minutes and used up once.
+  After 5 wrong tries the code is void. Until a phone pairs, the phone can only see the pairing page
+  and send a code.
+- **What is stored.** The PC keeps a hash of the phone's secret, the phone's address and the time it
+  was paired. It does not keep the secret itself, and the code is kept in memory only.
+- **Firewall.** AOS shows a firewall command and never runs it. The rule you run lets only the
+  phone's address reach that port on that address.
+- **Only with Meshnet on.** There is no HTTPS; Meshnet does the encrypting. If the phone opens the address,
+  or keeps an AOS tab open, while Meshnet is off, a hostile network can answer in AOS's place. A page it
+  serves that is still open when Meshnet comes back can use the pairing and control AOS. Close AOS tabs
+  before you turn Meshnet off. If you think this happened, close the tab,
+  press "Unpair" on the PC, and clear the browser's saved data for that address on the phone.
+- **What it does not protect against.** Someone who holds the unlocked, paired phone can use AOS
+  fully, because a paired phone has full control. Someone with your NordVPN account who can also get
+  a pairing code, and use the phone address you saved, can pair their own device. Keep a screen lock on the phone, and use "Unpair" on the
+  PC if the phone is lost.
 
 ## Jira tickets
 

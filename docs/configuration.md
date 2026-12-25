@@ -580,22 +580,78 @@ the active loadout.
 **What a loadout holds.** Only routing:
 
 - each task type's `default_tier`, its `tiers` (provider, model and effort of each tier) and its `skills`;
-- the orchestrator's provider, model and effort;
+- the orchestrator's provider, model and effort, and its `consult_model`;
 - the reviewer's `enabled` flag, provider, model and effort;
+- the optimizer's `same_as_orchestrator` flag, provider, model and effort;
+- `planning.stages`: the model and effort of each planning stage;
 - `plan_types.include` and `plan_types.exclude`.
 
 It leaves out everything that describes the project or the machine: packs, providers and their commands,
 worktree and test settings, resources (CPU, RAM and VRAM), each task type's `about` text and the report flags.
 An import that contains any of these is accepted, and the import result lists them as ignored.
 
-**Built-in loadouts.** Three are always listed. They are computed from the shipped defaults and are never
-stored, so they cannot be updated, renamed or deleted. They can be applied, and saved under a new name.
+**Built-in loadouts.** Four are always listed. They ship with AOS and are never stored, so they
+cannot be updated, renamed or deleted. They can be applied, and saved under a new name.
 
 | Name | What it does |
 |---|---|
+| `AOS: Researched` | The model and effort that suited each kind of work best when it was last researched. It changes models and efforts only: default tiers, skills, the review switch and the plan's task types stay as they are |
 | `AOS: Defaults` | The shipped routing |
 | `AOS: Budget` | Every task type starts on its `cheap` tier, at `low` effort where the provider takes an effort setting |
 | `AOS: Quality` | Every task type starts on at least its `mid` tier, at `high` effort where the provider takes an effort setting |
+
+**What `AOS: Researched` chooses.** Researched on 2026-12-24 from published benchmarks, prices, user
+reports and the results AOS had recorded. The word after a Claude model is its effort. An Antigravity
+model's name already holds its level. New models change the answer, so treat the date as part of it.
+
+| Task type | `cheap` | `mid` | `top` |
+|---|---|---|---|
+| `feature` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
+| `bugfix` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
+| `tests` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
+| `refactor` | Sonnet 5.6 low | Opus 5.6 low | Opus 5.6 high |
+| `design` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 xhigh |
+| `docs` | Haiku 5.5 medium | Sonnet 5.6 low | Opus 5.6 low |
+| `trivial` | Haiku 5.5 medium | Sonnet 5.6 low | Opus 5.6 low |
+| `visual-check` | `gemini-4-neon-medium` | Opus 5.6 low | Opus 5.6 high |
+| `feature-review` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `code-review` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
+| `security-review` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `research` | `gemini-helium-high` | `gemini-4-neon-high` | Opus 5.6 low |
+| `survey` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 low |
+| `creative-writing` | `gemini-4-neon-high` | Opus 5.5 medium | Opus 5.5 high |
+| `storyboard` | Sonnet 5.6 medium | `gemini-4-neon-high` | Opus 5.6 high |
+| `audio` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `asset-3d` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
+| `vgac` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
+| `debugging` | Sonnet 5.6 low | Sonnet 5.6 medium | Opus 5.6 xhigh |
+| `ui` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
+| `e2e` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
+| `migration` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `dependency` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
+| `unity-scene` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
+| `unity-editor` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
+| `build-config` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
+| `balance` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
+| `copy` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.5 medium |
+| `integration-check` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `playtest` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
+| `scene-check` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `pillar-review` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `triage` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+
+The orchestrator uses Opus 5.6 medium, and the optimizer uses the same as the orchestrator. The reviewer uses
+Sonnet 5.6 medium. The Explore and Brief planning stages use Sonnet 5.6 medium, and every other stage uses
+Opus 5.6 medium. The main reasons:
+
+- Haiku 5.5 does small, clearly described work for a fraction of the price. It is weaker when the problem is
+  described incompletely, so debugging, design and other judgment work starts on Sonnet.
+- Opus 5.6 at low effort scored above Sonnet 5.6 at high effort for about the same cost, so the step up from
+  Sonnet at medium is to Opus, not to more effort on Sonnet.
+- `xhigh` is kept for the top tier of `design` and `debugging`. Nothing uses `max`: it cost several times
+  more for a small gain.
+- Gemini models take reading, first-pass visual checks and some writing, where they compared well. They
+  need the Antigravity provider. Without it those tiers are left as they are, with a warning.
 
 **Save.** Save current as... (under **Manage loadouts**, like the rest below) stores the current routing under a name you give, with an optional About
 text (up to 500 characters), and makes it the active loadout. A name is 1 to 40 characters, is trimmed,
@@ -610,10 +666,16 @@ On confirm:
 
 - AOS copies the current `.aos/config.json` to `.aos/config.json.before-loadout` first. If that name is
   taken, the copy gets a timestamp in its name.
+- Your current choices are kept as a loadout named `Before` and the name of the one you applied, for example
+  `Before Researched`. Apply that one to go back. It is not made when one of your loadouts already holds
+  the same choices.
 - Each task type named in the loadout is changed. A task type the project does not have is skipped.
   Task types the loadout does not mention keep their routing.
 - A skill that is not installed is left out of its task type.
 - A provider that is not configured leaves that tier as it is.
+- Planning stages are set as a whole: a stage the loadout does not name goes back to its default.
+- A built-in loadout is refused, with nothing changed, when it names a model its provider does not offer or
+  an effort the model does not take. If the provider's model list cannot be read, you get a warning instead.
 
 Skipped items and left-out skills are listed as warnings, and apply still goes ahead. Apply refuses while
 the Settings form has unsaved edits, and says so. Save or discard the edits first.
@@ -623,8 +685,8 @@ the new name. Deleting the active loadout leaves no loadout active. Delete asks 
 
 **Export and import.** Export copies the loadout as JSON to the clipboard (a loadout's JSON holds
 `aos_loadout: 1`, its name, About text and settings). Import takes pasted JSON of that shape, with an
-optional new name. An import that would replace an existing loadout asks first. Importing does not make
-the loadout active.
+optional new name. It is refused if it names an unknown model or effort, as above. An import that would
+replace an existing loadout asks first. Importing does not make the loadout active.
 
 **Changed since applied.** When the current routing no longer matches the active loadout, Settings shows
 "changed since applied" next to it. The top-bar chip then reads "(changed)" after the name. Applying

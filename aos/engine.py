@@ -7377,6 +7377,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if situation == "rescope":          # the user already answered: no consult means the answer goes on as before
             self._rescope_fallback(item, why or "no consult")
             return
+        if situation == "contract":        # still held, and its card is back under Needs you
+            return
         if situation == "question":
             note = f"Question for you: {item['review']}"
         elif situation == "stuck_review":
@@ -7414,6 +7416,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "unclear_pass_mark": f"The reviewer keeps sending it back as not matching the brief or pass mark.\n{detail}",
                        "scope_creep": f"The reviewer sent it back for scope.\n{detail}",
                        "rescope": f"The user answered the item's question with a long text, which may bring scope the item does not have.\n{detail}",
+                       "contract": f"The item is held: a change to this contract needs approval first.\n{detail}",
                        "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
                 if situation == "question" and self._blocked(item):
@@ -7509,6 +7512,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("orchestrator", f"#{iid} ({situation}): {action}. {reason[:150]}")
         if situation == "rescope":
             self._apply_rescope(item, action, reason, data)
+            return
+        if situation == "contract":
+            # Only while you are still away and the item is still held; otherwise the card is yours.
+            if action == "approve" and self.away and item["status"] == "queued":
+                self.contract_approve(iid, json.loads(self.store.kv_get(f"contract_asked:{iid}") or "[]"),
+                                      f"the orchestrator, while you were away: {reason}")
             return
         if situation == "question" and action == "grant" and item["status"] == "needs_input":
             want = _consult_grant(data)
@@ -9750,6 +9759,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return f"asked the orchestrator about #{item['id']}'s failed review"
             self._consult(item, "stuck_review", said)
             return f"asked the orchestrator to settle #{item['id']}'s review"
+        if k == "contract_approve":
+            # What is asked now is what an approval covers, whatever the item claims by the time it is answered.
+            self.store.kv_set(f"contract_asked:{item['id']}", json.dumps(n["names"]))
+            self._consult(item, "contract", n["text"])
+            return f"asked the orchestrator about #{item['id']}'s contract change"
         return ""                       # trust, grants, protected files, sign-ins, VGAC builds, rules: yours
 
     def set_clear_untracked(self, on):
