@@ -839,7 +839,7 @@ a line for every change.
 ## Dashboard tables
 
 Work items, Sessions, Batches and Activity fold away by clicking their heading (Work items starts
-folded). In Settings, Task types has one line per type; click one to change it. Work item rows are one line; click one to see all of it (description, pass mark, check,
+folded; on a phone it starts open and the other three folded). In Settings, Task types has one line per type; click one to change it. Work item rows are one line; click one to see all of it (description, pass mark, check,
 branch, worktree, notes, review). Every table has filters under its headings: a list for columns
 such as status, type, tier, model and role, text for title, files, branch and notes. Items, sessions
 and batches show when they started and ended. "Clear finished", "Show cleared" and "Delete cleared"

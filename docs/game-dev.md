@@ -206,7 +206,9 @@ generator and the audit and commits what they make.
   `aos/unity_results.py`), the graphics setting and the Unity build. Unity always runs when anything cannot be compared:
   the project is not in git, holds links or takes a package from a folder outside Packages. Failures, crashes,
   timeouts, runs without `-testResults`, and `-executeMethod`, `--then` and `--no-quit` runs are never shared, and a
-  failure removes an earlier pass of the same content. Entries go after 7 days, or oldest first above 3 GB together;
+  failure removes an earlier pass of the same content. A pass during which the project's files changed (Unity writing
+  the `.meta` files of new scripts, say) is not kept either; the output names the first files that changed.
+  Entries go after 7 days, or oldest first above 3 GB together;
   the folder may be deleted at any time. The wrapper cannot see other things a test reads (a file outside those folders,
   a server, saved player data, the date): use `--force` when one of them changed.
   **Several methods in one start.** Every call starts the editor again (about 40 seconds before the method

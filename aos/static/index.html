@@ -10,10 +10,10 @@
      status lamps for every item, session and service. Spacing on a 4px grid. */
   :root {
     --bg: #f6f6f5; --panel: #ffffff; --raised: #f0f0ee; --sunk: #ebebe8;
-    --ink: #18181a; --ink2: #4f4f55; --muted: #6e6e75;
+    --ink: #18181a; --ink2: #4f4f55; --muted: #65656c;
     --line: rgba(24,24,26,.09); --line2: rgba(24,24,26,.16);
     --accent: #9a5800; --accent-ink: #ffffff; --accent-soft: rgba(201,122,12,.12);
-    --ok: #1d7f45; --warn: #9a5800; --bad: #c4352b; --info: #2f63b8;
+    --ok: #1a7640; --warn: #9a5800; --bad: #c4352b; --info: #2f63b8;
     --chip: #f0f0ee;
     --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
     --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
@@ -26,7 +26,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #121213; --panel: #19191b; --raised: #222225; --sunk: #0f0f10;
-      --ink: #ececec; --ink2: #a6a6ab; --muted: #85858c;
+      --ink: #ececec; --ink2: #a6a6ab; --muted: #929299;
       --line: rgba(236,236,236,.08); --line2: rgba(236,236,236,.14);
       --accent: #eaa53c; --accent-ink: #1b1406; --accent-soft: rgba(234,165,60,.13);
       --ok: #52c08a; --warn: #eaa53c; --bad: #ec6a5e; --info: #7aa7e6;
@@ -530,7 +530,7 @@
      The narrow rules stack and wrap; the coarse-pointer rules give every control a thumb-sized target and
      inputs 16px text. Neither applies with a mouse on a wide window, so the desktop page is unchanged. */
   @media (max-width: 760px) {
-    header { position: static; }     /* the header is three rows tall here: sticky would hide half the screen */
+    header { position: static; }     /* the header is several rows tall here: sticky would hide too much of the screen */
     .need, #needsPanel, .msg { overflow-wrap: anywhere; }
     header .toolbar { min-width: 0; }
     header .repo { flex: 1 1 100%; max-width: none; }
@@ -556,12 +556,175 @@
     .wzRow > * { min-width: 0; }
     #tipLayer { max-width: calc(100vw - 16px); }
   }
+  /* Phone reading: 16px text, 14px for the quiet lines, lists as cards. .ph marks the parts only a phone shows. */
+  @media (min-width: 761px) { .ph { display: none !important; } }
+  .ph.hidden { display: none !important; }
+  @media (max-width: 760px) {
+    body, main button.b, header button.b, .form, table, td, .need, .msg, #orchThread .msg, .detail > div, #pauseBanner, #loDlg .body, #modalSteps details > summary, .shotStep .said, .sk, .sw, .gb, #toast, #tipLayer, #chat .top b { font-size: 16px; }
+    section h2, .form h2, #modal .top b, #loDlg .top b { font-size: 18px; }
+    .setpage > h2 { font-size: 22px; } .gh h3 { font-size: 18px; font-weight: 600; } section h3 { font-size: 16px; }
+    .muted, .mono, .hint, .empty, .intro, section > .muted:first-of-type, .chip, .rtcount, .notes, .su, .ns, .gh p, .tile .k, .tile .s, .legend, .chart-title, .fld > span, .optSep, .addActions .muted,
+    .row > label.muted, .row > span.muted, #orchStatus, #orchWho, #chatStatus, .msg .who, .msg .acts > .muted, .msgPlay, .ctip, h2 .sub, h2 > span.muted, #services, #limitLine, .meter .lbl, .shot, .shotSet,
+    #screens .shot, #screens .hide, #screensNext, #optOut h3, #devMsg, #chapterBar, header .support-link, header .repo, header .clearGroup, #statusBars > div, #errBar, #modal pre, #modalSteps .lbl, #modalSteps .note,
+    #modalSteps details pre, .adv > summary, .tti > summary > span, .req > div, .req > summary .st, .set .pm > .effHelp, #wsProblems, .lead, #trialBar, #shotBox .name span, #shotBox .count,
+    #modalSteps details > summary .t, #voiceBadge, #provCaps label, #optOut details.why > summary { font-size: 14px !important; line-height: 1.5; }
+    [style*="font-size:12px"]:not(input, select, textarea), [style*="font-size:13px"] { font-size: 14px !important; }
+    .chart text { font-size: 12px; } .chart svg { height: 200px; }
+    main button.b { height: auto; min-height: 44px; padding: 8px 14px; white-space: normal; text-align: left; }
+    .chip { height: 26px; border-radius: 13px; }
+
+    /* Header: the project, one line on what is happening, the three controls that matter, then the pages. The rest is under More. */
+    header { gap: 8px; }
+    header h1 { flex: 1 0 100%; font-size: 16px; }
+    header .spacer { display: none; }
+    #nowLine { flex: 1 0 100%; font-size: 16px; line-height: 1.4; }
+    #needsBtn { flex: 1 1 auto; }
+    #needsBtn, #pauseBtn, #moreBtn { justify-content: center; order: 1; }
+    nav { order: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    nav button { font-size: 14px; padding: 0 4px; white-space: normal; line-height: 1.2; }
+    header:not(.more) :is(.toolbar, #repoBtn, #awayBtn, #loChip) { display: none !important; }
+    header.more :is(.toolbar, #repoBtn, #awayBtn, #loChip) { order: 3; }
+    header.more .toolbar { border-top: none; margin: 0; padding: 0; }
+    header.more .toolbar .repo { white-space: normal; overflow-wrap: anywhere; }
+    header .repo::before { content: "Folder: "; }
+    #chapterBar { white-space: normal; flex: 1 0 100%; }
+    #chapterBar:not(:empty)::before { content: "This orchestrator: "; }
+    header.more button.b[data-note]:not(.hidden) { display: block; flex: 1 0 100%; height: auto; padding: 8px 12px; text-align: left; white-space: normal; }
+    header button.b[data-note]::after { content: attr(data-note); display: block; font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--ink2); }
+    header button.b.primary[data-note]::after { color: inherit; }
+    header .clearGroup { flex: 1 0 100%; }
+    #deleteClearedBtn { color: var(--bad); }
+
+    /* Work: what needs the owner, the conversation, the work, then history and the machine. */
+    main > #machinePanel { order: 9; }
+    [data-pane="work"] > .grid2 { display: contents; }
+    [data-pane="work"] > * { order: 1; }
+    #needsPanel { order: 2 !important; } #localPanel { order: 3 !important; } .orchCard { order: 4; }
+    section:has(> h2[data-fold="items"]) { order: 5 !important; } .addItem { order: 6; } #screensPanel { order: 7 !important; }
+    section:has(> h2:is([data-fold="sessions"], [data-fold="batches"], [data-fold="events"])) { order: 8 !important; }
+    h2.fold { min-height: 28px; } h2.fold .arrow { font-size: 16px; } h2.fold > .muted { flex: 1 0 100%; margin: 0; }
+    h2.fold:not(.closed) > .ph { display: none; }
+    #eventSum { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .addItem h2 { display: none; }
+    #addOpen { justify-content: center; }
+    #packsBoxes label { display: block; white-space: normal !important; flex: 1 0 100%; }
+    #packsBoxes input { vertical-align: middle; margin-right: 8px; }
+    .set input::placeholder { text-overflow: ellipsis; }
+    #packsBoxes .skHelp { display: block; margin: 0 0 8px 32px; }
+    .addItem > .what { margin: 8px 0 0; }
+    .addItem:not(.open) .addForm { display: none; }
+    .addItem.open .addForm { margin-top: 16px; }
+    #orchInfo { order: 9; }
+    .orchCard .form > .row > button { flex: 1 1 40%; justify-content: center; }
+    #orchSend { order: -1; flex-basis: 100% !important; }
+    #planState:empty { display: none; }
+
+    /* Needs you: a plain heading per card, then the facts, then its buttons. */
+    #needsList { display: flex; flex-direction: column; }
+    .need { padding: 16px 0; border-bottom-color: var(--line2); }
+    .need-kind { display: block; font-size: 17px; font-weight: 600; margin-bottom: 2px; }
+    .need-age { float: right; margin: 3px 0 0 8px; font-family: var(--font); }
+    .need-age:not(:empty)::after { content: " ago"; }
+    .need > b { font-weight: 500; color: var(--ink2); }
+    .need.dup > .need-kind + b, .need.dup > .need-kind + b + br { display: none; }
+    .need > div:last-child { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px !important; }
+    #needsList:not(.showOpt) > .opt { display: none; }
+    #needsList > .opt { order: 2; }
+    #needsNone { padding: 8px 0 12px; }
+    #needsOpt, .wideb { width: 100%; justify-content: center; margin-top: 8px; }
+
+    /* List tables as cards. */
+    .tablewrap { overflow-x: visible; }
+    table.ft, table.ft tbody, table.ft tr.detailrow, table.ft tr.detailrow td { display: block; }
+    table.ft thead, .tablewrap:not(.showall) table.ft tr.xm, .tablewrap:not(.showall) table.ft tr.xm + .detailrow { display: none; }
+    table.ft tr.one { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 14px 0; border-bottom: 1px solid var(--line2); cursor: pointer; }
+    table.ft tr.one td, table.ft tr.one td:is(.wide, .mid) { display: block; max-width: 100%; padding: 0; border: none; white-space: normal; overflow: visible; overflow-wrap: anywhere; background: none !important; }
+    table.ft tr.one td.px { display: none; }
+    table.ft td.p1 { order: 1; }
+    table.ft td.p0 { order: 2; flex: 1 0 100%; font-weight: 600; }
+    table.ft td.p0 .mono { font: inherit; color: inherit; }
+    table.ft td.p3 { order: 3; flex: 1 0 100%; }
+    table.ft td.p2 { order: 4; color: var(--muted); font-size: 14px; }
+    table.ft td.p2 .two > span { display: inline; }
+    table.ft td.p2 .two > span + span { margin-left: 4px; }
+    table.ft tr.one td.pl, table.ft tr.openc td.px { display: flex; gap: 12px; flex: 1 0 100%; order: 5; }
+    table.ft td:is(.pl, .px)::before { content: attr(data-l); flex: 0 0 96px; color: var(--muted); font-size: 14px; }
+    table.ft tr.one td.acts { position: static; order: 7; flex: 1 0 100%; box-shadow: none; }
+    table.ft td.acts .actsin { width: 100%; max-width: none; justify-content: flex-start; gap: 8px; margin: 4px 0 0; }
+    table.ft td.acts select { width: auto; }
+    table.ft tr:not(.openc) td.acts :is(button, select):not(.primary), table.ft tr.one:not(.openc) td.acts:not(:has(.primary)):not(tr:has(.chip.s-review) > td) { display: none; }
+    table.ft tr:has(.chip.s-review) td.acts button { display: inline-flex !important; }     /* never Accept alone: its Diff and Send back stay beside it */
+    table.ft tr.one td.e { display: none !important; }
+    table.ft tr.one::after { content: "Details"; order: 1; margin-left: auto; font-size: 14px; color: var(--ink2); text-decoration: underline; text-underline-offset: 3px; }
+    table.ft tr.openc::after { content: "Close"; }
+    table.ft tr.detailrow td { padding: 0 0 16px; background: none; border-bottom: 1px solid var(--line2); }
+    table.ft tr.opened { border-bottom: none; }
+    .tablewrap.showf table.ft thead { display: block; }
+    .tablewrap.showf table.ft thead tr:first-child { display: none; }
+    table.ft tr.frow, table.showf tr.frow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 8px 0; }
+    table tr.frow th { display: block; padding: 0 !important; border: none !important; }
+    table tr.frow th:empty { display: none; }
+    tr.frow th::before { content: attr(data-l); display: block; font-size: 14px; font-weight: 400; }
+    tr.frow th :is(input, select) { width: 100% !important; }
+
+    /* Every other table: the first column names the card, the rest sit two to a line, each under its name. */
+    table[data-cards], table[data-cards] tbody { display: block; }
+    table[data-cards]:not(.showf) thead { display: none; }
+    table[data-cards] tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line2); }
+    table[data-cards] tbody tr:last-child { border-bottom: none; }
+    table[data-cards] tbody td { display: block; padding: 0 !important; border: none !important; text-align: left; white-space: normal !important; overflow-wrap: anywhere; }
+    table[data-cards] tbody td:not([data-l=""], .ct)::before { content: attr(data-l); display: block; font: 14px/1.4 var(--font); color: var(--muted); }
+    table[data-cards] tbody td.ct { order: -1; grid-column: 1 / -1; font-weight: 600; font-size: 16px !important; color: var(--ink); }
+    table[data-cards] tbody td.e { display: none; }
+    table[data-cards] tbody td.mono { color: var(--ink); }
+    table.showf thead { display: block; }
+    table.showf thead tr:first-child { display: flex; flex-wrap: wrap; gap: 0 16px; }
+    table.showf thead tr:first-child th { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: none; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+
+    /* Reports, Activity, Settings, chat. */
+    .how { margin-top: 4px; }
+    .how summary { color: var(--ink2); cursor: pointer; }
+    .tiles { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .chart::after { content: "Tap a bar for its figures"; font-size: 14px; color: var(--muted); }
+    #events { max-height: 480px !important; }
+    #events > div { padding: 10px 0 !important; }
+    .evm { display: block; margin-top: 4px; }
+    #setNav { display: none; }
+    .setPickL { font-size: 14px; color: var(--ink2); margin-bottom: -8px; }
+    .set :is(.sk, .sw):is([title], [data-tip-title]) { text-decoration: none; cursor: default; }
+    .sk { color: var(--ink); font-weight: 500; }
+    .skHelp { flex: 1 0 100%; font-size: 14px; line-height: 1.45; color: var(--muted); margin-top: -4px; }
+    [hidden] + .skHelp { display: none; }
+    #modal button.b, #chat button.b, #chat .top button.b, #loDlg button.b, #wzStart button { font-size: 16px; }
+    table.ft td.p2[data-l="Type"]::before { content: "Type: "; }
+    table.ft td.p2 .mono { font-family: var(--font); }
+    .what { color: var(--ink2); font-size: 14px; line-height: 1.45; margin: -8px 0 12px; }
+    h2.fold.closed + .what { margin: 4px 0 0; }
+    main .need button.b, main td button.b, main .msg .acts button.b, main #optOut ul.recs .b { font-size: 16px; padding: 8px 14px; height: auto; }
+    .dep { display: none; }
+    .meter .lbl > span:last-child { font-family: var(--font); white-space: normal; }
+    #services .row > .muted:last-child, #repoPanel .row > input { flex: 1 0 100%; }
+    .meter .lbl > span:first-child { white-space: normal; }
+    #wsView > section > .row { margin: 12px 0; }
+    #wsView h2 .mono { display: block; margin: 4px 0 0; overflow-wrap: anywhere; }
+    table[data-cards] tbody td.cw { grid-column: 1 / -1; }
+    table[data-cards] tbody tr:not(.openr) td.cx { display: none; }
+    table[data-cards] tbody tr:has(.cx:not(.e))::after { content: "All figures"; grid-column: 1 / -1; font-size: 14px; color: var(--ink2); text-decoration: underline; text-underline-offset: 3px; padding: 6px 0; }
+    table[data-cards] tbody tr.openr::after { content: "Fewer figures"; }
+    table.long tbody tr:nth-child(n + 7) { display: none !important; }
+    .sw + .skHelp { margin: -14px 0 0 32px; }
+    #chatSize { display: none; }
+    #chat .top b { order: -1; flex: 1 1 70%; white-space: normal; }
+    #chat .top #chatClose { order: -1; }
+  }
   @media (pointer: coarse) {
     button, nav button, select, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) { min-height: 44px; }
     button { min-width: 44px; }
     input, select, textarea, textarea.mono { font-size: 16px !important; }
     input[type="checkbox"], input[type="radio"] { width: 24px !important; height: 24px; }
     summary:not(.hidden, [hidden]) { min-height: 44px; display: flex; align-items: center; }
+    summary::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 10px 0 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+    [open] > summary::before { transform: rotate(45deg); }
     .tti > summary, .req > summary, .sf.top > .stack > .sw:first-child { min-height: 44px; }
     header .support-link { display: inline-flex; align-items: center; min-height: 44px; }
     label:not(.hidden, [hidden]):has(> input[type="checkbox"], > input[type="radio"]) { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; }
@@ -588,28 +751,30 @@
   </nav>
   <span class="spacer"></span>
   <select id="repoSel" title="Open repositories" style="width:auto;max-width:240px"></select>
-  <button class="b" id="repoBtn">Repositories</button>
+  <button class="b" id="repoBtn" data-note="Open another project, or switch between open ones">Repositories</button>
 <span class="chip" id="loChip" role="button" tabindex="0" style="display:none;cursor:pointer" title="The loadout these settings came from. Click to open Loadouts in Settings."></span>
   
+  <span id="nowLine" class="ph" role="status"></span>
   <button class="b" id="needsBtn" title="Questions, approvals and failures waiting on you">Needs you</button>
-  <button class="b" id="awayBtn" title="For every repository: the orchestrator stands in for you. Batches merge, plans are queued, failed items get one more try, and questions and stuck reviews are settled by the orchestrator. Trust, command grants, protected files and sign-ins still wait for you.">Work without me</button>
+  <button class="b" id="awayBtn" title="For every repository: the orchestrator stands in for you. Batches merge, plans are queued, failed items get one more try, and questions and stuck reviews are settled by the orchestrator. Trust, command grants, protected files and sign-ins still wait for you." data-note="In every project, work merges and the orchestrator answers for you. Trust, command permissions, protected files and sign-ins still wait for you">Work without me</button>
   <button class="b" id="pauseBtn" title="Running sessions finish; no new session, review or automatic batch starts">Pause</button>
+  <button class="b ph" id="moreBtn" aria-expanded="false">More</button>
   <div class="toolbar">
     <span class="repo" id="repo"></span>
     <span id="chapterBar"></span>
     <span class="sep"></span>
-    <button class="b" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This hands over to a fresh orchestrator at the next quiet point: the outgoing one brings the records up to date and writes its notes, and the new one reads back what it understood.">New orchestrator</button>
-    <button class="b" id="epicBtn" style="display:none" title="Start the next epic: a fresh orchestrator takes over at the next quiet point">Next epic</button>
+    <button class="b" id="orchResetBtn" title="Plans, consults and the chat all go on in one orchestrator conversation (a chapter). This hands over to a fresh orchestrator at the next quiet point: the outgoing one brings the records up to date and writes its notes, and the new one reads back what it understood." data-note="A fresh one takes over at the next quiet point, with the old one's notes">New orchestrator</button>
+    <button class="b" id="epicBtn" style="display:none" title="Start the next epic: a fresh orchestrator takes over at the next quiet point" data-note="Name the next part of the project. A fresh orchestrator takes over for it at the next quiet point">Next epic</button>
     <span id="goalRunBar" class="muted" style="display:none"></span>
-    <button class="b" id="goalRunStop" style="display:none" title="Stop the goal run: the wave in flight finishes, and no next wave is planned">Stop run</button>
+    <button class="b" id="goalRunStop" style="display:none" title="Stop the goal run: the wave in flight finishes, and no next wave is planned" data-note="The current round of work finishes; no more is planned for this goal">Stop run</button>
     <span class="sep"></span>
-    <button class="b" id="batchBtn">Merge and test ready work</button>
+    <button class="b" id="batchBtn" data-note="Combine accepted work, run the project's tests if any are set, and put what passes into the project">Merge and test ready work</button>
     <span class="clearGroup">
-    <button class="b" id="clearBtn" title="Hide finished items, finished sessions and finished batches. Nothing is deleted.">Clear finished</button>
+    <button class="b" id="clearBtn" title="Hide finished items, finished sessions and finished batches. Nothing is deleted." data-note="Hide finished work from the lists. Show cleared brings it back">Clear finished</button>
     <label id="showClearedLbl" title="Show cleared work again"><input type="checkbox" id="showCleared" style="width:auto"> Show cleared <span class="muted" id="clearedNote"></span></label>
-    <button class="b" id="deleteClearedBtn" title="Delete all cleared work for good: rows, logs and leftover worktrees">Delete cleared</button>
+    <button class="b" id="deleteClearedBtn" title="Delete all cleared work for good: rows, logs and leftover worktrees" data-note="Delete cleared work, its logs and leftover worktrees. This cannot be undone">Delete cleared</button>
   </span>
-    <span id="devMsg"></span><button class="b" id="devRestart" style="display:none" title="Restart AOS now (dev mode)">Restart AOS</button>
+    <span id="devMsg"></span><button class="b" id="devRestart" style="display:none" title="Restart AOS now (dev mode)" data-note="Agents keep working. Planning, chat answers, reviews and a running merge are cut off: reviews run again, and the merge's items go back to ready">Restart AOS</button>
     <a class="support-link" href="https://ko-fi.com/guythreepwood646" target="_blank" rel="noopener noreferrer" title="Opens ko-fi.com in your browser">Support AOS</a>
   </div>
 </header>
@@ -683,7 +848,9 @@
       <h2>Needs you <span class="info" tabindex="0" role="img" aria-label="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones." data-tip="Things only you can settle: questions an agent asked, work waiting for your approval, and failures that ran out of retries. Answer them here, or turn on desktop alerts to hear about new ones."></span>
         <button class="b shrink" id="retryAllBtn" style="float:right;margin-left:6px;display:none">Retry all failed</button>
         <button class="b shrink" id="alertBtn" style="float:right" title="Show a desktop notification when something new needs you">Turn on desktop alerts</button></h2>
+      <div id="needsNone" class="ph hidden">Nothing is held up. There are only suggestions.</div>
       <div id="needsList"></div>
+      <button class="b ph hidden" id="needsOpt"></button>
     </section>
     <section id="localPanel" style="display:none">
       <h2>Ticket summary <span class="info" tabindex="0" role="img" aria-label="Local Mode: accepted batches are left as uncommitted changes in your checkout. Review them there and commit them yourself. AOS never commits, merges or pushes." data-tip="Local Mode: accepted batches are left as uncommitted changes in your checkout. Review them there and commit them yourself. AOS never commits, merges or pushes."></span>
@@ -691,7 +858,7 @@
       <div id="localList"></div>
     </section>
     <div class="grid2">
-      <section class="orchCard">
+      <section class="orchCard" data-what="The AI that plans this project's work; AOS starts the agents. Ask it what is happening, or tell it what you want done.">
         <h2>Orchestrator <span class="info" tabindex="0" role="img" aria-label="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons. Merges run by themselves when automatic batches are on, and most others when AOS works without you; the rest wait for you. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one." data-tip="This is a conversation with the orchestrator that is already running for this project, not a new one. Send a message to ask what is happening or what to do next; it answers here, and suggests actions as buttons. Merges run by themselves when automatic batches are on, and most others when AOS works without you; the rest wait for you. Plan work items sends the same text as a goal to split into tasks. Only New orchestrator in Settings starts a fresh one."></span></h2>
         <div class="form">
           <div class="muted" id="orchInfo"></div>
@@ -699,10 +866,11 @@
           <textarea id="goal" rows="3" placeholder="Message the orchestrator, or describe a goal to plan. Enter sends, Shift+Enter starts a new line."></textarea>
           <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Open this same conversation in the chat window">Open in window</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b shrink" id="planBtn">Plan work items</button> <button class="b primary shrink" id="orchSend">Send message</button></div>
           <div class="warn" id="planWarn" style="display:none"></div>
-          <div class="muted" id="orchWho">Same orchestrator as the chat window and as planning. Only New orchestrator in Settings starts a fresh one.</div>
+          <div class="muted" id="orchWho">The same conversation as the chat window and planning. Only New orchestrator starts a fresh one.</div>
         </div>
       </section>
       <section class="addItem">
+        <button class="b ph" id="addOpen" aria-expanded="false">Add a work item yourself</button>
         <h2>Add a work item yourself <span class="info" tabindex="0" role="img" aria-label="Skip planning and hand agents one task directly. Say what to do and what done looks like; the other fields are optional. Queue it and AOS starts it when there is room." data-tip="Skip planning and hand agents one task directly. Say what to do and what done looks like; the other fields are optional. Queue it and AOS starts it when there is room."></span></h2>
         <div class="addForm">
           <label class="fld"><span>Title</span><input id="niTitle" placeholder="e.g. Parser returns [] for empty input"></label>
@@ -739,13 +907,13 @@
     </section>
 
     <section>
-      <h2 class="fold" data-fold="sessions" data-open="1" title="Show or hide"><span class="arrow"></span> Sessions <span class="info" tabindex="0" role="img" aria-label="Each run of an AI agent is a session: planning, doing a task, or reviewing one. Press Log to read what it did, step by step." data-tip="Each run of an AI agent is a session: planning, doing a task, or reviewing one. Press Log to read what it did, step by step."></span></h2>
+      <h2 class="fold" data-fold="sessions" data-open="1" title="Show or hide"><span class="arrow"></span> Sessions <span class="info" tabindex="0" role="img" aria-label="Each run of an AI agent is a session: planning, doing a task, or reviewing one. Press Log to read what it did, step by step." data-tip="Each run of an AI agent is a session: planning, doing a task, or reviewing one. Press Log to read what it did, step by step."></span><span class="muted ph" id="sessSum"></span></h2>
       <div id="sessionsBody"><div id="sessions"></div></div>
     </section>
 
     <div class="grid2">
-      <section><h2 class="fold" data-fold="batches" data-open="1" title="Show or hide"><span class="arrow"></span> Batches (merge and test) <span class="info" tabindex="0" role="img" aria-label="Accepted work is combined in a batch and your project&#x27;s tests run once on the result. If they pass, the work lands on your main branch. If they fail, AOS finds the task that caused it and sends that one back." data-tip="Accepted work is combined in a batch and your project&#x27;s tests run once on the result. If they pass, the work lands on your main branch. If they fail, AOS finds the task that caused it and sends that one back."></span></h2><div id="batchesBody"><div id="batches"></div></div></section>
-      <section><h2 class="fold" data-fold="events" data-open="1" title="Show or hide"><span class="arrow"></span> Activity <span class="info" tabindex="0" role="img" aria-label="A running list of everything that happened in this project, newest first." data-tip="A running list of everything that happened in this project, newest first."></span></h2>
+      <section><h2 class="fold" data-fold="batches" data-open="1" title="Show or hide"><span class="arrow"></span> Batches (merge and test) <span class="info" tabindex="0" role="img" aria-label="Accepted work is combined in a batch and your project&#x27;s tests run once on the result. If they pass, the work lands on your main branch. If they fail, AOS finds the task that caused it and sends that one back." data-tip="Accepted work is combined in a batch and your project&#x27;s tests run once on the result. If they pass, the work lands on your main branch. If they fail, AOS finds the task that caused it and sends that one back."></span><span class="muted ph" id="batchSum"></span></h2><div id="batchesBody"><div id="batches"></div></div></section>
+      <section><h2 class="fold" data-fold="events" data-open="1" title="Show or hide"><span class="arrow"></span> Activity <span class="info" tabindex="0" role="img" aria-label="A running list of everything that happened in this project, newest first." data-tip="A running list of everything that happened in this project, newest first."></span><span class="muted ph" id="eventSum"></span></h2>
         <div id="eventsBody"><div id="eventsFilter" style="margin-bottom:6px;display:flex;gap:6px"></div><div id="events" style="max-height:340px;overflow:auto"></div></div></section>
     </div>
   </div>
@@ -782,16 +950,16 @@
     <section><h2>Tuning: task type by model <span class="info" tabindex="0" role="img" aria-label="For each kind of task, how often each model got it right. A cheap model that keeps failing, or an expensive one that never does, is a sign to change models in Settings. Items started in this time range, one row per model that ran them. Success is the share of finished attempts that merged; first pass, the share merged on the item&#x27;s first attempt with no retry or send-back. Wasted is what attempts that did not merge cost. A low success rate on a cheap tier, or a near-perfect one on an expensive tier, is a sign to change that task type&#x27;s model." data-tip="For each kind of task, how often each model got it right. A cheap model that keeps failing, or an expensive one that never does, is a sign to change models in Settings. Items started in this time range, one row per model that ran them. Success is the share of finished attempts that merged; first pass, the share merged on the item&#x27;s first attempt with no retry or send-back. Wasted is what attempts that did not merge cost. A low success rate on a cheap tier, or a near-perfect one on an expensive tier, is a sign to change that task type&#x27;s model."></span></h2>
       
       <div id="metTuning" class="tablewrap"></div></section>
-    <section><h2>First try by starting tier <span class="info" tabindex="0" role="img" aria-label="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart." data-tip="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart."></span></h2>
+    <section data-what="How often work passed on its first try, by how strong a model it started on. A chain is one piece of work with all its retries."><h2>First try by starting tier <span class="info" tabindex="0" role="img" aria-label="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart." data-tip="Chains that merged with no send-back and no failure that was the agent&#x27;s fault. A retry after a restart, git lock or failed install does not break it. Hiccup retries are counted apart."></span></h2>
       <div id="metFirstTry" class="tablewrap"></div></section>
-    <section><h2>Asked and delivered <span class="info" tabindex="0" role="img" aria-label="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more." data-tip="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more."></span></h2>
+    <section data-what="Landed work that came back: a later item had to make the first request true. Landed means merged or applied to the project, or a report delivered."><h2>Asked and delivered <span class="info" tabindex="0" role="img" aria-label="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more." data-tip="Landed work that came back: a later item had to make the first request true. All time. Links from the planner's corrects field, or else marked likely, from the text and the files touched. A project that checks more finds more."></span></h2>
       <div id="metAsked" class="tablewrap"></div></section>
     <section><h2>Reviewers <span class="info" tabindex="0" role="img" aria-label="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do." data-tip="How the reviewing AI is doing. Many missed problems suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one would do. Send-back rate: reviews that sent the work back. Missed: work a reviewer passed that then failed the batch tests. Many misses suggest a stronger reviewer; few send-backs and no misses suggest a cheaper one may do."></span></h2>
       
       <div id="metReviewers" class="tablewrap"></div>
       <div id="metModelChecks" class="tablewrap"></div></section>
     <section><h2>Effort watch</h2>
-      <div class="muted" style="font-size:12px;margin-bottom:4px">A fleet-wide sign only. Output tokens per assistant reply, by model and the effort it was launched with, against the window before. A fall at the same model and effort may mean a silent effort downgrade. It proves nothing about one session, and AOS takes no action on it. Only Claude sessions that ran in stream-json mode are counted.</div>
+      <div class="muted" style="font-size:12px;margin-bottom:4px">Whether Claude models have started to think less than before. A fleet-wide sign only. Output tokens per assistant reply, by model and the effort it was launched with, against the window before. A fall at the same model and effort may mean a silent effort downgrade. It proves nothing about one session, and AOS takes no action on it. Only Claude sessions that ran in stream-json mode are counted.</div>
       <div id="metEffortWatch" class="tablewrap"></div></section>
     <div id="measBody"></div>
     <section><h2>How work went, by task type (all time) <span class="info" tabindex="0" role="img" aria-label="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge." data-tip="All-time results for each kind of task: how many finished, how many needed another try, and what the failed tries cost. One row per task type, counting each item with all its attempts. Wasted tokens went to attempts that did not end in a merge. Prices are API list prices: on a subscription they show relative cost, not a charge."></span></h2>
@@ -819,6 +987,7 @@
       <div id="recHistory" class="tablewrap"></div></section>
   </div>
   <div data-pane="settings" class="hidden set">
+    <label class="ph setPickL" for="setPick">Settings page</label><select id="setPick" class="ph"></select>
     <div id="setNav" class="setnav" role="navigation" aria-label="Settings categories">
       <div class="nh">This project</div>
       <button data-go="models">Models</button>
@@ -883,7 +1052,7 @@
             <button class="b" id="loRename">Rename</button>
             <button class="b" id="loExport" title="Copy the selected loadout as JSON">Export</button>
             <button class="b" id="loImport" title="Add a loadout from JSON copied out of AOS">Import</button>
-            <button class="b" id="loDelete">Delete</button></div></details>
+            <button class="b" id="loDelete">Delete</button></div><div class="muted ph" style="margin-top:8px">Save current as makes a new loadout from the current choices. Update puts them over the selected one. Export copies the selected one as text, and Import adds one from such text.</div></details>
           <div class="su" id="loNote" style="white-space:pre-wrap"></div>
         </div>
       </div>
@@ -907,7 +1076,7 @@
           <label class="sw" title="Before a goal run, or a plan of 3 or more items, counts as done, one read-only review compares your goal with what was merged. Not met: up to two more waves, then a card for you"><input type="checkbox" id="grCheck"> Check the goal is met</label>
           <label class="sw" title="A plan that says its goal is bigger than one wave (an epic, a list of stories) becomes a goal run: once a wave is merged, AOS plans the next by itself, until the orchestrator says nothing is left or a limit is reached"><input type="checkbox" id="grOn"> Plan the next wave by itself</label>
           <div class="gb sub" data-when="#grOn">
-            <div class="sf"><label class="sk" for="grWaves" title="The most waves one goal run plans">Stop after</label><div class="sc"><input id="grWaves" class="n" type="number" min="1" max="1000"><span class="su">waves</span></div></div>
+            <div class="sf"><label class="sk" for="grWaves" title="The most waves (rounds of planned work) one goal run plans">Stop after</label><div class="sc"><input id="grWaves" class="n" type="number" min="1" max="1000"><span class="su">waves</span></div></div>
             <div class="sf"><label class="sk" for="grStalls" title="Waves in a row that merged nothing">Or after</label><div class="sc"><input id="grStalls" class="n" type="number" min="1" max="100"><span class="su">waves in a row that merge nothing</span></div></div>
             <div class="sf"><label class="sk" for="grSpend" title="Spend since the run started at which it stops">Or at a spend of</label><div class="sc"><input id="grSpend" class="n" type="number" min="0" step="1"><span class="su">US dollars, 0 for no limit</span></div></div>
           </div>
@@ -935,7 +1104,7 @@
       <div class="grp">
         <div class="gh"><h3>Retries</h3><p>What happens when a review or a test sends work back.</p></div>
         <div class="gb">
-          <div class="sf"><label class="sk" for="revRounds" title="Attempts on one tier before the next attempt moves up a tier">Rounds per tier</label><div class="sc"><input id="revRounds" class="n" type="number" min="1" max="9"><span class="su">tries, then a stronger model</span></div></div>
+          <div class="sf"><label class="sk" for="revRounds" title="Attempts on one tier (cheap, mid or top model) before the next attempt moves up a tier">Rounds per tier</label><div class="sc"><input id="revRounds" class="n" type="number" min="1" max="9"><span class="su">tries, then a stronger model</span></div></div>
           <label class="sw" title="A retry on the same tier (sent back, tests failed, a crash with work done) carries on in the session's own conversation, so it keeps what it tried. It starts fresh after a round that changed nothing, on a move up a tier, or past the token limit"><input type="checkbox" id="revResume"> Retries continue the session's conversation</label>
           <details class="adv"><summary>Advanced</summary><div class="gb">
             <div class="sf" data-when="#revResume"><label class="sk" for="revResumeLimit" title="Start fresh instead once the conversation reads more than this many tokens a call">Start fresh past</label><div class="sc"><input id="revResumeLimit" class="n" type="number" min="0" step="10000"><span class="su">tokens a call, 0 for no limit</span></div></div>
@@ -1286,6 +1455,8 @@
 
 <script>
 const $ = s => document.querySelector(s);
+const PHONE = matchMedia("(max-width: 760px)");   // the same width as the phone rules in the styles
+if (PHONE.matches) $("#goal").placeholder = "Message the orchestrator, or describe a goal to plan. Enter sends.";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // Every API call carries this launch's token; the server refuses calls without it.
 const TOKEN = "__AOS_TOKEN__";
@@ -1340,16 +1511,54 @@ function withText(i, then) {
 // ---- Needs you: a count in the header and the tab title, a list with answer boxes, desktop alerts.
 const seenNeeds = new Set(JSON.parse(localStorage.getItem("aos.seenNeeds") || "[]"));
 let needsPrimed = false;
+// A phone browser cannot show these alerts: Android's has no new Notification(), iPhone's has no Notification, and
+// the phone's plain http address is refused permission. Telegram does it there (Settings, Phone).
+const CAN_ALERT = window.isSecureContext && !/Android|iPhone|iPad/i.test(navigator.userAgent);
 function openNeeds() {
   if (wsFolder && WS) { $("#wsNeeds").scrollIntoView({behavior: "smooth"}); return; }
   $("#needsPanel").style.display = ""; document.querySelector('nav button[data-tab="work"]').click(); $("#needsPanel").scrollIntoView({behavior: "smooth"}); }
 function needTime(e) { return e.first_seen || e.ts || 0; }
+// What each card is about, in plain words, said before its text. An optional card is an offer: no work waits for it,
+// so on a phone the offers fold under the ones that hold something up.
+const NEED_HEAD = {
+  command_blocked: "Allow a command?", item_question: "An agent has a question", orchestrator_questions: "The orchestrator has questions",
+  proposed: "New plan to approve", review_stuck: "Review is stuck: you decide", item_failed: "Work failed", blocked_dependency: "Work is stuck behind another item",
+  local_held: "Changes are on hold", remote_push: "Push to the remote?", remote_failed: "Push failed", remote_sync_hold: "Sync is on hold",
+  contract_approve: "Contract change to approve", trust: "Trust this project's settings?", protect_blocked: "Merge blocked: protected files",
+  vgac_commit: "Asset files to commit", vgac_unclaimed: "Asset files nobody claimed", vgac_held: "Asset work is on hold", plan_failed: "Planning failed",
+  batch_held: "Merging is on hold", batch_untracked: "Merging is on hold", checkout_off_base: "The project is on another branch",
+  signed_out: "Signed out: work waits", usage_limit: "Usage limit reached", readback: "Check the new orchestrator",
+  chapter_ask: "Start a fresh orchestrator?", chapter_mode: "When should a fresh orchestrator start?", goal_run: "Goal run stopped",
+  goal_unmet: "The goal is not met yet", goal_aside: "An earlier goal was set aside", idle_stopped: "Nothing left to do",
+  records_proposal: "Rule change to approve", records_batch: "Rule changes to approve", survey_settings: "Settings to approve",
+  requirement: "A program is missing", provider_missing: "A program is missing", no_tests: "No tests are set", owner_rate: "How good is the result?",
+  packs: "Choose what this project uses", jira_auth: "Jira needs a sign-in", guard_old_claude: "Claude Code is out of date",
+  codex_unguarded: "Codex runs without a guard", ollama_context: "Local model setting too small", ws_landing: "Workspace changes to land",
+  ws_push: "Workspace changes to push", model_trial_offer: "Try a new model?", effort_unset: "Thinking effort is not set",
+  survey_first: "Let an agent map this project?", survey_stale: "Refresh the project map?", ui_guide: "Write a style guide?",
+  contract_candidates: "Suggested contracts", ws_candidates: "Suggested contracts", ws_map: "Map the workspace?", rules_review: "Review the rules?",
+  kept_rules: "Reuse rules from other projects?", optimizer_offer: "Let AOS suggest settings by itself?", optimizer_suggestion: "Suggested setting",
+  upkeep_result: "Upkeep found something", unity_check: "Add a Unity check?"};
+const NEED_OPTIONAL = new Set(["model_trial_offer", "effort_unset", "survey_first", "survey_stale", "ui_guide", "contract_candidates", "ws_candidates",
+  "ws_map", "rules_review", "kept_rules", "optimizer_offer", "optimizer_suggestion", "upkeep_result", "unity_check"]);
+// The same kind can say something else: a GPU instead of a command, AOS's own fault, a run that ended well.
+const needTitle = e => e.kind === "command_blocked" && String(e.key)[0] === "g" ? "Allow a GPU or a service?"
+  : e.kind === "item_failed" && e.aos_fault ? "Stopped by a fault in AOS"
+  : e.kind === "goal_run" && e.state === "done" ? "Goal run finished"
+  : e.kind === "remote_push" && e.held ? "Push is on hold"
+  : e.kind === "ws_push" && e.state === "failed" ? "Workspace push failed" : NEED_HEAD[e.kind];
+const needHead = e => needTitle(e) ? `<span class="need-kind ph">${NEED_OPTIONAL.has(e.kind) ? "Optional: " : ""}${esc(needTitle(e))}</span>` : "";
+const CONTRACT_NOTE = `<div class="muted ph" style="margin-top:4px">A contract is something other work relies on, such as an API or a data format.</div>`;
+// The card's text already opens with the item's number and title: its "who" line would say it twice.
+const needDup = e => !!e.item && String(e.text || "").startsWith(`#${e.item} `);
 function renderNeeds() {
   // In a workspace view the button counts the workspace's combined needs; that view draws its own list.
   const wsOn = !!wsFolder && !!WS;
   const n = ((wsOn ? WS.needs_you : S && S.needs_you) || []).filter(e => typeof wizardShown !== "function" || wizardShown(e))
     .sort((x, y) => needTime(y) - needTime(x));      // the order and the age shown come from the same time
-  $("#needsBtn").textContent = n.length ? `Needs you (${n.length})` : "Needs you";
+  // On a phone the button counts only what waits on you, as the sentence above it does.
+  const nHold = PHONE.matches ? n.filter(e => !NEED_OPTIONAL.has(e.kind)).length : n.length;
+  $("#needsBtn").textContent = nHold ? `Needs you (${nHold})` : "Needs you";
   $("#needsBtn").classList.toggle("on", n.length > 0);
   if (wsOn) return;
   // Shown whenever something waits on you; hidden when nothing does (or you closed it until the next new entry).
@@ -1362,7 +1571,7 @@ function renderNeeds() {
   $("#retryAllBtn").textContent = `Retry all failed (${nFailed})`;
   $("#needsBtn").classList.toggle("on", n.length > 0);
   document.title = (n.length ? `(${n.length}) ` : "") + "AOS";
-  if ("Notification" in window) $("#alertBtn").style.display = Notification.permission === "granted" ? "none" : "";
+  $("#alertBtn").style.display = !CAN_ALERT || ("Notification" in window && Notification.permission === "granted") ? "none" : "";
   // Alert once per new entry (not for what was already waiting when the page opened).
   const fresh = n.filter(e => !seenNeeds.has(e.key));
   if (needsPrimed && fresh.length && "Notification" in window && Notification.permission === "granted") {
@@ -1390,7 +1599,7 @@ function renderNeeds() {
     else { card = document.createElement("div"); card.className = "need"; card._key = e.key; }
     if (card._html !== html && needRedraw(card, e)) {
       card._html = html;
-      card.innerHTML = `<span class="muted mono need-age"></span> ${html}`;
+      card.innerHTML = `<span class="muted mono need-age"></span> ${needHead(e)}${html}`;
       loadShots(card);
     }
     const age = ago(needTime(e)), ageEl = card.firstElementChild;
@@ -1398,7 +1607,12 @@ function renderNeeds() {
     const want = prev ? prev.nextSibling : list.firstChild;
     if (want !== card) list.insertBefore(card, want);
     prev = card;
+    card.classList.toggle("opt", NEED_OPTIONAL.has(e.kind)); card.classList.toggle("dup", needDup(e));
   }
+  const nOpt = n.filter(e => NEED_OPTIONAL.has(e.kind)).length, optOn = list.classList.contains("showOpt");
+  $("#needsOpt").classList.toggle("hidden", !nOpt);
+  $("#needsOpt").textContent = optOn ? "Hide the optional suggestions" : `Show ${nOpt} optional suggestion${nOpt === 1 ? "" : "s"}`;
+  $("#needsNone").classList.toggle("hidden", nOpt < n.length);
   [...list.children].forEach(c => { if (c._key === undefined || old.has(c._key)) c.remove(); });
 }
 // The grouped rule card shows each proposal's rule text too: the card carries only the why, so the proposals are
@@ -1422,6 +1636,8 @@ function batchRules() {
 function needCard(e) {
     let body = "", btns = "";
     if (e.kind === "command_blocked") {
+      // Key "c": the command joins the allowed list for good. Key "g": a resource, for this item only.
+      body = `<div class="muted" style="margin-top:4px">${String(e.key)[0] === "g" ? "Allowed for this item and its later attempts." : "Allowing adds it to the allowed commands in Settings, so later sessions may run it too."}</div>`;
       btns = `<button class="b primary" onclick="act(${e.item},'allow_commands')">Allow ${esc(e.commands.join(", "))} and continue</button> <button class="b" onclick="act(${e.item},'deny_commands')">Don't allow</button>`;
     } else if (e.kind === "item_question") {
       body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(e.question)}</div>`;
@@ -1432,12 +1648,13 @@ function needCard(e) {
     } else if (e.kind === "proposed") {
       btns = `<button class="b primary" onclick="post('/api/items/approve_all')">Approve all</button> <button class="b" onclick="showItems()">Look at them first</button>`;
     } else if (e.kind === "review_stuck") {
-      btns = `<button class="b primary" onclick="act(${e.item},'accept')">Accept</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="act(${e.item},'rereview')">Review again</button>`;
-      body = needShots(e);
+      btns = `<button class="b" onclick="act(${e.item},'accept')">Accept</button> <button class="b" onclick="sendBack(${e.item})">Send back</button> <button class="b" onclick="showDiff(${e.item})">Diff</button> <button class="b" onclick="act(${e.item},'rereview')">Review again</button>`;
+      body = `<div class="muted ph" style="margin-top:4px">Accept overrules the reviewer: the work counts as good and can merge. Diff shows what changed. Send back starts a new attempt with your notes.</div>` + needShots(e);
     } else if (e.kind === "vgac_held") {
       btns = `<button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "item_failed") {
-      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="act(${e.item},'start_clean')">Start clean</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel</button>`;
+      body = `<div class="muted ph" style="margin-top:4px">Retry starts a new attempt from the work so far, if any is left. Start clean starts from nothing. After Cancel the item you can still retry it from the list.</div>`;
+      btns = `<button class="b" onclick="act(${e.item},'requeue')">Retry</button> <button class="b" onclick="act(${e.item},'start_clean')">Start clean</button> <button class="b" onclick="showItems(${e.item})">Details</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     }
     if (e.kind === "local_held") {
       body = `<div class="muted" style="margin-top:4px">Batch ${e.batch} is held. Its changes are not applied to your checkout yet.</div>`
@@ -1464,17 +1681,18 @@ function needCard(e) {
       btns = `<button class="b primary" onclick="uiGuideRun()">Write it</button> <button class="b" onclick="post('/api/project_docs/guide_dismiss', {}).then(() => toast('Done.'))">Not now</button>`;
     }
     if (e.kind === "contract_candidates") {
-      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>` + CONTRACT_NOTE;
       btns = `<button class="b primary" onclick="contractsPost('accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="contractsPost('drop', {}, 'Dismissed.')">Dismiss</button>`;
     }
     if (e.kind === "ws_map") {
       btns = `<button class="b primary" onclick="wsPost('map', {}, 'Map item queued.')">Map</button> <button class="b" onclick="wsPost('map_dismiss', {}, 'Done.')">Not now</button>`;
     }
     if (e.kind === "ws_candidates") {
-      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>`;
+      body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>` + CONTRACT_NOTE;
       btns = `<button class="b primary" onclick="wsPost('contracts/accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="wsPost('contracts/drop', {}, 'Dismissed.')">Dismiss</button>`;
     }
     if (e.kind === "contract_approve") {
+      body = CONTRACT_NOTE;
       btns = `<button class="b primary" onclick="contractsPost('approve', {item: ${e.item}}, 'Approved.')">Approve</button> <button class="b" onclick="contractsPost('refuse', {item: ${e.item}}, 'Item cancelled.')">Refuse</button> <button class="b" onclick="showItems(${e.item})">Details</button>`;
     }
     if (e.kind === "survey_settings") {
@@ -1607,10 +1825,13 @@ function needCard(e) {
       body = list("Same as what the merge brings: deleted", e.same, e.n_same) + list("Different: stashed", e.differ, e.n_differ);
       btns = `<button class="b primary" onclick="settle('clear')">Clear and merge</button> <label class="muted" style="margin-left:8px" title="Batches clear such files by themselves and carry on, so they can run unattended"><input type="checkbox" style="width:auto;vertical-align:middle" ${e.auto ? "checked" : ""} onchange="setClearUntracked(this.checked)"> Clear by itself from now on</label>`;
     }
-    if (e.kind === "batch_held" && e.dirty) btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
+    if (e.kind === "batch_held" && e.dirty) {
+      body = `<div class="muted" style="margin-top:4px">Commit them saves the changes as a git commit. Stash them sets the changes aside in git, to bring back later. AOS then tries the merge again.</div>`;
+      btns = `<button class="b primary" onclick="settle('commit')">Commit them</button> <button class="b" onclick="settle('stash')">Stash them</button>`;
+    }
     if (e.kind === "signed_out") {
       body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`
-        + (e.login ? `<div class="muted" style="margin-top:4px">Sign in opens a window running <span class="mono">${esc(e.login)}</span>. Finish there; AOS notices within about 15 seconds.</div>` : "");
+        + (e.login ? `<div class="muted" style="margin-top:4px">Sign in opens a window on the PC running <span class="mono">${esc(e.login)}</span>. Finish there; AOS notices within about 15 seconds.</div>` : "");
       const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
@@ -2161,7 +2382,7 @@ function orchState() {
   const busy = S.orch_busy && S.orch_busy !== "your message" ? S.orch_busy : "";
   const status = S.orch_talking || chatSending ? (busy ? `Your message waits: the orchestrator is busy with ${busy}, and answers when that is done.` : S.orch_partial ? "The orchestrator is writing its answer..." : "The orchestrator is thinking about your message...") + (chatQueue.length ? " Your next one goes when it answers." : "")
     : oq ? "Answer the questions (numbered is easiest). The orchestrator then plans the rest of the goal."
-    : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons. Merges run by themselves when automatic batches are on, and most others when AOS works without you.";
+    : (S.planning ? "Planning is running. " : "") + "Ask what is happening, why something failed, or what to do next. Suggestions come back as buttons.";
   return {thread, waiting, status};
 }
 function actsHtml(m) {
@@ -2175,7 +2396,7 @@ function actsHtml(m) {
 function msgHtml(m, kind, play) {
   const you = m.who === "you";
   const who = you ? "You" : m.who === "orchestrator" || kind === "orch" ? "Orchestrator" : "Agent";
-  const when = m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>`;
+  const when = m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>${m.ts ? " ago" : ""}`;
   const pl = !play || you || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
   return `<div class="msg ${you ? "you" : "agent"}${m.partial ? " partial" : ""}"><div class="who">${who}, ${when}${pl}</div>${esc(m.text)}${kind === "orch" ? actsHtml(m) : ""}</div>`;
 }
@@ -2203,14 +2424,15 @@ function renderChat(scroll) {
     if (!listed) { $("#chatStatus").textContent = "This item is no longer listed."; return; }
     const it = withText(listed, () => renderChat(chatSeen === 0));
     if (!it) { $("#chatStatus").textContent = "Loading the conversation..."; return; }
-    const ne = (S.needs_you || []).find(e => e.item === it.id);
-    title = ne && ne.who ? ne.who : `#${it.id} ${it.title}`;
+    title = `#${it.id} ${it.title}`;
     thread = JSON.parse(it.chat || "[]");
     waiting = it.status === "needs_input";
     logSid = it.session_id;
-    status = waiting ? "Waiting for your answer. The session's work is kept in its worktree; your answer continues it there."
+    status = waiting && itemSt(it, S.needs_you) === "file_wait" ? it.notes + " It carries on by itself; you need not answer."
+      : waiting && itemSt(it, S.needs_you) === "asked" ? "The agent waits for an answer. The orchestrator may be giving it; you can answer too."
+      : waiting ? "The agent waits for your answer. Its work is kept, and it carries on from there."
       : it.status === "running" || it.status === "queued" || it.status === "waiting_vgac" ? `Working on it (${it.status === "waiting_vgac" ? "waiting for VGAC builds" : it.status}). New questions appear here.`
-      : `Status: ${it.status}. ${it.notes || ""}`;
+      : `Status: ${statusText(it.status)}. ${it.notes || ""}`;
   } else {
     ({thread, waiting, status} = orchState());
     title = "Orchestrator";
@@ -2240,10 +2462,10 @@ function renderChat(scroll) {
   $("#chatStatus").textContent = status;
   // The text box stays usable throughout, so the next message can be written (and, to the
   // orchestrator, sent: it is queued) while the last one is being answered.
-  const orch = chatFor.kind === "orch";
+  const orch = chatFor.kind === "orch", newLineKey = PHONE.matches ? "." : ", Ctrl+Enter starts a new line.";
   $("#chatSend").disabled = !orch && !waiting;
-  $("#chatText").placeholder = orch ? (waiting ? "Message the orchestrator. Enter sends, Ctrl+Enter starts a new line." : "Write your next message. Enter queues it until the orchestrator is free.")
-    : waiting ? "Your answer. Enter sends, Ctrl+Enter starts a new line." : "The session is not asking anything right now.";
+  $("#chatText").placeholder = orch ? (waiting ? "Message the orchestrator. Enter sends" + newLineKey : "Write your next message. Enter queues it until the orchestrator is free.")
+    : waiting ? "Your answer. Enter sends" + newLineKey : "The session is not asking anything right now.";
   // Last, once the status line below the thread has its final height.
   th.scrollTop = scroll || atBottom ? th.scrollHeight : saved;
   chatArrow();
@@ -2823,7 +3045,7 @@ function wsReportsHtml(r) {
     `<div class="tiles">` +
       tile("List price in this range", money(T.spend.cost), `${tok(T.spend.tokens)} tokens, ${T.spend.sessions} sessions, ${runTime(T.spend.run_s)} running`) +
       tile("Items merged", T.work.merged, `of ${T.work.items} items, ${T.work.attempts} attempts, all time`) +
-      tile("Change sets landed", c.landed, `of ${c.total}; ${c.held} held, ${c.sent_back} sent back`) +
+      tile("Change sets landed", c.landed, `of ${c.total}; ${c.held} held, ${c.sent_back} sent back. Landed: merged in every project it touches`) +
       tile("Integration check failures", n.failed, n.runs ? `${n.runs} run(s), ${rate(n.pass_rate)} passed, ${runTime(n.seconds)} in all` : "no runs yet") +
       tile("Test failures", T.test_failures, "items whose own tests failed; integration failures are not in this") +
     `</div>` +
@@ -2856,7 +3078,7 @@ function niceMax(v) {
   return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
 }
 function stackChart(el, m, field, fmt) {
-  const W = 640, H = 200, L = 48, B = 22, T = 6, groups = m.groups, bs = m.buckets;
+  const W = PHONE.matches && el.clientWidth > 200 ? el.clientWidth : 640, H = 200, L = 48, B = 22, T = 6, groups = m.groups, bs = m.buckets;
   const totals = bs.map(b => groups.reduce((a, g) => a + (b[field][g] || 0), 0));
   const top = niceMax(Math.max(...totals, 0)), n = bs.length, bw = (W - L) / n, pad = n > 100 ? 0 : Math.min(2, bw * 0.2);
   const y = v => T + (H - B - T) * (1 - v / top);
@@ -2866,7 +3088,7 @@ function stackChart(el, m, field, fmt) {
     svg += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
   }
   svg += `</g>`;
-  const every = Math.max(1, Math.ceil(n / 8));
+  const every = Math.max(1, Math.ceil(n / (PHONE.matches ? 4 : 8)));
   bs.forEach((b, i) => {
     const x = L + i * bw + pad / 2, w = Math.max(0.5, bw - pad);
     let acc = 0;
@@ -2980,40 +3202,40 @@ function measuresHtml(m) {
   const td = (v, c) => `<td${c ? ` class="${c}"` : ""}>${v}</td>`;
   const lim = m.limits;
   let h = "";
-  h += sec("measFive", "Plan limit use", "How far the account's five-hour window rose while each session ran (its last reading less its first), from Claude subscription logs. The reading is the whole account's, so sessions running side by side each show the others' use too: read it as the window's rise during a session, not what the session used. A session without both a first and a last reading is counted but left out of the figures." +
+  h += sec("measFive", "Plan limit use", "How much of your Claude plan's limit was used up while agents ran. How far the account's five-hour window rose while each session ran (its last reading less its first), from Claude subscription logs. The reading is the whole account's, so sessions running side by side each show the others' use too: read it as the window's rise during a session, not what the session used. A session without both a first and a last reading is counted but left out of the figures." +
     (lim ? ` Latest reading: five-hour ${pct1(lim.five_hour == null ? null : lim.five_hour * 100) || "no data"}, seven-day ${pct1(lim.seven_day == null ? null : lim.seven_day * 100) || "no data"}.` : " No session has a plan limit reading yet."),
     m.five_hour.some(r => r.with_data) ? table([["Task type"], ["Provider"], ["Model"], ["Sessions", 1], ["With a reading", 1], ["Mean rise per session", 1], ["Median rise per session", 1]],
       m.five_hour.filter(r => r.with_data).map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.provider))}${td(esc(r.model), "mono")}${td(r.sessions, "num")}${td(r.with_data, "num")}${td(pct1(r.mean_pct), "num")}${td(pct1(r.median_pct), "num")}</tr>`))
       : none("No plan limit readings in this time range."));
-  h += sec("measEffort", "Effort by task type and model", "Effort empty or \"default\" means none was set. First-try rate is the same as under \"First try by starting tier\": over finished chains (merged, or a start sent back or dropped), those that merged with every later attempt a hiccup retry; the chain is counted under the model and effort of its first attempt. Items and merged count every attempt. Cost per landed item counts priced sessions only.",
+  h += sec("measEffort", "Effort by task type and model", "How often work passed the first time at each thinking effort, and what it cost. Effort empty or \"default\" means none was set. First-try rate is the same as under \"First try by starting tier\": over finished chains (merged, or a start sent back or dropped), those that merged with every later attempt a hiccup retry; the chain is counted under the model and effort of its first attempt. Items and merged count every attempt. Cost per landed item counts priced sessions only.",
     m.effort.length ? table([["Task type"], ["Model"], ["Effort"], ["Items", 1], ["Merged", 1], ["Finished starts", 1], ["First-try rate", 1], ["List price", 1], ["Per landed item", 1]],
       m.effort.map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.model), "mono")}${td(esc(r.effort))}${td(r.items, "num")}${td(r.merged, "num")}${td(r.finished_starts, "num")}${td(rate(r.first_try_rate), "num")}${td(r.unpriced === r.sessions ? '<span class="muted">no price</span>' : money(r.cost) + (r.unpriced ? ` <span class="muted">+${r.unpriced} unpriced</span>` : ""), "num mono")}${td(r.cost_per_landed == null ? "" : money(r.cost_per_landed), "num mono")}</tr>`))
       : none("No implementer sessions in this time range."));
-  h += sec("measEst", "Estimated cost", "An estimate at the provider's list price of the date shown, for CLIs that report no cost. It is not added to the list price above.",
+  h += sec("measEst", "Estimated cost", "What the tools that report no price would have cost. An estimate at the provider's list price of the date shown, for CLIs that report no cost. It is not added to the list price above.",
     m.estimates.length ? table([["Provider"], ["Model"], ["Sessions", 1], ["Estimated cost", 1], ["List price of"]],
       m.estimates.map(r => `<tr>${td(esc(r.provider))}${td(esc(r.model), "mono")}${td(r.sessions, "num")}${td("~" + money(r.cost_est) + " (estimate)", "num mono")}${td(esc(r.prices_date) || '<span class="muted">date unknown</span>')}</tr>`))
       : none("No estimated costs in this time range."));
   const pr = m.prep, steps = ["move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s"], names = {move_s: "Move", switch_s: "Switch", clean_s: "Clean", lfs_s: "LFS", pristine_s: "Pristine", copy_s: "Copy"};
-  h += sec("measPrep", "Worktree preparation", "Starts that reused a worktree, copied one or took a lane; median seconds per step (a step that did not run is left out).",
+  h += sec("measPrep", "Worktree preparation", "How long an agent waited for its own copy of the project. Starts that reused a worktree, copied one or took a lane; median seconds per step (a step that did not run is left out).",
     pr ? `<div style="margin-bottom:6px">${Object.entries(pr.how).map(([k, v]) => `${esc(k)}: <b>${v}</b>`).join(", ")} of ${pr.starts} starts${pr.reuse_failed ? `; ${pr.reuse_failed} failed to reuse` : ""}</div>` +
       table(steps.map(k => [names[k], 1]), [`<tr>${steps.map(k => td(pr.median_s[k] == null ? '<span class="muted">not run</span>' : pr.median_s[k] + " s (" + pr.steps_run[k] + ")", "num")).join("")}</tr>`])
       : none("No starts with preparation figures in this time range."));
-  h += sec("measWaits", "Queued hours by reason", "Hours items waited in the queue, by the reason recorded for each stretch, and task type.",
+  h += sec("measWaits", "Queued hours by reason", "Why work waited before it started. Hours items waited in the queue, by the reason recorded for each stretch, and task type.",
     m.waits.length ? table([["Reason"], ["Task type"], ["Hours", 1]], m.waits.map(r => `<tr>${td(esc(r.reason))}${td(esc(r.task_type))}${td(hrs1(r.hours), "num")}</tr>`))
       : none("No queue waits recorded in this time range."));
-  h += sec("measGoals", "Goal runs", "One line per goal run. Rows marked rebuilt were made from the events, so their figures are estimates by time.",
+  h += sec("measGoals", "Goal runs", "Each big goal: how much was planned, merged and spent. One line per goal run. Rows marked rebuilt were made from the events, so their figures are estimates by time.",
     m.goals.length ? table([["Started"], ["Goal"], ["State"], ["Waves", 1], ["Planned", 1], ["Merged", 1], ["Came back", 1], ["Sessions", 1], ["List price", 1], ["Estimated cost", 1], ["Hours", 1]],
       m.goals.map(g => `<tr>${td(when(g.started))}${td(esc(g.goal || g.epic || ""))}${td(esc(g.state) + (g.est ? ' <span class="muted">(rebuilt)</span>' : ""))}${td(g.waves ?? "", "num")}${td(g.items_planned ?? "", "num")}${td(g.items_merged ?? "", "num")}${td(g.came_back ?? "", "num")}${td(g.sessions ?? "", "num")}` +
         `${td(g.cost_usd == null ? '<span class="muted">no price</span>' : money(g.cost_usd) + (g.unpriced ? ` <span class="muted">+${g.unpriced} unpriced</span>` : ""), "num mono")}${td(g.cost_est == null ? "" : "~" + money(g.cost_est) + " (estimate)", "num mono")}${td(g.hours_elapsed == null ? "" : hrs1(g.hours_elapsed), "num")}</tr>`))
       : none("No goal runs in this time range."));
   const rz = m.raises, rl = {raised: "Raised by the planner", default: "Default tier"};
-  h += sec("measRaises", "Planner-raised starts", "Evidence only: chains the planner started above the default tier against chains that started on it. No advice is drawn from it.",
+  h += sec("measRaises", "Planner-raised starts", "Whether starting on a stronger model paid off. Evidence only: chains the planner started above the default tier against chains that started on it. No advice is drawn from it.",
     rz.raised.starts + rz.default.starts ? table([["Start"], ["Chains", 1], ["Merged", 1], ["First try", 1], ["First-try rate", 1], ["List price", 1]],
       ["raised", "default"].map(k => `<tr>${td(rl[k])}${td(rz[k].starts, "num")}${td(rz[k].merged, "num")}${td(rz[k].first_try, "num")}${td(rate(rz[k].first_try_rate), "num")}${td(money(rz[k].cost) + (rz[k].unpriced ? ` <span class="muted">+${rz[k].unpriced} unpriced</span>` : ""), "num mono")}</tr>`))
       : none("No chains started in this time range."));
   const fd = m.findings || [];
   const dash = '<span class="muted">none confirmed</span>';
-  h += sec("measFindings", "What became of report findings", "For each report type and model: the FINDING and IDEA lines its reports ended with, and what later work items did with them. A line counts as planned only when a later item names it by its own id (#742.2); a line nothing names that way is shown as not known, because the planner may have acted on it without naming it. Landed means the item or a retry of it merged or was applied; no change means the session found nothing to change; stopped means failed, conflict, test failed or sent back with no later attempt. Cancelled, open and dismissed lines are not counted as dropped as wrong. Cost per confirmed finding is the list price of the reports that have lines over the lines that landed; with none landed it shows none confirmed. Findings that a triage report passed on under its own line show as not known on the report they came from (no triage line holds the original id), so for playtest and integration-check the cost per confirmed finding is an upper bound. Reports without any line are counted but carry no line id, so they are left out of the cost.",
+  h += sec("measFindings", "What became of report findings", "How many of the problems that reports found were then fixed. For each report type and model: the FINDING and IDEA lines its reports ended with, and what later work items did with them. A line counts as planned only when a later item names it by its own id (#742.2); a line nothing names that way is shown as not known, because the planner may have acted on it without naming it. Landed means the item or a retry of it merged or was applied; no change means the session found nothing to change; stopped means failed, conflict, test failed or sent back with no later attempt. Cancelled, open and dismissed lines are not counted as dropped as wrong. Cost per confirmed finding is the list price of the reports that have lines over the lines that landed; with none landed it shows none confirmed. Findings that a triage report passed on under its own line show as not known on the report they came from (no triage line holds the original id), so for playtest and integration-check the cost per confirmed finding is an upper bound. Reports without any line are counted but carry no line id, so they are left out of the cost.",
     fd.length ? table([["Task type"], ["Model"], ["Reports", 1], ["With lines", 1], ["Findings", 1], ["Planned", 1], ["Landed", 1], ["No change", 1], ["Open", 1], ["Stopped", 1], ["Cancelled", 1], ["Dismissed", 1], ["Not known", 1], ["Cost per confirmed finding", 1]],
       fd.map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.model), "mono")}${td(r.reports, "num")}${td(r.with_lines, "num")}${td(r.findings, "num")}${td(r.planned, "num")}${td(r.landed, "num")}${td(r.no_change, "num")}${td(r.open, "num")}${td(r.stopped, "num")}${td(r.cancelled, "num")}${td(r.dismissed, "num")}${td(r.not_known, "num")}` +
         `${td(r.cost_per_confirmed == null ? (r.landed ? '<span class="muted">no price</span>' : dash) : money(r.cost_per_confirmed) + ` <span class="muted">(${r.landed} of ${r.findings} from ${r.with_lines} reports)</span>` + (r.unpriced ? ` <span class="muted">+${r.unpriced} unpriced</span>` : ""), "num mono")}</tr>`))
@@ -3021,7 +3243,7 @@ function measuresHtml(m) {
   const mr = m.maker_reviewer || {rows: [], chains: 0, used: 0, left_out: {}};
   const left = Object.entries(mr.left_out || {}), leftN = (mr.chains || 0) - (mr.used || 0);
   const noRate = x => x == null ? '<span class="muted">no data</span>' : rate(x);
-  h += sec("measMaker", "Send-backs and rework by maker and reviewer", "For each task type, the model that made the work and the model that reviewed it, from the first review of each chain: how many chains were sent back at that review; how many chains merged; and how many merged chains were reworked, meaning a later item outside the chain reworked the merged change (the optimizer's rule: within rework_days of the merge, a rework task type or an item naming it, touching a file it changed). Send-back rate is over chains reviewed; rework rate is over merged chains; the counts stand beside each rate. This is an upper bound: a later fix that only touches the same file counts too, so files that many items edit show high rates. Use it to compare pairs, not as a rate of faults. Compare pairs only within one task type: a pair's rate also reflects which work it got. Nothing is changed or advised from this table." +
+  h += sec("measMaker", "Send-backs and rework by maker and reviewer", "Which pairs of maker and reviewer models send work back, or have it redone later. For each task type, the model that made the work and the model that reviewed it, from the first review of each chain: how many chains were sent back at that review; how many chains merged; and how many merged chains were reworked, meaning a later item outside the chain reworked the merged change (the optimizer's rule: within rework_days of the merge, a rework task type or an item naming it, touching a file it changed). Send-back rate is over chains reviewed; rework rate is over merged chains; the counts stand beside each rate. This is an upper bound: a later fix that only touches the same file counts too, so files that many items edit show high rates. Use it to compare pairs, not as a rate of faults. Compare pairs only within one task type: a pair's rate also reflects which work it got. Nothing is changed or advised from this table." +
     (leftN ? ` ${mr.chains} chains, ${mr.used} used; ${leftN} chains left out: ${left.map(([k, v]) => `${v} ${k}`).join(", ")}.` : ` ${mr.chains} chains, all used.`),
     mr.rows.length ? table([["Task type"], ["Maker model"], ["Reviewer model"], ["Chains", 1], ["Sent back at first review", 1], ["Sent-back rate", 1], ["Merged", 1], ["Reworked (upper bound)", 1], ["Rework rate (upper bound)", 1]],
       mr.rows.map(r => `<tr>${td(esc(r.task_type))}${td(esc(r.maker), "mono")}${td(esc(r.reviewer), "mono")}${td(r.chains, "num")}${td(r.sent_back, "num")}${td(noRate(r.sent_back_rate), "num")}${td(r.merged, "num")}${td(r.reworked, "num")}${td(noRate(r.reworked_rate), "num")}</tr>`))
@@ -3040,8 +3262,8 @@ async function loadLimits() {
   limitAt = Date.now();
   try {
     const l = (await (await fetch(q("/api/limits"))).json()).now;
-    $("#limitLine").textContent = !l ? "Plan limit: no reading yet." :
-      `Plan limit at the last reading (${when(l.ts)}): five-hour ${l.five_hour == null ? "no data" : Math.round(l.five_hour * 100) + "%"}, seven-day ${l.seven_day == null ? "no data" : Math.round(l.seven_day * 100) + "%"}.`;
+    $("#limitLine").textContent = !l ? "Claude plan limit: no reading yet." :
+      `Claude plan limit used (${when(l.ts)}): five-hour ${l.five_hour == null ? "no data" : Math.round(l.five_hour * 100) + "%"}, seven-day ${l.seven_day == null ? "no data" : Math.round(l.seven_day * 100) + "%"}.`;
   } catch (e) {}
 }
 $("#metHours").onchange = () => { loadMetrics(); loadMeasures(); };
@@ -3101,7 +3323,7 @@ async function post(url, body) {
     release(); toast(j.error || ("Error " + r.status)); throw new Error(j.error);
   }
 }
-const ago = t => { if (!t) return ""; const s = Math.round(Date.now()/1000 - t); return s < 60 ? s + "s" : s < 3600 ? Math.round(s/60) + "m" : Math.round(s/3600) + "h"; };
+const ago = t => { if (!t) return ""; const s = Math.round(Date.now()/1000 - t); return s < 60 ? s + " s" : s < 3600 ? Math.round(s/60) + " min" : s < 172800 ? Math.round(s/3600) + " h" : Math.round(s/86400) + " days"; };
 const dur = (a, b) => { if (!a) return ""; const s = Math.round((b || Date.now()/1000) - a); return s < 60 ? s + "s" : Math.floor(s/60) + "m " + (s%60) + "s"; };
 const ktok = n => !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
 const usd = c => c == null ? "" : "$" + (c < 1 ? c.toFixed(3) : c.toFixed(2));
@@ -3114,6 +3336,10 @@ const when2 = t => { if (!t) return ""; const d = new Date(t * 1000);
   return `<div class="mono muted">${two(d.toLocaleDateString([], {month: "short", day: "numeric"}), d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}), d.toLocaleString())}</div>`; };
 // Table filters (per table, per column), open item rows, and whether cleared work is shown.
 const FILT = {}, openItems = new Set();
+// On a phone each row of these lists is a card (CSS): p0 is its title, p1 the top line, p2 the quiet line under the title, and
+// every other column shows with its name once the card is opened. These hold which cards, filters and long lists are open.
+const cardOpen = new Set(), filtOpen = new Set(), listAll = new Set(), CARDS = 6;
+const blank = h => !/<(button|select|input|img)/.test(h) && !h.replace(/<[^>]*>|&nbsp;|\s/g, "");
 let showCleared = false;
 function ftable(key, cols, rows, opts) {
   const f = FILT[key] || (FILT[key] = {});
@@ -3128,20 +3354,25 @@ function ftable(key, cols, rows, opts) {
   const filt = `<tr class="frow">${cols.map((c, i) => {
     if (c.f === "select") {
       const vals = [...new Set(rows.map(r => String(c.v(r) || "")))].filter(Boolean).sort();
-      return `<th><select data-ft="${key}" data-col="${i}"><option value="">All</option>${vals.map(v => `<option value="${esc(v)}" ${v === f[i] ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></th>`;
+      return `<th data-l="${esc(c.h)}"><select data-ft="${key}" data-col="${i}"><option value="">All</option>${vals.map(v => `<option value="${esc(v)}" ${v === f[i] ? "selected" : ""}>${esc(c.h === "Status" ? statusText(v) : v)}</option>`).join("")}</select></th>`;
     }
-    if (c.f === "text") return `<th><input data-ft="${key}" data-col="${i}" placeholder="${c.narrow ? "#" : "Filter"}" value="${esc(f[i] || "")}"${c.narrow ? ` style="min-width:0;width:${c.narrow}px;padding:0 4px"` : ""}></th>`;
+    if (c.f === "text") return `<th data-l="${esc(c.h)}"><input data-ft="${key}" data-col="${i}" placeholder="${c.narrow ? "#" : "Filter"}" value="${esc(f[i] || "")}"${c.narrow ? ` style="min-width:0;width:${c.narrow}px;padding:0 4px"` : ""}></th>`;
     return "<th></th>";
   }).join("")}</tr>`;
-  const body = shown.map(r => {
+  const body = shown.map((r, n) => {
     const k = opts.key ? opts.key(r) : null;
     const open = k != null && opts.open && opts.open.has(k);
-    let tr = `<tr class="one${opts.detail ? " clickable" : ""}${open ? " opened" : ""}"${k != null ? ` data-row="${key}:${k}"` : ""}>${cols.map(c => `<td class="${c.cls || ""}">${c.cls === "acts" ? `<div class="actsin">${c.td(r)}</div>` : c.td(r)}</td>`).join("")}</tr>`;
+    let tr = `<tr class="one${opts.detail ? " clickable" : ""}${open ? " opened" : ""}${open || cardOpen.has(`${key}:${k}`) ? " openc" : ""}${n >= CARDS ? " xm" : ""}"${k != null ? ` data-row="${key}:${k}"` : ""}>${cols.map(c => {
+      const h = String(c.td(r) ?? "");
+      return `<td class="${c.cls || ""} ${c.p || "px"}${blank(h) ? " e" : ""}" data-l="${esc(c.h)}">${c.cls === "acts" ? `<div class="actsin">${h}</div>` : h}</td>`;
+    }).join("")}</tr>`;
     if (open) tr += `<tr class="detailrow"><td colspan="${cols.length}">${opts.detail(r)}</td></tr>`;
     return tr;
   }).join("");
   const note = shown.length < rows.length ? `<div class="muted" style="font-size:12px;margin-top:4px">Showing ${shown.length} of ${rows.length}.</div>` : "";
-  return `<div class="tablewrap"><table class="ft"><thead>${head}${filt}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="muted">Nothing matches the filters.</td></tr>`}</tbody></table></div>${note}`;
+  const on = filtOpen.has(key), all = listAll.has(key), used = Object.values(f).some(Boolean);
+  const more = shown.length > CARDS ? `<button class="b ph wideb" data-list="all:${key}">${all ? "Show fewer" : `Show all ${shown.length}`}</button>` : "";
+  return `<button class="b ph" data-list="filt:${key}">${on ? "Hide the filters" : used ? "Filters (on)" : "Filter this list"}</button><div class="tablewrap${on ? " showf" : ""}${all ? " showall" : ""}"><table class="ft"><thead>${head}${filt}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="muted">Nothing matches the filters.</td></tr>`}</tbody></table></div>${more}${note}`;
 }
 // Write an element's HTML only when it differs from what was last written there, so an unchanged
 // list is not rebuilt (which would also close dropdowns and drop text selections).
@@ -3151,21 +3382,28 @@ function setHTML(el, html) {
   el._html = html;
   el.innerHTML = html;
 }
-const STATUS_TEXT = {applied: "applied, not committed"};     // labels that differ from the status name
-const chip = st => `<span class="chip s-${esc(st)}">${esc(STATUS_TEXT[st] || String(st).replace("_"," "))}</span>`;
+const STATUS_TEXT = {applied: "applied, not committed", needs_input: "needs your answer", proposed: "waiting for approval", review: "in review",
+  ready: "ready to merge", waiting_vgac: "waits for assets", test_failed: "tests failed", no_changes: "no changes made", reported: "report ready",
+  file_wait: "waits for a file", asked: "waits for an answer"};     // labels that differ from the status name
+const statusText = st => STATUS_TEXT[st] || String(st).replaceAll("_", " ");
+// An item with needs_input asks the owner only while a Needs you card says so: it may wait for another item's file, or
+// the orchestrator may be answering it.
+const itemSt = (i, needs, member) => i.status !== "needs_input" || (needs || []).some(e => e.item === i.id && (!member || e.member === member)) ? i.status
+  : /^Waiting for #.* to merge before it may change/.test(i.notes || "") ? "file_wait" : "asked";
+const chip = st => `<span class="chip s-${esc(st)}">${esc(statusText(st))}</span>`;
 
 function meter(label, used, total, reserved, unit) {
   const pu = Math.min(100, used / total * 100), pr = Math.min(100, reserved / total * 100);
-  return `<div class="meter"><div class="lbl"><span>${esc(label)}</span><span><b>${used.toFixed(1)}</b> / ${total.toFixed(1)} ${unit}${reserved ? ` &middot; ${reserved.toFixed(1)} reserved` : ""}</span></div>
+  return `<div class="meter"><div class="lbl"><span>${esc(label)}</span><span>${unit === "%" ? `<b>${Math.round(used)}%</b> in use` : `<b>${used.toFixed(1)}</b> of ${total.toFixed(1)} ${unit} in use`}${reserved ? ` &middot; ${unit === "%" ? Math.round(reserved) + "%" : reserved.toFixed(1) + " GB"} held for agents` : ""}</span></div>
     <div class="bar"><i style="width:${pu}%"></i>${reserved ? `<i class="res" style="width:${pr}%"></i>` : ""}</div></div>`;
 }
 
 function renderMeters(h, r, sessions, tail) {
-  let m = meter("CPU", h.cpu_pct, 100, r.cpu / h.cpu_count * 100, "%")
-        + meter("RAM", h.ram_total_gb - h.ram_avail_gb, h.ram_total_gb, r.ram, "GB");
+  let m = meter("Processor (CPU)", h.cpu_pct, 100, r.cpu / h.cpu_count * 100, "%")
+        + meter("Memory (RAM)", h.ram_total_gb - h.ram_avail_gb, h.ram_total_gb, r.ram, "GB");
   for (const g of h.gpus) {
     const rv = sessions.filter(s => s.gpu_index === g.index).reduce((a, s) => a + s.res_vram, 0);
-    m += meter(`GPU ${g.index} ${g.name} (${g.util_pct}% busy)`, g.vram_used_gb, g.vram_total_gb, rv, "GB VRAM");
+    m += meter(`Graphics card ${g.index}: ${g.name} (${g.util_pct}% busy)`, g.vram_used_gb, g.vram_total_gb, rv, "GB VRAM");
   }
   if (!h.gpus.length) m += `<div class="muted">No NVIDIA GPU found. Local models will run on CPU.</div>`;
   if (tail) m += tail;
@@ -3182,7 +3420,7 @@ function renderServices() {
                              : `<span class="muted">stopped</span>`;
     const btn = st.running ? (st.started_here ? `<button class="b" onclick="svc('${name}','stop')">Stop and unload</button>` : "")
                            : `<button class="b" onclick="svc('${name}','start')">Start</button>`;
-    return `<div class="row" style="gap:10px"><span class="shrink">${esc(label)}: ${state}</span><span class="shrink">${btn}</span><span class="muted" style="font-size:12px">Items on a tier that uses it wait while it is stopped.</span></div>`;
+    return `<div class="row" style="gap:10px"><span class="shrink">${esc(label)}: ${state}</span><span class="shrink">${btn}</span><span class="muted" style="font-size:12px">${st.running ? "" : "Work set to use a local model waits until you start it."}</span></div>`;
   }).join(""));
 }
 async function svc(name, action) {
@@ -3191,6 +3429,9 @@ async function svc(name, action) {
   toast(`${name}: ${j.result}`); modelsFor = null; if (S) loadModels(true);
 }
 function renderRepos() {
+  $("#awayBtn").dataset.note = (A && A.away ? "On in every project. Tap to turn it off: decisions then wait for you again"
+    : "Off. Tap to turn it on: in every project, work merges and the orchestrator answers for you")
+    + ". Trust, command permissions, protected files and sign-ins always wait for you";
   // Before the first poll there is no list yet: show the panel (if asked for) with a loading line;
   // the first poll draws it.
   if (!A) {
@@ -3234,6 +3475,22 @@ function renderTrialBar() {
     + side(t.model, t.trial) + ". " + side(t.set_model + " (set)", t.set) + ".");
 }
 
+// The phone's one-line summary under the project name: what is going on, and whether anything waits for the owner.
+function renderNow(run) {
+  const by = st => S.items.filter(i => i.status === st).length, n = run.length;
+  const hold = (S.needs_you || []).filter(e => !NEED_OPTIONAL.has(e.kind)).length, opt = (S.needs_you || []).length - hold;
+  const bits = [n ? `${n} agent${n === 1 ? "" : "s"} working` : "No agent is working"];
+  if (by("queued")) bits.push(`${by("queued")} waiting to start`);
+  if (by("ready")) bits.push(`${by("ready")} ready to merge`);
+  if (S.batch_running) bits.push("merging now");
+  const text = (S.paused ? "Paused, nothing new starts. " : "") + (A && A.away ? "Working without you. " : "") + bits.join(", ") + ". "
+    + (hold ? `${hold} thing${hold === 1 ? " needs" : "s need"} you${opt ? `, and ${opt} suggestion${opt === 1 ? " is" : "s are"} optional` : ""}.` : opt ? `Nothing needs you; ${opt} suggestion${opt === 1 ? " is" : "s are"} optional.` : "Nothing needs you.");
+  if ($("#nowLine").textContent !== text) $("#nowLine").textContent = text;
+  const ss = S.sessions, b = S.batches[0], ev = S.events[0];
+  $("#sessSum").textContent = ss.length ? `${n} running, ${ss.length - n} ended` : "None yet";
+  $("#batchSum").textContent = b ? `Latest: batch ${b.id}, ${statusText(b.status)}` : "None yet";
+  $("#eventSum").textContent = ev ? `Latest, ${ago(ev.ts)} ago: ${ev.message}` : "Nothing yet";
+}
 // While paused, work already running keeps going, and a restart now would kill it.
 function renderPauseBanner() {
   const n = S.live_sessions || 0, batch = !!S.batch_running;
@@ -3267,6 +3524,7 @@ function render(force) {
   const runningS = S.sessions.filter(s => s.status === "running");
   $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
   $("#pauseBtn").classList.toggle("primary", !!S.paused);
+  renderNow(runningS);
   renderChapterBar();
   renderPauseBanner();
   renderTrialBar();
@@ -3325,9 +3583,10 @@ function renderWork(full, runningS) {
   if (sel.options.length !== types.length) sel.innerHTML = types.map(t => `<option>${esc(t)}</option>`).join("");
 
   // Work items (the section starts folded; the heading shows a count by status)
+  const order = ["needs_input","file_wait","asked","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","applied","cancelled"];
   const byStatus = {};
-  S.items.forEach(i => byStatus[i.status] = (byStatus[i.status] || 0) + 1);
-  $("#itemsCount").textContent = S.items.length ? "(" + Object.entries(byStatus).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(", ") + ")" : "";
+  S.items.forEach(i => { const k = itemSt(i, S.needs_you); byStatus[k] = (byStatus[k] || 0) + 1; });
+  $("#itemsCount").textContent = S.items.length ? "(" + order.filter(k => byStatus[k]).concat(Object.keys(byStatus).filter(k => !order.includes(k))).map(k => `${byStatus[k]} ${statusText(k)}`).join(", ") + ")" : "";
   const cl = S.cleared || {};
   $("#showCleared").checked = showCleared;
   const nCleared = (cl.work_items || 0) + (cl.sessions || 0) + (cl.batches || 0);
@@ -3335,7 +3594,6 @@ function renderWork(full, runningS) {
   $("#showClearedLbl").title = nCleared
     ? `${cl.work_items || 0} items, ${cl.sessions || 0} sessions and ${cl.batches || 0} batch(es) cleared. Tick to show them.`
     : "Nothing is cleared";
-  const order = ["needs_input","review","proposed","queued","running","waiting_vgac","ready","merging","conflict","test_failed","sent_back","failed","no_changes","reported","merged","applied","cancelled"];
   const finished = ["failed","no_changes","cancelled","conflict","test_failed","sent_back"];
   const items = [...S.items].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.priority - b.priority || b.id - a.id);
   const routeOf = i => {
@@ -3347,12 +3605,13 @@ function renderWork(full, runningS) {
   const itemActs = i => {
     const {tier} = routeOf(i), acts = [];
     if (i.status === "review") {
-      acts.push(`<button class="b primary" onclick="act(${i.id},'accept')">Accept</button>`);
+      const stuck = (S.needs_you || []).some(e => e.kind === "review_stuck" && e.item === i.id);      // as its Needs you card: you decide
+      acts.push(`<button class="b${stuck ? "" : " primary"}" onclick="act(${i.id},'accept')">Accept</button>`);
       acts.push(`<button class="b" onclick="sendBack(${i.id})">Send back</button>`);
       acts.push(`<button class="b" onclick="showDiff(${i.id})">Diff</button>`);
       if (i.review) acts.push(`<button class="b" onclick="act(${i.id},'rereview')">Review again</button>`);
     }
-    if (i.status === "needs_input") acts.push(`<button class="b primary" onclick="openChat('item', ${i.id})">Answer</button>`);
+    if (i.status === "needs_input") acts.push(`<button class="b${itemSt(i, S.needs_you) === "needs_input" ? " primary" : ""}" onclick="openChat('item', ${i.id})">Answer</button>`);
     else if (i.chat_n) acts.push(`<button class="b" onclick="openChat('item', ${i.id})">Chat</button>`);
     if (i.status === "proposed") acts.push(`<button class="b primary" onclick="act(${i.id},'approve')">Approve</button>`);
     if (["proposed","queued"].includes(i.status)) {
@@ -3370,7 +3629,7 @@ function renderWork(full, runningS) {
   // A queued item held by dependencies: the scheduler's waiting reason (in its notes) names them.
   const depWait = i => {
     const m = i.status === "queued" && /^Waiting: waits for (#\d+(?:, #\d+)*)(, which (?:was cancelled|does not exist))?/.exec(i.notes || "");
-    return m ? ` <span class="${m[2] ? "bad" : "warn"}" style="font-size:12px" title="${esc(i.notes)}">waits for ${m[1]}${m[2] ? (m[2].includes("cancelled") ? " (cancelled)" : " (missing)") : ""}</span>` : "";
+    return m ? ` <span class="dep ${m[2] ? "bad" : "warn"}" style="font-size:12px" title="${esc(i.notes)}">waits for ${m[1]}${m[2] ? (m[2].includes("cancelled") ? " (cancelled)" : " (missing)") : ""}</span>` : "";
   };
   // How preparing the worktree went (copied files, install, ports), and its install log.
   const prepLine = i => {
@@ -3408,33 +3667,33 @@ function renderWork(full, runningS) {
     </div>`;
   };
   setHTML("#itemsTable", items.length ? ftable("items", [
-      {h: "#", v: i => String(i.id), td: i => `<span class="mono">${i.id}</span>`},
-      {h: "Status", f: "select", v: i => i.status, td: i => chip(i.status)},
-      {h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
+      {p: "p1", h: "#", v: i => String(i.id), td: i => `<span class="ph">#</span><span class="mono">${i.id}</span>`},
+      {p: "p1", h: "Status", f: "select", v: i => itemSt(i, S.needs_you), td: i => chip(itemSt(i, S.needs_you))},
+      {p: "p2", h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
       {h: "Tier", f: "select", v: i => routeOf(i).tier, td: i => esc(routeOf(i).tier) + (i.round > 1 ? ` <span class="muted">#${i.round}</span>` : "")},
       {h: "Model", f: "select", v: i => routeOf(i).model, td: i => { const [p, ...m] = routeOf(i).model.split("/"); return `<div class="mono">${two(esc(m.join("/")), esc(p), routeOf(i).model)}</div>`; }, cls: "mid"},
-      {h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>${depWait(i)}${ticketLinks(i)}`, cls: "wide"},
+      {p: "p0", h: "Title", f: "text", v: i => i.title + " " + (i.description || ""), td: i => `<b>${esc(i.title)}</b>${depWait(i)}${ticketLinks(i)}`, cls: "wide"},
       {h: "Files", f: "text", v: i => i.files.join(" "), td: i => `<span class="mono">${esc(i.files[0] || "")}</span>${i.files.length > 1 ? ` <span class="muted">+${i.files.length - 1}</span>` : ""}`, cls: "mid"},
       {h: "Branch", f: "text", v: i => i.branch || "", td: i => `<span class="mono muted" title="${esc(i.branch || "")}">${esc(i.branch || "")}</span>`, cls: "mid"},
-      {h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted" title="${esc((i.notes || "").slice(0, 600))}">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "mid"},
+      {p: "p3", h: "Notes", f: "text", v: i => (i.notes || "") + " " + (i.review || ""), td: i => `<span class="muted" title="${esc((i.notes || "").slice(0, 600))}">${esc((i.notes || "").split("\n")[0])}</span>`, cls: "mid"},
       {h: "Tokens", v: i => "", td: i => i.tokens ? `<span class="mono" title="${i.n_sessions} session(s) for this item, review included${i.look_n ? `, and ${i.look_n} look call(s) (${ktok(i.look_tokens)} tokens)` : ""}${i.cost != null ? "; list price " + usd(i.cost) : ""}">${ktok(i.tokens)}</span>` : ""},
       {h: "Created", v: i => "", td: i => when2(i.created)},
       {h: "Ended", v: i => "", td: i => when2(i.ended)},
-      {h: "", v: i => "", td: itemActs, cls: "acts"},
+      {p: "pa", h: "", v: i => "", td: itemActs, cls: "acts"},
     ], items, {key: i => i.id, open: openItems, detail: itemDetail})
     : `<div class="empty">No work items${showCleared ? "" : " (finished ones may be cleared)"}. Ask the orchestrator for a plan, or add one.</div>`);
 
   setHTML("#batches", S.batches.length ? ftable("batches", [
-      {h: "Batch", v: b => String(b.id), td: b => `<span class="mono">${b.id}</span>`},
-      {h: "Status", f: "select", v: b => b.status, td: b => chip(b.status)},
-      {h: "Items", f: "text", v: b => b.items.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.items.map(i => "#" + i).join(" ")}</span>`},
-      {h: "Merged", f: "text", v: b => b.merged.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.merged.map(i => "#" + i).join(" ")}</span>`},
-      {h: "Sent back", f: "text", v: b => b.failed.map(i => "#" + i).join(" "), td: b => `<span class="mono bad">${b.failed.map(i => "#" + i).join(" ")}</span>`},
+      {p: "p0", h: "Batch", v: b => String(b.id), td: b => `<span class="ph">Batch </span><span class="mono">${b.id}</span>`},
+      {p: "p1", h: "Status", f: "select", v: b => b.status, td: b => chip(b.status)},
+      {p: "pl", h: "Items", f: "text", v: b => b.items.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.items.map(i => "#" + i).join(" ")}</span>`},
+      {p: "pl", h: "Merged", f: "text", v: b => b.merged.map(i => "#" + i).join(" "), td: b => `<span class="mono">${b.merged.map(i => "#" + i).join(" ")}</span>`},
+      {p: "pl", h: "Sent back", f: "text", v: b => b.failed.map(i => "#" + i).join(" "), td: b => `<span class="mono bad">${b.failed.map(i => "#" + i).join(" ")}</span>`},
       {h: "Runs", v: b => "", td: b => String(b.test_runs)},
-      {h: "Started", v: b => "", td: b => when2(b.started)},
+      {p: "p2", h: "Started", v: b => "", td: b => when2(b.started)},
       {h: "Ended", v: b => "", td: b => when2(b.ended)},
-      {h: "", v: b => "", td: b => `<button class="b" onclick="showLog('batch',${b.id})">Log</button>`, cls: "acts"},
-    ], S.batches, {}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`);
+      {p: "pa", h: "", v: b => "", td: b => `<button class="b" onclick="showLog('batch',${b.id})">Log</button>`, cls: "acts"},
+    ], S.batches, {key: b => b.id}) : `<div class="empty">Finished work waits here until a batch merges it and runs the tests once.</div>`);
 }
 
 // Local Mode: the ticket summary (applied and held batches) and the Work tab banner. Shown only when the
@@ -3608,17 +3867,18 @@ async function localDone() {
   toast("Ticket marked done.");
 }
 function renderSessions() {
+  const titleOf = id => ((id && S.items.find(i => i.id === id)) || {}).title || "";
   setHTML("#sessions", S.sessions.length ? ftable("sessions", [
-      {h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
-      {h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
+      {p: "p1", h: "Session", v: s => "s" + s.id, td: s => `<span class="mono">s${s.id}</span>`},
+      {p: "p2", h: "Role", f: "select", v: s => s.role, td: s => esc(s.role)},
       {h: "Type", f: "select", v: s => s.type || "", td: s => esc(s.type || "")},
-      {h: "Item", f: "text", narrow: 34, v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span>`},
+      {p: "p0", h: "Item", f: "text", narrow: 34, v: s => s.work_item_id ? "#" + s.work_item_id : s.about_item ? "#" + s.about_item : "", td: s => `<span class="mono">${s.work_item_id ? "#" + s.work_item_id : s.about_item ? `<span class="muted" title="Consult about this item">#${s.about_item}</span>` : ""}</span><span class="ph"> ${esc(titleOf(s.work_item_id || s.about_item) || (s.work_item_id || s.about_item ? "" : s.role))}</span>`},
       {h: "Model", f: "select", v: s => `${s.provider}/${s.model}`, td: s => `<div class="mono">${two(esc(s.model), esc(s.provider) + (s.tier ? `, ${esc(s.tier)}` : ""), `${s.provider}/${s.model}${s.tier ? `, ${s.tier} tier` : ""}${s.reason ? ": " + s.reason : ""}`)}</div>`, cls: "mid"},
-      {h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
+      {p: "p1", h: "Status", f: "select", v: s => s.status, td: s => chip(s.status) + (s.exit_code != null && s.exit_code !== 0 ? ` <span class="bad mono">exit ${s.exit_code}</span>` : "")},
       {h: "Branch", f: "text", v: s => s.branch || "", td: s => `<span class="mono muted" title="${esc([s.branch, s.worktree].filter(Boolean).join("\n"))}">${esc(s.branch || "")}</span>`, cls: "mid"},
-      {h: "Started", v: s => "", td: s => when2(s.started)},
+      {p: "p2", h: "Started", v: s => "", td: s => when2(s.started)},
       {h: "Ended", v: s => "", td: s => when2(s.ended)},
-      {h: "Time", v: s => "", td: s => `<span class="muted">${dur(s.started, s.ended)}</span>`},
+      {p: "p2", h: "Time", v: s => "", td: s => `<span class="muted">${dur(s.started, s.ended)}</span>`},
       // Tokens over their list price (what it would cost at API prices; on a subscription it counts
       // toward the plan's usage instead).
       {h: "Tokens", v: s => "", td: s => `<div class="mono">${two(
@@ -3631,8 +3891,8 @@ function renderSessions() {
           return `<div class="mono">${two(`${s.usage.cpu_pct}% CPU, ${s.usage.ram_gb} GB`, res && "of " + esc(res),
             `In use now: ${s.usage.cpu_pct}% CPU, ${s.usage.ram_gb} GB RAM.${res ? ` Reserved: ${res}.` : ""}`)}</div>`; }, cls: "mid"},
       {h: "Editing", f: "text", v: s => (s.touched || []).join(" "), td: s => (s.touched || []).length ? `<span class="mono${(s.violations || []).length ? " warn" : ""}" title="${esc((s.touched || []).join("\n"))}">${esc(s.touched[0])}${s.touched.length > 1 ? ` +${s.touched.length - 1}` : ""}</span>` : "", cls: "mid"},
-      {h: "", v: s => "", td: s => `<button class="b" onclick="showLog('session',${s.id})">Log</button>${s.status === "running" ? ` <button class="b" onclick="kill(${s.id})">Stop</button>` : ""}`, cls: "acts"},
-    ], S.sessions, {}) : `<div class="empty">No sessions${showCleared ? "" : " (finished ones may be cleared)"}.</div>`);
+      {p: "pa", h: "", v: s => "", td: s => `<button class="b" onclick="showLog('session',${s.id})">Log</button>${s.status === "running" ? ` <button class="b" onclick="kill(${s.id})">Stop</button>` : ""}`, cls: "acts"},
+    ], S.sessions, {key: s => s.id}) : `<div class="empty">No sessions${showCleared ? "" : " (finished ones may be cleared)"}.</div>`);
 }
 
 function renderEvents() {
@@ -3641,7 +3901,7 @@ function renderEvents() {
   const evs = S.events.filter(e => (!ef.kind || e.kind === ef.kind) && (!ef.text || e.message.toLowerCase().includes(ef.text.toLowerCase())));
   setHTML("#eventsFilter", `<select data-ft="events" data-col="kind" class="b" style="width:auto"><option value="">All kinds</option>${kinds.map(k => `<option ${k === ef.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
     <input data-ft="events" data-col="text" placeholder="Filter text" value="${esc(ef.text || "")}" style="width:220px">`);
-  setHTML("#events", evs.map(e => `<div style="padding:3px 0;border-bottom:1px solid var(--line)"><span class="muted mono" title="${esc(when(e.ts))}">${ago(e.ts)}</span> <span class="chip">${esc(e.kind)}</span> ${esc(e.message)}</div>`).join("") || `<div class="empty">Nothing ${S.events.length ? "matches" : "yet"}.</div>`);
+  setHTML("#events", evs.map(e => `<div style="padding:3px 0;border-bottom:1px solid var(--line)"><span class="muted mono" title="${esc(when(e.ts))}">${ago(e.ts)}</span> <span class="chip">${esc(e.kind)}</span> <span class="evm">${esc(e.message)}</span></div>`).join("") || `<div class="empty">Nothing ${S.events.length ? "matches" : "yet"}.</div>`);
 }
 
 function renderFiles(full, runningS) {
@@ -3663,8 +3923,8 @@ function renderFiles(full, runningS) {
       <td class="mono">${w.installed ? `${when(w.installed)}, ${w.secs} s` : (w.ok === false ? '<span class="bad">failed</span>' : '<span class="muted">none</span>')}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">${wv.active ? "No prepared worktrees right now." : "Not used. Turn it on in Settings, Preparing worktrees."}</div>`);
   if (!full) return;
-  setHTML("#locks", S.locks.length ? `<table><thead><tr><th>Path</th><th>Held by</th><th>Kind</th></tr></thead><tbody>` +
-    S.locks.map(l => `<tr><td class="mono">${esc(l.path)}</td><td class="mono">#${l.item} / s${l.session}</td><td class="${l.kind === "claim" ? "" : "warn"}">${esc(l.kind)}</td></tr>`).join("") + `</tbody></table>`
+  setHTML("#locks", S.locks.length ? `<table><thead><tr><th>Path</th><th>Held by (item / session)</th><th>Why</th></tr></thead><tbody>` +
+    S.locks.map(l => `<tr><td class="mono">${esc(l.path)}</td><td class="mono">#${l.item} / s${l.session}</td><td class="${l.kind === "claim" ? "" : "warn"}">${l.kind === "claim" ? "named by its task" : l.kind === "unclaimed edit" ? "edited, not named by its task" : esc(l.kind)}</td></tr>`).join("") + `</tbody></table>`
     : `<div class="empty">No files are held right now.</div>`);
   const tu = S.token_use || [];
   const isLook = r => r.kind === "look (vision)";
@@ -3931,7 +4191,27 @@ function showSet(name) {
     b.classList.toggle("on", b.dataset.go === name);
     if (b.dataset.go === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
+  setPickDraw();
 }
+// The phone's list of settings pages: a row of tabs there hid most of them off the edge.
+function setPickDraw() {
+  const p = $("#setPick");
+  if (document.activeElement === p) { p.value = curSet; return; }
+  let h = "", open = false;
+  for (const el of $("#setNav").children) {
+    if (el.classList.contains("nh")) { h += `${open ? "</optgroup>" : ""}<optgroup label="${esc(el.textContent)}">`; open = true; continue; }
+    const ns = el.querySelector(".ns"), st = ns ? ns.textContent.trim() : "";
+    if (el.dataset.go) h += `<option value="${esc(el.dataset.go)}">${esc(el.firstChild.textContent.trim())}${st ? ` (${esc(st)})` : ""}</option>`;
+  }
+  setHTML(p, h + (open ? "</optgroup>" : "")); p.value = curSet;
+}
+$("#setPick").onchange = e => showSet(e.target.value);
+$("#moreBtn").onclick = () => {
+  const on = document.querySelector("header").classList.toggle("more");
+  $("#moreBtn").setAttribute("aria-expanded", on); $("#moreBtn").textContent = on ? "Close" : "More";
+};
+$("#addOpen").onclick = () => $("#addOpen").setAttribute("aria-expanded", document.querySelector(".addItem").classList.toggle("open"));
+$("#needsOpt").onclick = () => { $("#needsList").classList.toggle("showOpt"); renderNeeds(); };
 function openSet(name) { showSet(name); document.querySelector('nav button[data-tab="settings"]').click(); window.scrollTo(0, 0); }
 $("#setNav").onclick = e => { const b = e.target.closest("[data-go]"); if (b) { showSet(b.dataset.go); window.scrollTo(0, 0); } };
 function whenView() {
@@ -3942,7 +4222,7 @@ function whenView() {
   });
 }
 // The short status beside a category: a lamp and a word when it is on or needs a look, else quiet text.
-function navState(id, text, lamp) { const e = $(id); e.textContent = text; e.className = "ns" + (lamp ? " " + lamp : ""); }
+function navState(id, text, lamp) { const e = $(id); e.textContent = text; e.className = "ns" + (lamp ? " " + lamp : ""); setPickDraw(); }
 // The form's own unsaved edits: they show the Save bar. Parts marked data-own save with their own button.
 function setDirty(on) { loDirty = on; $("#setBar").hidden = !on; }
 showSet(curSet);
@@ -3983,11 +4263,13 @@ document.addEventListener("input", e => {
   render();
 });
 document.addEventListener("click", e => {
+  const lb = e.target.closest("[data-list]");
+  if (lb) { const [what, key] = lb.dataset.list.split(":"), set = what === "all" ? listAll : filtOpen; set.has(key) ? set.delete(key) : set.add(key); return render(); }
   const tr = e.target.closest("tr[data-row]");
   if (!tr || e.target.closest("button, select, input, a, textarea")) return;
   if (String(window.getSelection() || "").length) return;          // selecting text, not toggling
   const [key, id] = tr.dataset.row.split(":");
-  if (key !== "items") return;
+  if (key !== "items") { cardOpen.has(tr.dataset.row) ? cardOpen.delete(tr.dataset.row) : cardOpen.add(tr.dataset.row); return render(); }
   openItems.has(+id) ? openItems.delete(+id) : openItems.add(+id);
   render();
 });
@@ -3999,7 +4281,7 @@ function setFold(h, open) {
 }
 document.querySelectorAll("h2[data-fold]").forEach(h => {
   const saved = h.dataset.remember ? localStorage.getItem(`aos.fold.${h.dataset.fold}`) : null;
-  setFold(h, saved !== null ? saved === "1" : h.dataset.open === "1");   // Work items start folded
+  setFold(h, saved !== null ? saved === "1" : PHONE.matches ? h.dataset.fold === "items" : h.dataset.open === "1");   // Work items start folded
   h.onclick = () => setFold(h, $(`#${h.dataset.fold}Body`).style.display === "none");
 });
 // Dev mode (aos --dev): the server restarts itself when its code changes and the page follows it.
@@ -4156,17 +4438,19 @@ function renderWorkspace() {
   const W = WS;
   if (!W) return;
   $("#repo").textContent = "Workspace: " + W.name;
+  const nBusy = W.members.filter(m => m.busy).length, nNeed = W.needs_you.length;
+  $("#nowLine").textContent = `${nBusy ? `${nBusy} of ${W.members.length} projects busy` : "No project is busy"}. ${nNeed ? `${nNeed} thing${nNeed === 1 ? " needs" : "s need"} you.` : "Nothing is held up."}`;
   const J = v => esc(JSON.stringify(v));
   const trust = W.trusted ? "" : `<div class="need"><b>Trust this workspace?</b> Its workspace.json is new or changed outside AOS. No member opens until you trust it, and its integration commands are not used.<div style="margin-top:6px"><button class="b primary" onclick="wsTrust()">Trust</button> <button class="b" onclick="wsNotNow()">Not now</button></div></div>`;
   const members = W.members.map(m => `<tr><td>${esc(wsLabel(m.path))}</td><td class="mono">${esc(m.path)}</td><td>${esc(m.role)}</td><td>${m.reference ? "Reference" : "Working"}</td>`
     + `<td>${m.reference ? '<span class="muted">Context only</span>' : m.open ? "Yes" : "No"}</td><td>${m.busy ? "Busy" : ""}</td>`
     + `<td style="white-space:nowrap">${m.open && !m.reference ? `<button class="b" onclick="switchRepo(${J(m.path)})">View</button>` : ""}</td></tr>`).join("");
   const needs = W.needs_you.length
-    ? W.needs_you.map(e => `<div class="need" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member) || W.name)}</div>${needCard(e)}</div>`).join("")
+    ? W.needs_you.map(e => `<div class="need${needDup(e) ? " dup" : ""}" data-member="${esc(e.member)}"><div class="muted mono">${esc(wsLabel(e.member) || W.name)}</div>${needHead(e)}${needCard(e)}</div>`).join("")
     : `<div class="empty">Nothing needs you right now.</div>`;
   const opts = `<option value="">All members</option>` + W.members.map(m => `<option value="${esc(m.path)}" ${m.path === wsItemMember ? "selected" : ""}>${esc(wsLabel(m.path))}</option>`).join("");
   const items = W.items.filter(i => !wsItemMember || i.member === wsItemMember)
-    .map(i => `<tr><td>${esc(i.id)}</td><td>${esc(wsLabel(i.member))}</td><td>${esc(i.title)}</td><td>${esc(i.status)}</td><td>${esc(i.task_type)}</td></tr>`).join("");
+    .map(i => `<tr><td>${esc(i.id)}</td><td>${esc(wsLabel(i.member))}</td><td>${esc(i.title)}</td><td>${chip(itemSt(i, W.needs_you, i.member))}</td><td>${esc(i.task_type)}</td></tr>`).join("");
   setHTML("#wsView", `<section><h2>${esc(W.name)} <span class="muted mono">${esc(W.folder)}</span></h2>${trust}
     <h3>Members</h3><table><thead><tr><th>Member</th><th>Path</th><th>Role</th><th>Kind</th><th>Open</th><th>Busy</th><th></th></tr></thead><tbody>${members}</tbody></table>
     <h3>Needs you (${W.needs_you.length})</h3><div id="wsNeeds">${needs}</div>
@@ -4174,7 +4458,7 @@ function renderWorkspace() {
     <table><thead><tr><th>#</th><th>Member</th><th>Title</th><th>Status</th><th>Type</th></tr></thead><tbody>${items}</tbody></table>
     <h3>Settings</h3><label class="shrink" title="Nothing is committed for any working member: accepted work stays uncommitted for you to review."><input type="checkbox" id="wsLocal" ${W.local_mode ? "checked" : ""} ${W.trusted ? "" : "disabled"} onchange="wsLocalMode(this.checked)" style="width:auto"> Local Mode for all working members</label>
     <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.map.running ? `A workspace map is waiting or running (item #${esc(W.map.running)}).` : W.map.exists ? "MAP.md is in the workspace records." : "No workspace map yet."}</span><button class="b shrink" onclick="wsPost('map', {}, 'Map item queued.')" ${W.trusted && !W.map.running ? "" : "disabled"}>Map the workspace</button></div>
-    <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.contracts.items.length ? `${W.contracts.items.length} contract(s) between members.` : "No contracts between members yet."} <span class="warn">${esc(W.contracts.warnings.join(" "))}</span></span><button class="b shrink" onclick="wsContractForm()">Add a contract</button></div>
+    <div class="row"><span class="muted" style="flex:1 1 0;min-width:0">${W.contracts.items.length ? `${W.contracts.items.length} contract(s) between members.` : "No contracts between members yet."} <span class="warn">${esc(W.contracts.warnings.join(" "))}</span></span><button class="b shrink" onclick="wsContractForm()">Add a contract</button></div>${CONTRACT_NOTE}
     ${W.contracts.items.map((c, n) => `<div class="row" style="flex-wrap:wrap;align-items:flex-start"><div style="flex:1 1 0;min-width:0"><b>${esc(c.name)}</b> (${esc(c.kind)}), change: ${esc(c.change)}<div class="muted">owner: ${esc(c.owner || "not set")}; users: ${esc(c.used_by.join(", ") || "none")}; files: ${esc(c.files.join(", ") || "none")}; doc: ${esc(c.doc || "none")}</div></div><button class="b shrink" onclick="wsContractForm(${n})">Edit</button> <button class="b shrink" onclick="wsContractRemove(${n})">Remove</button></div>`).join("")}
     </section>`);
   renderNeeds();
@@ -4755,10 +5039,10 @@ let packsTouched = false;
 function packsView() {
   const pk = S.packs || {};
   const on = new Set(pk.active || []);
-  $("#packsBoxes").innerHTML = (pk.packs || []).map(p => `<label title="${esc(p.about)}" style="white-space:nowrap"><input type="checkbox" class="packSet" value="${esc(p.name)}" style="width:auto" ${on.has(p.name) ? "checked" : ""} ${p.always ? "disabled" : ""}> ${esc(p.label)}</label>`).join("");
+  $("#packsBoxes").innerHTML = (pk.packs || []).map(p => `<label title="${esc(p.about)}" style="white-space:nowrap"><input type="checkbox" class="packSet" value="${esc(p.name)}" style="width:auto" ${on.has(p.name) ? "checked" : ""} ${p.always ? "disabled" : ""}> ${esc(p.label)}${p.about ? `<span class="skHelp ph">${esc(p.about)}</span>` : ""}</label>`).join("");
   $("#packsNote").textContent = pk.chosen === null || pk.chosen === undefined
     ? "Not chosen yet: AOS uses what it found in the files (" + (pk.active || []).join(", ") + "). Needs you asks once; saving here chooses too."
-    : "Hover a pack for what it adds. A pack that is off hides its task types and settings.";
+    : (PHONE.matches ? "" : "Hover a pack for what it adds. ") + "A pack that is off hides its task types and settings.";
   packsTouched = false;
   const hidden = new Set(pk.hidden_sections || []), showAll = $("#ttShowAll").checked;
   document.querySelectorAll("[data-section]").forEach(el => {
@@ -4997,7 +5281,11 @@ let loSel = null;
 const loList = () => (S && Array.isArray(S.loadouts) ? S.loadouts : []);
 const loClash = name => loList().find(l => l.name.toLowerCase() === name.toLowerCase());
 const loCur = () => loList().find(l => l.name === loSel) || null;
-const loFmt = v => v === undefined ? "(none)" : typeof v === "string" ? v : JSON.stringify(v);
+const loFmt = v => v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length) ? "(none)" : typeof v === "string" ? v
+  : Array.isArray(v) && v.every(x => typeof x === "string") ? v.join(", ") : JSON.stringify(v);
+// task_types.feature.tiers.cheap.model as "Task type feature, cheap tier: model"; any other path "orchestrator: model".
+const loPath = p => { const m = /^task_types\.(.+?)(?:\.tiers\.([^.]+))?(?:\.([^.]+))?$/.exec(p), k = p.lastIndexOf(".");
+  return m ? `Task type ${m[1]}${m[2] ? `, ${m[2]} tier` : ""}${m[3] ? `: ${m[3].replaceAll("_", " ")}` : ""}` : k > 0 ? `${p.slice(0, k)}: ${p.slice(k + 1).replaceAll("_", " ")}` : p; };
 const loShowNote = (msg, warnings) => { $("#loNote").textContent = [msg, ...(warnings || []).map(w => "- " + w)].join("\n"); };
 // A small dialog in the page's modal style. Resolves true for OK, false for Close.
 function loDialog(title, html, okLabel) {
@@ -5070,7 +5358,7 @@ async function loApply() {
   try { j = await post("/api/loadouts/apply", {name, dry_run: true, _base_rev: cfgRev}); } catch (e) { return; }
   const ch = j.changes || [], w = j.warnings || [];
   const table = ch.length
-    ? `<table><tr><th>Setting</th><th>Now</th><th>After</th></tr>${ch.map(c => `<tr><td class="mono">${esc(c.path)}</td><td class="mono">${esc(loFmt(c.before))}</td><td class="mono">${esc(loFmt(c.after))}</td></tr>`).join("")}</table>`
+    ? `<table><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>${ch.map(c => `<tr><td title="${esc(c.path)}">${esc(loPath(c.path))}</td><td class="mono">${esc(loFmt(c.before))}</td><td class="mono">${esc(loFmt(c.after))}</td></tr>`).join("")}</tbody></table>`
     : `<div class="muted">Applying it changes nothing: the settings already match.</div>`;
   const warn = w.length ? `<div><b>Not applied, or changed differently</b><ul>${w.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
   const kept = ch.length && j.previous ? `<div class="muted">Your current choices are kept as the loadout "${esc(j.previous)}". Apply that one to go back.</div>` : "";
@@ -5262,7 +5550,7 @@ refresh(); setInterval(poll, 2000);
     if (t) { el.dataset.tipTitle = t; el.removeAttribute("title"); }   /* hide the browser's own tooltip */
     timer = setTimeout(() => {
       layer.textContent = text; place(el); layer.classList.add("on");
-      if (matchMedia("(hover: none)").matches) timer = setTimeout(hide, 4000);   // no pointer to move away: a tip fades by itself
+      if (matchMedia("(hover: none)").matches) timer = setTimeout(hide, Math.max(4000, text.length * 80));   // no pointer to move away: a tip fades by itself
       if (el.classList.contains("info")) el.classList.add("open");
     }, now ? 0 : 350);
   }
@@ -5289,6 +5577,75 @@ refresh(); setInterval(poll, 2000);
     if (i) { e.stopPropagation(); e.preventDefault(); if (!(cur === i && layer.classList.contains("on"))) show(i, true); }
     else hide();
   }, true);
+  /* Phone only (CSS shows it below 760px). Every other table becomes cards: each cell carries its column's name. Long
+     explanations keep their first sentence and fold the rest. What a setting's tooltip says is written under it. */
+  const PH = matchMedia("(max-width: 760px)"), page = [document.querySelector("main"), document.getElementById("loDlg")];
+  const el = (tag, cls, text) => { const n = document.createElement(tag); n.className = cls; if (text) n.textContent = text; return n; };
+  function cards(t) {
+    if (!t.tHead || !t.tBodies[0]) return;
+    t.dataset.cards = "1";
+    const heads = [...t.tHead.rows[0].cells].map(h => h.textContent.replace(/[\u25b2\u25bc]/g, "").trim());
+    const named = heads.findIndex(h => /^(title|item)$/i.test(h));
+    const first = named >= 0 ? named : heads.findIndex(h => h && !/^(when|#|started|began)$/i.test(h));
+    const lead = /^(models?|sessions|items|merged|list price|list price total|first-try rate|send-back rate|reviews|reason|decision|outcome|status|starting tier|effort|from|to|why)$/i;
+    for (const r of t.tBodies[0].rows) [...r.cells].forEach((c, i) => {
+      c.dataset.l = heads[i] || "";
+      if (i === first) c.classList.add("ct");
+      const has = c.querySelector("button, input, select, img");
+      if (!c.textContent.trim() && !has) c.classList.add("e");
+      else if (c.textContent.length > 34 && !has) c.classList.add("cw");
+      if (heads.length > 7 && i !== first && !has && !lead.test(heads[i])) c.classList.add("cx");
+    });
+    // A long row shows its main figures; a tap shows the rest. A long table shows its first rows, then all of them.
+    if (t.querySelector(".cx")) t.addEventListener("click", e => { const r = e.target.closest("tbody tr"); if (r && !e.target.closest("button, a, input, select")) r.classList.toggle("openr"); });
+    t.classList.toggle("long", t.tBodies[0].rows.length > 6);
+    if (t.classList.contains("long")) {
+      const b = el("button", "b ph wideb", `Show all ${t.tBodies[0].rows.length}`);
+      b.onclick = () => { b.textContent = t.classList.toggle("long") ? `Show all ${t.tBodies[0].rows.length}` : "Show fewer"; };
+      t.after(b);
+    }
+    if (t.tHead.rows[1]) {
+      [...t.tHead.rows[1].cells].forEach((c, i) => c.dataset.l = heads[i] || "");
+      const b = el("button", "b ph ctf", "Sort and filter");
+      b.onclick = () => { b.textContent = t.classList.toggle("showf") ? "Hide sort and filter" : "Sort and filter"; };
+      t.before(b);
+    }
+  }
+  function foldNote(n) {
+    n.dataset.cards = "1";
+    const text = n.textContent.trim(), m = /^(.{12,}?[.])\s+([A-Z0-9][^]*)$/.exec(text);
+    if (n.children.length || text.length < 170 || !m) return;
+    const d = el("details", "how");
+    d.append(el("summary", "", "How this is counted"), el("div", "", m[2]));
+    n.replaceChildren(m[1], d);
+  }
+  /* What a part is for, under its heading: the first sentence of its info icon, which still holds the rest. */
+  function whatFor(i) {
+    i.dataset.cards = "1";
+    const h = i.closest("h2"), s = i.closest("section");
+    if (h) h.after(el("div", "what ph", s && s.dataset.what || (/^.*?[.](?= |$)/.exec(i.dataset.tip) || [i.dataset.tip])[0]));
+  }
+  function settingHelp(s) {
+    s.dataset.cards = "1";
+    s.after(el("div", "skHelp ph", s.getAttribute("title") || s.dataset.tipTitle));
+  }
+  /* A field's hint that is longer than the field, in full below it (it changes when a value is saved). */
+  function fieldHint(i) {
+    const long = i.placeholder.length > 30 ? i.placeholder : "", sc = i.closest(".sc");
+    if (!sc || (!long && !i.hintBelow)) return;
+    if (!i.hintBelow) sc.after(i.hintBelow = el("div", "skHelp ph"));
+    if (i.hintBelow.textContent !== long) i.hintBelow.textContent = long;
+  }
+  function dress() {
+    if (!PH.matches) return;
+    page.forEach(p => p.querySelectorAll("table:not(.ft, [data-cards])").forEach(cards));
+    document.querySelectorAll("[data-pane=reports] :is(section, #metAsked) > .muted:not([data-cards])").forEach(foldNote);
+    document.querySelectorAll("main > section h2 .info[data-tip]:not([data-cards]), [data-pane]:not(.set) h2 .info[data-tip]:not([data-cards])").forEach(whatFor);
+    document.querySelectorAll(".set :is(.sk, .sw):is([title], [data-tip-title]):not([data-cards])").forEach(settingHelp);
+    document.querySelectorAll(".set .sc input[placeholder]").forEach(fieldHint);
+  }
+  dress(); PH.addEventListener("change", dress);
+  page.forEach(p => new MutationObserver(dress).observe(p, {childList: true, subtree: true}));
 })();
 </script>
 </body>
