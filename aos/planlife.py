@@ -22,9 +22,16 @@ from .status import IN_FLIGHT
 PLAN_DOCS = (planstages.PRODUCT, planstages.UX, planstages.UI_GUIDE, planstages.DESIGN_BRIEF, planstages.ART_BIBLE,
              planstages.ARCHITECTURE, planstages.EPICS)
 LESSONS_LIMIT = 4000
+LANDED = ("merged", "applied")
+AFFECTED_V = 2                      # of the "affected" list: 1 also held work already in step with the change
 FOUND = re.compile(r"\b(?:R-\d+|E\d+)\b")
 AWAY_TEXT = ("The user is away. Do not ask: decide each open choice yourself, say each one in \"decided\" with "
              "\"by\": \"assumed\", and write the epic in full now. ")
+
+
+def _is_doc(path):
+    path = str(path).replace("\\", "/").lower()
+    return path.startswith("docs/") or path.endswith((".md", ".rst", ".adoc"))
 
 
 def _life(w):
@@ -82,10 +89,10 @@ class PlanLifeMixin:
     def life_epic_action(self, eid, action, lessons=""):
         """The Plan tab's and the cards' buttons that wizard_epic does not do itself."""
         handler = {"plan": lambda: self.wizard_epic_plan(eid, lessons), "discard": lambda: self.life_discard(eid),
-                   "hold": self.life_hold, "retry": self.life_retry_plan, "leave": lambda: self.life_leave(eid), "epic_for": self.life_epic_for,
+                   "hold": lambda: self.life_hold(eid), "check": self.life_check, "retry": self.life_retry_plan, "leave": lambda: self.life_leave(eid), "epic_for": self.life_epic_for,
                    "take": lambda: self.life_drift(eid, "take"), "restore": lambda: self.life_drift(eid, "restore")}.get(action)
         if not handler:
-            raise ValueError("action must be start, stop, plan, discard, hold, leave, epic_for, take or restore")
+            raise ValueError("action must be start, stop, plan, discard, hold, check, leave, epic_for, take or restore")
         return handler()
 
     def life_set(self, stage, mid, state):
@@ -284,71 +291,250 @@ class PlanLifeMixin:
     def life_affected(self, old, new, also=None):
         """Compare requirement lines. Returns None when nothing that matters changed, else the queued or proposed
         items the change reaches, and the running and merged ones. It reaches an item that names the subject (level 2
-        heading, or any part under it) of a changed requirement, writes its id, or names a section that the same
-        change rewrote in another document (also: {path: (old, new)})."""
+        heading, or any part under it) of a requirement whose words changed or that went, writes the id of any one that
+        differs, or names a section that the same change rewrote in another document (also: {path: (old, new)}). A
+        requirement that was only added or moved leaves the others of its subject as they were. Left out: work that
+        life_current finds in step with the new text. Each item says why it is listed ("why")."""
         a, b = ({r["id"]: r for r in planform.requirements(t)} for t in (old, new))
         changed = sorted(i for i in set(a) | set(b) if (a.get(i) or {}).get("text") != (b.get(i) or {}).get("text")
                          or (a.get(i) or {}).get("pass") != (b.get(i) or {}).get("pass")
                          or (a.get(i) or {}).get("section") != (b.get(i) or {}).get("section"))
         if not changed:
             return None
-        sections = {projectdocs._key(r["section"]) for i in changed for r in (a.get(i), b.get(i)) if r and r["section"]}
+        said = lambda r: (r["text"], r["pass"])  # noqa: E731
+        sections = {}                                 # subject -> the ids in it that are not what they were
+        for i in changed:
+            if i in a and (i not in b or said(a[i]) != said(b[i])):
+                for r in (a[i], b.get(i)):
+                    if r and r["section"]:
+                        sections.setdefault(projectdocs._key(r["section"]), set()).add(i)
         for text in (old, new):                       # the parts of a subject split with level 3 headings
-            inside = False
+            inside = set()
             for level, name, _, _ in projectdocs.headings(text):
-                inside = projectdocs._key(name) in sections if level <= 2 else inside
+                inside = sections.get(projectdocs._key(name), set()) if level <= 2 else inside
                 if inside:
-                    sections.add(projectdocs._key(name))
+                    sections.setdefault(projectdocs._key(name), set()).update(inside)
         ids = re.compile(r"\b(?:" + "|".join(changed) + r")\b")
 
         def names(item, also=also):
+            """Why the change reaches the item, or ""."""
+            cited = sorted(set(ids.findall(f"{item['description']}\n{item['pass_mark']}")), key=lambda i: int(i[2:]))
+            if cited:
+                return "it names " + ", ".join(cited)
             for ref in self.item_docs(item):
                 path, name = projectdocs.split_ref(ref)
                 if path == planstages.PRODUCT and name and projectdocs._key(name) in sections:
-                    return True
+                    return f'it was given the section "{name}", where {", ".join(sorted(sections[projectdocs._key(name)]))} changed'
                 if name and path in (also or {}):
                     was, now = (projectdocs.section(t, name)[1] for t in also[path])
                     if was != now:
-                        return True
-            return bool(ids.search(f"{item['description']}\n{item['pass_mark']}"))
+                        return f'it was given the section "{name}" of {path.rsplit("/", 1)[-1]}, which was rewritten'
+            return ""
 
         rows = self.store.query("SELECT * FROM work_items WHERE archived=0")
-        queued = [r for r in rows if r["status"] in ("queued", "proposed") and names(r)]
-        running = [r for r in rows if r["status"] not in ("queued", "proposed") and r["status"] in IN_FLIGHT and names(r)]
-        merged = [r for r in rows if r["status"] in ("merged", "applied") and names(r, None)]     # not for a rewritten screen or design text
-        brief = lambda r: {"id": r["id"], "title": r["title"][:100], "status": r["status"], "plan": r["plan_id"]}  # noqa: E731
+        why = {r["id"]: names(r, None if r["status"] in LANDED else also)      # landed: not for a rewritten screen or design text
+               for r in rows if r["status"] in LANDED or r["status"] in IN_FLIGHT}
+        rows = [r for r in rows if why.get(r["id"])]
+        current = self.life_current(rows, changed, new)
+        rows = [r for r in rows if r["id"] not in current]
+        queued = [r for r in rows if r["status"] in ("queued", "proposed")]
+        running = [r for r in rows if r["status"] not in ("queued", "proposed") + LANDED]
+        merged = [r for r in rows if r["status"] in LANDED]
+        brief = lambda r: {"id": r["id"], "title": r["title"][:100], "status": r["status"], "plan": r["plan_id"],  # noqa: E731
+                           "why": why[r["id"]]}
         return {"ids": changed, "sections": sorted({r["section"] for i in changed for r in (a.get(i), b.get(i)) if r}),
                 "items": [brief(r) for r in queued], "running": [brief(r) for r in running],
-                "merged": [brief(r) for r in merged], "ts": time.time()}
+                "merged": [brief(r) for r in merged], "ts": time.time(), "v": AFFECTED_V}
 
-    def life_hold(self):
-        """Hold and plan again: the queued or proposed items that name a changed section are cancelled (nothing that
-        runs is touched), and the epic they belong to is planned again from the new documents."""
+    def life_current(self, rows, ids, new):
+        """The ids of the items in step with the new product text although it reaches them: planned by a session that
+        began after that text was in the main checkout, or landed work that changed only documents or wrote the change."""
+        out, landed = set(), self._life_text_landed(ids, new)
+        if landed:
+            out |= {r["id"] for r in rows if (self._life_planned_at(r) or 0) > landed}
+        done = {r["id"]: r for r in rows if r["status"] in LANDED and r["id"] not in out}
+        if not done:
+            return out
+        now = {r["id"]: r for r in planform.requirements(new)}
+        chain = {a["id"]: i for i, r in done.items() for a in self._chain(self._root(r)["id"])}
+        files = {}
+        # An item's own commits carry its number in front; its merge_sha is the head of the whole batch.
+        log = git_ops.git(self.repo, "log", "--no-merges", "-E", "--format=%x01%H %s", "--name-only",
+                          "--grep", "^#(" + "|".join(map(str, sorted(chain))) + ") ", check=False).stdout
+        for part in log.split("\x01")[1:]:
+            head, _, names = part.partition("\n")
+            sha, _, subject = head.partition(" ")
+            m = re.match(r"#(\d+) ", subject)
+            i = chain.get(int(m[1])) if m else None
+            if i is None:
+                continue
+            paths = [n for n in names.splitlines() if n.strip()]
+            files.setdefault(i, []).extend(paths)
+            if planstages.PRODUCT in paths:
+                was, wrote = ({r["id"]: r for r in planform.requirements(
+                    git_ops.git(self.repo, "show", f"{at}:{planstages.PRODUCT}", check=False).stdout)} for at in (sha + "^", sha))
+                if any(wrote.get(x) == now.get(x) != was.get(x) for x in ids):
+                    out.add(i)
+        for i, r in done.items():                     # no commits (Local Mode): what the item was cleared to change
+            changed = files.get(i) or list(r["files"] or [])
+            if changed and all(_is_doc(f) for f in changed):
+                out.add(i)
+        return out
+
+    def _life_text_landed(self, ids, new):
+        """When the main checkout, which is what a plan session reads, first had the new text of these requirements and
+        kept it: from its own log of moves, as a commit's date is earlier than its landing. None when that cannot be
+        told, or the text is not committed yet."""
+        want = {r["id"]: r for r in planform.requirements(new)}
+        moves = git_ops.git(self.repo, "log", "-g", "-300", "--date=unix", "--format=%H %gd", "HEAD", check=False).stdout
+        at, seen = None, {}
+        for line in moves.splitlines():               # newest first
+            m = re.match(r"(\w+) .*@\{(\d+)\}$", line)
+            if not m:
+                break
+            blob = git_ops.git(self.repo, "rev-parse", "--verify", "-q", f"{m[1]}:{planstages.PRODUCT}", check=False).stdout.strip()
+            if blob not in seen:
+                text = git_ops.git(self.repo, "cat-file", "blob", blob, check=False).stdout if blob else ""
+                have = {r["id"]: r for r in planform.requirements(text)}
+                seen[blob] = all(have.get(i) == want.get(i) for i in ids)
+            if not seen[blob]:
+                return at
+            at = int(m[2])
+        return at                                     # there as far back as the log goes: by then at the latest
+
+    def _life_planned_at(self, item):
+        """When the plan session that made the item began, or None (made by hand, or split from another by a consult)."""
+        item = self._root(item)
+        rows = self.orch_home().store.query(
+            "SELECT started FROM sessions WHERE role='orchestrator' AND reason LIKE 'plan:%' AND started<=? "
+            "AND (ended IS NULL OR ended>=?) ORDER BY started DESC LIMIT 1", (item["created"], item["created"] - 30))
+        return rows[0]["started"] if rows else None
+
+    def _life_recheck(self, aff):
+        """A list made before life_current existed, checked once."""
+        rows = [r for r in (self.store.get("work_items", i["id"]) for k in ("items", "merged") for i in aff.get(k) or []) if r]
+        current = self.life_current(rows, aff["ids"], _load(self.repo, planstages.PRODUCT) or "")
+        keep = {k: [i for i in aff.get(k) or [] if i["id"] not in current] for k in ("items", "merged")}
+        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, v=AFFECTED_V, **keep)))
+
+    def _life_waiting(self, aff):
+        """The listed items that still wait to start, as they are now: one that started, was replaced or was cancelled
+        since is no longer this card's business."""
+        out = []
+        for i in aff.get("items") or []:
+            row = self.store.get("work_items", i["id"])
+            if row and row["status"] in ("queued", "proposed") and not row["archived"]:
+                out.append(dict(i, status=row["status"]))
+        return out
+
+    def _life_hold_plan(self, w, waiting):
+        """What a press of the hold button would do: (epic id, its item ids, [the queued items that wait for those]).
+        One epic at a time, the one being built first: AOS makes one plan at a time, and an item of no epic would
+        be planned again by nobody. ("", [], []) when no listed item belongs to an epic that can be planned again."""
+        full = {e["id"] for e in self.wizard_epics() if not e["thin"]}
+        by_epic = {}
+        for i in waiting:
+            eid = next((x for x, e in w["epics"].items() if i.get("plan") and i["plan"] in (e.get("plans") or [])), "")
+            if eid in full:
+                by_epic.setdefault(eid, []).append(i["id"])
+        if not by_epic:
+            return "", [], []
+        eid = self._life_going(w) if self._life_going(w) in by_epic else next(iter(by_epic))
+        gone, held, last = set(by_epic[eid]), [], {}
+        rows = self.store.query("SELECT id, depends_on FROM work_items WHERE archived=0 AND status IN ('queued','proposed') ORDER BY id")
+        deps = {r["id"]: json.loads(r["depends_on"] or "[]") if isinstance(r["depends_on"], str) else r["depends_on"] or [] for r in rows}
+        for d in {d for on in deps.values() for d in on}:
+            last[d] = (self._latest_attempt(d) or {"id": d})["id"]
+        more = True
+        while more:                                   # those that wait for a cancelled one, and those that wait for them
+            more = [i for i, on in deps.items() if i not in gone and i not in held
+                    and any(last[d] in gone or last[d] in held for d in on)]
+            held += more
+        return eid, sorted(gone), sorted(held)
+
+    def life_hold(self, eid):
+        """Cancel and plan again: the listed items of this epic that still wait to start are cancelled (nothing that
+        runs is touched), and the epic is planned again from the new documents. The others stay queued and listed."""
         self._need_trust()
         w = self.wizard_record()
         aff = _life(w).get("affected")
         if not aff:
-            raise ValueError("there is nothing to hold")
-        held, epics, first = [], [], set()
-        for it in aff["items"]:
-            row = self.store.get("work_items", it["id"])
-            if row and row["status"] in ("queued", "proposed"):
+            raise ValueError("there is nothing to cancel")
+        if self.planning or _life(w).get("replan"):
+            raise ValueError("another plan is being made or waits; nothing was cancelled. Try again once it is done")
+        now, ids, _ = self._life_hold_plan(w, self._life_waiting(aff))
+        if now != eid:
+            raise ValueError("the list has changed since; nothing was cancelled. Look at the card again")
+        held = []
+        for i in ids:
+            row = self.store.get("work_items", i)
+            if row and row["status"] in ("queued", "proposed"):       # read again: one may have started just now
                 try:
-                    self.item_action(row["id"], "cancel")
+                    self.item_action(i, "cancel")
                 except ValueError:
                     continue                          # it began merging in this moment
-                held.append(row["id"])
-                eid = next((i for i, e in w["epics"].items() if row["plan_id"] in (e.get("plans") or [])), "")
-                if eid and eid not in epics:
-                    epics.append(eid)
-                if eid and eid == epics[0]:
-                    first.add(row["id"])          # the one epic planned again below: deadlock.py waits for these meanwhile
-        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, items=[], held=held), waiting=sorted(first)))
-        self.log("wizard", f"held {len(held)} items made out of date by the change: " + ", ".join(f"#{i}" for i in held))
-        again = ""
-        for eid in epics[:1]:
-            again = eid if self._life_replan(eid) else ""
-        return {"ok": True, "held": held, "replanned": again}
+                held.append(i)
+        if not held:
+            raise ValueError("those items have started since; nothing was cancelled")
+        # deadlock.py waits for the cancelled ones while the epic is planned again
+        self.wizard_update(lambda w: _life(w).update(affected=dict(
+            aff, items=[i for i in aff["items"] if i["id"] not in held], held=(aff.get("held") or []) + held), waiting=held))
+        self.log("wizard", f"cancelled {len(held)} items of {eid} made out of date by the change: " + ", ".join(f"#{i}" for i in held))
+        return {"ok": True, "held": held, "replanned": eid if self._life_replan(eid) else ""}
+
+    def life_check(self):
+        """Ask the orchestrator, in its chat, whether the listed items are out of date. Nothing is cancelled."""
+        self._need_trust()
+        aff = _life(self.wizard_record()).get("affected")
+        waiting = self._life_waiting(aff) if aff else []
+        if not waiting:
+            raise ValueError("there is nothing to check")
+        if self.orch_home().orchestrator_questions():
+            raise ValueError("answer the orchestrator's open questions first")      # the message would be taken as the answer
+        self.talk("The plan changed, and AOS listed the queued items below as perhaps out of date. Read each one's brief "
+                  f"and the changed requirements ({', '.join(aff['ids'])}) in {planstages.PRODUCT}. Say for each item "
+                  "whether it still fits, and what in its brief would have to change if not. Only report: do not "
+                  "cancel, retry or plan anything, and suggest no action.\n"
+                  + "\n".join(f"- #{i['id']} {i['title']}: listed because {i.get('why') or 'it reads a changed section'}"
+                              for i in waiting))
+        self.wizard_update(lambda w: _life(w).update(affected=dict(aff, asked=[i["id"] for i in waiting])))
+        return {"ok": True}
+
+    def _life_affected_card(self, w, aff, card):
+        """The card of a change that left work out of date, or None when none of that work waits any more."""
+        items, merged = self._life_waiting(aff), aff.get("merged") or []
+        if not items and not merged:
+            return None
+        nums = lambda ids: ", ".join(f"#{i}" for i in ids)  # noqa: E731
+        some = lambda n, one, many: f"{n} {one if n == 1 else many}"  # noqa: E731
+        eid, cancel, wait = self._life_hold_plan(w, items)
+        stay = [i["id"] for i in items if i["id"] not in cancel]
+        text, acts = [f"The change touched {', '.join(aff['ids'])}."], []
+        if items:
+            text.append(some(len(items), "queued item rests", "queued items rest") + " on that.")
+        if eid:
+            text.append(f"The first button cancels {nums(cancel)} and plans {eid} again from the new text.")
+            if stay:
+                text.append(f"{nums(stay)} {'stays' if len(stay) == 1 else 'stay'} queued and listed here.")
+            if wait:
+                text.append(some(len(wait), "more item waits", "more items wait") + f" for the cancelled ones and cannot start without them: {nums(wait)}.")
+            acts.append(("hold", f"Cancel {some(len(cancel), 'item', 'items')} of {eid} and plan it again"))
+        elif items:
+            text.append("None of them belongs to an epic, so nothing would plan them again.")
+        if merged:
+            text.append(some(len(merged), "merged item was", "merged items were") + " built to the old text.")
+            acts.append(("epic_for", "Plan an epic for the merged work"))
+        if aff.get("running"):
+            text.append("Running items are not stopped.")
+        if [i for i in items if i["id"] not in (aff.get("asked") or [])]:
+            acts.append(("check", "Ask the orchestrator to check them"))
+        elif items:
+            text.append("The orchestrator was asked to check them: its answer is in the chat.")
+        leave = ("leave", "Leave them")
+        out = card("wizard_affected", f"wa{int(aff['ts'])}", aff["ts"], " ".join(text), (acts or [leave])[0], leave,
+                   items=items, merged=merged, epic=eid)
+        out["acts"] = [{"id": i, "label": label} for i, label in acts + [leave]]
+        return out
 
     def _life_replan(self, eid):
         """Plan the epic again from the documents as they are now, and make a running goal run and its goal check
@@ -537,16 +723,9 @@ class PlanLifeMixin:
                             + self._life_unfit(w, path),
                             ("take", "Take the change in"), ("restore", "Put the approved one back"), path=path))
         aff = life.get("affected")
-        if aff and (aff.get("items") or aff.get("merged")):
-            n, m = len(aff["items"]), len(aff["merged"])
-            text = (f"The change touched {', '.join(aff['ids'])}. " + (f"{n} queued items rest on that. " if n else "")
-                    + (f"{m} merged item{' was' if m == 1 else 's were'} built to the old text. " if m else "")
-                    + ("Running items are not stopped. " if aff.get("running") else ""))
-            out.append(card("wizard_affected", f"wa{int(aff['ts'])}", aff["ts"], text.strip(),
-                            ("hold", "Hold and plan again") if n else ("epic_for", "Plan an epic for it"),
-                            ("leave", "Leave them"), items=aff["items"], merged=aff["merged"]))
-            if n and m:
-                out[-1]["acts"].insert(1, {"id": "epic_for", "label": "Plan an epic for the merged work"})
+        affected = self._life_affected_card(w, aff, card) if aff else None
+        if affected:
+            out.append(affected)
         rp = life.get("replan")
         if rp:
             out.append(card("wizard_affected", "wr" + rp["eid"], w["created"],
@@ -610,6 +789,8 @@ class PlanLifeMixin:
             elif built is False:
                 self._life_by_hand[path] = now
         life = _life(w)
+        if life.get("affected") and life["affected"].get("v") != AFFECTED_V:
+            self._life_recheck(life["affected"])
         eid = life.get("start")
         if eid:
             self._life_start(eid)

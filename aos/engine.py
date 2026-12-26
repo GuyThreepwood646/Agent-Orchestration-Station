@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import advice, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -9986,7 +9986,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out += self.goal_run_needs()
         out += self.wizard_needs()
         out = self.wizard_needs_filter(out)
-        return self._needs_first_seen(self._group_rule_proposals(out) if grouped else out)
+        return advice.mark(self._needs_first_seen(self._group_rule_proposals(out) if grouped else out))
 
     def _group_rule_proposals(self, out):
         """Two or more rule proposals waiting: one card for them (Approve all, Review, Decline all) instead of one

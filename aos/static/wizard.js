@@ -289,13 +289,11 @@ function wizardCard(e) {
     body = e.written ? "" : `<textarea class="wzLessons" rows="2" style="width:100%;margin-top:6px" aria-label="What did you learn?" placeholder="What did you learn?"></textarea>`;
     btns = (e.written ? wzBtn("Start it", "epic", {id: e.epic, action: "start"}, true) : wzBtn("Plan it", "epic", {id: e.epic, action: "plan"}, true)) + " " + wzBtn("Stop here", "epic", {id: e.epic, action: "stop"});
   } else if (e.kind === "wizard_affected") {
-    const n = (e.items || []).length, m = (e.merged || []).length;
-    body = `<ul>${(e.items || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}</span></li>`).join("")}</ul>`
-      + (m ? `<div class="muted">Merged, built to the old text:</div><ul>${(e.merged || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)}</li>`).join("")}</ul>` : "");
+    const m = (e.merged || []).length;
+    body = `<ul>${(e.items || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}${i.why ? ": " + esc(i.why) : ""}</span></li>`).join("")}</ul>`
+      + (m ? `<div class="muted">Merged, built to the old text:</div><ul>${(e.merged || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)}${i.why ? ` <span class="muted">${esc(i.why)}</span>` : ""}</li>`).join("")}</ul>` : "");
     if (e.replan) btns = wzBtn("Try again", "epic", {id: "affected", action: "retry"}, true) + " " + wzBtn("Leave it", "epic", {id: "replan", action: "leave"});
-    else btns = (n || !m ? wzBtn("Hold and plan again", "epic", {id: "affected", action: "hold"}, true) : "")
-      + (m ? " " + wzBtn("Plan an epic for the merged work", "epic", {id: "affected", action: "epic_for"}, !n && !!m) : "")
-      + " " + wzBtn("Leave them", "epic", {id: "affected", action: "leave"});
+    else btns = (e.acts || []).map(a => wzBtn(a.label, "epic", {id: a.id === "hold" ? e.epic : "affected", action: a.id})).join(" ");
   } else if (e.kind === "wizard_draft") {
     btns = wzBtn("Open it", "open", {view: e.stage}, true) + " " + wzBtn("Put it aside", "epic", {id: e.stage, action: "discard"});
   } else btns = wzBtn("Take the change in", "epic", {id: e.path, action: "take"}, true) + " " + wzBtn("Put the approved one back", "epic", {id: e.path, action: "restore"});
