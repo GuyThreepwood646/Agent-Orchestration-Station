@@ -746,7 +746,7 @@ def make_handler(app, port, phone=None, address=""):
                         r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev, catalog)
                     return self._send(200, dict(r or {}, ok=True))
                 if p == "/api/plan":
-                    eng.plan(b["goal"])
+                    eng.owner_plan(b["goal"])
                     return self._send(200, {"ok": True})
                 if p == "/api/items":
                     iid = eng.create_item(b["title"], b.get("description", ""), b.get("task_type", "feature"),
@@ -874,7 +874,9 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, {"goal_run": eng.goal_run_action(str(b.get("action", "")), b.get("check"))})
                 if p == "/api/owner_rate":
                     return self._send(200, eng.owner_rate_answer(str(b.get("action", "")), b.get("overall"),
-                                                                 b.get("parts"), b.get("notes", "")))
+                                                                 b.get("parts"), b.get("notes", ""),
+                                                                 str(b.get("keep") or ""), b.get("bored", ""),
+                                                                 b.get("wanted", "")))
                 if p == "/api/chapter/ask":
                     eng.decide_chapter_ask(bool(b.get("yes")))
                     return self._send(200, {"ok": True})

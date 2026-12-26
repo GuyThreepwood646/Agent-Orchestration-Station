@@ -14,6 +14,7 @@ description: "Fun-and-feel playtest of any game build in any engine: plays timed
 - Name who the mode serves and who it leaves out.
 - Stutter on a big moment is a feel finding; leave measuring it to a test.
 - An agent's play is not a player's: say which findings need a human playtest.
+- Growing, idle or cosy co-op games: read references/genre-packs/tending.md first.
 - Matrix for one item: its own journey, at least 10 moments by 5 lenses. The 30 by 8 is for a full playtest.
 - For motion and pacing, sheet a burst: `look sheet --frames <frames...>`, then `look check` or `look ask` on the sheet.
 
@@ -167,6 +168,8 @@ When done, reply with the top ten findings, verdict counts, coverage gaps and th
 - `references/genre-packs/roguelite.md`: runs, meta-progression, variance, build identity.
 - `references/genre-packs/card.md`: card, deck-building and tabletop-adaptation games.
 - `references/genre-packs/puzzle.md`: puzzle and match games.
+- `references/genre-packs/tending.md`: farming, growing, incremental and cosy co-op games.
+- `references/fun-sheet.md`: the eight questions with their levels. AOS's playtest brief already holds them.
 - `references/genre-packs/action.md`: real-time action, platformers, shooters.
 - `references/journey-log-template.md`: copy it once per journey before starting.
 - `references/sources.md`: every [S#] tag with URL, date and evidence label.

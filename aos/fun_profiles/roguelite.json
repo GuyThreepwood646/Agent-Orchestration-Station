@@ -1,0 +1,11 @@
+{
+  "name": "roguelite", "version": 1, "kind": "genre",
+  "about": "Repeated runs that vary, with something carried over between them.",
+  "guide": "genre-packs/roguelite.md",
+  "questions": {
+    "choice": {"weight": 2, "floor": 3, "why": "picks that give a run no build of its own are only +1s",
+      "from": "genre-packs/roguelite.md, Build identity"},
+    "growth": {"weight": 2, "why": "unlocks that add options rather than power keep each run about its decisions",
+      "from": "genre-packs/roguelite.md, Meta-progression (Inference)"}
+  }
+}

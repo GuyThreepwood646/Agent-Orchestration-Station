@@ -1,7 +1,7 @@
 # Sources
 What: every [S#] tag used in this skill, with URL, what it supports, publication date where known, and the evidence label.
 When: when you need to check or cite a claim, or decide how strongly to state it.
-Evidence: all researched on 2026-09-30. Fetched = page read in full. Via search = from a search-result summary of that URL, not read in full (most domains were blocked by the research proxy). Unverified = prior knowledge with no live source; stated in the skill only as "commonly attributed".
+Evidence: researched on 2026-09-30 unless the Date column says otherwise. Fetched = page read in full. Via search = from a search-result summary of that URL, not read in full (most domains were blocked by the research proxy). Unverified = prior knowledge with no live source; stated in the skill only as "commonly attributed".
 
 | # | Source | URL | Supports | Date | Label |
 |---|---|---|---|---|---|
@@ -52,8 +52,15 @@ Evidence: all researched on 2026-09-30. Fetched = page read in full. Via search 
 | S45 | PlaytestCloud, "Writing a Playtest Report"; "How to create a playtest summary" | https://start.playtestcloud.com/blog/writing-a-playtest-report ; https://start.playtestcloud.com/blog/how-to-create-a-playtest-summary-to-report-player-findings | Actionable reporting; reasoning per finding; screenshots and mock-ups | n/a | Via search |
 | S46 | Player Research, "Usability expert analysis" (GUR methodology series) | https://medium.com/@player_research/games-user-research-methodology-series-usability-expert-analysis-5d042cdebfa2 | Expert (heuristic) analysis as a deliverable distinct from playtesting | n/a | Via search |
 | S47 | Sweetser, Johnson, Wyeth et al., "GameFlow heuristics for designing and evaluating real-time strategy games" | https://www.researchgate.net/publication/254462666_GameFlow_heuristics_for_designing_and_evaluating_real-time_strategy_games | A genre-specific GameFlow set exists | n/a | Via search |
+| S48 | Pecorella, "The Math of Idle Games, Part I" | https://www.gamedeveloper.com/design/the-math-of-idle-games-part-i | A newest generator that always dominates makes the older ones irrelevant; multipliers shift which is best | 13 Oct 2016 (read 2026-12-25) | Fetched |
+| S49 | Pecorella, "The Math of Idle Games, Part II" | https://www.gamedeveloper.com/game-platforms/the-math-of-idle-games-part-ii | Small boosts from each bought building keep manual buying worth doing | 14 Dec 2016 (read 2026-12-25) | Fetched |
+| S50 | Pecorella, "The Math of Idle Games, Part III" | https://gamedeveloper.com/design/the-math-of-idle-games-part-iii | A run should be bumpy, with slow and fast parts | 1 Feb 2017 (read 2026-12-25) | Fetched |
+| S51 | King, "Numbers Getting Bigger: The Design and Math of Incremental Games" | https://code.tutsplus.com/numbers-getting-bigger-the-design-and-math-of-incremental-games--cms-24023a | Costs rising about 5x per building give time to enjoy an unlock; too fast and too slow both hurt | 30 Jun 2015 (read 2026-12-25) | Fetched in part (first three quarters) |
+| S52 | Project Horseshoe workgroup, "Cozy Games", Lost Garden | https://lostgarden.com/2018/01/24/cozy-games/ | Pleasant repetition; what makes play less cosy (compulsion, danger, responsibility, outside rewards, unchosen company) | 24 Jan 2018 (read 2026-12-25) | Fetched in part (first 40%) |
+| S53 | Parkin, "The rise of games you (mostly) don't play" | https://gamedeveloper.com/design/the-rise-of-games-you-mostly-don-t-play | Each return to an idle game as a celebration | 3 Mar 2015 (read 2026-12-25) | Fetched |
 
 ## Known gaps (left out or stated as "commonly attributed")
+- Co-op design: three papers were tried on 2026-12-25 and none could be read; the co-op rules in the tending pack are Inference.
 - Schell lens names and numbers, PLAY categories and heuristic wording, GameFlow criteria wording: not retrieved; used as paraphrased questions only.
 - Mobile session-length benchmarks: none obtained; the skill uses the product's own target instead.
 - "One more run" measurement and deck-builder decision density: no source; the signals and thresholds in methods.md and the card pack are proposals, marked Inference.

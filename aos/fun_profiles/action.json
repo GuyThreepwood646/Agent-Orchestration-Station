@@ -1,0 +1,9 @@
+{
+  "name": "action", "version": 1, "kind": "genre",
+  "about": "Timing, precision and control from moment to moment: action, platform and shooting games.",
+  "guide": "genre-packs/action.md",
+  "questions": {
+    "mastery": {"weight": 2, "floor": 3, "why": "challenge that fits a growing skill leads in this genre",
+      "from": "genre-packs/action.md, Likely target aesthetics (Inference) and [S8]"}
+  }
+}

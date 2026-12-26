@@ -266,7 +266,9 @@ itself.
 - **Planning rules for games.** The core loop is made playable from the boot scene before breadth; every
   item that adds something a player uses says in its pass mark how a player reaches it in PlayMode, and one that
   adds a player action says what the player sees, hears and feels at once (within about 100 ms); numbers
-  get `balance` items; art in a scene gets a `scene-check`.
+  get `balance` items; art in a scene gets a `scene-check`. Before a new stretch of play, a `design` item answers
+  the fun sheet for it. An item that changes play says what it should feel like (`FEEL:` in its pass mark), and the
+  next playtest answers keep, change or undo. A big new idea gets three designs compared first.
 - **Audio.** The `audio` type (game-unity pack) makes music and sound effects saved into the project and wired
   to the event that plays them. It starts on Sonnet, the `comfyui-game-music` skill is suggested where it is
   installed, and no GPU or service is granted by default: a session asks for one. Its pass mark names each
@@ -333,26 +335,65 @@ itself.
 | Type | What it does | Ends with |
 |---|---|---|
 | `integration-check` | Walks each feature's route from the boot scene in PlayMode, and runs the orphan scan (`aos/unity_orphans.py`): components on no scene or prefab, classes only tests use | `ROUTES: a/b`, `ORPHANS: n` |
-| `playtest` | Plays timed journeys as two or three personas, reads the kit's telemetry and burst sheets, and judges fun against the design brief | `BASIS: played`, `partly played` or `code only`, `LOOP: works` or `broken`, `FUN: 0-10` out of 10 or `not scored` |
+| `playtest` | Plays timed journeys as two or three personas, reads the kit's telemetry and burst sheets, and fills in the fun sheet | `BASIS: played`, `partly played` or `code only`, `LOOP: works` or `broken`, `FUN SHEET:` with a level for each question |
 | `scene-check` | Judges scenes from the player camera with the player in frame: scale, composition, readability, mood | `SCENE: n` |
 | `pillar-review` | Reads the play reports and changes against the pillars and tone; text only | `DRIFT: n` |
 | `triage` | Merges the check reports into one ranked fix list for the next wave | |
 
   `integration-check`, `playtest` and `scene-check` run in the Unity lane, shared with `unity-editor`
   (one item at a time, one Library), through the same wrapper with PlayMode tests and `-executeMethod`.
+- **The fun sheet.** One set of eight questions is used to plan play and to review it: goal, busy hands, choice,
+  novelty, payoff, mastery, growth and surprise. The playtest gives each a level from 0 to 4 with its evidence, or
+  "not seen"; there is no average. The text is in `aos/funsheet.py`, and the game skills read it from
+  `aos-skills/skills/game-playtester/references/fun-sheet.md`. A line `Not aimed for: mastery because ...` in the
+  design brief leaves a question out.
+- **Genre profiles.** What a game is judged by depends on its genre. `aos/fun_profiles/general.json` holds the defaults: each
+  question's weight and floor, whether it is one of the core ones, each measure's values and whose number counts, and
+  how long and as whom to play. A genre (`tending`, `action`, `card`, `puzzle`, `roguelite`) or a trait (`calm`, `co-op`) holds only what differs, with its reason and
+  source. The design brief picks them with `Genre: tending` and `Traits: calm`, and sets `Session length: 40 minutes`.
+  The order is general, genre, traits, then the design brief's own lines, value by value; two traits that set the same
+  value give the harder one. The brief can change one value with `Measure idle_share: 75, 55, 35, 20 because ...` or
+  `Question mastery: floor 3 because ...`; a line without a reason is left out. Without a genre, or with one that has no
+  profile, the general one is used and every result says so. A card in Needs you then asks for the genre, once: it
+  proposes one from words in the brief, and you can take it, choose another or keep the general one. For a genre
+  without a profile it offers to have one drafted, with sources, in the project's `docs/fun-profiles/`. A draft is used only once you accept
+  what it changes. Every value in use, and where it comes from, is in `.aos/fun-criteria.md`.
+- **Blind comparison.** When a playtest and the one before it both kept written evidence, one `feature-review` item
+  gets the two as A and B, in random order and without item or wave numbers, and says which is more fun and why. The
+  answer goes to the next plan. It decides nothing.
+- **The estimated score.** AOS works out a number from the sheet: "Estimated fun 5.7, 4.5 to 6.1 depending on
+  what the review could not see (an estimate, not a rating by people)", with the two weakest questions. Most questions have a measure, such as the longest idle
+  stretch, whose value suggests the level; the review may raise a level by at most 1 above it. The values are AOS's
+  starting judgements. Each measure says whose number it is: the sensible player's, from the middle one of its seeds,
+  unless it says otherwise. The criteria are fixed when the first goal run of
+  the game starts. A later change in the brief or in a profile becomes a card in Needs you; AOS uses it only once you
+  accept it, and logs that. Ratings and gains under other criteria are not compared. The number is halfway between the average level (goal, hands and payoff usually count double) and the average
+  of the two weakest, capped at 3, 5 or 7 when one of those three is at level 0, 1 or 2. The range counts what nobody
+  saw as 0 and as 4. It decides nothing. It is in the event log, and folded on the rating card so that it does not
+  lead your score. AOS keeps your scores beside it and shows how far off it was; after five it may ask to correct it.
+- **Ready for people.** By the general profile, a build is ready when the playtest played it and its loop works, goal,
+  hands and payoff are 3 or more, every other question is 2 or more, and at most two of those others were not seen. If it is not ready, the next
+  wave aims at the weakest two. A sheet that is missing or incomplete never counts as ready and plans no wave.
+- **Who says it is fun.** Only your rating does. When all of a goal is built, its run ends as "ready for people" and
+  waits for nothing. With Work without me on, the next epic goes on as the project's own plan allows. If two playtests
+  in a row bring no real gain (at least two levels, or a ready build), AOS plans no more changes for fun, asks you to
+  play, and starts no new epic unattended after that run until you answer.
+- **Older reports.** `FUN: n/10` still counts for projects whose edited playtest brief asks for it: at or above the
+  bar means ready for people. An unedited brief is updated by itself.
 - **Wave gates.** In a goal run, once a wave that merged work has settled, AOS adds an `integration-check`,
   a `playtest` and a `triage` item (those the wave did not plan) and the wave waits for them. The next
   wave's plan gets their verdicts and is told to plan the triage list's must-fix items first. A core loop
   broken two waves running, or a fun score that falls by `goal_runs.fun_drop_stop`, stops the run and asks
   you. A playtest whose `BASIS` is `code only` counts as none: its LOOP and FUN are not used, and the wave says
-  why. A score on a scale other than 10 is no score. `goal_runs.game_gates` false turns the gates off.
-- **Your score.** At the end of a goal run, and at most once a day while one goes on, Needs you shows "Play it
-  and rate it": what was built and what is still open (from the run's records), how to run it, one slider per
-  line of the design brief's fun bar (none without one), an overall 0 to 10 and a notes box. Save score writes it
-  on the run's row in the ledger; Not now closes the card until the next run end or day. Work without me never
-  answers it, and a run never waits for it. Your notes always become findings for the next plan, and the
-  Orchestrator's chat gets the score with the notes in full. If the run has no playtest score yet, or yours is 2 or
-  more from its last, the next playtest is told your number.
+  why. `fun_drop_stop` compares only the older `FUN: n/10` scores. `goal_runs.game_gates` false turns the gates off.
+- **Your score.** At the end of a goal run, at most once a day while one goes on, and when its playtests stop bringing a
+  gain, Needs you shows "Play it and rate it": what was built, what is still open and how to run it. It asks whether you
+  wanted to keep going, where you got bored, what you wanted next, and a score from 0 to 10; only the score is required.
+  Not now closes the card until the next occasion. Work without me never answers it, and a run never waits for it. What
+  you write becomes findings for the next plan, and the Orchestrator's chat gets it in full. On a run that is ready for
+  people, a score at the design brief's fun bar or above meets the goal, unless you did not want to keep going. A lower
+  one opens the "not met" card with your words. A rating the review did not expect is told to the project's later
+  playtests (the last three).
 
 The orphan scan also runs by hand: `python -X utf8 aos/unity_orphans.py <Unity project folder>`.
 

@@ -1,0 +1,9 @@
+{
+  "name": "card", "version": 1, "kind": "genre",
+  "about": "Drawing, holding, playing and scoring cards, also digital versions of table games.",
+  "guide": "genre-packs/card.md",
+  "questions": {
+    "choice": {"weight": 2, "floor": 3, "why": "picks and plays are the game; a pick that is always first is no decision",
+      "from": "genre-packs/card.md, What reference designers say [S12]"}
+  }
+}

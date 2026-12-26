@@ -676,6 +676,9 @@ class PlanLifeMixin:
         if self.life_unseen(last["id"]) and not accepted:
             return self._life_halt(nxt["id"], f"the visual check of {last['id']} saw no page, so the goal check's \"met\" "
                                    "rests on the code alone")
+        if self.fun_needs_people():
+            return self._life_halt(nxt["id"], f"the last playtests of {last['id']} brought no real gain in fun, so a "
+                                   "person has to play it first")
         if not nxt["thin"]:
             self.wizard_update(lambda w: _life(w).update(start=nxt["id"]))
             return

@@ -1,0 +1,12 @@
+{
+  "name": "tending", "version": 1, "kind": "genre",
+  "about": "Growing, caring, collecting and building up, alone or with friends.",
+  "guide": "genre-packs/tending.md",
+  "traits": ["calm"],
+  "questions": {
+    "growth": {"weight": 2, "why": "unlocks are what the player works towards", "from": "judgement"},
+    "mastery": {"floor": 1, "why": "challenge is often left out of such games on purpose", "from": "judgement"}
+  },
+  "playtest": {"players": ["sensible", "slow", "distracted"], "minutes": 60,
+    "why": "few people watch such a game all the time, and dull stretches come after the first unlocks", "from": "judgement"}
+}

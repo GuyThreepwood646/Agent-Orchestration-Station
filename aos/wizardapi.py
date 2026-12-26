@@ -21,13 +21,14 @@ def app_post(app, path, body):
 
 
 def _options(idea):
+    from . import funprofile
     from .tools import _unity_editor_roots
     import glob
     import os
     versions = sorted({os.path.basename(os.path.dirname(os.path.dirname(e))) for root in _unity_editor_roots()
                        for e in glob.glob(os.path.join(root, "*", "Editor", "Unity.exe"))}, reverse=True)
     return {"name": newproject.suggest_name(idea), "drives": newproject.drives(),
-            "identity": newproject.identity(None), "unity": versions}
+            "identity": newproject.identity(None), "unity": versions, "genres": funprofile.names()}
 
 
 def _call(eng, method, *args):

@@ -1,0 +1,28 @@
+{
+  "name": "general", "version": 1, "kind": "general",
+  "about": "Defaults for any game. Every value is AOS's own starting judgement (2026-12-25), not a finding.",
+  "questions": {
+    "goal": {"weight": 2, "floor": 3, "core": true, "aimed": true},
+    "hands": {"weight": 2, "floor": 3, "core": true, "aimed": true},
+    "choice": {"weight": 1, "floor": 2, "core": false, "aimed": true},
+    "novelty": {"weight": 1, "floor": 2, "core": false, "aimed": true},
+    "payoff": {"weight": 2, "floor": 3, "core": true, "aimed": true},
+    "mastery": {"weight": 1, "floor": 2, "core": false, "aimed": true},
+    "growth": {"weight": 1, "floor": 2, "core": false, "aimed": true},
+    "surprise": {"weight": 1, "floor": 2, "core": false, "aimed": true}
+  },
+  "measures": {
+    "goal_gap": {"values": [15, 8, 4, 2], "whose": "", "used": true},
+    "idle_share": {"values": [60, 40, 20, 10], "whose": "", "used": true},
+    "idle_longest": {"values": [120, 60, 25, 10], "whose": "", "used": true},
+    "plan_changes": {"values": [10, 25, 50, 75], "whose": "by the rules, over all situations", "used": true},
+    "lazy_loss": {"values": [5, 10, 20, 35], "whose": "both as means over the seeds", "used": true},
+    "new_gap": {"values": [20, 10, 5, 3], "whose": "", "used": true},
+    "answered": {"values": [25, 60, 90, 98], "whose": "over all kinds of success", "used": true},
+    "bigger": {"values": [0, 0, 60, 90], "whose": "over all kinds of success", "used": true},
+    "skill_gain": {"values": [5, 15, 30, 60], "whose": "both as means over the seeds", "used": true},
+    "unlocks_new": {"values": [10, 30, 60, 80], "whose": "over all unlocks", "used": true},
+    "odd_moments": {"values": [1, 2, 4, 7], "whose": "", "used": true}
+  },
+  "playtest": {"players": ["sensible", "slow"], "minutes": 30, "seeds": 3}
+}
