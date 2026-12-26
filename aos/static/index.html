@@ -1633,7 +1633,13 @@ function batchRules() {
     if (changed) renderNeeds();
   }).catch(() => {});
 }
+// Only a card with one obvious next step (aos/advice.py) has a highlighted button. On any other card a fixed highlight
+// would be a recommendation nobody made, so its buttons are plain, whatever the card below writes.
 function needCard(e) {
+  const html = needCardHtml(e);
+  return e.sort === "simple" ? html : html.replaceAll('class="b primary"', 'class="b"');
+}
+function needCardHtml(e) {
     let body = "", btns = "";
     if (e.kind === "command_blocked") {
       // Key "c": the command joins the allowed list for good. Key "g": a resource, for this item only.
@@ -1857,7 +1863,7 @@ function needCard(e) {
     if (e.kind === "usage_limit") {
       body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`;
       const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
-      btns = `<button class="b primary" onclick="post('/api/providers/resume', {provider: ${p}})">Resume now</button> `
+      btns = `<button class="b" onclick="post('/api/providers/resume', {provider: ${p}})">Resume now</button> `
         + `<button class="b" onclick="post('/api/providers/resume', {provider: ${p}, keep: true})">Keep waiting</button>`;
     }
     if (e.kind === "effort_unset") {

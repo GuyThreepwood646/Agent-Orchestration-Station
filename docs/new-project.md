@@ -81,6 +81,6 @@ Planned items wait for your approval, so you must come back and approve them, or
 
 - **Create project stays grey.** The name or the folder has not passed the check. Fix the field the check names.
 - **Ask it to fix these.** The plan was refused for its size or a long line. Press it; it takes about a minute.
-- **A card says work is out of date.** A change left waiting work behind. Press **Hold and plan again** to plan it anew, or **Leave them** to keep the old text.
+- **A card says work is out of date.** A change left waiting work behind. The card says why each item is listed. **Cancel ... and plan it again** cancels the items of one epic, which the card names, and plans that epic from the new text; the others stay queued. **Ask the orchestrator to check them** asks in its chat and cancels nothing. **Leave them** keeps the items as they are.
 - **Launch fails.** Press **Try again** to repeat the step. **Do it by hand** means you have done the failed step yourself, or want to go on without it.
 - **An epic could not be planned again.** Press **Try again**, or **Leave it**.
