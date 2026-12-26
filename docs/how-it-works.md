@@ -120,11 +120,11 @@ Back to the [README](../README.md).
    findings of every earlier round of the chain, shortened; the reviewer checks each by number. The implementer answers each by number in
    its report (`N. fixed at file:line` or `N. not changed: reason`). After
    `review.max_rounds_per_tier` counting send-backs (3) on one tier, the next attempt moves up a tier;
-   after the top tier the orchestrator is consulted (it may retry, split or drop the item), and only
-   then does it wait for you. A send-back counts only when its reviewer `kind` is in
+   after the top tier the orchestrator is consulted (it may retry or split the item, or advise dropping it), and
+   only then does it wait for you. A send-back counts only when its reviewer `kind` is in
    `review.escalate_on` (`bug`, `tests`, `other`), or when it has no kind: a bigger model cannot fix an
    unclear pass mark. `spec` send-backs stay on the tier, and after `review.spec_rounds` (2) of them
-   the orchestrator is asked to rewrite the pass mark, split or drop the item. A `scope` send-back
+   the orchestrator is asked to rewrite the pass mark or split the item, or to advise dropping it. A `scope` send-back
    consults the orchestrator once (widen the files, split or keep). `style` counts at most once per
    tier. `incomplete` (part of the pass mark, or a named user of the change, is missing) does not count
    the first time on an item and its follow-ups and counts every time after, whatever `escalate_on` says. A tier never runs more than twice `max_rounds_per_tier` rounds, whatever the kinds. The
@@ -727,12 +727,29 @@ AOS tries to settle problems before they reach you (settings in `autonomy`):
   left unescaped inside a string, a raw line break), and otherwise asked for again once, in the same
   conversation, so the plan or consult behind it is kept. Only a reply that stays unreadable fails, with a
   message that says what is wrong with it.
+- A question that is a choice shows one button per answer under Needs you, beside **Answer in your own words**.
+  The agent gets the answer together with the question it belongs to.
+- Recommendations (Settings, Automation; `needs_advice` in `.aos/config.json`: `enabled`, `provider`, `model`, `effort`,
+  `per_day`; off by default, and without a model until you choose one: none has passed the trial yet). When
+  a card is a real decision and has stood unchanged for a minute, a session that can only read looks for the answer
+  the evidence supports. The card shows at once and can be answered without it. The option it recommends is then
+  highlighted, with the reason; the quotes, each checked by AOS and named by where it stands, and what the other
+  options would cost fold out below. An answer it is not sure of is shown but not highlighted.
+  It can also say that none of the options fits, or that there is not enough evidence; then nothing is highlighted. A
+  recommendation goes away when the card, its items, the plan documents or a quoted file change. One card is researched
+  at most 3 times while it waits, and a project at most `per_day` (20) times in 24 hours. It never decides anything:
+  with Work without me on, only the cards that are left for you are researched. In Telegram the message is brought up
+  to date when a recommendation is ready, without a second notification.
+- Pressing a button on a decision that has changed since you saw it does nothing and says so.
 - Sessions are told to work through errors themselves (a failing test, a build error, a broken
   script) and to ask only for a decision the user must make, saying what they tried.
 - The orchestrator is consulted, at most `consults_per_item` (2) times per item, when an agent asks
   a question (it answers if the code, training document or goal settle it), when the ladder is used
-  up (it rewrites the item for one more try, splits it, or drops it), and when a reviewer keeps
-  sending back an attempt that changed nothing (it accepts or rewrites). What it cannot settle comes
+  up (it rewrites the item for one more try or splits it), and when a reviewer keeps
+  sending back an attempt that changed nothing (it rewrites). Dropping an item, cancelling the items that wait for one
+  that can never finish, and accepting work a reviewer keeps sending back are yours: the card under Needs you says what
+  the orchestrator advises and why. With Work without me on, it decides those itself, and is asked
+  once more about cards that already hold such advice when you turn it on. What it cannot settle comes
   to you, with its question. An item it leaves unsettled with no later attempt shows as `failed`, with
   Retry, Start clean and Cancel. Where it retries an item that needs a GPU or a local service, it may grant
   them with the retry.

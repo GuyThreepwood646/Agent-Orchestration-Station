@@ -1128,6 +1128,10 @@ DEFAULTS = {
     # the plugins, hooks and personal CLAUDE.md you set up for yourself. Add "user" to keep them, or set
     # null to let Claude Code decide.
     "session_setting_sources": "project,local",
+    # Researched recommendations on the Needs you cards that are a real decision (aos/adviser.py). Off, and
+    # without a model, until one has passed the trial: switching it on asks for one. effort: left out, the CLI decides.
+    "needs_advice": {"enabled": False, "provider": "claude", "model": "",
+                     "per_day": 20},                 # sessions in any 24 hours; 0: no limit
     # The New project wizard (aos/wizard.py). web: the planner may search. max_spend_usd and max_turns cap the
     # planning sessions; max_spend_usd 0 means no limit, otherwise planning stops and asks at that spend.
     # stages: {stage: {"provider", "model", "effort"}}, empty takes the stage's default.
@@ -1203,7 +1207,7 @@ class StaleConfig(ValueError):
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
-         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote")
+         "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote", "needs_advice")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
@@ -1300,7 +1304,7 @@ def tidy(data):
             cp["price_step_tokens"] = {str(m).strip(): int(_number(n, 0, 1, 10_000_000, int))
                                        for m, n in (steps.items() if isinstance(steps, dict) else [])
                                        if str(m).strip() and _number(n, 0, 1, 10_000_000, int)}
-    for sect in ("orchestrator", "review", "optimizer"):
+    for sect in ("orchestrator", "review", "optimizer", "needs_advice"):
         s = data.get(sect)
         if isinstance(s, dict) and "effort" in s and s["effort"] not in EFFORTS:
             s.pop("effort")
@@ -1354,6 +1358,10 @@ def tidy(data):
         rt["enabled"] = bool(rt.get("enabled", False))
         rt["port"] = _number(rt.get("port"), 22, 1, 65535, int)
         rt["connect_timeout_s"] = _number(rt.get("connect_timeout_s"), base["connect_timeout_s"], 1, 120, int)
+    na = data.get("needs_advice")
+    if isinstance(na, dict):
+        na["enabled"] = na.get("enabled") is True
+        na["per_day"] = _number(na.get("per_day"), DEFAULTS["needs_advice"]["per_day"], 0, 1000, int)
     op = data.get("optimizer")
     if isinstance(op, dict):
         base = DEFAULTS["optimizer"]

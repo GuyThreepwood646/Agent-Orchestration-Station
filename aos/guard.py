@@ -24,7 +24,7 @@ import time
 READ_ONLY_ROLES = {"orchestrator", "reviewer", "report", "optimizer"}
 # A New project planning session (aos/planner.py). It reads web pages, so what it may do is a fixed list: these
 # tools (Claude Code's names, then Antigravity's), documents under docs/ in its home, no commands.
-PLAN_ROLES = {"planner"}
+PLAN_ROLES = {"planner", "adviser"}       # an adviser (aos/adviser.py) only reads, and has no web
 PLAN_READ = {"read", "glob", "grep", "view_file", "list_dir", "grep_search", "find_by_name"}
 PLAN_WRITE = {"edit", "write", "multiedit", "write_to_file", "replace_file_content", "multi_replace_file_content"}
 PLAN_WEB = {"websearch", "webfetch", "search_web", "read_url_content"}
@@ -827,7 +827,9 @@ def check_plan_read(sess, path):
         return ""
     if repo and _inside(full, repo) and not any(_inside(full, os.path.join(repo, d)) for d in (".aos", ".git")):
         return ""
-    return f"{path} is outside what the planner may read (its folder, its guides and the project)"
+    # Named, or a session that searched one folder too high takes the open ones for closed as well.
+    return (f"{path} is outside what you may read. Open to you, one at a time: " + ", ".join(
+        r for r in [home] + list(sess.get("read") or []) if r) + (f", and the project {repo} without .aos, .git and .env files" if repo else ""))
 
 
 def _private_url(url):

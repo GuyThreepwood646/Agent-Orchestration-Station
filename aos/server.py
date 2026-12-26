@@ -963,6 +963,9 @@ def make_handler(app, port, phone=None, address=""):
                 if p == "/api/local/done":
                     eng.local_done()
                     return self._send(200, {"ok": True})
+                if p == "/api/needs/act":                             # one option of a Needs you card (aos/advice.py)
+                    eng.needs_act(str(b.get("key", "")), str(b.get("option", "")), str(b.get("seen", "")), keep=b.get("keep") is True)
+                    return self._send(200, {"ok": True})
                 if p == "/api/batch/dismiss":
                     eng.dismiss_batch_hold()
                     return self._send(200, {})
