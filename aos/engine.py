@@ -32,25 +32,27 @@ from typing import NamedTuple
 
 import psutil
 
-from . import advice, adviser, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import abilities, advice, adviser, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
-from .deadlock import DEP_DONE, DeadlockMixin
+from .deadlock import DeadlockMixin
 from .unattended import UnattendedMixin
 from .findings import FindingsMixin
 from .openchecks import OpenChecksMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
+from .canmeet import AWAY_CANNOT_MEET, CHANGED_SECTION, HOLD, MARKER, CanMeetMixin, conditions, texts, typed
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
 from .wizard import WizardMixin
 from .planner import PlannerMixin
 from .screens import ScreensMixin
-from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DEFAULTS, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNITY_HELPER, UNTRUSTED, Config, planner_notes
+from .config import ART_BIBLE_PLAN_NOTE, BROWSE_HELPER, DEFAULTS, DESIGN_BRIEF_PLAN_NOTE, LOOK_HELPER, TIERS, UNTRUSTED, Config, planner_notes
 from .hardware import Hardware
 from .findings import FILE_NAME as FINDINGS_FILE
 from .policy import RULE_ASK, RULE_MARK, Policy, cut_section
-from .status import ACTIVE_ITEM, IN_FLIGHT, MERGED, REPLACE_KEEP, SETTLED_ITEM, WAITS_ON_YOU
+from .status import (ACTIVE_ITEM, DELIVERED, DEP_DONE, IN_FLIGHT, MERGED, REPLACE_KEEP, SETTLED_ITEM, WAITS_ON_YOU,
+                     gave_up)
 from .store import FINAL_ITEM, Store
 from .tools import Tools, active_reservations, playwright_env
 
@@ -58,6 +60,9 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RESEND_SPLIT = """Your split breaks the workspace's rules:
 {problems}
 Send the same kind of JSON object again with the split corrected."""
+RESEND_REPLY = """Your reply has these problems:
+{problems}
+Send the same kind of JSON object again, and nothing else, with them put right."""
 RESEND_WORKSPACE = """Your plan breaks the workspace's rules:
 {problems}
 Send the whole plan again, as ONLY one JSON object and nothing else, with these put right. Do not read any
@@ -109,7 +114,7 @@ AGY_PLUGIN = ".agents/plugins/aos-guard"
 # The dashboard's state carries a short preview of these long text columns; the page fetches the full
 # row (full_row) where it shows or edits the whole text. "cut" on a row names the fields cut short.
 PREVIEW_CHARS = 300
-ITEM_TEXT = ("description", "review", "notes", "pass_mark", "tests", "resume", "tier_reason")
+ITEM_TEXT = ("description", "review", "notes", "pass_mark", "if_blocked", "tests", "resume", "tier_reason")
 SESSION_TEXT = ("summary", "tests_output")
 # A session at its time limit is given more time only if its log was written this recently. The floor is
 # the least extra time given (minutes). Tests lower both to run in seconds.
@@ -138,6 +143,9 @@ REVIEW_KINDS = ("tests", "spec", "bug", "scope", "style", "incomplete", "other")
 # A session's report that opens a line with this says the work was already on the branch: "ALREADY DONE:" or
 # "ALREADY DONE by #672" (the item that did it). Nothing wider: the words in a sentence are not a claim.
 ALREADY_DONE_RE = r"(?im)^\W*ALREADY DONE(?::|[ \t]+by\b)"
+# The line of a session that followed its item's if_blocked instead of doing the work.
+IF_BLOCKED_RE = r"(?im)^\W*IF BLOCKED APPLIED:[ \t*_`]*(.*)$"
+OPEN_CONDITIONS_RE = r"(?im)^\W*OPEN CONDITIONS:[ \t*_`]*(.*?)[ \t*_`.\r]*$"
 # The first line of an implementer's report. Only the three words count: anything else reads as no STATUS
 # line, and "partial" is never guessed from the rest of the report.
 STATUS_RE = (r"(?im)^\W*STATUS:[ \t*_`]*(complete|partial|blocked)(?!\w)[ \t*_`]*"
@@ -172,6 +180,7 @@ NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "
 # read (the guard keeps their shell read-only). A task type's "tools" replaces these for its work sessions.
 WORK_TOOLS = "Bash,PowerShell,Read,Edit,Write,Grep,Glob"
 READ_TOOLS = "Bash,PowerShell,Read,Grep,Glob"
+WEB_TOOLS = ("WebSearch", "WebFetch")          # added for a type with web access (its "web" setting)
 
 
 def _tool_list(tools):
@@ -277,6 +286,8 @@ def wait_code(why):
         return "ram"
     if why.startswith("no GPU with"):
         return "vram"
+    if why.startswith(HOLD):
+        return "cannot_meet"
     if "approval to change contract" in why:
         return "contract"
     if why.startswith("waits for") or why.startswith("waiting for VGAC files"):
@@ -405,7 +416,7 @@ JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate", "trim", "r
 # What a consult may only advise while you are there: {(situation, action): how its advice starts on the card}.
 ADVISES = "The orchestrator advises "
 ADVICE_ONLY = {**{(s, "drop"): ADVISES + "cancelling it:" for s in ("exhausted", "unclear_pass_mark", "scope_creep",
-                                                                      "blocked_dependency")},
+                                                                      "blocked_dependency", "cannot_meet")},
                ("stuck_review", "accept"): ADVISES + "accepting it:"}
 FRESH_CONSULT_SITUATIONS = ("stuck_review", "scope_creep")
 
@@ -594,7 +605,7 @@ def _cut_report(report, cap=3000):
         return report
     top = cap // 3                                       # the start: what the report set out to do
     head = ""
-    for rx in (STATUS_RE, NOT_RUN_RE, ONLY_GAP_RE, ALREADY_DONE_RE):
+    for rx in (STATUS_RE, NOT_RUN_RE, ONLY_GAP_RE, ALREADY_DONE_RE, IF_BLOCKED_RE):
         m = re.search(rx, report)
         # Lines already in the start are not repeated; 1300: what the kept lines may push out.
         if m and top <= m.start() < len(report) - cap + 1300:
@@ -673,7 +684,7 @@ def _request_text(desc):
     """The description without what AOS adds as an item goes on: answers, the last attempt's send-back, a
     merge conflict and VGAC notes. What is left is what is asked."""
     desc = _strip_answers(desc)
-    for mark in ("\n\n## Previous attempt (#", "\n\n## Merge conflict\n", "\n\n" + VGAC_SECTION):
+    for mark in ("\n\n## Previous attempt (#", "\n\n## Merge conflict\n", "\n\n" + VGAC_SECTION, CHANGED_SECTION):
         desc = desc.split(mark, 1)[0]
     return desc.rstrip()
 
@@ -1173,7 +1184,7 @@ from .batching import BatchMixin  # after the names it imports from this module 
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin):
+             ContractMixin, CanMeetMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1225,6 +1236,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.consulting = set()    # item ids the orchestrator is being consulted on
         # Plans, consults and the chat resume one conversation (the chapter's), so they take turns:
         # two calls resuming one conversation at once would fork it. orch_busy says whose turn it is.
+        self._sheet = ("", None)               # (what it was made from, the sheet): see abilities_sheet
         self.orch_lock = threading.Lock()
         self.orch_busy = ""
         self.batch_hold = None     # (until, reason): auto-batch waits after an error
@@ -1801,7 +1813,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 w.get("files") or [],
                 [i for r, i in before if r.lower() == there.lower()], item["priority"], status,
                 notes=f"Split from {role} #{item['id']} by the orchestrator", plan_of=item,
-                pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests") or ""),
+                pass_mark=str(w.get("pass_mark", "")), tests=str(w.get("tests") or ""), **eng.part_fields(w, item),
                 depends_on_external=[{"member": r, "item": i} for r, i in before if r.lower() != there.lower()])
             made.append((there, iid, eng, w))
             if eng is self:                 # another member's documents are its own
@@ -1812,7 +1824,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         for eng in dict.fromkeys(engines):
             mine = [(i, w) for _, i, e, w in made if e is eng]
             eng.contracts_plan_done({"work_items": [w for _, w in mine]}, [i for i, _ in mine], "consult")
-        self.store.update("work_items", item["id"], status="cancelled",
+        self.store.update("work_items", item["id"], **({"undelivered": ""} if gave_up(item) else {"status": "cancelled"}),
                           notes=("Split by the orchestrator into " + ", ".join(f"{r} #{i}" for r, i, _, _ in made)
                                  + f"{' (in parallel)' if parallel else ' (in order)'}: {reason}")[:500])
         self._repoint_across(item["id"], [(r, i) for r, i, _, _ in (made if parallel else made[-1:])])
@@ -1879,7 +1891,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     def create_item(self, title, description="", task_type="feature", files=(), depends_on=(),
                     priority=5, status="queued", parent_id=None, notes="", tier=None, tier_reason="",
                     round_=1, pass_mark="", tests="", start_from=None, resume=None, depends_on_external=None,
-                    plan_of=None):
+                    plan_of=None, limits=None, if_blocked=None, settled_by=None):
         if task_type not in self.cfg["task_types"]:
             raise ValueError(f"unknown task type '{task_type}'")
         default = self.cfg["task_types"][task_type]["default_tier"]
@@ -1891,11 +1903,15 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         parent = self.store.get("work_items", parent_id) if parent_id else None
         if depends_on_external is None:                     # a later attempt keeps its links and change set
             depends_on_external = (parent or {}).get("depends_on_external") or []
+        # A later attempt also keeps what the item says of itself (aos/canmeet.py).
+        kept = lambda v, k, none: v if v is not None else (parent or {}).get(k) or none
         iid = self.store.insert("work_items", title=title, description=description, task_type=task_type,
                                 files=files, depends_on=list(depends_on),
                                 priority=int(priority), status=status, parent_id=parent_id, notes=notes,
                                 created=now, updated=now, tier=tier, tier_reason=tier_reason or "",
                                 round=int(round_), pass_mark=pass_mark or "", tests=(tests or "").strip(),
+                                limits=kept(limits, "limits", []), if_blocked=kept(if_blocked, "if_blocked", ""),
+                                settled_by=kept(settled_by, "settled_by", []),
                                 start_from=start_from, resume=resume, depends_on_external=list(depends_on_external),
                                 change_set=(parent or {}).get("change_set"),
                                 plan_id=(plan_of or parent or {}).get("plan_id") or "",
@@ -1933,9 +1949,13 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         elif action == "edit" and item["status"] in ("proposed", "queued"):
             ch = json.loads(text or "{}")
             upd = {}
-            for k in ("title", "description", "pass_mark", "tests"):
+            for k in ("title", "description", "pass_mark", "tests", "if_blocked"):
                 if k in ch:
                     upd[k] = str(ch[k])
+            if "limits" in ch:
+                upd["limits"] = texts(ch["limits"])
+            if "settled_by" in ch and ch["settled_by"] != item["settled_by"]:
+                upd["settled_by"] = typed(ch["settled_by"])
             if "files" in ch:
                 upd["files"] = [_clean(str(f)) for f in ch["files"] if str(f).strip()]
             if "depends_on" in ch:
@@ -2014,7 +2034,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             # A report can be retried too: one that reported it could not do the work (a vgac item that built
             # nothing) is done but not met.
             if item["status"] not in ("failed", "no_changes", "cancelled", "conflict", "test_failed", "sent_back",
-                                      "reported"):
+                                      "reported") and not gave_up(item):
                 raise ValueError(f"cannot requeue an item that is {item['status']}")
             if item["status"] == "reported":
                 # No longer counts as done, so items that depend on it wait for the new attempt.
@@ -2171,12 +2191,12 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
     def schedule(self):
         if self.paused or self._draining or not self.cfg.trusted:
             return
-        with SCHED_LOCK:
+        with SCHED_LOCK, self.canmeet_pass():
             queued = self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY priority, created")
             if not queued:
                 return
             merged = {r["id"] for r in self.store.query(
-                f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
+                f"SELECT id FROM work_items WHERE {DELIVERED}")}
             per_provider = self._per_provider()
             for n, item in enumerate(queued):
                 wait = self._why_waiting(item, merged, per_provider)
@@ -2323,7 +2343,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         ready_ids = {it["id"] for it in ready}
         for it in self.store.query("SELECT * FROM work_items WHERE status='queued' AND archived=0"):
             deps = it["depends_on"] if isinstance(it["depends_on"], list) else json.loads(it["depends_on"] or "[]")
-            waits = [last for last in map(self._latest_attempt, deps) if last and last["status"] not in DEP_DONE]
+            waits = [last for last in map(self._latest_attempt, deps)
+                     if last and (last["status"] not in DEP_DONE or last["undelivered"])]
             if any(last["id"] in ready_ids for last in waits):
                 return True
             if waits or self.is_report(it):
@@ -2356,6 +2377,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             if last["status"] == "cancelled":
                 via = f" (its latest attempt #{last['id']})" if last["id"] != d else ""
                 return f"waits for #{d}, which was cancelled{via}: remove the dependency or re-queue it"
+            if gave_up(last):
+                return (f"waits for #{d}, which could not be done: {' '.join(last['undelivered'].split())[:160]}. Retry it or "
+                        "remove the dependency")
         why = "waits for " + ", ".join(f"#{d}" for d in pending)
         inferred = json.loads(self.store.kv_get(f"deps_inferred:{item['id']}") or "{}")
         guessed = [f"#{d} ({inferred[str(d)]})" for d in pending if str(d) in inferred]
@@ -2462,6 +2486,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         on new_ids instead: old was replaced, for example split into parts."""
         if self.workspace_role():
             self.workspace.repoint(self.workspace_role(), old, list(new_ids))
+        self._repoint_settlers(old, new_ids)
         for it in self.store.query("SELECT id, depends_on FROM work_items WHERE status NOT IN "
                                    f"({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
             if it["id"] in new_ids or not any(self._root_of(d, old) for d in it["depends_on"]):
@@ -2549,7 +2574,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         prov = self.cfg["providers"].get(pname)
         if not prov:
             return f"unknown provider {pname}"
-        held = self.contract_hold(item)
+        held = self.contract_hold(item) or self.canmeet_hold(item)
         if held:
             return held
         miss = providers.cli_missing(prov)
@@ -3590,9 +3615,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _slow_start(self, item):
         """Whether starting item may take minutes: it needs a checkout (all but an item that carries on in its
-        worktree), or its worktree gets an install or a dev server."""
+        worktree), or its worktree gets an install or a dev server. The first start after a restart or a settings
+        change counts too: it makes the abilities sheet, which must not hold up the scheduler."""
         res = json.loads(item["resume"] or "null")
         if not res or not os.path.isdir(res["worktree"]):
+            return True
+        if self._sheet[0] != self._sheet_key():
             return True
         cmd, legacy = self._ws_install()
         installs = bool(cmd) and not legacy and bool({"work", "lane"} & set(self._ws_install_in()))
@@ -3870,7 +3898,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             item_text = providers.REPORT_ITEM.format(
                 id=item["id"], title=item["title"], model=model, tier=tier, reason=reason,
                 description=item["description"] or "(no further description)",
-                pass_mark=item["pass_mark"] or "(none set) Answer what the item asks, with evidence.",
+                pass_mark=(item["pass_mark"] or "(none set) Answer what the item asks, with evidence.") + self.fields_brief(item),
                 files="\n".join(f"- {f}" for f in item["files"]) or "- (anywhere relevant in the project)")
         else:
             rules, item_text = self._implementer_parts(item, branch or "(none: a detached worktree)", model, tier,
@@ -3881,10 +3909,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if split:
             rules, item_text = providers.moved(rules), providers.moved_item(item_text)
         shared = [use]
+        sheet = self.abilities_sheet()
+        if prov.get("kind") != "text":
+            shared.append(sheet.own(item["task_type"]))
         shared.append(self._design_brief_part(item["task_type"], tt))
         shared.append(self._art_bible_part(item["task_type"], tt))
         docs_shared, docs_own = self.docs_parts(item, "report" if report else "build")
         shared.append(docs_shared)
+        web = self._web_type(item["task_type"]) and prov.get("kind") != "text"
+        if web:
+            shared.append(providers.WEB_RULES)
         if tt.get("brief"):
             here = os.path.dirname(os.path.abspath(__file__))
             shared.append(tt["brief"].replace("{repo}", self.repo).replace("{fun_sheet}", funsheet.sheet_text(self.fun_criteria(self)))
@@ -3949,10 +3983,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 id=item["id"], title=item["title"], round=item["round"] or 1, tier=tier, brief=brief,
                 renamed=f" (it was #{res['item']})" if res.get("item") and res["item"] != item["id"] else "",
                 latest=_latest_section(item["description"]))
-        self._guard_session(sid, role, wt, card,
-                            allow_run=tt.get("report_commands") if report else tt.get("allow_commands"),
-                            allow_urls=self._grants(item)["services"],
-                            more={"claims": list(item["files"])} if not report and item["files"] else None)
+        limits = sheet.session(item["task_type"])
+        more = {"type": limits["type"], "elsewhere": limits["elsewhere"]}
+        if not report and item["files"]:
+            more["claims"] = list(item["files"])
+        self._guard_session(sid, role, wt, card, allow_run=limits["allow_run"],
+                            allow_urls=self._grants(item)["services"], more=more)
         log_path = os.path.join(self.logs, f"session-{sid}.log")
         if item["task_type"] == VGAC_TYPE and self.store.kv_get(f"vgac_before:{item['id']}") is None:
             # What was already uncommitted there, so the report can tell VGAC's new files from it. A resumed
@@ -3974,10 +4010,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if cap:
             cmd = cmd[:1] + ["--max-budget-usd", f"{cap:g}"] + cmd[1:]        # blank by default: no cap
         if lean:
-            cmd = self._lean(cmd, prov, sid, tt.get("tools") or (READ_TOOLS if report else WORK_TOOLS),
+            cmd = self._lean(cmd, prov, sid, self._work_tools(item["task_type"]),
                              tt.get("mcp_servers") or [], skills_off=True)
         elif hook_kind(prov) == "claude" and os.path.isdir(skills.BUNDLED_PLUGIN):
             cmd = cmd[:1] + ["--plugin-dir", skills.BUNDLED_PLUGIN] + cmd[1:]     # the bundled skills
+        if web and hook_kind(prov) == "claude":
+            cmd = providers.allow_tools(cmd, WEB_TOOLS)
         prompt = text
         if split:
             cmd = self._system_prompt(cmd, sid, standing)
@@ -4139,7 +4177,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             reason=reason, round=item["round"],
             context=self._goal_section(item, providers.SIBLINGS_IMPLEMENTER) + self._built_before(item),
             description=(item["description"] or "(no further description)") + self.ticket_note(item["id"]),
-            pass_mark=item["pass_mark"] or "(none set) Make exactly the change described, small and focused.",
+            pass_mark=(item["pass_mark"] or "(none set) Make exactly the change described, small and focused.")
+            + self.fields_brief(item),
             files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared: keep the change small and focused)",
             keep_off=self._keep_off(item, prov, keep_off),
             resources=resources, tests=tests)
@@ -4288,6 +4327,42 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         conversation, so a long session cannot drift from its job."""
         text, session = self._role_parts(role, **kw)
         return text + ("\n\n" + session if session else "")
+
+    def abilities_sheet(self):
+        """What each task type may do here (aos/abilities.py), for the types plans offer. Making it asks the guard
+        some 300 questions, so it is kept until what it is made from changes."""
+        key = self._sheet_key()
+        kept = self._sheet
+        if kept[0] != key:
+            kept = self._sheet = (key, self._make_sheet(json.loads(key)).warm())
+        return kept[1]
+
+    def _sheet_key(self):
+        return json.dumps([self.cfg["task_types"], self.cfg["guard"], self.cfg["providers"], bool(self.cfg.data.get("lean_sessions", True)),
+                           [k for k, v in self.plan_types().items() if v["in"]]])
+
+    def _make_sheet(self, made_from):
+        types, guard_cfg, provs, _, offered = made_from
+
+        def web_tools(name, pname):
+            prov = provs.get(pname) or {}
+            if not self._lean_on(prov):
+                return prov.get("kind") != "text"
+            return any(t in WEB_TOOLS for t in _tool_list(self._work_tools(name)))
+
+        return abilities.Sheet(types, guard_cfg, web_tools, lambda p: bool(hook_kind(provs.get(p) or {})),
+                               lambda p: (provs.get(p) or {}).get("kind") == "text", set(offered),
+                               lambda: self.tools.unity_project() is not None)
+
+    def _web_type(self, name):
+        """Whether sessions of this type get web tools. Only with the guard on: it keeps them to public addresses."""
+        return bool(self.cfg["guard"]["enabled"]) and abilities.web(name, self.cfg["task_types"].get(name) or {})
+
+    def _work_tools(self, name):
+        """The Claude Code tools a lean work session of this type starts with. A type's own "tools" are used as they are."""
+        tt = self.cfg["task_types"].get(name) or {}
+        base = READ_TOOLS if tt.get("produces") == "report" else WORK_TOOLS
+        return tt.get("tools") or ",".join([base, *(WEB_TOOLS if self._web_type(name) else ())])
 
     def _lean_on(self, prov):
         return hook_kind(prov) == "claude" and prov.get("kind") == "agent" and bool(self.cfg.data.get("lean_sessions", True))
@@ -4830,13 +4905,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return pass_mark, []
         out, added = pass_mark.strip(), []
         low = out.lower()
+        listed = len(conditions(out)) if MARKER.match(out) else 0       # a numbered list goes on with its next number
+        head = lambda: ("\n" if out else "") + (f"{listed + len(added) + 1}. " if listed else "")
         if task_type in REACH_TYPES and not ("playmode" in low or ("scene" in low and REACH_INPUT.search(low))):
             reads = not self._runs_unity(self.cfg["task_types"].get(task_type) or {})
-            out += ("\n" if out else "") + (REACH_CLAUSE_READ if reads else REACH_CLAUSE)
+            out += head() + (REACH_CLAUSE_READ if reads else REACH_CLAUSE)
             added.append("how a player reaches it")
         text = f"{title}\n{description}".lower()
         if KIT_WORDS.search(text) and "free port" not in low:
-            out += "\n" + KIT_CLAUSE
+            out += head() + KIT_CLAUSE
             added.append("the playtest kit requirements")
         return out, added
 
@@ -4922,8 +4999,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     @staticmethod
     def _runs_unity(tt):
-        cmds = list(tt.get("allow_commands") or []) + list(tt.get("report_commands") or [])
-        return "{unity_cmd}" in (tt.get("brief") or "") or UNITY_HELPER in cmds
+        return abilities.runs_unity(tt)
 
     def _report_extra(self, item):
         """Lines added to the report section of the rules: a barred session's check never makes the item partial,
@@ -5865,7 +5941,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._consult(self.store.get("work_items", item["id"]), "question", question)
             return
         state, what = _status(result)
-        if state == "blocked" and code == 0:
+        followed = code == 0 and self._if_blocked_applied(item, result)
+        undelivered = self._left_undone(result) if followed else ""
+        if undelivered != item["undelivered"]:
+            self.store.update("work_items", item["id"], undelivered=undelivered)
+        if state == "blocked" and code == 0 and not followed:
             # Running it again as it is would block again: the orchestrator settles what holds it up.
             ask = (f"The session reported it is blocked: {what or 'it did not say on what'}\n\n"
                    f"Its report:\n{_cut_report((result or '').strip(), 2000)}")
@@ -5887,14 +5967,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                    f"End of its report:\n{summary[-1500:]}")
             elif self._send_partial(item, result):
                 return
-            elif re.search(ALREADY_DONE_RE, summary):
+            elif followed or re.search(ALREADY_DONE_RE, summary):
                 no_reviewer = self._no_reviewer_why()
                 if no_reviewer:
                     self._settle_already_done(item, summary, f"no review ({no_reviewer})")
                 else:
                     # The claim is the session's word, not a check: the reviewer judges it first.
                     self.store.update("work_items", item["id"], status="review", review="",
-                                      notes="Claims it is already done. Waiting for review.")
+                                      notes=("Followed what the item says to do when it cannot be done." if followed
+                                             else "Claims it is already done.") + " Waiting for review.")
             elif self._run_only(item) and not self._no_reviewer_why():
                 # A Unity run that names no file to change (a run-only item) ends with a report and no diff: the
                 # reviewer judges the report, as it does an ALREADY DONE claim, instead of a retry. With no
@@ -5965,10 +6046,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _send_partial(self, item, report):
         """A "STATUS: partial" report goes straight back with its own list, on the same tier and
-        conversation, at most INCOMPLETE_SEND_BACKS times per chain. True when it was sent back. Not when
+        conversation, at most INCOMPLETE_SEND_BACKS times per chain. True when it was sent back. Not when the
+        session followed the item's if_blocked, which leaves conditions open and is done all the same, nor when
         all that is missing is a run the session is barred from: a retry cannot add it."""
         state, what = _status(report)
-        if state != "partial":
+        if state != "partial" or self._if_blocked_applied(item, report):
             return False
         if self._not_run(item, report) and re.search(ONLY_GAP_RE, providers.FILE_BLOCK.sub("", report)):
             return False
@@ -6058,7 +6140,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _no_diff_report(self, item, s):
         """Whether session s changed no file and its report is a claim of ALREADY DONE or a run-only report."""
-        return bool(s and not s["touched"] and (re.search(ALREADY_DONE_RE, s["summary"] or "") or self._run_only(item)))
+        return bool(s and not s["touched"] and (re.search(ALREADY_DONE_RE, s["summary"] or "") or self._run_only(item)
+                                                or self._if_blocked_applied(item, s["summary"])))
+
+    @staticmethod
+    def _if_blocked_applied(item, report):
+        """Whether the report says it followed the item's if_blocked, which counts as done."""
+        return bool(item["if_blocked"] and re.search(IF_BLOCKED_RE, providers.FILE_BLOCK.sub("", report or "")))
+
+    @staticmethod
+    def _left_undone(report):
+        """What stopped a session that followed its item's if_blocked, with the conditions it left open; "" when it says
+        that none are open. A report that does not say leaves some open."""
+        report = providers.FILE_BLOCK.sub("", report or "")
+        left = re.search(OPEN_CONDITIONS_RE, report)
+        left = left.group(1) if left else ""
+        if re.match(r"(none|no|0|n/a|-)\b\W*$|-$", left, re.I):
+            return ""
+        why = re.search(IF_BLOCKED_RE, report).group(1).strip(" *_`\r") or "it did not say what stopped it"
+        return (f"{why[:600]}" + (f" (open conditions: {left[:100]})" if left else ""))
 
     def _claim_summary(self, item):
         """The implementer's report when item's last session changed no file and says ALREADY DONE: (a claim,
@@ -6069,9 +6169,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return None
 
     def _settle_already_done(self, item, summary, why):
-        """The item ends no_changes on the session's ALREADY DONE: report (why: how it was or was not judged)."""
-        self.store.update("work_items", item["id"], status="no_changes", notes="Already done: " + summary[:400])
-        self.log("item", f"#{item['id']}: already done, {why}")
+        """The item ends no_changes on the session's ALREADY DONE: report (why: how it was or was not judged), or on one
+        that followed the item's if_blocked."""
+        followed = self._if_blocked_applied(item, summary)
+        self.store.update("work_items", item["id"], status="no_changes",
+                          notes=("Could not be done, and followed what it says for that: " if followed else "Already done: ")
+                          + summary[:400])
+        self.log("item", f"#{item['id']}: {'followed its if_blocked' if followed else 'already done'}, {why}")
 
     def _protected_changes(self, files):
         return [f for f in files if _protected(f, self.cfg["guard"]["protect"])]
@@ -6628,13 +6732,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if not_run:
                 report = providers.NOT_RUN_NOTE.format(what=not_run) + report
             if claim:
-                run_only = self._run_only(item) and not re.search(ALREADY_DONE_RE, impl["summary"] or "")
+                followed = self._if_blocked_applied(item, impl["summary"])
+                run_only = self._run_only(item) and not followed and not re.search(ALREADY_DONE_RE, impl["summary"] or "")
                 item_text = providers.REVIEW_ITEM_DONE.format(
-                    section=providers.REVIEW_RUN_SECTION if run_only else providers.REVIEW_CLAIM_SECTION,
+                    section=providers.REVIEW_BLOCKED_SECTION if followed else providers.REVIEW_RUN_SECTION if run_only
+                    else providers.REVIEW_CLAIM_SECTION,
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
                     context=self._goal_section(item, providers.SIBLINGS_REVIEWER),
-                    pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
+                    pass_mark=(item["pass_mark"] or "(none set) The change described, small, focused and correct.")
+                    + self.fields_brief(item, reviewer=True),
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                     tickets=self.ticket_note(item["id"]), report=report,
                     evidence=self._evidence_list(item))
@@ -6667,7 +6774,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     id=item["id"], title=item["title"], task_type=item["task_type"], model=impl["model"],
                     tier=item["tier"], round=item["round"], description=item["description"] or "(none)",
                     context=self._goal_section(item, providers.SIBLINGS_REVIEWER),
-                    pass_mark=item["pass_mark"] or "(none set) The change described, small, focused and correct.",
+                    pass_mark=(item["pass_mark"] or "(none set) The change described, small, focused and correct.")
+                    + self.fields_brief(item, reviewer=True),
                     files="\n".join(f"- {f}" for f in item["files"]) or "- (none declared)",
                     tickets=self.ticket_note(item["id"]),
                     tests=(NO_TESTS_NOTE if self.no_tests_configured() else "") + (impl["tests_output"] or "(none named)"),
@@ -6690,6 +6798,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             closing = (providers.REVIEW_CLOSING_RUN if run_only else providers.REVIEW_CLOSING_DONE) if claim else providers.REVIEW_CLOSING
             if split:
                 item_text, closing = providers.moved_item(item_text), providers.moved(closing)
+            own += "\n" + self.abilities_sheet().for_review(item["task_type"]) + "\n"
             rest = ((about + "\n\n" if about else "") + own + "\n"
                     + (judge.strip("\n") + "\n\n" if judge.strip() else "") + session + "\n\n"
                     + item_text.rstrip("\n") + "\n\n" + closing + "\n")
@@ -7055,7 +7164,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _record_changes(self, item, changes, who, why):
         """One row for each field of item's request that changes (changes: the values about to be written)."""
         root = None
-        for field in ("title", "description", "pass_mark", "files"):
+        for field in ("title", "description", "pass_mark", "files", "limits", "if_blocked", "settled_by"):
             if field not in changes:
                 continue
             before, after = item[field], changes[field]
@@ -7064,7 +7173,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if before == after:
                 continue
             root = root or self._root(item)["id"]
-            if field == "files":
+            if field in ("files", "limits", "settled_by"):
                 before, after = json.dumps(before), json.dumps(after)
             self.store.insert("request_changes", ts=time.time(), item_id=item["id"], root_id=root, field=field,
                               before=before or "", after=after or "", who=who, why=why[:1000])
@@ -7377,7 +7486,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         item waits meanwhile (it is not listed under Needs you until the orchestrator has answered)."""
         auto = self.cfg["autonomy"]
         root = self._root(item)
-        done = self.store.query("SELECT COUNT(*) n FROM consults WHERE root_id=?", (root["id"],))[0]["n"]
+        # An item held before it starts is asked about on your word, or once while you are away: not from its budget.
+        held = situation == "cannot_meet"
+        done = self.store.query("SELECT COUNT(*) n FROM consults WHERE root_id=? AND situation<>'cannot_meet'",
+                                (root["id"],))[0]["n"]
         cap = int(auto.get("consults_per_item", 2))
         if situation == "question" and self._answered(item):
             # You have already answered questions on this item: the orchestrator gets to check the new
@@ -7385,7 +7497,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             cap += int(auto.get("answered_question_consults", 4))
         if self.away:
             cap += int(auto.get("away_consults", 3))          # you are away: it decides more before giving up
-        if not (auto.get("consult_orchestrator", True) or self.away) or done >= cap:
+        if not held and (not (auto.get("consult_orchestrator", True) or self.away) or done >= cap):
             self._to_user(item, situation, detail, "The orchestrator has already been consulted on this item."
                           if done else "")
             return
@@ -7403,7 +7515,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if situation == "rescope":          # the user already answered: no consult means the answer goes on as before
             self._rescope_fallback(item, why or "no consult")
             return
-        if situation == "contract":        # still held, and its card is back under Needs you
+        if situation in ("contract", "cannot_meet"):        # still held, and its card is back under Needs you
             return
         if situation == "question":
             note = f"Question for you: {item['review']}"
@@ -7412,6 +7524,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         elif situation == "review_failed":
             note = "The review failed: accept, send back or review again yourself."
         elif situation == "blocked_dependency":
+            for eng, x in self._waiting_on(item["id"]) if item["undelivered"] else []:
+                eng.keep_left_open(x, item["id"])         # asked once: a condition left to it is now yours to settle
             return                    # the dead item keeps its own note; the waiting items are under Needs you
         else:
             note = "Left for you: " + detail[:300]
@@ -7424,6 +7538,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _consult_run(self, iid, situation, detail, root):
         sid = None
         action, reason, data = "ask_user", "", {}
+        sheet = self.abilities_sheet()              # made before the orchestrator's lock is taken
         with self.orch_session() as home:
             role = self.workspace_role()
             name = f"{role} #{iid}" if role else f"#{iid}"
@@ -7443,21 +7558,31 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "scope_creep": f"The reviewer sent it back for scope.\n{detail}",
                        "rescope": f"The user answered the item's question with a long text, which may bring scope the item does not have.\n{detail}",
                        "contract": f"The item is held: a change to this contract needs approval first.\n{detail}",
+                       "cannot_meet": f"The item has not started: its pass mark cannot be met with its files and its type's tools.\n{detail}",
                        "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (
                     providers.CONSULT_AWAY if self.away else
                     providers.CONSULT_ADVISE if any(s == situation for s, _ in ADVICE_ONLY) else "")
                 if situation == "question" and self._blocked(item):
                     options = self._blocked_options(item) + "\n" + options
+                # The whole sheet only where an answer can write or change an item (the options say so), and with
+                # the options, which a resumed conversation gets every time; else the item's own line.
+                writes_items = bool(re.search(r'"(items|description)"', options))
+                if writes_items:
+                    options += "\n\n" + sheet.full() + "\n\n" + providers.CONSULT_FIELDS
                 item_text = providers.CONSULT_ITEM.format(
                     situation=sit, id=item["id"], title=item["title"], task_type=item["task_type"],
                     files=", ".join(item["files"]) or "(any)", description=self._agreed(root, "description") or "(none)",
-                    pass_mark=item["pass_mark"] or "(none)", history="\n".join(history) or "(none)",
+                    pass_mark=(item["pass_mark"] or "(none)") + self.fields_brief(item), history="\n".join(history) or "(none)",
                     answered="\n".join(f"- Asked: {q[:800]}\n  Answered by the {w}: {a[:800]}"
                                        for q, w, a in self._answered(item)) or "(none)",
                     grants=", ".join(_grant_labels(self._grants(item))) or "(none)")
+                if not writes_items and item["task_type"] in self.cfg["task_types"]:
+                    item_text = sheet.own(item["task_type"]) + "\n\n" + item_text
                 background = self.policy.brief_background() or "(none)"
-                check = None
+
+                def check(got):
+                    return self.consult_problems(got, item)
                 if role:
                     ws = self.workspace
                     others = ", ".join(f"{r} ({e.repo})" for r, e in self.workspace_members() if e is not self)
@@ -7470,7 +7595,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
                     def check(got):
                         if str(got.get("action")) != "split" or not isinstance(got.get("items"), list):
-                            return []
+                            return self.consult_problems(got, item)
                         return ws.plan_check({"work_items": self._split_rows(got["items"], role, item["files"])})
 
                 fresh = (str(home.cfg["orchestrator"].get("consult_model") or "").strip()
@@ -7500,7 +7625,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 r = home._orch_call("consult", make_text, f"consult on {name}: {situation}",
                                     max_turns=home.cfg["orchestrator"].get("max_turns", 15),
                                     about_item=iid if home is self else None, log_name="consult", about=self,
-                                    check=check, resend_text=RESEND_SPLIT, fresh_model=fresh)
+                                    check=check, resend_text=RESEND_SPLIT if role else RESEND_REPLY, fresh_model=fresh)
                 sid, out, code = r["sid"], r["out"], r["code"]
                 if r["killed"]:
                     raise RuntimeError("the consult was stopped")
@@ -7540,6 +7665,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("orchestrator", f"#{iid} ({situation}): {action}. {reason[:150]}")
         if situation == "rescope":
             self._apply_rescope(item, action, reason, data)
+            return
+        if situation == "cannot_meet" and not (action == "split" and item["status"] == "queued" and data.get("items")):
+            self._apply_cannot_meet(item, action, reason, data)
             return
         if situation == "contract":
             # Only while you are still away and the item is still held; otherwise the card is yours.
@@ -7601,12 +7729,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if situation in ("unclear_pass_mark", "scope_creep") and action in ("retry", "rewrite", "widen", "keep"):
             tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
-            upd = {}
             pm = str(data.get("pass_mark", "")).strip()
-            if pm:
-                upd["pass_mark"] = pm
-            if action == "widen" and isinstance(data.get("files"), list):
-                upd["files"] = [str(f) for f in data["files"] if str(f).strip()][:50]
+            upd = self.fields_changed(item, data)
+            if action != "widen":
+                upd.pop("files", None)
             desc = str(data.get("description", "")).strip()
             self._record_changes(item, {**upd, **({"description": desc} if desc else {})}, "orchestrator", reason)
             if upd:
@@ -7632,7 +7758,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 and self.apply_blocked_dependency(item, action, reason, data):
             return
         if action == "split" and (blocked or situation in ("exhausted", "blocked_dependency", "unclear_pass_mark",
-                                                           "scope_creep")) \
+                                                           "scope_creep", "cannot_meet")) \
                 and isinstance(data.get("items"), list) and data["items"]:
             if blocked and item["session_id"]:
                 self._free_worktree(self.store.get("sessions", item["session_id"]), keep_branch=True)
@@ -7654,12 +7780,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              w.get("files") or item["files"], deps, item["priority"], status,
                                              notes=f"Split from #{iid} by the orchestrator", pass_mark=str(w.get("pass_mark", "")),
                                              tests=str(w.get("tests", "")) if w.get("tests") else "", plan_of=item,
-                                             depends_on_external=item["depends_on_external"]
+                                             **self.part_fields(w, item), depends_on_external=item["depends_on_external"]
                                              if parallel or len(made) == 0 else []))
                 self.copy_item_docs(item, made[-1])
                 if item["change_set"]:
                     self.store.update("work_items", made[-1], change_set=item["change_set"])
-            self.store.update("work_items", iid, status="cancelled",
+            if situation == "cannot_meet":
+                for n in made:                    # the parts share what is left of its two turns while you are away
+                    self.store.kv_set(self._asked_away(n), self.store.kv_get(self._asked_away(item)) or "0")
+            for n in made:
+                self.name_settlers({self.store.get("work_items", m)["title"].strip().lower(): m for m in made}, n)
+            # One that ended without all of its work keeps its status: what it did is merged or reported.
+            self.store.update("work_items", iid, **({"undelivered": ""} if gave_up(item) else {"status": "cancelled"}),
                               notes=f"Split by the orchestrator into {', '.join('#' + str(m) for m in made)}"
                                     f"{' (in parallel)' if parallel else ' (in order)'}: {reason}"[:500])
             self._repoint_deps(iid, made if parallel else made[-1:])
@@ -9319,10 +9451,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             files = self._file_list(data.get("files"))
             if new:      # a rewrite keeps the answers already given
                 desc = new + _answers_block(_answers(cur["description"]))
-            if pm:
-                upd["pass_mark"] = pm
-            if files:
-                upd["files"] = files
+            upd = self.fields_changed(cur, dict(data, pass_mark=pm, files=files))
             if desc is None and not upd:
                 action = "keep"
             self._record_changes(cur, {**upd, **({"description": new} if new else {})}, "orchestrator", reason)
@@ -9338,7 +9467,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                              plan_of=cur,
                                              notes=f"Added for #{iid} by the orchestrator: the answer asks for more",
                                              pass_mark=str(w.get("pass_mark", "")),
-                                             tests=str(w.get("tests", "")) if w.get("tests") else ""))
+                                             tests=str(w.get("tests", "")) if w.get("tests") else "",
+                                             **self.part_fields(w)))
                 self.copy_item_docs(cur, made[-1])
             self.log("item", f"#{iid} rescope: added " + (", ".join(f"#{m}" for m in made) or "nothing"))
         elif action == "ask_user" and str(data.get("question", "")).strip():
@@ -9804,6 +9934,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return f"asked the orchestrator about #{item['id']}'s failed review"
             self._consult(item, "stuck_review", said)
             return f"asked the orchestrator to settle #{item['id']}'s review"
+        if k == "cannot_meet":
+            asked = int(self.store.kv_get(self._asked_away(item)) or 0)
+            if asked >= AWAY_CANNOT_MEET:
+                return ""                                  # it had its turns: the card stays for you
+            self.store.kv_set(self._asked_away(item), str(asked + 1))
+            self._consult(item, "cannot_meet", "\n".join(f"- {p}" for p in n["problems"]))
+            return f"asked the orchestrator to change #{item['id']} so its pass mark can be met"
         if k == "contract_approve":
             # What is asked now is what an approval covers, whatever the item claims by the time it is answered.
             self.store.kv_set(f"contract_asked:{item['id']}", json.dumps(n["names"]))
@@ -10017,6 +10154,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out += self.survey_needs()
         out += self.project_docs_needs()
         out += self.contract_needs()
+        out += self.canmeet_needs()
         out += self.chapter_needs()
         out += self.deadlock_needs()
         out += self.goal_run_needs()
@@ -10988,6 +11126,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         docs = self.docs_plan_text()
         if docs:
             type_notes += "\n" + docs + "\n"
+        type_notes += "\n" + self.abilities_sheet().full() + "\n"
         parts = self._plan_parts(goal)
         if self.workspace_role():
             repo_part = self.workspace.plan_text()
@@ -11104,6 +11243,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.route_log(pname, model, f"plan: {goal[:80]}", "orchestrator plan")
             floors = {r: e.store.query("SELECT MAX(id) n FROM work_items")[0]["n"] or 0
                       for r, e in self.workspace_members() if e is not self}
+            self.abilities_sheet()              # made before the lock is taken; the brief reads the kept one
             with self.orch_lock:
                 self.orch_busy = "planning"
                 try:
@@ -11216,6 +11356,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     else:
                         ext.append({"member": other, "item": n})
                 stated[eng, iid], unknowns[eng, iid] = [d for d in deps if d != iid], unknown
+                eng.name_settlers(by_title.get(eng, {}), iid)
                 external[eng, iid] = ext
             # What waits on what across members, so an inferred dependency cannot close a circle.
             graph = {(role, iid): [(role, d) for d in stated[eng, iid]]
@@ -11327,10 +11468,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         pass_mark, added = self._game_pass_mark(tt, title, desc, str(w.get("pass_mark", "")))
         if added:
             self.log("orchestrator", f"'{title[:80]}': its pass mark lacked {' and '.join(added)}; AOS added it")
-        iid = self.create_item(title, str(w.get("description", "")), tt,
-                               [str(f) for f in w.get("files", [])], [], w.get("priority", 5), "proposed",
+        said, _ = self.fields_of(w, [str(f) for f in w.get("files", [])], tt)
+        iid = self.create_item(title, str(w.get("description", "")), tt, said["files"], [], w.get("priority", 5), "proposed",
                                notes=f"Planned by orchestrator s{sid}.", tier=tier, tier_reason=reason,
-                               pass_mark=pass_mark, tests=str(w.get("tests", "") or ""))
+                               pass_mark=pass_mark, tests=str(w.get("tests", "") or ""), limits=said["limits"],
+                               if_blocked=said["if_blocked"], settled_by=said["settled_by"])
         corrects = self._landed(_replace_ids(w.get("corrects")), before=iid)
         if corrects:
             self.store.update("work_items", iid, corrects=corrects)
@@ -11354,7 +11496,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def plan_check_all(self, data):
         """For _orch_call (a repository's own plan): every problem of a parsed plan reply, the contract rules and the
         plan checks together, so one resend lists them all. [] when the plan is fine."""
-        return self.contracts_plan_check(data) + self._plan_general_problems(data or {}) + self._plan_queue_problem(data or {})
+        return (self.contracts_plan_check(data) + self._plan_general_problems(data or {})
+                + self._plan_queue_problem(data or {}))
 
     QUEUE_CHECK_MIN = 8         # a full wave is about 8 to 12 items; in a smaller plan one chain is normal
 
@@ -11426,7 +11569,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if shut:
                 out.append(f"{who}: agents cannot write under .claude/ ({', '.join(shut)[:200]}); leave it "
                            "out, and have the item put the text in another file for the user to move")
-        return out
+        return out + self.cannot_meet_plan(items)
 
     def _is_unity_type(self, task_type):
         tt = self.cfg["task_types"].get(task_type) or {}

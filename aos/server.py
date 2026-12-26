@@ -17,6 +17,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import canmeet
 from . import drift
 from . import optdata
 from . import wizardapi
@@ -754,8 +755,13 @@ def make_handler(app, port, phone=None, address=""):
                                           "proposed" if b.get("status") == "proposed" else "queued",
                                           tier=b.get("tier") or None,
                                           tier_reason="user override" if b.get("tier") else "",
-                                          pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""))
+                                          pass_mark=b.get("pass_mark", ""), tests=b.get("tests", ""),
+                                          limits=canmeet.texts(b.get("limits")), if_blocked=str(b.get("if_blocked") or ""),
+                                          settled_by=canmeet.typed(b.get("settled_by")))
                     return self._send(200, {"id": iid})
+                m = re.match(r"^/api/items/(\d+)/cannot_meet$", p)
+                if m:
+                    return self._send(200, eng.canmeet_act(int(m.group(1)), b.get("what")))
                 m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|start_clean|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
                 if m:
                     r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"))

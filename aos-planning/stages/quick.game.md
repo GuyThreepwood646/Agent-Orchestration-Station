@@ -15,6 +15,8 @@ One line each, numbered R-1, R-2 and so on across the file, never reused:
 
 The pass mark is a yes-or-no fact seen from outside, at least 15 characters. No "fast", "easy", "intuitive", "fun" or "nice" without a number or observable fact.
 
+AOS builds only what a requirement names. Before you write the epics, read what you wrote once more: every rule, number, counted thing, screen and option it promises needs a requirement that fails without it.
+
 ## Document rules
 
 Level 2 for a subject, level 3 only when a subject passes 1,500 characters; 3,000 at most. Headings are unique, under 60 characters, with no ";", "#" or numbering.

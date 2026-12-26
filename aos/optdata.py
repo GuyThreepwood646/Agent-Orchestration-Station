@@ -405,7 +405,7 @@ def _add_came_back(store, cfg, data, now):
 
 PREP_STEPS = ("move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s")
 WAIT_CODES = ("dependency", "lane", "max_running", "files", "provider_cap", "sessions_cap", "cpu", "ram", "vram",
-              "service", "auth", "contract", "other")
+              "service", "auth", "contract", "cannot_meet", "other")
 
 
 def _median(xs):

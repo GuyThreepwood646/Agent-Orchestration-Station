@@ -879,7 +879,7 @@
         <div class="addForm">
           <label class="fld"><span>Title</span><input id="niTitle" placeholder="e.g. Parser returns [] for empty input"></label>
           <label class="fld grow"><span>What to do</span><textarea id="niDesc" rows="3"></textarea></label>
-          <label class="fld"><span>Pass mark</span><input id="niPass" placeholder="What done looks like, e.g. parser tests pass and empty input returns []"></label>
+          <label class="fld"><span>Pass mark</span><input id="niPass" placeholder="e.g. empty input returns [], tests pass"></label>
           <div class="optSep">Optional</div>
           <div class="trio">
             <label class="fld"><span>Task type</span><select id="niType"></select></label>
@@ -889,6 +889,9 @@
             <label class="fld" title="1 is most urgent"><span>Priority</span><input id="niPrio" type="number" min="1" max="9" value="5"></label>
           </div>
           <label class="fld"><span>Files it may change</span><input id="niFiles" placeholder="Comma separated, globs allowed"></label>
+          <label class="fld"><span>How to check each condition of the pass mark, one line each, in order. Start with read (by reading the change), run (by running something) or item (another item checks it). An item that cannot do a check waits for you.</span><textarea id="niSettled" rows="3" placeholder="read: docs/a.md&#10;run: unity&#10;item: #12"></textarea></label>
+          <label class="fld"><span>What it may not do, one line each</span><textarea id="niLimits" rows="2" placeholder="e.g. Do not edit a test"></textarea></label>
+          <label class="fld"><span>If it cannot be done</span><input id="niBlocked" placeholder="e.g. change nothing, report why"></label>
           <div class="duo">
             <label class="fld"><span>Targeted check</span><input id="niTests" placeholder="e.g. python -m pytest tests/test_parser.py -q"></label>
             <label class="fld"><span>Depends on</span><input id="niDeps" placeholder="Item ids, e.g. 3, 4"></label>
@@ -1500,7 +1503,7 @@ const q = (url) => url + (url.includes("?") ? "&" : "?") + "repo=" + encodeURICo
 // Full item rows. The state lists carry only a preview of long text (the fields cut short are named
 // in "cut") and the chat's length (chat_n). Where the page shows or edits the whole text it uses the
 // full row from /api/row, kept per item until the item's "updated" stamp changes.
-const FULL_TEXT = ["description", "review", "notes", "pass_mark", "tests", "resume", "tier_reason", "chat"];
+const FULL_TEXT = ["description", "review", "notes", "pass_mark", "if_blocked", "tests", "resume", "tier_reason", "chat"];
 const fullRows = {}, fullPending = {};
 async function fullItem(id) {
   const r = await fetch(q(`/api/row?kind=item&id=${id}`));
@@ -1543,7 +1546,7 @@ const NEED_HEAD = {
   command_blocked: "Allow a command?", item_question: "An agent has a question", orchestrator_questions: "The orchestrator has questions",
   proposed: "New plan to approve", review_stuck: "Review is stuck: you decide", item_failed: "Work failed", blocked_dependency: "Work is stuck behind another item",
   local_held: "Changes are on hold", remote_push: "Push to the remote?", remote_failed: "Push failed", remote_sync_hold: "Sync is on hold",
-  contract_approve: "Contract change to approve", trust: "Trust this project's settings?", protect_blocked: "Merge blocked: protected files",
+  cannot_meet: "Work that cannot be finished as planned", contract_approve: "Contract change to approve", trust: "Trust this project's settings?", protect_blocked: "Merge blocked: protected files",
   vgac_commit: "Asset files to commit", vgac_unclaimed: "Asset files nobody claimed", vgac_held: "Asset work is on hold", plan_failed: "Planning failed",
   batch_held: "Merging is on hold", batch_untracked: "Merging is on hold", checkout_off_base: "The project is on another branch",
   signed_out: "Signed out: work waits", usage_limit: "Usage limit reached", readback: "Check the new orchestrator",
@@ -1772,6 +1775,16 @@ function needCardHtml(e) {
     if (e.kind === "ws_candidates") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${esc((e.names || []).join("\n"))}</div>` + CONTRACT_NOTE;
       btns = `<button class="b primary" onclick="wsPost('contracts/accept', {}, 'Contracts accepted.')">Accept all</button> <button class="b" onclick="wsPost('contracts/drop', {}, 'Dismissed.')">Dismiss</button>`;
+    }
+    if (e.kind === "cannot_meet") {
+      body = `<ul style="margin:4px 0 0;padding-left:18px">${(e.problems || []).map(p => `<li style="overflow-wrap:anywhere">${esc(p)}</li>`).join("")}</ul>`
+        + (e.said ? `<div style="margin-top:4px;white-space:pre-wrap">${esc(e.said)}</div>` : "")
+        + `<div class="muted" style="margin-top:4px">Fix it asks the orchestrator to change the item. You can also edit it yourself.</div>`;
+      btns = `<button class="b" onclick="cannotMeet(${e.item}, 'fix', 'The orchestrator is on it.')">Fix it</button> `
+        + `<button class="b" onclick="cannotMeet(${e.item}, 'start', 'It starts as it is.')">Start as it is</button> `
+        + `<button class="b" onclick="editItem(${e.item})">Edit</button> `
+        + `<button class="b" onclick="cannotMeet(${e.item}, 'cancel', 'Item cancelled.')">Cancel the item</button>`;
+      return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}It has not started, because its pass mark cannot be met.${body}<div style="margin-top:6px">${btns}</div>`;
     }
     if (e.kind === "contract_approve") {
       body = CONTRACT_NOTE;
@@ -3726,8 +3739,8 @@ function renderWork(full, runningS) {
   };
   // A queued item held by dependencies: the scheduler's waiting reason (in its notes) names them.
   const depWait = i => {
-    const m = i.status === "queued" && /^Waiting: waits for (#\d+(?:, #\d+)*)(, which (?:was cancelled|does not exist))?/.exec(i.notes || "");
-    return m ? ` <span class="dep ${m[2] ? "bad" : "warn"}" style="font-size:12px" title="${esc(i.notes)}">waits for ${m[1]}${m[2] ? (m[2].includes("cancelled") ? " (cancelled)" : " (missing)") : ""}</span>` : "";
+    const m = i.status === "queued" && /^Waiting: waits for (#\d+(?:, #\d+)*)(, which (?:was cancelled|does not exist|could not be done))?/.exec(i.notes || "");
+    return m ? ` <span class="dep ${m[2] ? "bad" : "warn"}" style="font-size:12px" title="${esc(i.notes)}">waits for ${m[1]}${m[2] ? (m[2].includes("cancelled") ? " (cancelled)" : m[2].includes("done") ? " (could not be done)" : " (missing)") : ""}</span>` : "";
   };
   // How preparing the worktree went (copied files, install, ports), and its install log.
   const prepLine = i => {
@@ -3753,6 +3766,9 @@ function renderWork(full, runningS) {
       ${loading ? `<div class="muted">Loading the full text...</div>` : ""}
       ${i.description ? `<div style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc(i.description.slice(0, 3000))}${i.description.length > 3000 ? "..." : ""}</div>` : ""}
       ${i.pass_mark ? `<div><span class="muted">Pass mark:</span> ${esc(i.pass_mark)}</div>` : ""}
+      ${(i.settled_by || []).length ? `<div><span class="muted">Settled by:</span> ${i.settled_by.map((s, n) => `${n + 1}. ${esc(settledText(s))}`).join("; ")}</div>` : ""}
+      ${(i.limits || []).length ? `<div><span class="muted">May not:</span> ${i.limits.map(esc).join("; ")}</div>` : ""}
+      ${i.if_blocked ? `<div><span class="muted">If it cannot be done:</span> ${esc(i.if_blocked)}</div>` : ""}
       ${i.tests ? `<div class="mono"><span class="muted">Check:</span> ${esc(i.tests)}</div>` : ""}
       <div><span class="muted">Tier:</span> ${esc(tier)}${i.round > 1 ? ", attempt " + i.round : ""}${i.tier_reason ? " (" + esc(i.tier_reason) + ")" : ""}
         ${i.depends_on.length ? ` &middot; <span class="muted">after</span> ${i.depends_on.map(d => "#" + d).join(", ")}` : ""}
@@ -3760,13 +3776,15 @@ function renderWork(full, runningS) {
         ${i.worktree ? ` &middot; <span class="muted">worktree</span> <span class="mono">${esc(i.worktree)}</span>` : ""}</div>
       <div class="mono"><span class="muted">Files:</span> ${i.files.map(esc).join(", ") || "none declared"}</div>
       ${prepLine(i)}
+      ${i.undelivered && !["retried", "sent_back", "cancelled"].includes(i.status) ? `<div class="warn"><span class="muted">Not delivered:</span> ${esc(i.undelivered)}</div>` : ""}
       ${i.notes ? `<div><span class="muted">Notes:</span> ${esc(i.notes)}</div>` : ""}
       ${i.review ? `<div style="white-space:pre-wrap;${long ? "max-height:320px;overflow:auto" : ""}">${esc(i.review.slice(0, long ? 8000 : 3000))}</div>` : ""}
     </div>`;
   };
   setHTML("#itemsTable", items.length ? ftable("items", [
       {p: "p1", h: "#", v: i => String(i.id), td: i => `<span class="ph">#</span><span class="mono">${i.id}</span>`},
-      {p: "p1", h: "Status", f: "select", v: i => itemSt(i, S.needs_you), td: i => chip(itemSt(i, S.needs_you))},
+      {p: "p1", h: "Status", f: "select", v: i => itemSt(i, S.needs_you), td: i => chip(itemSt(i, S.needs_you)) + (["merged", "applied", "reported", "no_changes"].includes(i.status) && i.undelivered
+        ? `<br><span class="warn" style="font-size:12px" title="${esc(i.undelivered)}">not delivered</span>` : "")},
       {p: "p2", h: "Type", f: "select", v: i => i.task_type, td: i => esc(i.task_type)},
       {h: "Tier", f: "select", v: i => routeOf(i).tier, td: i => esc(routeOf(i).tier) + (i.round > 1 ? ` <span class="muted">#${i.round}</span>` : "")},
       {h: "Model", f: "select", v: i => routeOf(i).model, td: i => { const [p, ...m] = routeOf(i).model.split("/"); return `<div class="mono">${two(esc(m.join("/")), esc(p), routeOf(i).model)}</div>`; }, cls: "mid"},
@@ -3898,6 +3916,14 @@ async function uiGuideRun() {
   const j = await post("/api/project_docs/guide", {});
   toast(j.id ? `Item #${j.id} will write ${j.listed}.` : `${j.listed} was there already and is now listed.`);
 }
+// Items whose pass mark cannot be met (aos/canmeet.py): the card's buttons, and one settled_by entry in words.
+async function cannotMeet(id, what, msg) {
+  await post(`/api/items/${id}/cannot_meet`, {what});
+  toast(msg);
+  refresh();
+}
+const settledText = s => s.by === "item" ? `left to ${s.with}` : s.by === "later" ? "the next Unity run" : s.by === "run" ? "a run" + (s.with ? ` (${s.with})` : "")
+  : "reading" + ((s.changes || []).length ? ` the change to ${s.changes.join(", ")}` : "");
 // Contracts (aos/contracting.py): the Settings list, the add and edit form, and the cards' buttons.
 async function contractsPost(what, body, msg) {
   await post(`/api/contracts/${what}`, body);
@@ -4681,7 +4707,8 @@ async function editItem(id) {
   try { i = await fullItem(id); } catch (e) { return toast(e.message); }
   editing = id;
   const f = {title: i.title, task_type: i.task_type, priority: i.priority, files: i.files, depends_on: i.depends_on,
-             pass_mark: i.pass_mark, tests: i.tests, description: i.description};
+             pass_mark: i.pass_mark, settled_by: i.settled_by, limits: i.limits, if_blocked: i.if_blocked, tests: i.tests,
+             description: i.description};
   openModal(`Edit #${id} (JSON)`, JSON.stringify(f, null, 2), true);
 }
 $("#modalSave").onclick = async () => {
@@ -5276,8 +5303,9 @@ $("#addBtn").onclick = async () => {
   await post("/api/items", {title, task_type: $("#niType").value, tier: $("#niTier").value, priority: +$("#niPrio").value || 5,
     description: $("#niDesc").value, pass_mark: $("#niPass").value.trim(), tests: $("#niTests").value.trim(),
     files: $("#niFiles").value.split(/[,\n]/).map(s => s.trim()).filter(Boolean),
+    limits: $("#niLimits").value, if_blocked: $("#niBlocked").value.trim(), settled_by: $("#niSettled").value,
     depends_on: $("#niDeps").value.split(/[,\s]+/).map(Number).filter(Boolean)});
-  ["#niTitle","#niFiles","#niDesc","#niDeps","#niPass","#niTests"].forEach(s => $(s).value = ""); $("#niTier").value = ""; toast("Queued.");
+  ["#niSettled","#niLimits","#niBlocked","#niTitle","#niFiles","#niDesc","#niDeps","#niPass","#niTests"].forEach(s => $(s).value = ""); $("#niTier").value = ""; toast("Queued.");
 };
 $("#ttAdd").onclick = () => {
   const r = {provider: "claude", model: "claude-haiku-5-5"};

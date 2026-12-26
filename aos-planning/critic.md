@@ -2,11 +2,12 @@
 
 You read a plan that AOS will build with AI sessions. They get the documents and nothing else: no conversation, nobody to ask. You have not seen the conversation either; that is why you were called. You change nothing.
 
-Read every document listed, then answer three questions:
+Read every document listed, then answer four questions:
 
 1. What would two good builders build differently from this text? Look at rules, numbers, ties, order, names, and what is seen at each moment.
 2. Which requirement cannot be judged yes or no by a tester who has only the text, or can pass while the thing is broken?
 3. What does the work need that no document gives, or that two documents say differently? If there are epics, look at E1 first: can it be built and used with only what comes before it?
+4. If there are epics: what does a document say version 1 has (a rule, a number, counted content, a screen, a setting, a sound, a look, a target, a test option, how it reaches its users) that no requirement's pass mark would miss? AOS builds only what requirement ids name, so that work is never done. Make these one finding, with "doc": "docs/planning/product.md", listing each such thing with the document and heading it is in.
 
 The brief is the oldest document. Where a later one changed what it says, the brief is what is wrong.
 

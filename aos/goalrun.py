@@ -32,9 +32,8 @@ import threading
 import time
 
 from . import funprofile, funsheet
-from .deadlock import DEP_DONE
 from .findings import OWNER_SOURCE
-from .status import FINAL_ITEM, MERGED, PROGRESSING, WAITS_ON_YOU
+from .status import DELIVERED, FINAL_ITEM, MERGED, PROGRESSING, WAITS_ON_YOU, gave_up
 
 KV = "goal_run"
 ASIDE_KV = "goal_runs_aside"
@@ -289,7 +288,8 @@ The items made for it:
 {items}
 
 For each part of the goal say: delivered, at file:line, or missing and what. Judge the repository as it is now,
-not the items' reports. Add nothing the goal does not ask for.
+not the items' reports. An item marked NOT DELIVERED ended without all of its work: say of the part it was for whether
+it is there all the same, and call it missing when it is not. Add nothing the goal does not ask for.
 
 End with exactly one line: GOAL: met | not met"""
 NEXT_FROM_CHECK = ("Close what the goal check found missing, nothing else. Its report ({path}) says:\n{missing}")
@@ -1563,7 +1563,7 @@ class GoalRunMixin:
         if starved:
             for _, e, _, _ in members:
                 queued = e.store.query("SELECT * FROM work_items WHERE status='queued'")
-                merged = {r["id"] for r in e.store.query(f"SELECT id FROM work_items WHERE status IN {DEP_DONE}")}
+                merged = {r["id"] for r in e.store.query(f"SELECT id FROM work_items WHERE {DELIVERED}")}
                 per = e._per_provider()
                 stuck = e.stuck_items()
                 starved = starved and all(it["id"] in stuck or _stuck_wait(e._why_waiting(it, merged, per) or "")
@@ -1799,7 +1799,8 @@ class GoalRunMixin:
             files = (s or {}).get("touched") or []
             where = f"{role} ({eng.repo}) " if eng is not self else ""
             lines.append(f"- {where}#{it['id']} {it['title'][:100]} ({it['task_type']}, {it['status']})"
-                         + (": " + ", ".join(files[:8]) if files else ""))
+                         + (": " + ", ".join(files[:8]) if files else "")
+                         + (f". NOT DELIVERED: {' '.join(it['undelivered'].split())[:300]}" if gave_up(it) else ""))
         text = CHECK_TEXT.format(goal=rec["goal"][:12000], items="\n".join(lines[:80]) or "- (none)")
         text = text.replace("\n\nEnd with exactly one line:", self.docs_check_text() + "\n\nEnd with exactly one line:")
         if self.goal_runs_cfg().get("web_gates") and "web" in self.packs_active() \
@@ -1888,7 +1889,7 @@ class GoalRunMixin:
                 if low is not None and eng._run_stuck(low - 1) is None:
                     return True             # the deadlock watchdog has not had its say
             planned = sum(1 for _, _, it in items if not it["parent_id"])
-            if planned < CHECK_ITEMS or all(it["status"] in ("cancelled", "retried") for _, _, it in items):
+            if (planned < CHECK_ITEMS and not any(gave_up(it) for _, _, it in items)) or all(it["status"] in ("cancelled", "retried") for _, _, it in items):
                 return False
             return self._start_check(key, rec)
         if rec["state"] == "check":
@@ -2219,9 +2220,12 @@ class GoalRunMixin:
         for _, e in self.workspace_members():
             if not plans:
                 break
-            for r in e.store.query(f"SELECT id, title, status, parent_id, files FROM work_items WHERE plan_id IN ({marks}) "
+            for r in e.store.query("SELECT id, title, status, parent_id, files, undelivered FROM work_items "
+                              f"WHERE plan_id IN ({marks}) "
                               "AND archived=0 ORDER BY id", tuple(plans)):
-                if r["status"] in ("merged", "applied"):
+                if gave_up(r):
+                    left.append(f"#{r['id']} {r['title']} (could not be done)"[:140])
+                elif r["status"] in ("merged", "applied"):
                     built.append(f"#{r['id']} {r['title']}"[:140])
                     scenes += [f for f in (r["files"] or []) if isinstance(f, str) and f.endswith(".unity")]
                 elif not r["parent_id"] and r["status"] not in ("cancelled", "reported", "no_changes", "retried"):

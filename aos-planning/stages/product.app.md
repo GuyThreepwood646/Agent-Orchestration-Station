@@ -1,6 +1,6 @@
 # Design: web app
 
-Write docs/planning/product.md: what the product does, so exactly that a builder never has to ask and a tester can say yes or no. Usually 6 to 10 questions. Aim for 8,000 to 14,000 characters; 24,000 is the most. Ask only what the brief leaves open and what would change what gets built; decide the rest and record it as assumed.
+Write docs/planning/product.md: what the product does, so exactly that a builder never has to ask and a tester can say yes or no. Usually 6 to 10 questions. Aim for 8,000 to 16,000 characters; 32,000 is the most. Ask only what the brief leaves open and what would change what gets built; decide the rest and record it as assumed.
 
 ## Order
 
@@ -22,7 +22,8 @@ One line of intent. The facts and starting values. Requirements. Then "Empty and
 - The pass mark is a yes-or-no fact seen from outside, at least 15 characters, that a tester can set up from the text alone. "Fast", "easy", "clear" and "nice" need a number or a visible fact.
 - An error case that would lose a person's data is a requirement, not only a list line.
 - Say what, never how: no libraries, tables or components. The technical stage chooses those.
-- 15 to 35 requirements. Far more means version 1 is too big: say so, and propose what moves to later.
+- AOS builds only what a requirement names. Every rule, number, screen and message the person meets needs a requirement that fails without it; prose alone is never built.
+- Usually 15 to 45 requirements. Far more means version 1 is too big: say so, and propose what moves to later. Never leave a rule without a requirement to stay under a count.
 
 ## Document rules
 

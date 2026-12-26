@@ -60,7 +60,9 @@ Back to the [README](../README.md).
    Its brief follows the skill's standard:
    pass mark, files to change, files to keep off (those other items hold; where the guard holds the session
    to its own files, one rule says so instead of the list), shared resources, the
-   targeted check, report format and the training document's Briefs section. A session that needs a
+   targeted check, report format and the training document's Briefs section. One line says what an item of
+   its type may do; the reviewer gets the same line (see [What each task type may do](#what-each-task-type-may-do)).
+   A session that needs a
    file outside its claim does not edit it: it keeps its work and ends its report with
    `NEEDS_FILE: <path> - <why>` (one line per file); see [When agents need you](#when-agents-need-you).
    Its report (about 250 words) opens with `STATUS: complete`, `STATUS: partial - <what is missing>` or
@@ -190,7 +192,7 @@ AOS keeps what was first asked, and what was changed afterwards, so a result can
 - **First request.** An item's first attempt keeps its title, description, pass mark, files and type as
   first made (`work_items.asked`). Your edit before the item first starts updates it. Nothing else does.
   Parts of a split and items the orchestrator adds are new items with their own.
-- **Agreed changes.** After the start, each change to the title, description, pass mark or files is a row in
+- **Agreed changes.** After the start, each change to the title, description, pass mark, its `settled_by`, `limits`, `if_blocked` or files is a row in
   `request_changes`: the field, before, after, who (owner, coordinator for a file grant, or orchestrator for
   a consult) and why. The send-back text, answers and other notes AOS adds to a description are not changes.
   A later attempt takes the latest agreed title and description.
@@ -387,6 +389,34 @@ folder of that name matches), or a reason under `contract_notes` why its users n
 the same conversation, listing the problems. If the second plan still breaks the rule, AOS keeps it,
 adds a contract warning to the notes of the items concerned, and shows a warning with **Plan the missing
 items** and **Dismiss**. The warning goes away by itself once those items are merged or dropped.
+
+**Can it be met?** Each planned item says how each condition of its pass mark is settled (`settled_by`): by reading the
+change, with the files it must change for it; by a run, with what the run needs (Unity, a browser, a GPU, the web and so on);
+by another item, which one of the two depends on; or, for a type that may not run Unity in a Unity project, by a later Unity
+run. AOS gives such a check to the next session that runs Unity, as an open point, also when the item's own session forgets to
+list it; no item needs to be named. It may also say what it may not do (`limits`) and what finishes it when
+it turns out not to be possible (`if_blocked`). AOS compares these fields with the item's files and with what its task type
+may do, without a model call, and looks at the fields only, never at the wording of a condition:
+
+- A plan with a condition that cannot be met is asked for once more with the reason, together with the other plan checks.
+  The same question goes back for missing entries and for a run that may only change the files that record its result and has
+  no `if_blocked`. Those two never hold an item. A
+  consult that splits or rewrites an item is checked in the same way.
+- An item that still cannot meet a condition does not start. It waits with the reason and has a card in Needs you. **Fix it**
+  asks the orchestrator once to change or split it, **Start as it is** lets it and its later attempts start with the problems
+  shown, and **Cancel** drops it. Editing the item also lifts the hold. With Work without me on, the orchestrator is asked by
+  itself and may change or cancel the item; it can never let it start as it is.
+- A session that finds the work cannot be done follows `if_blocked`, says so on an `IF BLOCKED APPLIED:` line, and is
+  finished: it is not sent back as partial, and the reviewer checks only that the obstacle is real and the instruction was
+  followed. With no file changed the item ends as *no_changes*. When it leaves conditions open (`OPEN CONDITIONS:`), the item
+  counts as finished but **not delivered**: the item says so with what stopped it, the next plan gets it as an open finding,
+  and the goal check is told, also for a plan too small to be checked otherwise. Items that wait for it, or left a
+  condition of their own to it, stay held as they do for a failed dependency: after `autonomy.deadlock_minutes` the orchestrator is asked once whether to
+  retry it, split it, drop the dependency or drop the items. A condition left to it stays open until the user settles it.
+- With Work without me on, AOS asks the orchestrator at most twice about one item and its later attempts. After that the
+  card stays for the user.
+
+An item without these fields, such as one from before they existed, is never held.
 
 The plan checks beside the contract rules: an empty or very short pass mark (under 15 characters, after the
 game notes are added), a description over 4000 characters, a dependency that matches no item in the plan or in
@@ -610,6 +640,18 @@ It cannot change anything itself. When something should be done it adds buttons 
 resume; up to 20 at a time, with a line saying how many more did not fit), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
 once. While the orchestrator has open questions about a plan, your message answers them instead.
 "New orchestrator" clears the chat and hands over to a fresh orchestrator (see [Orchestrators, chapters and records](#orchestrators-chapters-and-records)). Chat sessions are listed as "Chat with you" in Reports.
+
+## What each task type may do
+
+AOS makes one short sheet of what each task type may do: change files, run Unity through AOS's wrapper, use
+VGAC, add or remove packages, open a local page in a browser, use the web, or use a granted GPU or service.
+What a type's line does not name, it may not do. The planner gets the whole
+sheet, and so does a consult that can write or change an item, so work goes to a type that can do it. Other
+consults, a session and its reviewer get only the item's own type's line.
+
+The sheet is not written by hand. It is made from the task type settings by asking the guard what it would
+let a session of each type do, so it changes when you change a setting (see
+[Task type fields](configuration.md#task-type-fields) and [Guard hooks](safety.md#guard-hooks)).
 
 ## Report task types
 
@@ -838,7 +880,7 @@ phone: reply commit or stash).
 
 ## Model and effort check
 
-Every Claude session (implementer, report, reviewer, orchestrator, optimizer, consult) is checked against the `--model` it was started with. Each assistant record in the stream-json log carries `message.model`; a json-mode run lists its models in the result's `modelUsage`. `<synthetic>` records and sub-agent records are skipped, and the version must be exact: a `[1m]` suffix, a date suffix or an entry in the provider's `model_aliases` count as the same model, another version (`claude-opus-5-1` for `claude-opus-5-6`) does not. A bare family word (`opus`) names no version, so the first model served is held and any later change is a mismatch. On a mismatch AOS writes a `session` event naming both models, records the served model and the count on the session row (`served_model`, `model_mismatches`, `model_fixes`), stops the process and resumes the same conversation (`--resume`) with the asked-for `--model`, the same `--effort` and the note "AOS: you were served X instead of Y; you are back on Y at E effort. Carry on where you left off." This runs inside the same session: no attempt is used and nothing escalates. Resuming is used because the CLI reads its prompt from a stdin that is closed once the prompt is delivered, so a model switch cannot be sent to the live process. After 2 corrections an implementer or report session is stopped and ends as an infrastructure fault (retried like a restart, no round used); a second fault on the same item leaves it failed in Needs you (Retry, Start clean, Cancel), and Work without me does not retry it. A read-only role is let finish its answer after its 2 corrections. The stopped run writes no result event, so its tokens are read from its assistant records and added to the session's totals (and its cost too when the provider has a `prices` entry); the CLI's own total for the resumed run may or may not include it. Reports shows the counts per model and role. Only the model is checked: nothing in the stream-json output records the reasoning effort, so AOS sets it with `--effort`, restores it on every correction, and cannot confirm it from the output. It never asks the model what its effort is. A Claude model configured with no effort runs at the CLI's default, which AOS cannot read: Settings labels such a choice "Effort not set (CLI default)" and one Needs you card lists the places (Open Settings, or Not now to hide it until the list changes); AOS never picks an effort for you. Each session's row records the effort that was sent, empty when none was. Other providers are not checked. The code is `aos/modelcheck.py`.
+Every Claude session (implementer, report, reviewer, orchestrator, optimizer, consult) is checked against the `--model` it was started with. Each assistant record in the stream-json log carries `message.model`; a json-mode run lists its models in the result's `modelUsage`. `<synthetic>` records and sub-agent records are skipped, and the version must be exact: a `[1m]` suffix, a date suffix or an entry in the provider's `model_aliases` count as the same model, another version (`claude-opus-5-1` for `claude-opus-5-5`) does not. A bare family word (`opus`) names no version, so the first model served is held and any later change is a mismatch. On a mismatch AOS writes a `session` event naming both models, records the served model and the count on the session row (`served_model`, `model_mismatches`, `model_fixes`), stops the process and resumes the same conversation (`--resume`) with the asked-for `--model`, the same `--effort` and the note "AOS: you were served X instead of Y; you are back on Y at E effort. Carry on where you left off." This runs inside the same session: no attempt is used and nothing escalates. Resuming is used because the CLI reads its prompt from a stdin that is closed once the prompt is delivered, so a model switch cannot be sent to the live process. After 2 corrections an implementer or report session is stopped and ends as an infrastructure fault (retried like a restart, no round used); a second fault on the same item leaves it failed in Needs you (Retry, Start clean, Cancel), and Work without me does not retry it. A read-only role is let finish its answer after its 2 corrections. The stopped run writes no result event, so its tokens are read from its assistant records and added to the session's totals (and its cost too when the provider has a `prices` entry); the CLI's own total for the resumed run may or may not include it. Reports shows the counts per model and role. Only the model is checked: nothing in the stream-json output records the reasoning effort, so AOS sets it with `--effort`, restores it on every correction, and cannot confirm it from the output. It never asks the model what its effort is. A Claude model configured with no effort runs at the CLI's default, which AOS cannot read: Settings labels such a choice "Effort not set (CLI default)" and one Needs you card lists the places (Open Settings, or Not now to hide it until the list changes); AOS never picks an effort for you. Each session's row records the effort that was sent, empty when none was. Other providers are not checked. The code is `aos/modelcheck.py`.
 
 ## Reading a session's log
 

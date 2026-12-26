@@ -2,7 +2,7 @@
 
 Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings, which shows one category at a time (a **Save** bar appears once you change something); the same keys are in `<repo>\.aos\config.json`.
 
-Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `remote_tests`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics` and `grants`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
+Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `remote_tests`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics`, `grants` and `web`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
 
 Back to the [README](../README.md).
 
@@ -326,7 +326,7 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `planning.stages` | `{}` | For each planning stage, the `provider`, `model` and `effort` the planner uses. Empty: each stage's default |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
 | `art_bible` | `docs/art-bible.md` | Game projects: the one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references); when missing, a plan's first art item writes it |
-| `vision.judge_model` | `claude-sonnet-5-6` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |
+| `vision.judge_model` | `claude-sonnet-5-5` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |
 
 Chapters are the orchestrator's conversations. A new chapter starts when a new orchestrator takes over:
 
@@ -387,11 +387,11 @@ These are set in Settings. Each names a provider and a model.
 | Setting | Default | What it does |
 |---|---|---|
 | `orchestrator.provider` | `claude` | The provider that runs the orchestrator: plans, consults and chat |
-| `orchestrator.model` | `claude-opus-5-6` | The orchestrator's model |
+| `orchestrator.model` | `claude-opus-5-5` | The orchestrator's model |
 | `orchestrator.max_turns` | `15` | The most agent turns one consult, chat answer, records curation, chapter close or read-back may take (Claude Code's `--max-turns`). `0` means no cap. Plans have no cap |
 | `review.enabled` | `true` | Turns the reviewer on. Each finished item's diff is read against its pass mark before it may merge. Off: finished items go straight to ready, with no review |
 | `review.provider` | `claude` | The provider that runs reviews |
-| `review.model` | `claude-sonnet-5-6` | The reviewer's model |
+| `review.model` | `claude-sonnet-5-5` | The reviewer's model |
 | `review.resume_retries` | `true` | A retry on the same tier resumes the session's own conversation in its worktree, so it keeps what it tried and why. Off: every retry starts fresh |
 | `review.resume_limit` | `120000` | Tokens per call above which a retry starts fresh instead of resuming. `0` means no limit. A model with a price step is held to 80,000 tokens even at `0` |
 | `review.skip_small.task_types` | `["trivial", "docs", "copy"]` | Task types whose small changes skip review. An empty list reviews everything |
@@ -399,7 +399,7 @@ These are set in Settings. Each names a provider and a model.
 | `quality_trial.enabled` | `true` | The reviewer of ui, bugfix and debugging items answers quality questions, which AOS only records. `false` turns them off. The trial also stops by itself after 50 items of a type |
 | `optimizer.same_as_orchestrator` | `true` | The optimizer uses the orchestrator's provider, model and effort. Off: it uses `optimizer.provider` and `optimizer.model`, unless one of those is blank, in which case it still uses the orchestrator's |
 | `optimizer.provider` | `claude` | The optimizer's provider, when `same_as_orchestrator` is off |
-| `optimizer.model` | `claude-opus-5-6` | The optimizer's model, when `same_as_orchestrator` is off |
+| `optimizer.model` | `claude-opus-5-5` | The optimizer's model, when `same_as_orchestrator` is off |
 | `optimizer.hours` | `720` | How far back the usage data the optimizer reads goes, in hours |
 | `optimizer.rework_days` | `7` | Days after a merge within which a later fix counts as rework of that merge (1 to 60) |
 | `optimizer.rework_types` | `["bugfix", "debugging"]` | Task types that count as rework, and any item that names the merged item |
@@ -606,47 +606,48 @@ model's name already holds its level. New models change the answer, so treat the
 
 | Task type | `cheap` | `mid` | `top` |
 |---|---|---|---|
-| `feature` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
-| `bugfix` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
-| `tests` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
-| `refactor` | Sonnet 5.6 low | Opus 5.6 low | Opus 5.6 high |
-| `design` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 xhigh |
-| `docs` | Haiku 5.5 medium | Sonnet 5.6 low | Opus 5.6 low |
-| `trivial` | Haiku 5.5 medium | Sonnet 5.6 low | Opus 5.6 low |
-| `visual-check` | `gemini-4-neon-medium` | Opus 5.6 low | Opus 5.6 high |
-| `feature-review` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
-| `code-review` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
-| `security-review` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
-| `research` | `gemini-helium-high` | `gemini-4-neon-high` | Opus 5.6 low |
-| `survey` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 low |
+| `feature` | Haiku 5.5 high | Sonnet 5.5 medium | Opus 5.5 high |
+| `bugfix` | Haiku 5.5 medium | Sonnet 5.5 medium | Opus 5.5 high |
+| `tests` | Haiku 5.5 high | Sonnet 5.5 medium | Opus 5.5 high |
+| `refactor` | Sonnet 5.5 low | Opus 5.5 low | Opus 5.5 high |
+| `design` | Sonnet 5.5 medium | Opus 5.5 medium | Opus 5.5 xhigh |
+| `docs` | Haiku 5.5 medium | Sonnet 5.5 low | Opus 5.5 low |
+| `trivial` | Haiku 5.5 medium | Sonnet 5.5 low | Opus 5.5 low |
+| `visual-check` | `gemini-4-neon-medium` | Opus 5.5 low | Opus 5.5 high |
+| `feature-review` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
+| `code-review` | Haiku 5.5 medium | Sonnet 5.5 medium | Opus 5.5 high |
+| `security-review` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
+| `research` | `gemini-helium-high` | `gemini-4-neon-high` | Opus 5.5 low |
+| `survey` | Haiku 5.5 high | Sonnet 5.5 medium | Opus 5.5 low |
 | `creative-writing` | `gemini-4-neon-high` | Opus 5.5 medium | Opus 5.5 high |
 | `storyboard` | Sonnet 5.6 medium | `gemini-4-neon-high` | Opus 5.6 high |
 | `audio` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
 | `asset-3d` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
 | `vgac` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
-| `debugging` | Sonnet 5.6 low | Sonnet 5.6 medium | Opus 5.6 xhigh |
-| `ui` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
-| `e2e` | Haiku 5.5 high | Sonnet 5.6 medium | Opus 5.6 high |
-| `migration` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
-| `dependency` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
-| `unity-scene` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
-| `unity-editor` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
-| `build-config` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.6 high |
-| `balance` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
-| `copy` | Haiku 5.5 medium | Sonnet 5.6 medium | Opus 5.5 medium |
-| `integration-check` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
-| `playtest` | Sonnet 5.6 medium | Opus 5.6 medium | Opus 5.6 high |
-| `scene-check` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
-| `pillar-review` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
-| `triage` | Sonnet 5.6 medium | Opus 5.6 low | Opus 5.6 high |
+| `debugging` | Sonnet 5.5 low | Sonnet 5.5 medium | Opus 5.5 xhigh |
+| `ui` | Haiku 5.5 high | Sonnet 5.5 medium | Opus 5.5 high |
+| `e2e` | Haiku 5.5 high | Sonnet 5.5 medium | Opus 5.5 high |
+| `migration` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
+| `dependency` | Haiku 5.5 medium | Sonnet 5.5 medium | Opus 5.5 high |
+| `unity-scene` | Sonnet 5.5 medium | Opus 5.5 medium | Opus 5.5 high |
+| `unity-editor` | Sonnet 5.5 medium | Opus 5.5 medium | Opus 5.5 high |
+| `build-config` | Haiku 5.5 medium | Sonnet 5.5 medium | Opus 5.5 high |
+| `balance` | Sonnet 5.5 medium | Opus 5.5 medium | Opus 5.5 high |
+| `copy` | Haiku 5.5 medium | Sonnet 5.5 medium | Opus 5.5 medium |
+| `integration-check` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
+| `playtest` | Sonnet 5.5 medium | Opus 5.5 medium | Opus 5.5 high |
+| `scene-check` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
+| `pillar-review` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
+| `triage` | Sonnet 5.5 medium | Opus 5.5 low | Opus 5.5 high |
 
-The orchestrator uses Opus 5.6 medium, and the optimizer uses the same as the orchestrator. The reviewer uses
-Sonnet 5.6 medium. The Explore and Brief planning stages use Sonnet 5.6 medium, and every other stage uses
-Opus 5.6 medium. The main reasons:
+The orchestrator uses Opus 5.5 medium, and the optimizer uses the same as the orchestrator. The reviewer uses
+Sonnet 5.5 medium. The Explore and Brief planning stages use Sonnet 5.5 medium, and every other stage uses
+Opus 5.5 medium. Art, 3D and music work (`storyboard`, `audio`, `asset-3d` and `vgac`) uses Opus and Sonnet
+5.6; everything else uses 5.5. The main reasons:
 
 - Haiku 5.5 does small, clearly described work for a fraction of the price. It is weaker when the problem is
   described incompletely, so debugging, design and other judgment work starts on Sonnet.
-- Opus 5.6 at low effort scored above Sonnet 5.6 at high effort for about the same cost, so the step up from
+- Opus 5.5 at low effort scored above Sonnet 5.5 at high effort for about the same cost, so the step up from
   Sonnet at medium is to Opus, not to more effort on Sonnet.
 - `xhigh` is kept for the top tier of `design` and `debugging`. Nothing uses `max`: it cost several times
   more for a small gain.
@@ -767,6 +768,7 @@ Each task type takes these as `task_types.<type>.<field>`. Settings, **Task type
 | `produces` | `"report"` on report types | `report`: the session reads and reports. It changes no files and is never merged |
 | `report_commands` | per type | Commands a report session may run, such as the look and browse helpers |
 | `allow_commands` | per type | Commands this type may run, written as the guard's patterns. Set on the ui, e2e, dependency and unity-editor types |
+| `web` | `true` on research | `true`: sessions of the type may use the web tools their CLI offers. The guard refuses them to every other type. On Claude Code the type gets web search and page reading while the guard is on, unless its own `tools` leaves them out |
 | `plan_needs` | per type | What the project must have for the planner to offer the type: `unity_project`, `tool:<name>` or `skill:<name>` |
 | `plan_notes` | built-in text | Notes the planner reads before it writes an item of the type |
 | `brief` | built-in text on some types | Text added to each brief of the type |

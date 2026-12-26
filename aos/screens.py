@@ -362,20 +362,23 @@ class ScreensMixin:
         if going:
             return {"id": going["id"], "title": going["title"], "status": going["status"], "waits": []}
         rows, newest = {}, {}
-        for r in self.store.query("SELECT id, parent_id, status, depends_on FROM work_items ORDER BY id"):
+        for r in self.store.query("SELECT id, parent_id, status, depends_on, undelivered FROM work_items ORDER BY id"):
             rows[r["id"]] = r
             if r["parent_id"]:
                 newest[r["parent_id"]] = r["id"]             # the last attempt that took this one over
+
+        def done(row):
+            return row["status"] in DEP_DONE and not row["undelivered"]
 
         def waits(item):
             """The items it still waits for, each read as the attempt that decides it."""
             out = []
             for d in item["depends_on"]:
                 seen = set()
-                while d in rows and d not in seen and rows[d]["status"] not in DEP_DONE and d in newest:
+                while d in rows and d not in seen and not done(rows[d]) and d in newest:
                     seen.add(d)
                     d = newest[d]
-                if d in rows and rows[d]["status"] not in DEP_DONE and d not in out:
+                if d in rows and not done(rows[d]) and d not in out:
                     out.append(d)
             return out
 
