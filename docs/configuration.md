@@ -564,6 +564,7 @@ part of the gated `guard` block, so a repo's own config cannot raise it until yo
 | `tools.unity.exclusive` | `true` | One Unity run at a time per project folder |
 | `tools.unity.cpu`, `tools.unity.ram_gb`, `tools.unity.vram_gb` | `4`, `8.0`, `2.0` | What one Unity run reserves while it runs |
 | `tools.unity.timeout_minutes` | `45` | Minutes one Unity run may take |
+| `tools.unity.lanes` | `1` | Unity lanes: copies of the project that `unity-editor` items and the play checks run in at the same time, one item each (1 to 4). Each copy keeps its own Library, so it costs disk the size of one project copy and one import the first time (copied from the first lane when Unity does not have it open). File locks still apply, so items that share files still take turns. Settings, Unity, Unity lanes |
 | `tools.unity.seed_library` | `false` | Headless runs copy the main checkout's Library into the integration worktree once, instead of importing the project from scratch. Unity lanes copy it on their first run in any case. It can be many GB |
 | `tools.blender.enabled` | `true` | Lets checks run Blender headless |
 | `tools.blender.where` | `"anywhere"` | Where Blender may run. `anywhere`: item checks too. `batch`: only in the integration worktree |
@@ -760,7 +761,7 @@ Each task type takes these as `task_types.<type>.<field>`. Settings, **Task type
 | `cpu`, `ram_gb`, `vram_gb` | `1`, `1.0`, `0` for most types | What one session of the type reserves while it runs, until AOS has measured its real use. Docs, trivial and asset-3d reserve more; the Unity types reserve 4 CPUs and 8 GB |
 | `max_running` | not set | The most sessions of the type running at once. Set on a few types, such as migration, audio and vgac |
 | `timeout_minutes` | not set | Minutes a session of the type may run, in place of `limits.session_timeout_minutes`. Set on the Unity types and vgac |
-| `lane` | not set | `true`: the type works in one persistent worktree of its own, so Unity imports the project once. A name shares another type's lane: the Unity check types share `unity-editor`'s |
+| `lane` | not set | `true`: the type works in a persistent worktree of its own (one per lane, `tools.unity.lanes`), so Unity imports the project once per lane. A name shares another type's lane: the Unity check types share `unity-editor`'s |
 | `needs_tool` | not set (`unity` on the Unity types) | A tool from `tools` the type needs. While it is not found, its items wait |
 | `needs_service` | `{"name": "VGAC"}` on vgac | A local service the type needs. Its health address comes from `vgac.url`. Items wait until it answers |
 | `max_pending_builds` | `6` on vgac | The most builds from waiting VGAC items. Further ones wait |

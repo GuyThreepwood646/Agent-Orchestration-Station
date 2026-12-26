@@ -60,10 +60,14 @@ class PlanLifeMixin:
     def _life_build_note(self):
         """Where the built game is, as a sentence for the epic card, when the Unity lane has a Builds folder; else nothing."""
         try:
-            path = os.path.join(self.cfg.worktree_root, "_lane-unity-editor", self.tools.unity_project() or "", "Builds")
+            rel = self.tools.unity_project() or ""
+            paths = [os.path.join(f, rel, "Builds") for f in self.lane_folders("unity-editor")]
         except Exception:                               # noqa: BLE001  (no Unity project, no lane)
             return ""
-        return f". The built game is in {path}" if os.path.isdir(path) else ""
+        built = [p for p in paths if os.path.isdir(p)]
+        if not built:
+            return ""
+        return f". The built game is in {max(built, key=os.path.getmtime)}"   # the newest, with several lanes
 
     def _life_blocking(self, eid):
         return [m for m in self.matters() if m["blocking"] and m["state"] == "open" and m["due"] in ("design", "launch", eid)]

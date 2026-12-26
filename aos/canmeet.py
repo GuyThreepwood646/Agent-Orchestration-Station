@@ -395,6 +395,8 @@ class CanMeetMixin:
     def consult_problems(self, got, item):
         """Problem lines for a consult's reply that writes items or changes this one's pass mark."""
         action = str(got.get("action", ""))
+        if action == "first":
+            return self.first_problems(got, item)
         if action in ("split", "add_items"):
             return self.cannot_meet_plan(got.get("items"), item)
         if action not in ("rewrite", "widen", "keep", "retry"):
@@ -578,17 +580,7 @@ class CanMeetMixin:
 
     def _may_wait_for(self, item, d):
         """Whether item can be made to wait for item d: d is there and does not itself wait for item."""
-        if d in item["depends_on"] or not self.store.get("work_items", d) or self._root_of(d, item["id"]):
-            return False
-        todo, seen = [d], set()
-        while todo:
-            x = todo.pop()
-            row = self.store.get("work_items", x) if x not in seen else None
-            seen.add(x)
-            if row and self._root_of(item["id"], x):
-                return False
-            todo += (row or {}).get("depends_on") or []
-        return True
+        return d not in item["depends_on"] and bool(self.store.get("work_items", d)) and not self._waits_on(d, item)
 
 
 def _numbers(raw):

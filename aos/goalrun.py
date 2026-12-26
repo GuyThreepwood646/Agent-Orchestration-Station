@@ -114,7 +114,7 @@ def _same_epic(a, b):
 def _stuck_wait(why):
     """A queued item's waiting reason that free session slots cannot fix: its own chain, a lane, its type's
     cap or files another item holds. Other reasons (provider or session limits, resources) mean busy slots."""
-    return why.startswith("waits for") or " lane is in use" in why or " items run " in why or " is held by #" in why
+    return why.startswith("waits for") or " lane is in use" in why or " lanes are in use (" in why or " items run " in why or " is held by #" in why
 
 
 # Work without me, with nothing left to do: AOS asks the orchestrator for the project's next work.

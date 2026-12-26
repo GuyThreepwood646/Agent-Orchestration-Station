@@ -155,21 +155,11 @@ class Sheet:
         return ("A" if c["writes"] else "R") + "".join(" + " + e for e in extra)
 
     def _loose(self, names):
-        """Notes on tiers the guard does not reach."""
-        no_guard, no_tools = [], []
-        for n in names:
-            for t, r in (self.types[n].get("tiers") or {}).items():
-                p = r.get("provider")
-                if self.text(p):
-                    no_tools.append(f"{n}/{t}")
-                elif not self.hooked(p):
-                    no_guard.append(f"{n}/{t}")
-        out = []
-        if no_tools:
-            out.append("These tiers only write text and run no command at all: " + ", ".join(no_tools) + ".")
-        if no_guard:
-            out.append("On these tiers the limits are in the brief only, no guard holds them: " + ", ".join(no_guard) + ".")
-        return out
+        """Tiers that run no command at all. Tiers whose limits only the brief holds are not named: the planner cannot
+        act on that, and the list would grow with every tier."""
+        no_tools = [f"{n}/{t}" for n in names for t, r in (self.types[n].get("tiers") or {}).items()
+                    if self.text(r.get("provider"))]
+        return ["These tiers only write text and run no command at all: " + ", ".join(no_tools) + "."] if no_tools else []
 
     def _unity_here(self):
         """Whether this project gives Unity work to any type: a plain project's sheet names no game engine."""
@@ -215,8 +205,7 @@ class Sheet:
             groups.setdefault(self._what(n), []).append(n)
         order = sorted(groups, key=lambda w: (w[0], w != w[0]))
         lines = ["## What each task type may do",
-                 "Made from the settings that enforce it. What a type's line does not name it may NOT do: give that work "
-                 "to a type that may.",
+                 "What a type's line does not name it may NOT do: give that work to a type that may.",
                  "Every type reads the repository and git history. None commits, pushes, downloads, installs programs or "
                  "runs the full test suite (the coordinator does).", *self._letters()]
         if self._unity_here():

@@ -355,6 +355,33 @@ def save_state(state_path, sid, key, pre, post, code, saved, args, clean):
         pass
 
 
+def _open_in_unity(library):
+    """Whether a Unity editor has the project of this Library open: Unity holds Temp/UnityLockfile while it runs."""
+    return os.path.exists(os.path.join(os.path.dirname(library), "Temp", "UnityLockfile"))
+
+
+def seed_library(seeds, lib):
+    """Copy a Library into a lane that has none, from the first of seeds (os.pathsep-separated) that exists and
+    has no editor open on it. A copy that an editor started on part way through is dropped, since its database
+    may be torn; Unity then imports from scratch, which is only slower."""
+    if os.path.isdir(lib):
+        return
+    for seed in [p for p in (seeds or "").split(os.pathsep) if p]:
+        if not os.path.isdir(seed) or _open_in_unity(seed):
+            continue
+        print(f"First run in this lane: copying the Unity Library from {seed} (once; this can take a while).", flush=True)
+        try:
+            shutil.copytree(seed, lib, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"), dirs_exist_ok=True)
+        except (OSError, shutil.Error) as e:
+            print(f"The copy failed ({e}); Unity imports the project instead.", flush=True)
+            shutil.rmtree(lib, ignore_errors=True)
+            return
+        if _open_in_unity(seed):
+            print("Unity opened the source project during the copy; dropping it so Unity imports instead.", flush=True)
+            shutil.rmtree(lib, ignore_errors=True)
+        return
+
+
 def main(argv):
     exe = os.environ.get("AOS_UNITY_EXE", "")
     project = os.environ.get("AOS_UNITY_PROJECT", "")
@@ -419,11 +446,7 @@ def main(argv):
         args[at] = "AosThenRunner.Run"
         args += [x for n in names for x in ("-aosThen", n)]
     remove_runner(project)                     # a leftover of a killed run
-    seed = os.environ.get("AOS_UNITY_SEED_FROM", "")
-    lib = os.path.join(project, "Library")
-    if seed and os.path.isdir(seed) and not os.path.isdir(lib):
-        print(f"First run in this lane: copying the Unity Library from {seed} (once; this can take a while).", flush=True)
-        shutil.copytree(seed, lib, ignore=shutil.ignore_patterns("*.lock", "ShaderCache", "Bee"), dirs_exist_ok=True)
+    seed_library(os.environ.get("AOS_UNITY_SEED_FROM", ""), os.path.join(project, "Library"))
     graphics = os.environ.get("AOS_UNITY_GRAPHICS") == "1"
     sid = os.environ.get("AOS_SESSION_ID", "")
     key = run_key(project, exe, graphics, args + ["--no-quit"] * no_quit)

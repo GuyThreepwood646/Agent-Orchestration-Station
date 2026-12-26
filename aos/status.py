@@ -69,8 +69,8 @@ EXPECTED_CHANGES = {
     "ready": ("running", "review", "needs_input", "merging"),
     # _run_batch takes ready items into a batch
     "merging": ("ready",),
-    # the session asks you (running); a consult asks you (any item in flight)
-    "needs_input": ("running",) + _CANCELLABLE,
+    # the session asks you (running); a consult asks you (any item in flight, or one a review sent back)
+    "needs_input": ("running", "sent_back") + _CANCELLABLE,
     # the session starts VGAC builds and waits on them (running)
     "waiting_vgac": ("running",),
     # a batch leaves the item held (merging)
