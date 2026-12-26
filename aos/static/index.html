@@ -4128,7 +4128,7 @@ function loadCfgForms() {
   $("#remNote").textContent = c.local_mode ? "Off in Local Mode" : "";
   const ch = c.chapters || {}, rc = c.records || {}, rb = rc.budgets || {};
   $("#chMode").value = ch.mode || ""; $("#chEpic").value = ch.epic || "";
-  $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 150000;
+  $("#chWeight").value = ch.trigger_weight ?? 15; $("#chCost").value = ch.cost_limit ?? 300000;
   $("#chHeavy").value = (ch.heavy_types || []).join(", ");
   const gr = c.goal_runs || {};
   $("#grOn").checked = gr.enabled !== false; $("#grCheck").checked = gr.goal_check !== false; $("#grWaves").value = gr.max_waves ?? 30;

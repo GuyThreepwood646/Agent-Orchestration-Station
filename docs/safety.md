@@ -214,6 +214,9 @@ whole command exactly. With `guard.shell` off, only `guard.allow_commands` run. 
 command anyway, Needs you (or Telegram) offers "Allow ... and continue" or "Don't allow", and the
 session carries on where it stopped.
 
+The orchestrator's file reads also have a size limit (`guard.orchestrator_read_chars`), to keep its conversation
+small. This is about cost, not safety: it may read any file in parts.
+
 Claude Code sessions may also open AOS's `reports`, `records`, `evidence`, `answers` and `briefs` folders under
 `.aos` with their file tools, for reading only, because a brief may name a file there. The rest of `.aos` (the
 settings and the guard's files) gets no such rule. Antigravity sessions get none, so the planner copies the

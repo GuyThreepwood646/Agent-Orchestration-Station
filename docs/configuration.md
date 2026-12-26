@@ -335,7 +335,7 @@ Chapters are the orchestrator's conversations. A new chapter starts when a new o
 | `chapters.mode` | `""` | How a new orchestrator takes over: `epics` (a new chapter per epic you name), `goals` (per goal you plan), or `auto` (AOS decides). Blank: not asked yet, so AOS decides and asks you in Needs you |
 | `chapters.trigger_weight` | `15` | In `auto` mode, the merged weight that ends a chapter. An item counts 1, or 2 when its type is in `chapters.heavy_types` or it took more than one round |
 | `chapters.heavy_types` | `[]` | Task types that count double toward `trigger_weight` |
-| `chapters.cost_limit` | `150000` | Input tokens in the conversation's last call above which the chapter ends, in any mode, since each call re-reads it all |
+| `chapters.cost_limit` | `300000` | Input tokens in the conversation's last call above which the chapter ends, in any mode, since each call re-reads it all |
 
 Records and plan prompts. The records folder has a size budget per file, in characters (see
 [Orchestrators, chapters and records](how-it-works.md#orchestrators-chapters-and-records)):
@@ -738,6 +738,7 @@ Housekeeping runs hourly:
 | `guard.allow_commands` | the built-in list | Commands a session may run without asking when shell is off. "Allow" on a refused command in Needs you adds to it. See [Safety](safety.md) |
 | `guard.deny_commands` | the built-in list | Commands no session may run: installs, downloads, Unity, system changes, `gh`, `ssh` and `scp`. See [Safety](safety.md) |
 | `guard.protect` | the built-in list | Paths a work item may not change: `.git`, `.aos`, Claude's settings, hooks, skills and agents, and `.mcp.json`. A change to one never merges on its own. See [Safety](safety.md) |
+| `guard.orchestrator_read_chars` | `20000` | The most characters one file read may bring into the orchestrator's conversation (Claude Code), since every later call reads them again. A larger file is searched, or read in parts. Logs, evidence files and `.aos/guidance.md` are held to 8,000. `0`: no limit |
 | `guard.revert_generated` | `[".vscode/settings.json"]` | Files that tools rewrite by themselves. Before a session's work is committed, they are put back as on the base branch, unless the item claims them |
 | `skill_dir` | `"aos:model-router"` | No effect: no plan, brief or review reads this folder. The planner's routing rules are built into AOS. Kept for existing config files |
 | `training_doc` | `""` | The project's orchestrator training document. Empty: `.aos\records\RULES.md` if it exists, else `.aos\TRAINING.md`. Its "Briefs" section goes into every implementer brief |

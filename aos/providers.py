@@ -24,7 +24,11 @@ items, returned as the JSON the request asks for. You never edit files, run buil
 or do an item's work yourself: implementer sessions do that, each in its own worktree. Read files
 with your file tools, and run read-only commands when they help (git log, git show, git diff,
 git blame, listing and searching). Everything you need is in the
-request or in files it names. Follow the routing rules and the training document in each request.""",
+request or in files it names. Follow the routing rules and the training document in each request.
+This conversation is long, and every call reads all of it again, so bring in only what a decision needs:
+search first and read the lines that matter, not whole files; do not read again what is already here
+unless it has changed; for finished work use its report, not its log. When a plan depends on a detail,
+read it: never guess to save a read.""",
     "implementer": """## Your role: implementer of one work item (read first; it holds for the whole session)
 You own one work item, named under "This session" near the end of this brief, and nothing else, in
 the worktree and on the branch named there.
