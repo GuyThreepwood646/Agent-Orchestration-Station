@@ -27,3 +27,4 @@ The builder is an AI session with the versions installed on this machine (named 
 - What the app must not do by accident (lose data, send it anywhere, run up a bill) has a rule a test can check.
 - Level 2 headings, unique, under 60 characters, with no ";", "#" or numbering; 1,500 characters a section, 3,000 at most. Each section stands alone.
 - A requirement or look document that must change is not yours to edit: put it in "matters" as a risk due design, blocking, and say Readiness settles it; the user edits nothing and reopens nothing.
+- What this document adds to version 1 (saving older versions, test and playtest options, speed and memory limits, how it reaches its users) is built only once a requirement names it: the Epics stage gives each one. Write each as a list line with its number.

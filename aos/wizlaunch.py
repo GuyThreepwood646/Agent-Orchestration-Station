@@ -607,7 +607,7 @@ class LaunchMixin:
         items = [it for _, _, it in self._plan_items(sorted(plans))]
         if any(it["status"] in IN_FLIGHT and not it["archived"] for it in items):
             return "building"
-        return "done" if any(it["status"] in DEP_DONE for it in items) else "stuck"
+        return "done" if any(it["status"] in DEP_DONE and not it["undelivered"] for it in items) else "stuck"
 
     # ---------------------------------------------------------------- hooks in goalrun.py
     def _epic_of(self, goal, followup=None):

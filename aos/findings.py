@@ -19,7 +19,7 @@ import re
 import threading
 import time
 
-from .status import FINAL_ITEM
+from .status import DEP_DONE, FINAL_ITEM
 
 KV = "findings_dismissed"
 TAG = re.compile(r"^\W*(FINDING|IDEA)\s*:\s*(.+?)\s*$", re.M | re.I)
@@ -275,7 +275,7 @@ class FindingsMixin:
             return False
 
         # First: a check a run saw fail is surer than a line a session noted.
-        out = land + self.check_findings(later, dismissed)
+        out = land + self.not_delivered(dismissed) + self.check_findings(later, dismissed)
         for r in rows:
             text = r["review"] or ""
             if r["status"] in ("merged", "no_changes"):
@@ -291,6 +291,21 @@ class FindingsMixin:
                 first = next((l.strip(" *#-") for l in text.splitlines() if l.strip()), "")[:200]
                 out.append({"id": str(r["id"]), "kind": "REPORT", "item": r["id"],
                             "text": f"{r['title'][:100]} ({r['task_type']}): {first}"})
+        return out
+
+    def not_delivered(self, dismissed):
+        """Items that ended without all of their work because it could not be done, as findings, until an item made after
+        one ended names it, it is tried again, or a plan dismisses it."""
+        out = []
+        for r in self.store.query(f"SELECT id, title, ended, undelivered FROM work_items WHERE status IN {DEP_DONE} "
+                                  "AND undelivered<>'' ORDER BY id DESC LIMIT 100"):
+            newer = self.store.query("SELECT title, description, parent_id FROM work_items WHERE id > ? AND status<>'cancelled' "
+                                     "AND (parent_id=? OR created > ?)", (r["id"], r["id"], r["ended"] or 0))
+            if str(r["id"]) not in dismissed and not any(
+                    w["parent_id"] == r["id"] or re.search(rf"#{r['id']}\b", f"{w['title']}\n{w['description'] or ''}")
+                    for w in newer):
+                out.append({"id": str(r["id"]), "kind": "NOT DELIVERED", "item": r["id"],
+                            "text": f"{r['title'][:80]}: {' '.join(r['undelivered'].split())}"})
         return out
 
     def findings_section(self):

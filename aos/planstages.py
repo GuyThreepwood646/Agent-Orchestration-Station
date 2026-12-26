@@ -32,7 +32,7 @@ QUICK_LEAVES_OUT = {PRODUCT: ("Users and needs", "Measures", "Controls and camer
 STAGE_LIMIT = 6000          # characters of a stage's instructions
 TOPICS_LIMIT = 3000         # characters of the topic blocks together
 
-_OPUS, _SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
+_OPUS, _SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 
 
 def _stage(label, needs, depths, writes, reads=(), refs=(), default=_OPUS, turns=15, optional=False, critic=(), **more):
@@ -47,6 +47,8 @@ def _stage(label, needs, depths, writes, reads=(), refs=(), default=_OPUS, turns
 _GENRE = "gds/game-types/{genre}.md"
 _STORY = "gds/narrative-template.md"
 _PLAN_DOCS = (PRODUCT, UX, ARCHITECTURE)
+# Every document that says what version 1 has: where a requirement can be missing.
+_EVERY = {"app": (BRIEF,) + _PLAN_DOCS + (UI_GUIDE,), "game": (BRIEF, DESIGN_BRIEF) + _PLAN_DOCS + (ART_BIBLE,)}
 
 # In the order the stages are done. "after_launch" rows are not part of the strip of stages.
 STAGES = {
@@ -68,11 +70,12 @@ STAGES = {
     "technical": _stage("Technical", ("product", "look"), _FULL, (ARCHITECTURE,), reads=(BRIEF, PRODUCT, UX),
                         refs={"app": ("bmod/rubric-architecture.md",), "game": ("gds/unity-engine.md",)},
                         critic=("thorough",)),
-    "epics": _stage("Epics", ("product", "technical"), _FULL, (EPICS,), reads=_PLAN_DOCS,
+    # Epics also writes the product file: its coverage pass gives a requirement to whatever another document promises.
+    "epics": _stage("Epics", ("product", "technical"), _FULL, (EPICS, PRODUCT), reads=_EVERY,
                     refs=("bmod/epic-sizing-and-inception.md",), turns=10),
     "ready": _stage("Readiness", ("epics",), _FULL, (), turns=5, critic=_FULL,
-                    reads={"app": (BRIEF,) + _PLAN_DOCS + (EPICS,), "game": (BRIEF, DESIGN_BRIEF) + _PLAN_DOCS + (EPICS,)}),
-    "epic": _stage("Next epic", ("epics",), DEPTHS, (EPICS,), reads=_PLAN_DOCS, turns=5, after_launch=True),
+                    reads={p: docs + (EPICS,) for p, docs in _EVERY.items()}),
+    "epic": _stage("Next epic", ("epics",), DEPTHS, (EPICS,), reads=_EVERY, turns=5, after_launch=True),
     "change": _stage("Change the plan", (), DEPTHS, (), reads=_PLAN_DOCS + (EPICS,), turns=10, after_launch=True),
 }
 

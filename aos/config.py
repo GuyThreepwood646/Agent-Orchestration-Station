@@ -705,7 +705,7 @@ DEFAULTS = {
     # Plans have no cap. consult_model: blank keeps every consult in the chapter's conversation; a model
     # name (on the orchestrator's provider) runs the consults that need no plan history (a stuck review,
     # scope creep) as fresh calls on it.
-    "orchestrator": {"provider": "claude", "model": "claude-opus-5-6", "max_turns": 15, "consult_model": ""},
+    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5", "max_turns": 15, "consult_model": ""},
     # When a new orchestrator takes over (a new chapter). mode: "epics" (a new chapter per epic you name),
     # "goals" (per goal you plan), "auto" (AOS decides), or "" (not asked yet: AOS decides and asks in Needs
     # you). trigger_weight: in auto mode, the merged-item weight that ends a chapter (an item counts 1, or
@@ -744,14 +744,14 @@ DEFAULTS = {
     # types that count as rework (or any item naming the merged item as #id). reference_prices: USD per million
     # tokens {input, cache_read, cache_write, output} by "provider/model", "provider/*" or "*", used only to
     # estimate sessions a provider did not price.
-    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-6", "hours": 720,
+    "optimizer": {"same_as_orchestrator": True, "provider": "claude", "model": "claude-opus-5-5", "hours": 720,
                   "rework_days": 7, "rework_types": ["bugfix", "debugging"], "reference_prices": {},
                   # auto: off by default. When on, the optimizer starts by itself after auto_after_items items
                   # have landed since its last analysis, and each suggestion becomes a card the owner applies or declines.
                   "auto": False, "auto_after_items": 100},
     # Reads each finished item's diff against its pass mark before it may merge. Reviewing needs
     # more than the cheapest tier (model-router skill, review-and-trials.md).
-    "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-6",
+    "review": {"enabled": True, "provider": "claude", "model": "claude-sonnet-5-5",
                # Attempts at one tier before the next attempt moves up a tier (skill section 9).
                "max_rounds_per_tier": 3,
                # Only send-backs of these kinds (the reviewer's "kind") count toward that move: a bigger
@@ -782,62 +782,62 @@ DEFAULTS = {
         "feature":  {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "New behaviour across a few files",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         "bugfix":   {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Fix a defect with a known reproduction",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         "tests":    {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Write or extend automated tests",
                      "tiers": {"cheap": {"provider": "antigravity", "model": "gemini-4-neon-low"},
                                "mid": {"provider": "antigravity", "model": "gemini-4-neon-high"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         "refactor": {"default_tier": "cheap", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Restructure code without changing behaviour",
                      "tiers": {"cheap": {"provider": "antigravity", "model": "gemini-4-carbon-low"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         "design":   {"default_tier": "mid", "cpu": 1, "ram_gb": 1.0, "vram_gb": 0,
                      "about": "Interfaces, designs and test oracles that later work is judged by",
-                     "tiers": {"cheap": {"provider": "claude", "model": "claude-sonnet-5-6"},
-                               "mid": {"provider": "claude", "model": "claude-opus-5-6"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                     "tiers": {"cheap": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "mid": {"provider": "claude", "model": "claude-opus-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         "docs":     {"default_tier": "cheap", "cpu": 2, "ram_gb": 2.0, "vram_gb": 0,
                      "about": "Comments, READMEs, small text-only edits",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         "trivial":  {"default_tier": "cheap", "cpu": 2, "ram_gb": 2.0, "vram_gb": 0,
                      "about": "One-file mechanical change",
                      "tiers": {"cheap": {"provider": "claude", "model": "claude-haiku-5-5"},
-                               "mid": {"provider": "claude", "model": "claude-sonnet-5-6"},
-                               "top": {"provider": "claude", "model": "claude-opus-5-6"}}},
+                               "mid": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                               "top": {"provider": "claude", "model": "claude-opus-5-5"}}},
         # Report types read and report; they change no files and are never merged.
-        "visual-check":     _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "visual-check":     _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about="Judge screenshots, renders or images against a written checklist; never by their maker",
                                 report_commands=[LOOK_HELPER, BROWSE_HELPER]),
-        "feature-review":   _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "feature-review":   _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about="Does a finished feature meet its design and player intent",
                                 report_commands=[LOOK_HELPER, BROWSE_HELPER]),
-        "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
+        "code-review":      _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
                                 about="Audit one small area for defects, with file:line citations"),
-        "security-review":  _tt("mid", "claude-sonnet-5-6", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
+        "security-review":  _tt("mid", "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
                                 about="Read-only check of what a wave added: every entry point, who may call it "
                                       "and what is checked; findings with file:line and a named caller",
                                 brief=SECURITY_REVIEW_BRIEF,
                                 plan_notes="once at the end of a goal that adds sign-in, roles, payments, uploads, "
                                            "user content shown to others or a new outside call: depends on the "
                                            "items that built them and names their files."),
-        "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-6",
-                                report=True, about="Look things up and report, with sources"),
+        "research":         _tt("cheap", "claude-haiku-5-5", ("antigravity", "gemini-4-neon-medium"), "claude-sonnet-5-5",
+                                report=True, web=True, about="Look things up and report, with sources"),
         # The project survey (aos/survey.py): the agent changes no files; its final report is the PROJECT.md
         # text, which the engine checks and writes into .aos/records/PROJECT.md.
-        "survey":           _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", report=True,
+        "survey":           _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", report=True,
                                 about="Maps the project's layout, commands, conventions, guidance files and "
                                       "contracts into PROJECT.md"),
-        "creative-writing": _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6",
+        "creative-writing": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Story, dialogue, lore and other prose, in the project's voice"),
         "storyboard":       _tt("cheap", "claude-sonnet-5-6", ("antigravity", "gemini-4-neon-high"), "claude-opus-5-6",
                                 about="Shot lists and boards; the mid tier can generate frame images"),
@@ -862,30 +862,30 @@ DEFAULTS = {
                                 brief=VGAC_BRIEF,
                                 # VGAC imports into the Unity project, through the VGAC skill.
                                 plan_notes=VGAC_PLAN_NOTES, plan_needs=["unity_project", "skill:vgac-unity-assets"]),
-        "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+        "debugging":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Find and fix the cause of a failure that is not yet understood",
                                 brief=DEBUGGING_BRIEF, plan_notes=DEBUGGING_PLAN_NOTES),
-        "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+        "ui":               _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Screens and flows; follow with a visual-check item",
                                 allow_commands=[BROWSE_HELPER], plan_notes=UI_PLAN_NOTES),
         # Software and web types. A migration runs alone because numbers and order collide across worktrees.
-        "e2e":              _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+        "e2e":              _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Write or fix end-to-end tests that drive the running app in a browser; "
                                       "one user flow per item",
                                 allow_commands=[BROWSE_HELPER], plan_notes=E2E_PLAN_NOTES),
-        "migration":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+        "migration":        _tt("mid", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Database schema and data migrations; one migration per item",
                                 max_running=1, plan_notes=MIGRATION_PLAN_NOTES),
-        "dependency":       _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+        "dependency":       _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Add, upgrade or remove a package; the item claims the lockfiles it changes",
                                 allow_commands=list(DEPENDENCY_COMMANDS), plan_notes=DEPENDENCY_PLAN_NOTES),
-        "unity-scene":      _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6",
+        "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
                                       "compiled and checked later by the batch's headless Unity",
                                 plan_notes=UNITY_SCENE_PLAN_NOTES, plan_needs=["unity_project"]),
         # Work that only Unity itself can do runs in one persistent copy of the project (the lane), so it
         # does not import the whole project from scratch for every item.
-        "unity-editor":     _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", cpu=4, ram=8,
+        "unity-editor":     _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=4, ram=8,
                                 about="Work that needs Unity to run: editor generators and menus, prefabs and "
                                       "assets Unity must serialize, Addressables, imports, editor audits and tests",
                                 lane=True, max_running=1, needs_tool="unity", allow_commands=[UNITY_HELPER],
@@ -894,15 +894,15 @@ DEFAULTS = {
                                 # Editor code can render a camera to a picture. False: -nographics.
                                 graphics=True,
                                 plan_notes=UNITY_EDITOR_PLAN_NOTES, plan_needs=["unity_project"]),
-        "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+        "build-config":     _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
                                 about="Build scripts, CI, packages and project settings"),
-        "balance":          _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6",
+        "balance":          _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Numbers, tuning and simulations"),
-        "copy":             _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-sonnet-5-6",
+        "copy":             _tt("cheap", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5",
                                 about="UI text, labels and localization strings"),
         # Game checks (game-unity pack). The three that run the game share unity-editor's lane, so the
         # project's Library is imported once; they report and change no files.
-        "integration-check": _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "integration-check": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                  cpu=4, ram=8,
                                  about="Is what was built reachable in the running game: walks each feature's route "
                                        "from the boot scene in PlayMode and scans for code nothing uses",
@@ -911,7 +911,7 @@ DEFAULTS = {
                                  brief=PLAY_BRIEF + INTEGRATION_CHECK_BRIEF, plan_needs=["unity_project"],
                                  plan_notes="proves what a wave built is in the game. List the features to reach in "
                                             "the description."),
-        "playtest":         _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "playtest":         _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 cpu=4, ram=8,
                                 about="Plays timed journeys through the built game and judges fun, pacing and "
                                       "feedback against the design brief",
@@ -920,7 +920,7 @@ DEFAULTS = {
                                 brief=PLAY_BRIEF + PLAYTEST_BRIEF_KIT, plan_needs=["unity_project"],
                                 plan_notes="after gameplay work: depends on the items it plays. Say which loop steps "
                                            "and journeys to play."),
-        "scene-check":      _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "scene-check":      _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 cpu=4, ram=8,
                                 about="Judges scenes as the player sees them: scale against the player, composition, "
                                       "readability and mood",
@@ -929,17 +929,17 @@ DEFAULTS = {
                                 brief=PLAY_BRIEF + SCENE_CHECK_BRIEF, plan_needs=["unity_project"],
                                 plan_notes="after art or level work lands in a scene: name the scenes and places to "
                                            "capture."),
-        "pillar-review":    _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "pillar-review":    _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about="Checks the game against its pillars and tone from the play reports and changes",
                                 brief=PILLAR_REVIEW_BRIEF,
                                 plan_notes="once per epic, after its playtest and scene-check items."),
-        "triage":           _tt("mid", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", report=True,
+        "triage":           _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
                                 about="Merges check reports into one ranked fix list for the next wave",
                                 brief=TRIAGE_BRIEF,
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 31,         # 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 32,         # 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -989,7 +989,7 @@ DEFAULTS = {
     # that runs the model (empty: Claude Code, "claude -p"; a JSON list with {model}, prompt on stdin).
     # judge_model is for `look judge`, which weighs looks, not facts.
     # redirect_temp points each session's TEMP and TMP into its scratch folder, which is deleted after.
-    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-6", "max_edge": 1280, "cmd": [], "redirect_temp": True},
+    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True},
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
@@ -1214,7 +1214,7 @@ GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_se
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote", "needs_advice")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
-GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants")
+GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants", "web")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
 UNTRUSTED = ("This repository's .aos/config.json is not trusted yet, so AOS uses its own defaults for its "
              "commands and starts nothing. Trust it, or use AOS's defaults, from Needs you first.")
@@ -1531,6 +1531,32 @@ def _newer_claude_models(data):
                 vision[k] = CLAUDE_MODELS_V24.get(vision[k], vision[k])
 
 
+# Task types that make art, 3D assets or music: they keep Opus and Sonnet 5.6 (task_types_version 32).
+ART_TYPES = ("storyboard", "audio", "asset-3d", "vgac")
+CLAUDE_MODELS_V31 = {v: k for k, v in CLAUDE_MODELS_V24.items()}
+
+
+def _art_only_newer_models(data):
+    """task_types_version 32: Opus and Sonnet 5.6 go back to 5.5 everywhere in a saved config (the orchestrator,
+    reviewer, optimizer, planning stages, the picture judge, task types and saved loadouts) except the tiers of
+    ART_TYPES. The Settings list already holds both versions and is left as it is (a changed list is a gated key)."""
+    def walk(o, key=None):
+        if isinstance(o, list):
+            for x in o:
+                walk(x)
+        elif isinstance(o, dict):
+            if o.get("provider") == "claude" and isinstance(o.get("model"), str):
+                o["model"] = CLAUDE_MODELS_V31.get(o["model"], o["model"])
+            for k, x in o.items():
+                if key == "task_types" and k in ART_TYPES:
+                    continue
+                walk(x, k)
+    walk(data)
+    vision = data.get("vision")
+    if isinstance(vision, dict) and isinstance(vision.get("judge_model"), str):
+        vision["judge_model"] = CLAUDE_MODELS_V31.get(vision["judge_model"], vision["judge_model"])
+
+
 def _renew_briefs(data, version):
     """task_types_version 27: the scene check gives a fixed verdict line. 30: the playtest fills in the fun sheet.
     Each old block that a stored brief holds is swapped for the new one, and text the owner added around it stays;
@@ -1747,6 +1773,8 @@ class Config:
                 chs = self.data.get("chapters")
                 if isinstance(chs, dict) and chs.get("cost_limit") == 150000:
                     chs["cost_limit"] = 300000
+            if loaded_version < 32:         # Opus and Sonnet back to 5.5, except the art types
+                _art_only_newer_models(self.data)
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

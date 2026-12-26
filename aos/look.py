@@ -47,7 +47,7 @@ import time
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_MAX_EDGE = 1280
 # judge weighs looks, not facts, so it runs on a stronger model than check and ask.
-DEFAULT_JUDGE_MODEL = "claude-sonnet-5-6"
+DEFAULT_JUDGE_MODEL = "claude-sonnet-5-5"
 # A sheet's limits: more tiles or pixels than this and nothing on it can be made out.
 MAX_TILES = 48
 MAX_SHEET_EDGE = 4096

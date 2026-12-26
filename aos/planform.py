@@ -7,7 +7,7 @@ from . import planstages, projectdocs, survey
 from .planstages import ARCHITECTURE, ART_BIBLE, BRIEF, DESIGN_BRIEF, EPICS, PRODUCT, UI_GUIDE, UX
 
 # characters a document may have at most; (quick, otherwise)
-LIMITS = {BRIEF: (6000, 6000), PRODUCT: (8000, 24000), UX: (12000, 12000), UI_GUIDE: (3000, 3000),
+LIMITS = {BRIEF: (6000, 6000), PRODUCT: (8000, 32000), UX: (12000, 12000), UI_GUIDE: (3000, 3000),
           DESIGN_BRIEF: (3000, 3000), ART_BIBLE: (3000, 3000), ARCHITECTURE: (6000, 16000),
           EPICS: (12000, 12000), "docs/planning/decisions.md": (8000, 8000)}
 HEADING_BUDGETS = {PRODUCT: 600, UX: 400, UI_GUIDE: 300, ARCHITECTURE: 400}
@@ -17,6 +17,9 @@ SECTION_WARN, SECTION_MAX, HEADING_MAX = 1500, 3000, 60
 EPIC_LIMITS = (("name", 50), ("outcome", 150), ("in", 180), ("out", 110))
 READ_MAX, DONE_MIN, DONE_MAX, DONE_CHARS = 6, 2, 5, 90
 REQUIREMENTS_WARN, PASS_MIN = 12, 15
+# Product sections that need no requirement of their own: every other subject is built only through one.
+UNTESTED = ("summary", "users and needs", "measures", "not in version 1")
+COVERED_BY = ("epics", "quick", "ready")      # stages where a subject with no requirement is an error
 FIRST_PARAGRAPH, GOAL_MAX = 600, 1500          # engine.PLAN_GOAL_CAP and goalrun.GOAL_PASTE
 
 _OPEN = re.compile(r"^[ \t]*<!--\s*open\s*-->[ \t]*$", re.M)
@@ -260,6 +263,8 @@ def check(docs, path, depth, stage=None, approved=None):
         _check_text(doc, docs[doc], path, depth, stage, add)
     if PRODUCT in checked:
         _check_requirements(docs[PRODUCT], add)
+        if EPICS in docs:
+            _check_cover(docs[PRODUCT], "error" if stage in COVERED_BY else "warn", add)
     if EPICS in checked:
         _check_epics(docs, add)
     if ARCHITECTURE in checked:
@@ -272,7 +277,9 @@ def check(docs, path, depth, stage=None, approved=None):
             add("error", ARCHITECTURE, "Shared contracts", f"not a contract line: {line[:120]} (it needs the "
                 "form - kind | name | owner: x | used by: y | files: z | change: c, with kind one of "
                 f"{', '.join(survey.KINDS)} and change one of {', '.join(survey.CHANGES)})")
-    if stage == "change" and approved and PRODUCT in docs:
+    if stage == "epics" and approved and PRODUCT in docs:
+        _check_only_added(approved.get(PRODUCT, ""), docs[PRODUCT], add)
+    if stage in ("change", "epics") and approved and PRODUCT in docs:
         now = {r["id"]: r for r in requirements(docs[PRODUCT])}
         by_text = {r["text"]: r["id"] for r in now.values()}
         for old in requirements(approved.get(PRODUCT, "")):
@@ -309,7 +316,7 @@ def _check_text(doc, text, path, depth, stage, add):
         limit = limit[0 if depth == "quick" else 1]
         if len(text) > limit:
             # a plan often ends at its limit: a change after launch may go a quarter past it
-            grown = stage in ("change", "epic") and len(text) <= limit * 5 // 4
+            grown = (stage in ("change", "epic") or stage == "epics" and doc == PRODUCT) and len(text) <= limit * 5 // 4
             add("warn" if grown else size, doc, "", f"{len(text)} characters; the limit is {limit}")
     if doc not in LISTED:
         return
@@ -358,6 +365,26 @@ def _check_requirements(text, add):
             add("error", PRODUCT, where, f"{rid}: the pass mark is under {PASS_MIN} characters")
         elif _VAGUE.search(mark) and not re.search(r"\d", mark):
             add("warn", PRODUCT, where, f"{rid}: '{_VAGUE.search(mark).group(0)}' cannot be judged; say what is seen")
+
+
+def _check_cover(text, level, add):
+    """A subject of the product file with no requirement in it or its parts, and none that names it ("each line
+    under Content for version 1"): nothing in it is built."""
+    lines = list(_requirement_lines(text))
+    have = {where.lower() for line, where in lines}
+    said = "\n".join(line for line, _ in lines).lower()
+    for lv, name, _s, _e in projectdocs.headings(_bare(text)):
+        if lv == 2 and name.lower() not in UNTESTED and name.lower() not in have and name.lower() not in said:
+            add(level, PRODUCT, name, "no requirement names anything in this section, so none of it is built: "
+                "give each thing it promises a requirement that fails without it")
+
+
+def _check_only_added(old, new, add):
+    """The Epics stage adds requirement lines to the product file and changes nothing else in it."""
+    kept = {ln.strip() for ln in new.replace("\r\n", "\n").split("\n")}
+    for ln in str(old or "").replace("\r\n", "\n").split("\n"):
+        if ln.strip() and not _REQUIREMENT_LIKE.match(ln) and ln.strip() not in kept:
+            add("error", PRODUCT, "", f"this stage only adds requirements, but this line was changed or removed: {ln.strip()[:80]}")
 
 
 def _check_epics(docs, add):

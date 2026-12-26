@@ -9,13 +9,25 @@ import threading
 import time
 import zlib
 
-from .status import DEP_DONE
+from .status import ACCEPTED, DEP_DONE, gave_up
 
 KV = "deadlock"
 # A finished attempt with no later attempt that left its work undone: nothing will pick it up by itself.
 DEAD_END = {"failed": "failed", "conflict": "hit a merge conflict", "test_failed": "failed its tests",
             "sent_back": "was sent back"}
+
+
+def _could_not(row):
+    return "could not be done: " + " ".join(row["undelivered"].split())[:160]
+
+
 _scanning = threading.local()           # the engines this thread is scanning, so members do not recurse
+
+
+def left_to_ids(settled_by):
+    """The items (numbers) a condition is left to, but for those the orchestrator was already asked about."""
+    return tuple(int(s["with"].strip("# ")) for s in settled_by if s["by"] == "item" and not s.get("asked")
+                 and s["with"].strip("# ").isdigit())
 
 
 class DeadlockMixin:
@@ -28,8 +40,9 @@ class DeadlockMixin:
         the bottom of its chain ((role, id) when that item is another workspace member's; None for a missing
         dependency or a circle, which have no item to retry).
         One query and no more; the answer is kept while the items have not changed."""
-        rows = self.store.query("SELECT id, parent_id, status, depends_on, archived, depends_on_external "
-                                "FROM work_items")
+        rows = self.store.query("SELECT id, parent_id, status, depends_on, archived, depends_on_external, undelivered, "
+                                "CASE WHEN status='queued' AND settled_by LIKE '%\"item\"%' THEN settled_by END "
+                                "AS left_to FROM work_items")
         outside = self._dead_outside(rows)
         # Items the wizard's Hold cancelled are waited for, not dead, while their epic is planned again: while the
         # plan is made or put off, or its card asks the user (life.replan). Otherwise they are dead as any.
@@ -41,7 +54,11 @@ class DeadlockMixin:
         for r in rows:
             d = r["depends_on"]
             deps_of[r["id"]] = tuple(json.loads(d or "[]") if isinstance(d, str) else (d or ()))
-        key = (tuple((r["id"], r["parent_id"], r["status"], deps_of[r["id"]], r["archived"]) for r in rows),
+        # The items a queued one left a condition to, until the orchestrator was asked about them (then the item is
+        # held for the condition itself, see canmeet.py).
+        left_to = {r["id"]: left_to_ids(json.loads(r["left_to"])) for r in rows if r["left_to"]}
+        key = (tuple((r["id"], r["parent_id"], r["status"], deps_of[r["id"]], r["archived"], r["undelivered"],
+                      left_to.get(r["id"])) for r in rows),
                tuple(sorted(waiting)),
                frozenset(list(self.consulting)), tuple(sorted(outside.items())))
         hit = self.__dict__.get("_stuck_cache")
@@ -61,7 +78,7 @@ class DeadlockMixin:
                 i = kid.get(i)
             return out
 
-        merged_ids = {r["id"] for r in rows if r["status"] in DEP_DONE}
+        merged_ids = {r["id"] for r in rows if r["status"] in DEP_DONE and not r["undelivered"]}
 
         def satisfied(d):
             return any(i in merged_ids for i in chain(d))
@@ -93,8 +110,14 @@ class DeadlockMixin:
                     dead[x] = (f"waits for #{d}{via} was cancelled", last["id"])
                 elif last["status"] in DEAD_END and last["id"] not in self.consulting:
                     dead[x] = (f"waits for #{d}{via} {DEAD_END[last['status']]}", last["id"])
+                elif gave_up(last) and last["id"] not in self.consulting:
+                    dead[x] = (f"waits for #{d}{via} {_could_not(last)}", last["id"])
                 elif last["id"] in queued:
                     edges[x].append((d, last["id"]))
+            for d in left_to.get(x, ()):
+                last = latest(d)
+                if x not in dead and gave_up(last) and last["id"] not in self.consulting:
+                    dead[x] = (f"left a condition to #{last['id']}, which {_could_not(last)}", last["id"])
             if x not in dead and x in outside:
                 dead[x] = outside[x]
         # Items that wait on each other in a circle.
@@ -164,6 +187,9 @@ class DeadlockMixin:
                     via = f", whose latest attempt #{last['id']}" if last["id"] != d["item"] else ", which"
                     if last["status"] == "cancelled":
                         out[r["id"]] = (f"{wait}{via} was cancelled", (role, last["id"]))
+                        break
+                    if last["undelivered"] and last["status"] in ACCEPTED and last["id"] not in eng.consulting:
+                        out[r["id"]] = (f"{wait}{via} {_could_not(last)}", (role, last["id"]))
                         break
                     if last["status"] in DEAD_END and last["id"] not in eng.consulting:
                         out[r["id"]] = (f"{wait}{via} {DEAD_END[last['status']]}", (role, last["id"]))
@@ -294,8 +320,11 @@ class DeadlockMixin:
             path.insert(0, i)
             i = self.store.get("work_items", i["parent_id"]) if i["parent_id"] else None
         role = self.workspace_role()
-        lines = [f"{role + ' ' if role else ''}#{dead_id} ({dead['status']}) can never finish, and these queued items wait on it, so they "
-                 "can never start:"]
+        name = f"{role + ' ' if role else ''}#{dead_id}"
+        lines = [(f"{name} followed what it says for work that cannot be done, and left conditions of its pass mark open. What "
+                  f"stopped it: {dead['undelivered']}\nIts pass mark:\n{(dead['pass_mark'] or '')[:1500]}\nThese queued items wait on "
+                  "it, so they do not start:") if gave_up(dead) else
+                 f"{name} ({dead['status']}) can never finish, and these queued items wait on it, so they can never start:"]
         for eng, x in self._waiting_on(dead_id):
             it = eng.store.get("work_items", x)
             name = f"{eng.workspace_role()} #{x}" if eng.workspace_role() else f"#{x}"
@@ -343,6 +372,7 @@ class DeadlockMixin:
                     eng.store.update("work_items", x, **upd)
                     eng.log("item", f"#{x} no longer waits for #{dead}: the orchestrator dropped the dependency. "
                                     f"{reason[:150]}")
+                eng.keep_left_open(x, dead)
             return True
         if action == "drop":
             for eng, x in waiting:

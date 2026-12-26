@@ -163,8 +163,9 @@ def check(settings, data, offered=None):
 # reports and AOS's own records, on the date below; docs/configuration.md has the reasons. "sonnet medium" is
 # a Claude model and its effort; an Antigravity model's name already carries its level.
 RESEARCHED_ON = "2026-12-24"
-_CLAUDE = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6", "opus": "claude-opus-5-6",
-           "opus-5.5": "claude-opus-5-5"}
+# Opus and Sonnet are 5.5; the art types (storyboard, audio, asset-3d, vgac) name 5.6.
+_CLAUDE = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
+           "sonnet-5.6": "claude-sonnet-5-6", "opus-5.6": "claude-opus-5-6"}
 RESEARCHED = {
     "feature":           ("haiku high", "sonnet medium", "opus high"),
     "bugfix":            ("haiku medium", "sonnet medium", "opus high"),
@@ -179,11 +180,11 @@ RESEARCHED = {
     "security-review":   ("sonnet medium", "opus low", "opus high"),
     "research":          ("gemini-helium-high", "gemini-4-neon-high", "opus low"),
     "survey":            ("haiku high", "sonnet medium", "opus low"),
-    "creative-writing":  ("gemini-4-neon-high", "opus-5.5 medium", "opus-5.5 high"),
-    "storyboard":        ("sonnet medium", "gemini-4-neon-high", "opus high"),
-    "audio":             ("sonnet medium", "opus low", "opus high"),
-    "asset-3d":          ("sonnet medium", "opus medium", "opus high"),
-    "vgac":              ("haiku medium", "sonnet medium", "opus high"),
+    "creative-writing":  ("gemini-4-neon-high", "opus medium", "opus high"),
+    "storyboard":        ("sonnet-5.6 medium", "gemini-4-neon-high", "opus-5.6 high"),
+    "audio":             ("sonnet-5.6 medium", "opus-5.6 low", "opus-5.6 high"),
+    "asset-3d":          ("sonnet-5.6 medium", "opus-5.6 medium", "opus-5.6 high"),
+    "vgac":              ("haiku medium", "sonnet-5.6 medium", "opus-5.6 high"),
     "debugging":         ("sonnet low", "sonnet medium", "opus xhigh"),
     "ui":                ("haiku high", "sonnet medium", "opus high"),
     "e2e":               ("haiku high", "sonnet medium", "opus high"),
@@ -193,7 +194,7 @@ RESEARCHED = {
     "unity-editor":      ("sonnet medium", "opus medium", "opus high"),
     "build-config":      ("haiku medium", "sonnet medium", "opus high"),
     "balance":           ("sonnet medium", "opus medium", "opus high"),
-    "copy":              ("haiku medium", "sonnet medium", "opus-5.5 medium"),
+    "copy":              ("haiku medium", "sonnet medium", "opus medium"),
     "integration-check": ("sonnet medium", "opus low", "opus high"),
     "playtest":          ("sonnet medium", "opus medium", "opus high"),
     "scene-check":       ("sonnet medium", "opus low", "opus high"),

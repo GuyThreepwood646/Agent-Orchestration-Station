@@ -184,6 +184,20 @@ in the worktree (the `.aos-scratch/` folder is always open), and tells it to rep
 `NEEDS_FILE:` line. Shell commands are not held to the list; the check after the session catches what
 they changed.
 
+Some abilities belong to a few task types only: AOS's Unity wrapper, the VGAC and browser helpers, adding,
+updating or removing packages, and the web tools. The guard refuses them to a work session of any other type
+and names the types that may, so the session reports what has to be run instead of looking for a way round. A
+script that starts one of these from inside is not seen. A type with web access (`research`) may search and read
+public pages only: private and local addresses, paths on other machines and commands that reach the network are
+refused, and it changes no files. It may not read environment files (`.env`, `.env.*`) either, though
+`.env.example` is open. A public address that leads to a private one is not seen, nor is a search through a
+whole folder that happens to hold an environment file.
+
+No session installs with pip or pipx, in any spelling; `uv pip`, which keeps to an environment of its own, is open
+unless it is given `--system`. The text of a document that a command writes to a file
+(`cat > notes.md <<'EOF'`) is not read as commands. See
+[What each task type may do](how-it-works.md#what-each-task-type-may-do).
+
 The guard is a role guardrail, not a sandbox. It keeps honest sessions, and sessions misled by what
 they read, inside their role, but implementers run the project's code as you, so do not open a
 repository or run work you would not trust on your own machine.

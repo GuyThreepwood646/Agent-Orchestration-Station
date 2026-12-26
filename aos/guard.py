@@ -14,6 +14,7 @@ registers this script with the CLI:
 Usage: python guard.py <claude|agy> <session-file>. Standalone on purpose (no AOS imports),
 quick, and safe on its own fault: an error refuses the call and says why.
 """
+import fnmatch
 import json
 import os
 import re
@@ -145,6 +146,35 @@ def _segments(command):
     stays one argument. Split wherever bash or PowerShell would split, so neither shell runs a part the
     guard did not check."""
     return _split(command, set(_separators(command, False)) | set(_separators(command, True)))
+
+
+# A document written from the command line: cat > notes.md <<'EOF', alone at the end of its line.
+_HEREDOC = re.compile(r"(?:^|&&|;)[ \t]*(?:cat[ \t]*>>?[ \t]*(?P<f1>\"[^\"\n]+\"|'[^'\n]+'|[^\s|;&<>()\"']+)[ \t]*<<(?P<d1>-?)[ \t]*(?P<w1>'\w+'|\"\w+\"|\w+)"
+                      r"|cat[ \t]*<<(?P<d2>-?)[ \t]*(?P<w2>'\w+'|\"\w+\"|\w+)[ \t]*>>?[ \t]*(?P<f2>\"[^\"\n]+\"|'[^'\n]+'|[^\s|;&<>()\"']+)"
+                      r")[ \t]*\n", re.M)
+
+
+def _without_documents(command):
+    """The command without the text of documents it writes: the body of a heredoc that cat puts in a file runs
+    nothing. Only where that is certain. Anything else (another program, a pipe, a body the shell still expands,
+    a quote or comment before it that could be read two ways) stays, and is checked line by line as commands."""
+    at = 0
+    while True:
+        m = _HEREDOC.search(command, at)
+        if not m or "\r" in command:
+            return command
+        at = m.end()
+        before = command[:m.start()]
+        word, dash = m["w1"] or m["w2"], m["d1"] or m["d2"]
+        end = re.compile((r"^\t*" if dash else "^") + re.escape(word.strip("'\"")) + r"$", re.M).search(command, at)
+        if not end or re.search(r"[#`(]|<<|\balias\b", _HEREDOC.sub("", before)) or "/dev/" in (m["f1"] or m["f2"]):
+            continue
+        if any(_quoted(command[:at], ps)[command.index("cat", m.start())] for ps in (False, True)):
+            continue
+        body = command[at:end.start()]
+        if word[0] not in "'\"" and re.search(r"`|\$[({]", body):
+            continue
+        command = command[:at] + command[end.start():]
 
 
 def _ambiguous(command):
@@ -291,6 +321,68 @@ def _allowed_run(sess, run):
                 return True
     return any(re.match(p, run, re.I) for p in pats
                if not any(n in HELPER_SKILLS or n in AOS_HELPERS for n in helper_scripts([p])))
+
+
+# What only some task types may do (aos/abilities.py decides which). A work session's file says under "elsewhere"
+# what its own type may not: {a helper's file name, "packages", "web" or "browser": the types that may}.
+HELD_WHAT = {"unity_cmd.py": "running Unity", "unity_orphans.py": "the unused-code scan", "vgac.py": "VGAC",
+             "browse.py": "driving a browser", "look.py": "judging pictures",
+             "packages": "adding, updating or removing packages", "web": "searching or reading the web",
+             "browser": "driving a browser"}
+# The programs that can start a script named on their line. A line of a document that only names one starts nothing.
+_STARTERS = re.compile(r"(?:py|python[\d.]*w?|uv|uvx|pipenv|poetry|conda|bash|sh|zsh|cmd|pwsh|powershell|start-process|saps|start|"
+                       r"timeout|time|env|nohup|nice|xargs|invoke-expression|iex)$", re.I)
+_PKG_OPT = r"(?:(?:--prefix|--filter|-C|--dir|--cwd|--directory|--project)\s+\S+\s+|-\S+\s+)*"
+_PACKAGES = re.compile(r"(?:npm|pnpm|yarn|bun)(?:\.cmd)?\s+" + _PKG_OPT + r"(?:(?:i|install|update|up|upgrade)\s+" + _PKG_OPT
+                       + r"[@A-Za-z./~]|(?:add|remove|rm|uninstall|un)\s)"
+                       r"|(?:uv|poetry)\s+(?:add|remove|lock|update)\b|pip-compile\b"
+                       r"|dotnet\s+(?:add|remove)\s+(?:\S+\s+)?package\b|cargo\s+(?:add|remove|update)\b", re.I)
+
+
+# pip changes the Python every session shares: its spellings, for the deny list's "pip install". uv pip keeps to an
+# environment of its own (unless --system), which the user may have asked an item to set up.
+_PIP = re.compile(r"(?:uv\s+run\s+)?(?:pip[\d.]*|(?:py|python[\d.]*w?)\s+(?:-(?!m\b)\S+\s+(?:[\w=.]+\s+)?)*-m\s+pip)\s+(?:-\S+\s+)*(?:install|uninstall)\b"
+                  r"|uv\s+pip\s+(?:install|uninstall|sync)\b.*\s--system\b|pipx\s+(?:install|uninstall|inject|upgrade)", re.I)
+_AS_TEXT = (". If that line is text for a document, write the document with your file tool (Write) instead of the "
+            "command line")
+
+
+def _held_text(sess, key, shown=""):
+    who = sess["elsewhere"][key]
+    return ((f"'{shown[:60]}': " if shown else "") + f"{HELD_WHAT.get(key, key)} is not for "
+            f"{sess.get('type') or 'this type of'} items. "
+            + (f"Items of type {who} may do it. " if who else "No task type here may do it. ")
+            + "Do not look for a way round: do the rest of the item, and say in your report what has to be run and why")
+
+
+def _runs_helper(sess, toks, name, cwd):
+    """Whether a segment that starts a script names AOS's script `name`, as a file outside the worktree. A file of that name inside the worktree is the project's own."""
+    wt = sess.get("worktree") or ""
+    for t in toks:
+        for m in re.finditer(r"(?:[A-Za-z]:[\\/]|[\\/~])?[^\"'`;|&<>()=]*?(?<![\w-])" + re.escape(name) + r"(?![\w.-])", t, re.I):
+            words = m.group(0).split()              # one quoted word may hold a whole command: bash -c 'python F:/x.py'
+            for k in range(len(words)):
+                path = _native(" ".join(words[k:]))
+                if not _absolute(path):
+                    path = os.path.join(_native(cwd) if cwd else wt or ".", path)
+                if any(_same_file(path, p) for p in helper_paths(name, wt)) or not (wt and _inside(path, wt)):
+                    return True
+    return False
+
+
+def _held(sess, toks, start, cwd):
+    """Why a segment is refused as something this session's task type may not do, or ''."""
+    held = sess.get("elsewhere") or {}
+    if not held or not toks:
+        return ""
+    prog = _prog(toks[_first_cmd(toks)])
+    if _STARTERS.match(prog) or prog in held:
+        for name in held:
+            if name.endswith(".py") and _runs_helper(sess, toks, name, cwd):
+                return _held_text(sess, name, start)
+    if "packages" in held and _PACKAGES.match(start):
+        return _held_text(sess, "packages", start)
+    return ""
 
 
 def _resolve(seg, names, cwd):
@@ -691,6 +783,8 @@ def check_command(sess, command):
         why = _raw_refusal(command)
         if why:
             return f"you are the {role}: {why}" + _run_hint(sess)
+    else:
+        command = _without_documents(command)
     names, cwd = {}, ""             # literal shell variables and the folder a cd moved to, for allow_run
     unused = {}                     # read-only roles: variables set but not yet used by a helper call
     segs = _segments(command)
@@ -743,6 +837,9 @@ def check_command(sess, command):
                 if _uses(seg, name, ps):
                     del unused[name]
         if ro and toks and not helper:
+            why = _held(sess, _tokens(_resolve(seg, names, cwd)), seg.strip(), cwd)
+            if why:
+                return why + _run_hint(sess)
             first = _prog(toks[0])
             if first not in READ_COMMANDS:
                 return f"you are the {role}: run only read-only commands, not '{first}'" + _run_hint(sess)
@@ -764,6 +861,12 @@ def check_command(sess, command):
             raw = seg.strip().strip("&").strip().strip("\"'")
             m = re.match(r"^(.*?\.exe)\b(.*)$", raw, re.I)
             alt = (re.sub(r"^.*[\\/]", "", m.group(1))[:-4] + m.group(2)).strip() if m else start
+            if not helper:
+                run = [t for t in _tokens(_resolve(seg, names, cwd)) if t]
+                k2 = _first_cmd(run)
+                why = _held(sess, run, " ".join([_prog(run[k2])] + [t.strip("\"'") for t in run[k2 + 1:]]), cwd)
+                if why:
+                    return why
             fetch = _prog(toks[k]) in FETCHERS
             if fetch:
                 bad, ok = _granted_fetch(sess, _prog(toks[k]), toks[k + 1:])
@@ -771,6 +874,8 @@ def check_command(sess, command):
                     return bad
                 if ok:
                     continue            # calls only local services granted to this item (ComfyUI and the like)
+            if _PIP.match(start):
+                alt = "pip install " + start        # every spelling of a pip install is held to the same rule
             for pat in sess.get("deny", []):
                 if re.match(pat, start, re.I) or re.match(pat, alt, re.I):
                     shown = start if re.match(pat, start, re.I) else alt
@@ -836,12 +941,65 @@ def _private_url(url):
     import ipaddress                 # here: every session's every tool call starts this file
     host = re.split(r"[/\\?#]", re.sub(r"^[a-z]+:[/\\]*", "", url.strip(), flags=re.I))[0].rsplit("@", 1)[-1]
     host = (host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]).lower().rstrip(".")
-    if not host or host.endswith(("localhost", ".local", ".internal")):
-        return True
+    if not host or host.endswith(("localhost", ".local", ".internal")) or not re.search(r"[.:]", host):
+        return True                 # a name without a dot is a machine on the user's own network
     try:
         return not ipaddress.ip_address(host).is_global
     except ValueError:
         return bool(re.search(r"(^|\.)(\d+|0x[0-9a-f]*)$", host))       # 127.1, 0x7f.1, 2130706433
+
+
+def _web_refusal(who, args):
+    """Why a web tool's address is refused, or ''. The same rule for the planner and for a task type with web access."""
+    url = next((v for k, v in (args or {}).items() if k.lower() == "url" and isinstance(v, str)), "")
+    return f"the {who} reads public web pages only" if url and _private_url(url) else ""
+
+
+def _strings(args):
+    """(name in lower case, text) of a call's arguments, those in lists too."""
+    for k, v in (args or {}).items():
+        for x in v if isinstance(v, list) else [v]:
+            if isinstance(x, str):
+                yield k.lower(), x
+
+
+def _env_file(path, wild=False):
+    """Whether a path (or a git <commit>:<path>) names an environment file. wild: a pattern that takes one in too."""
+    name = re.split(r"[\\/]", path.strip().strip("'\""))[-1].lower()
+    name = (name.split(":")[-1] if name.split(":")[-1].startswith(".") else name.split(":")[0]).rstrip(". ")
+    if name == ".env" or name.startswith(".env.") and name != ".env.example":
+        return True
+    return wild and bool(re.search(r"[*?\[{]", name)) and (name[:1] in ".{" or "env" in name) and any(
+        fnmatch.fnmatch(n, name) for n in (".env", ".env.local"))
+
+
+_SEARCHES = {"rg", "grep", "findstr", "select-string", "sls"}
+_FILE_OPTIONS = {"-g", "--glob", "--iglob", "-f", "--file", "--include", "-path", "-literalpath"}
+
+
+def _env_command(command):
+    """Whether a command names an environment file to read. What a search looks for is not a file it reads."""
+    for seg in _segments(command):
+        toks = [re.sub("[\"']", "", t) for t in _tokens(seg) if t]
+        if not toks:
+            continue
+        k = _first_cmd(toks)
+        prog = _prog(toks[k])
+        search = prog in _SEARCHES or prog == "git" and "grep" in toks[k:k + 4]
+        after = ""
+        for t in toks[k + 1:]:
+            opt = t.startswith("-")
+            if search and not opt and after not in _FILE_OPTIONS and t != "grep":
+                search = False                              # its pattern: the first plain word
+            elif prog != "echo" and any(
+                    _env_file(x, True) or _env_file(x.replace("\\", ""), True)          # a\.env: PowerShell's path, bash's a.env
+                    for x in re.split(r"[=,]", t) if not x.startswith("!")):
+                return True
+            after = t.lower() if opt else ""
+    return False
+
+
+_SHARE = re.compile(r"(?:^|[\s'\"=,(])(?:\\\\|//)[\w.$?-]+[\\/]")          # a \\host\share path: opening it calls that machine
 
 
 def check_planner(sess, tool, args):
@@ -864,8 +1022,7 @@ def check_planner(sess, tool, args):
     if name in PLAN_WEB:
         if not sess.get("web"):
             return "web access is off for planning (Settings, Planning)"
-        url = next((v for k, v in (args or {}).items() if k.lower() == "url" and isinstance(v, str)), "")
-        return "the planner reads public web pages only" if url and _private_url(url) else ""
+        return _web_refusal("planner", args)
     return "" if name in PLAN_OTHER else f"the planner has no use for the tool {tool}"
 
 
@@ -1008,11 +1165,27 @@ def decide(sess, tool, args):
     are not held to the list (redirects, scripts, formatters): the check after the session catches those."""
     if sess.get("role") in PLAN_ROLES:
         return check_planner(sess, tool, args)
-    if tool == "Read":
-        return check_read_size(sess, args)
+    held = sess.get("elsewhere") or {}
+    name = (tool or "").lower()
+    if name in PLAN_WEB and "web" in held:
+        return _held_text(sess, "web")
+    if name.startswith("browser_") and "browser" in held:              # Antigravity's own browser
+        return _held_text(sess, "browser")
     cmd = _command_in(args)
+    if "elsewhere" in sess and "web" not in held:       # a type with web access: only its web tools reach the network
+        if name in PLAN_WEB:
+            return _web_refusal("session", args)
+        regex = "pattern" if name == "grep" else "query" if name == "grep_search" else ""
+        if any(k != regex and _SHARE.search(v) for k, v in _strings(args)):
+            return "a path on another machine is not for a session with web access: read local files and public web pages only"
+        if any(_env_file(v, True) for k, v in _strings(args) if k != regex and k not in ("command", "commandline")) \
+                or cmd and _env_command(cmd):
+            return "environment files may hold secrets, and this session has web access: leave them unread (.env.example is open)"
+    if tool == "Read":                                  # after the checks above: they hold for a Read too
+        return check_read_size(sess, args)
     if cmd or SHELL_TOOL.match(tool or ""):
-        return check_command(sess, cmd)
+        why = check_command(sess, cmd)
+        return why + _AS_TEXT if why and "<<" in cmd and sess.get("role") not in READ_ONLY_ROLES else why
     if WRITE_TOOL.search(tool or ""):
         for p in _paths_in(args) or [""]:
             why = check_write(sess, p) if p else (

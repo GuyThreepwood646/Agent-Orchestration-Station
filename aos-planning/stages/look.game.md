@@ -24,3 +24,5 @@ Every art, scene and screen session gets this file whole. Values, not moods.
 - **References**: 2 or 3 by name, with exactly what to take from each and what not. Then three things to avoid.
 
 Rules: headings are unique, under 60 characters, with no ";", "#" or numbering. Use the game design's words and numbers. If a screen needs a rule no requirement covers, do not invent it: put it in "matters" as a risk due design, blocking, naming the missing requirement, and say that Readiness settles it by changing the product file: the user edits nothing.
+
+What this document promises is built only once a requirement names it: the Epics stage gives each promise one. So write promises it can find and count: rows, lists and numbers, not a mood in prose.

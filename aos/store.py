@@ -165,7 +165,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_item_waits_item ON item_waits(item_id)",
 ]
 
-JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects", "open_point"}
+JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects", "open_point", "limits", "settled_by"}
 
 
 class Store:
@@ -194,6 +194,12 @@ class Store:
     ADDED = {
         "work_items": [("tier", "TEXT"), ("tier_reason", "TEXT NOT NULL DEFAULT ''"),
                        ("round", "INTEGER NOT NULL DEFAULT 1"), ("pass_mark", "TEXT NOT NULL DEFAULT ''"),
+                       # What the item may not do, what finishes it when it cannot be done, and how each pass-mark
+                       # condition is settled (see aos/canmeet.py). Empty for an item that does not say.
+                       ("limits", "TEXT NOT NULL DEFAULT '[]'"), ("if_blocked", "TEXT NOT NULL DEFAULT ''"),
+                       ("settled_by", "TEXT NOT NULL DEFAULT '[]'"),
+                       # Why conditions are still open on an item that followed its if_blocked. Empty: none are.
+                       ("undelivered", "TEXT NOT NULL DEFAULT ''"),
                        ("tests", "TEXT NOT NULL DEFAULT ''"), ("start_from", "TEXT"),
                        ("chat", "TEXT NOT NULL DEFAULT '[]'"), ("resume", "TEXT"), ("blocked", "TEXT NOT NULL DEFAULT '[]'"),
                        ("review", "TEXT NOT NULL DEFAULT ''"), ("ended", "REAL"),

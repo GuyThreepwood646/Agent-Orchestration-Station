@@ -157,8 +157,9 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
         quick = stages.pop("quick", None)
         if quick:
             w["raised"] = "quick"
-            for r in ps.stage_rows(w["path"], depth):        # each document goes to the stage that goes on with it
-                mine = {d: h for d, h in (quick.get("hashes") or {}).items() if d in r["writes"]}
+            left = dict(quick.get("hashes") or {})
+            for r in ps.stage_rows(w["path"], depth):        # each document goes to the first stage that goes on with it
+                mine = {d: left.pop(d) for d in list(left) if d in r["writes"]}
                 if mine:
                     stages.setdefault(r["id"], {"status": "todo"}).setdefault("hashes", {}).update(mine)
             stages.setdefault("explore", {"status": "skipped", "reason": "the Quick plan settled the idea"})

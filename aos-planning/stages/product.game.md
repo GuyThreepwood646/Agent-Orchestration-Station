@@ -1,6 +1,6 @@
 # Design: Unity game
 
-Write docs/planning/product.md, the game design, and docs/design-brief.md. The builders and testers are AI sessions: they never saw this conversation, and they build exactly the numbers you write. Usually 8 to 12 questions. Aim for 10,000 to 16,000 characters; 24,000 is the most. Ask about what the player does and feels; propose the numbers yourself and record them as assumed.
+Write docs/planning/product.md, the game design, and docs/design-brief.md. The builders and testers are AI sessions: they never saw this conversation, and they build exactly the numbers you write. Usually 8 to 12 questions. Aim for 12,000 to 20,000 characters; 32,000 is the most. Ask about what the player does and feels; propose the numbers yourself and record them as assumed.
 
 ## Order
 
@@ -9,8 +9,8 @@ Write docs/planning/product.md, the game design, and docs/design-brief.md. The b
 3. **Controls and camera**: a table of action, key and pad button; what holding, tapping and pressing two at once do; what the camera shows and never hides. Speeds and sizes in one unit, tied to the screen ("the view is 20 units wide; the keeper moves 5 a second").
 4. **Systems**, one section each: as below.
 5. **First ten minutes**: a timeline (0:00, 0:10, 1:00 ...) of what the player sees, does and learns, and how without a wall of text. When the first input, first danger, first loss and first win come.
-6. **Progression and difficulty**: a table of every value that changes, by wave, level or minute, first to last. Then targets a playtest measures ("a first run lasts 40 to 90 s; 3 of 5 new players win by run 5"), and for each the one number to turn when it is missed, and which way.
-7. **Content for version 1**: counted. Every enemy, level, item, screen, sound and piece of music, and how each is made (simple shapes, made by AOS, a free pack). The user's hours decide the count.
+6. **Progression and difficulty**: a table of every value that changes, by wave, level or minute, first to last. Then targets a playtest measures ("a first run lasts 40 to 90 s; 3 of 5 new players win by run 5"), and for each the one number to turn when it is missed, and which way. Each target is also a requirement, measured by a scripted player or a simulation.
+7. **Content for version 1**: counted. Every enemy, level, item, screen, sound and piece of music, and how each is made (simple shapes, made by AOS, a free pack). The user's hours decide the count. Give it requirements that fail while any of it is missing; one may cover a kind ("every plant has its 4 looks").
 8. **Rules for every feature**: pause, loss of focus, restart, what is saved, colour-blind and flash safety, window sizes, frame rate on a named machine. 4 to 7 requirements.
 9. **Not in version 1**, then the rest of the design brief, then **Summary** last: AOS pastes it into every plan.
 
@@ -27,8 +27,9 @@ One line: what it is for, and which pillar it serves. Then "Starting values:" as
 
 `- R-3 Holding the beam on a shadow burns it away in 1.5 s. Pass: a shadow lit for 1.5 s is gone, one lit for 1 s is not.`
 
-- One line each, numbered R-1, R-2 and so on across the file, never reused; 20 to 40 in all. One behaviour each. The pass mark is a yes-or-no fact seen from outside, at least 15 characters.
+- One line each, numbered R-1, R-2 and so on across the file, never reused; as many as the design needs, most often 30 to 60. One behaviour each. The pass mark is a yes-or-no fact seen from outside, at least 15 characters.
 - AOS's playtests are scripted players: they report times, counts, deaths, idle seconds, frames from input to response, and screenshots. Write feel as what those can show: "the hit flash starts within 2 frames", "with no input, 5 of 5 runs are lost before 30 s", never "feels good".
+- AOS builds only what a requirement names. Every rule, number, counted thing and moment the player sees or hears needs a requirement that fails without it; prose alone is never built.
 - At least one requirement proves that the choice matters: a scripted player with each lazy habit you named loses, a sensible one wins.
 
 ## Design brief

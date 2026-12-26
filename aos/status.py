@@ -20,10 +20,21 @@ FINAL_ITEM = ("merged", "applied", "cancelled", "reported", "failed", "no_change
 # What lets the items that wait on an item start: it, or a later attempt at it, merged, gave its report, or
 # found its work already on the base branch (no_changes is only set when the session said ALREADY DONE).
 DEP_DONE = ("merged", "applied", "reported", "no_changes")
+# Of those, the ones that hold up what waits on them as if they had failed: they followed their if_blocked and left
+# conditions of the pass mark open (work_items.undelivered says why).
+DELIVERED = f"status IN {DEP_DONE} AND undelivered=''"
 # A survey item that is still open: the map of a workspace is not built yet.
 OPEN_STATUSES = ("queued", "proposed", "running", "needs_input", "failed")
 # Done for the contract check: the item's work is in, or it was dropped on purpose. sent_back is not in it.
 SETTLED = ("merged", "applied", "reported", "no_changes", "cancelled")
+
+
+
+def gave_up(item):
+    """Whether item is finished but could not be done: what waits on it does not have its work."""
+    return bool(item and item["undelivered"] and item["status"] in DEP_DONE)
+
+
 # Items that move on by themselves. Failed items and questions left for the user do not.
 PROGRESSING = ("queued", "proposed", "running", "review", "ready", "merging", "waiting_vgac")
 # Landed work for the optimizer: merged, or a report that counts as a result.

@@ -28,3 +28,5 @@ Every screen's builder and reviewer gets this file whole. Values, not adjectives
 Offer two directions that really differ (mood, density, one accent colour each) and let the user pick. The product's own subject gives the character: not a purple gradient and rounded cards.
 
 Rules: headings are unique, under 60 characters, with no ";", "#" or numbering. Use the product file's words for things. If a screen needs behaviour that no requirement covers, do not invent it: put it in "matters" as a risk due design, blocking, naming the missing requirement, and say that Readiness settles it by changing the product file: the user edits nothing.
+
+What this document promises is built only once a requirement names it: the Epics stage gives each promise one. So write promises it can find and count: rows, lists and numbers, not a mood in prose.

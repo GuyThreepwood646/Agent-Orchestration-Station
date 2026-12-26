@@ -513,6 +513,7 @@ class Workspace:
             if eng:
                 problems += eng._plan_problems([w for w, r in zip(items, rows) if r["member"] == self._role(m)],
                                                (data or {}).get("contract_notes"))
+                problems += eng.cannot_meet_plan([w for w, r in zip(items, rows) if r["member"] == self._role(m)])
         return problems + self._cross_problems(items, rows)
 
     def _cross_problems(self, items, rows):
@@ -602,7 +603,7 @@ class Workspace:
                 return f"waits for {role} #{d.get('item')}, which does not exist: remove the dependency"
             if last["status"] == "cancelled":
                 return f"waits for {role} #{last['id']}, which was cancelled: remove the dependency or re-queue it"
-            if last["status"] not in ACCEPTED:
+            if last["status"] not in ACCEPTED or last["undelivered"]:
                 pending.append(f"{role} #{last['id']}")
         return ("waits for " + ", ".join(pending) + " to be accepted") if pending else ""
 

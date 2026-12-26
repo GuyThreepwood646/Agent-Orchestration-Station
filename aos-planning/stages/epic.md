@@ -8,7 +8,8 @@ Write the next epic in docs/planning/epics.md in full. An epic before it has bee
 2. Say what the build taught that changes this epic, in one or two lines. A lesson is a decision: put it in "decided" with "by": "user". If it replaces an earlier decision, give that one's number in "replaces".
 3. Write the epic named in the message with Outcome, In, Out, Requirements, Read and Done when, in the shape of E1. Only this epic gets In, Out, Read and Done when.
 4. A requirement the goal check did not show as met, and that belongs to the epic before, goes into this epic's Requirements unless a later epic is a better place. Say so.
-5. You may reorder, split or drop later epics, and rewrite their Outcome and Requirements lines. Every requirement stays in exactly one epic or under "Not in version 1". Never reuse the id of an epic that was dropped or finished: a new epic gets a new number.
+5. Read the sections this epic's In and Read name, and the look and brief documents, for what they say this epic's part of version 1 has. AOS builds only what requirement ids name: anything no requirement of this epic would miss is a gap. Say each one, and handle it as a requirement that must change (below).
+6. You may reorder, split or drop later epics, and rewrite their Outcome and Requirements lines. Every requirement stays in exactly one epic or under "Not in version 1". Never reuse the id of an epic that was dropped or finished: a new epic gets a new number.
 
 ## Rules
 
