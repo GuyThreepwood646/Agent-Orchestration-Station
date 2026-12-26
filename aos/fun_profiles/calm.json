@@ -1,0 +1,9 @@
+{
+  "name": "calm", "version": 1, "kind": "trait",
+  "about": "The pace leaves room to look around; waiting is part of it.",
+  "measures": {
+    "idle_share": {"values": [75, 55, 35, 20], "why": "waiting is part of the pace", "from": "judgement"},
+    "idle_longest": {"values": [180, 90, 45, 20], "why": "waiting is part of the pace", "from": "judgement"},
+    "goal_gap": {"values": [20, 12, 6, 3], "why": "longer climbs are normal", "from": "judgement"}
+  }
+}

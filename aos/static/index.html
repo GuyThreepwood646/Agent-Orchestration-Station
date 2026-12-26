@@ -1531,7 +1531,7 @@ const NEED_HEAD = {
   chapter_ask: "Start a fresh orchestrator?", chapter_mode: "When should a fresh orchestrator start?", goal_run: "Goal run stopped",
   goal_unmet: "The goal is not met yet", goal_aside: "An earlier goal was set aside", idle_stopped: "Nothing left to do",
   records_proposal: "Rule change to approve", records_batch: "Rule changes to approve", survey_settings: "Settings to approve",
-  requirement: "A program is missing", provider_missing: "A program is missing", no_tests: "No tests are set", owner_rate: "How good is the result?",
+  requirement: "A program is missing", provider_missing: "A program is missing", no_tests: "No tests are set", owner_rate: "How good is the result?", fun_correct: "The fun estimates are off", fun_criteria: "How fun is judged would change", fun_genre: "Which genre is this game?",
   packs: "Choose what this project uses", jira_auth: "Jira needs a sign-in", guard_old_claude: "Claude Code is out of date",
   codex_unguarded: "Codex runs without a guard", ollama_context: "Local model setting too small", ws_landing: "Workspace changes to land",
   ws_push: "Workspace changes to push", model_trial_offer: "Try a new model?", effort_unset: "Thinking effort is not set",
@@ -1752,13 +1752,31 @@ function needCard(e) {
     }
     if (e.kind === "owner_rate") {
       const list = (t, xs, more) => xs.length ? `<div class="muted" style="margin-top:6px">${t}</div><ul style="margin:2px 0 0 18px">${xs.map(x => `<li>${esc(x)}</li>`).join("")}${more ? `<li class="muted">and ${more} more</li>` : ""}</ul>` : "";
+      const text = (cls, ask) => `<textarea class="${cls} ownerText" rows="1" maxlength="${e.notes_max || 2000}" style="width:100%;margin-top:6px" aria-label="${ask}" placeholder="${ask}"></textarea>`;
       const slider = (name, label) => `<div style="margin-top:6px"><span>${esc(label)}</span> <input type="range" class="ownerScore" data-part="${name}" min="0" max="10" step="0.5" value="5" style="width:200px;vertical-align:middle" oninput="this.dataset.set='1'; this.nextElementSibling.textContent=this.value"><span class="mono" style="margin-left:6px">not set</span></div>`;
       body = list("What was built", e.built || [], e.more_built || 0) + list("Still open", e.open || [], 0)
         + `<div style="margin-top:6px"><b>How to run it:</b> ${esc(e.how || "")}</div>`
-        + (e.bar || []).map((l, i) => slider(String(i), l)).join("")
-        + slider("overall", "Overall, 0 to 10")
-        + `<textarea class="ownerNotes" rows="3" maxlength="${e.notes_max || 2000}" style="width:100%;margin-top:6px" placeholder="What you saw, what was missing (optional)"></textarea>`;
+        + list("The design brief's fun bar", e.bar || [], 0)
+        + `<div style="margin-top:6px"><span>Did you want to keep going?</span> <select class="ownerKeep"><option value="">Not answered</option><option value="yes">Yes</option><option value="partly">For a bit</option><option value="no">No</option></select></div>`
+        + text("ownerBored", "Where did you get bored? (optional)") + text("ownerWanted", "What did you want next? (optional)")
+        + slider("overall", "Score, 0 to 10")
+        + text("ownerNotes", "Anything else (optional)")
+        + (e.estimate ? `<details style="margin-top:6px"><summary>AOS's estimate (score it yourself first)</summary>${esc(e.estimate)}</details>` : "")
+        + (e.judged ? `<details style="margin-top:6px"><summary>What it is judged by</summary>${esc(e.judged)}. Every value and where it comes from: .aos/fun-criteria.md</details>` : "");
       btns = `<button class="b primary" onclick="ownerRate(this, 'save')">Save score</button> <button class="b" onclick="ownerRate(this, 'decline')">Not now</button>`;
+    }
+    if (e.kind === "fun_genre") {
+      const use = g => `post('/api/goal_run', {action: 'genre_use', check: ${g}})`;
+      btns = (e.guess ? `<button class="b primary" onclick="${use(`'${esc(e.guess)}'`)}">Use ${esc(e.guess)}</button> ` : "")
+        + (e.draft ? `<button class="b" onclick="post('/api/goal_run', {action: 'genre_draft'})">Draft a profile for ${esc(e.draft)}</button> ` : "")
+        + `<button class="b" onclick="${use("'general'")}">Keep the general one</button> `
+        + `<select style="width:auto" aria-label="Another genre" onchange="if (this.value) ${use("this.value")}"><option value="">Another genre</option>${e.genres.filter(g => g !== e.guess).map(g => `<option>${esc(g)}</option>`).join("")}</select>`;
+    }
+    if (e.kind === "fun_criteria") {
+      btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'criteria_new'})">Use the new ones</button> <button class="b" onclick="post('/api/goal_run', {action: 'criteria_keep'})">Keep the ones in use</button>`;
+    }
+    if (e.kind === "fun_correct") {
+      btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'fun_correct'})">Correct them</button> <button class="b" onclick="post('/api/goal_run', {action: 'fun_keep'})">Leave them</button>`;
     }
     if (e.kind === "goal_unmet") {
       btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'another', check: '${esc(e.check)}'})">Plan another wave</button> <button class="b" onclick="post('/api/goal_run', {action: 'accept', check: '${esc(e.check)}'})">Accept as it is</button>`;
@@ -1909,27 +1927,25 @@ async function wsCardAct(btn, url, body) {
   }
 }
 // --- end ws action cards
-// A "Play it and rate it" card with a slider set or notes typed is kept as it is, so an owner who comes back from
+// A "Play it and rate it" card with anything set or typed is kept as it is, so an owner who comes back from
 // playing finds what was entered; an untouched one updates with the run.
 function needRedraw(card, e) {
   if (e.kind !== "owner_rate" || !card.querySelectorAll) return true;
   const set = [...card.querySelectorAll(".ownerScore")].some(x => x.dataset.set === "1");
-  const box = card.querySelector(".ownerNotes");
-  return !(set || (box && box.value.trim()));
+  const typed = [...card.querySelectorAll(".ownerKeep, .ownerText")].some(x => x.value.trim());
+  return !(set || typed);
 }
-// The "Play it and rate it" card: Save score posts the overall score, the bar's parts you set and the notes; a
-// score you did not set is not sent (an empty score is never 0). Not now posts the decline.
+// The "Play it and rate it" card: Save score posts the score and what you answered; without a score nothing is
+// sent (an empty score is never 0). Not now posts the decline.
 async function ownerRate(btn, action) {
   const card = btn.closest(".need");
   const body = {action};
   if (action === "save") {
-    const set = [...card.querySelectorAll(".ownerScore")].filter(x => x.dataset.set === "1");
-    const overall = set.find(x => x.dataset.part === "overall");
-    if (!overall) { toast("Set the overall score first."); return; }
+    const overall = card.querySelector(".ownerScore");
+    if (overall.dataset.set !== "1") { toast("Set the score first."); return; }
     body.overall = Number(overall.value);
-    body.parts = {};
-    set.filter(x => x !== overall).forEach(x => { body.parts[x.dataset.part] = Number(x.value); });
-    body.notes = card.querySelector(".ownerNotes").value.trim();
+    for (const [k, cls] of [["keep", ".ownerKeep"], ["bored", ".ownerBored"], ["wanted", ".ownerWanted"], ["notes", ".ownerNotes"]])
+      body[k] = card.querySelector(cls).value.trim();
   }
   try { await post("/api/owner_rate", body); toast(action === "save" ? "Score saved." : "Not now."); refresh(); }
   catch (err) { toast(err.message || "Failed."); }

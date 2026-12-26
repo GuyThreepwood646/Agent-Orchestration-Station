@@ -33,7 +33,9 @@ One line: what it is for, and which pillar it serves. Then "Starting values:" as
 
 ## Design brief
 
-docs/design-brief.md, under 3,000 characters. Every session of the build reads it. Keep the line `Fun bar: 7 out of 10` (or the number agreed), and say what a playtest must see for it.
+docs/design-brief.md, under 3,000 characters. Every session of the build reads it. Keep the line `Fun bar: 7 out of 10` (or the number agreed): the score people give it. Say what a playtest must see before people are asked. If the game leaves some of goal, hands, choice, novelty, payoff, mastery, growth or surprise out on purpose, add a line `Not aimed for: mastery because ...` naming them, with the reason.
+
+AOS reads these lines in the design brief, so keep their form, each on its own line: `Genre: tending` (tending, action, card, puzzle or roguelite when one fits; otherwise the genre in one word), `Traits: calm, co-op` (only those two), `Main feeling: ...`, `Session length: 30 minutes`. They decide how the game's fun is judged, so use what the user settled.
 
 ## Document rules
 

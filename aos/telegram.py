@@ -867,7 +867,7 @@ class Telegram:
         if not rest.strip():
             return "Send /plan followed by the goal."
         try:
-            eng.plan(rest.strip())
+            eng.owner_plan(rest.strip())
         except ValueError as e:
             return f"Could not plan: {e}"
         return f"The orchestrator is planning {os.path.basename(eng.repo)}. Its items wait for your approval."

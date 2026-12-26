@@ -245,7 +245,9 @@ class Store:
                      ("cost_est", "REAL")],
         # The owner's score of a run's build (goalrun.owner_rate_answer): NULL or empty when never rated, never 0.
         "goal_runs": [("owner_score", "REAL"), ("owner_parts", "TEXT NOT NULL DEFAULT ''"),
-                      ("owner_notes", "TEXT NOT NULL DEFAULT ''"), ("owner_at", "REAL")],
+                      ("owner_notes", "TEXT NOT NULL DEFAULT ''"), ("owner_at", "REAL"),
+                      ("owner_keep", "TEXT NOT NULL DEFAULT ''"), ("owner_bored", "TEXT NOT NULL DEFAULT ''"),
+                      ("owner_wanted", "TEXT NOT NULL DEFAULT ''")],
     }
 
     def _migrate(self):
@@ -271,11 +273,12 @@ class Store:
                 [row[c] for c in cols])
             self.db.commit()
 
-    def goal_run_owner(self, started, score, parts, notes, at):
+    def goal_run_owner(self, started, score, parts, notes, at, keep="", bored="", wanted=""):
         """Write the owner's answer on the ledger row of the run that started at `started`. False when it has no row."""
         with self.lock:
-            n = self.db.execute("UPDATE goal_runs SET owner_score=?, owner_parts=?, owner_notes=?, owner_at=? "
-                                "WHERE started=?", (score, parts, notes, at, started)).rowcount
+            n = self.db.execute("UPDATE goal_runs SET owner_score=?, owner_parts=?, owner_notes=?, owner_at=?, "
+                                "owner_keep=?, owner_bored=?, owner_wanted=? WHERE started=?",
+                                (score, parts, notes, at, keep, bored, wanted, started)).rowcount
             self.db.commit()
             return bool(n)
 

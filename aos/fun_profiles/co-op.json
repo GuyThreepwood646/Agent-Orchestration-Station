@@ -1,0 +1,8 @@
+{
+  "name": "co-op", "version": 1, "kind": "trait",
+  "about": "Friends play together in one place.",
+  "questions": {
+    "surprise": {"weight": 2, "why": "things that go wrong harmlessly in front of a friend are what shared play adds",
+      "from": "genre-packs/tending.md, Working rules: Laughter (Inference)"}
+  }
+}

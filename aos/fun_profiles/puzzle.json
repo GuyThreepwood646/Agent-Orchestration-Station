@@ -1,0 +1,14 @@
+{
+  "name": "puzzle", "version": 1, "kind": "genre",
+  "about": "Working something out: logic, physics, spatial and match puzzles.",
+  "guide": "genre-packs/puzzle.md",
+  "questions": {
+    "hands": {"floor": 2, "core": false, "why": "thinking with still hands is the game, not a wait", "from": "judgement"},
+    "novelty": {"weight": 2, "floor": 3, "why": "a solved pattern stops being fun, so each puzzle has to teach a new one",
+      "from": "genre-packs/puzzle.md, What sources say [S15] (Inference)"}
+  },
+  "measures": {
+    "idle_share": {"used": false, "why": "a log cannot tell thinking from waiting", "from": "judgement"},
+    "idle_longest": {"used": false, "why": "a log cannot tell thinking from waiting", "from": "judgement"}
+  }
+}

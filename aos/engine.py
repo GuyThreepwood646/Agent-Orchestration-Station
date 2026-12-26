@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import devserver, drift, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -3874,12 +3874,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         shared.append(docs_shared)
         if tt.get("brief"):
             here = os.path.dirname(os.path.abspath(__file__))
-            shared.append(tt["brief"].replace("{repo}", self.repo)
+            shared.append(tt["brief"].replace("{repo}", self.repo).replace("{fun_sheet}", funsheet.sheet_text(self.fun_criteria(self)))
                           .replace("{unity_cmd}", os.path.join(here, "unity_cmd.py"))
                           .replace("{orphans}", os.path.join(here, "unity_orphans.py"))
                           .replace("{aos_skills}", os.path.join(skills.BUNDLED_PLUGIN, "skills").replace("\\", "/")))
         if prep_line:
             session += "\n" + prep_line
+        if item["task_type"] == "playtest":
+            session += self.fun_people_text()
         if prov.get("kind") != "text":
             if self._images_likely(item["task_type"], tt):
                 shared.append(providers.SCRATCH_BRIEF.format(no_images=""))
@@ -4836,9 +4838,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return ""
         if self._gets(name, tt, "design_brief", DESIGN_BRIEF_TYPES):
             return (f"## The game's design brief ({self.cfg['design_brief']})\nKeep to it: what it says decides "
-                    f"anything the item leaves open.\n\n{self._doc_for('design_brief', name)}")
+                    f"anything the item leaves open.\n\n{self._doc_for('design_brief', name)}"
+                    + (f"\n\nIf this item designs play, answer the fun sheet in {self._fun_sheet_file()}: the playtest "
+                       "judges the build by the same one." if name == "design" else ""))
         return (f"The game's design brief is {self.cfg['design_brief']}: read it only if the item leaves open "
                 "something a player will see or feel.")
+
+    def _fun_sheet_file(self):
+        """The sheet with this game's criteria, written for design items: the same text the playtest gets."""
+        path = os.path.join(self.cfg.dir, "fun-sheet.md")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(funsheet.sheet_text(self.fun_criteria(self)) + "\n")
+        return path.replace("\\", "/")
 
     def _art_bible_part(self, name, tt):
         """The game's art bible, the type's sections, for the types that make or judge what is seen (ART_BIBLE_TYPES, or the
@@ -9612,7 +9623,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if do:
             t, iid = a["type"], a.get("item")
             if t == "plan":
-                self.plan(str(a.get("goal") or ""))
+                (self.plan if auto else self.owner_plan)(str(a.get("goal") or ""))
                 result = "planning started"
             elif t == "cancel":
                 self.item_action(int(iid), "cancel")

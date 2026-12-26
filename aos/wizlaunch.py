@@ -486,6 +486,7 @@ class LaunchMixin:
             raise ValueError(f"the project is {w['state']}; epics start once it is being built")
         if action == "start":
             self.wizard_epic_start(eid)
+            self.fun_wait_over()                  # your button
         elif action == "stop":
             e = w["epics"].get(eid) or {}
             if e.get("state") not in ("planning", "building", "stuck"):

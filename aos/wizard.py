@@ -73,7 +73,7 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
                 raise ValueError("this project already has a wizard record")
             w = {"v": 1, "state": "planning", "name": str(data.get("name") or ""),
                  "idea": str(data.get("idea") or "")[:TEXT_MAX], "path": "", "kind": "", "depth": "", "means": "",
-                 "why": "", "genre": "", "unity": "", "topics": {}, "stages": {}, "stages_extra": [], "epics": {},
+                 "why": "", "genre": "", "feeling": "", "session": "", "unity": "", "topics": {}, "stages": {}, "stages_extra": [], "epics": {},
                  "launch": {"step": "", "item": None, "survey": "", "error": ""}, "created": time.time()}
             self.wizard_save(w)
         self.log("wizard", f"planning started for {w['name'] or 'a new project'}")
@@ -107,7 +107,7 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
             raise ValueError("depth must be quick, standard or thorough")
         new["path"], new["depth"] = b["path"], b["depth"]
         self.wizard_depth_check(new["path"], new["depth"])
-        for k in ("kind", "means", "why", "genre", "unity"):
+        for k in ("kind", "means", "why", "genre", "feeling", "session", "unity"):
             if k in b:
                 new[k] = str(b[k] or "")[:TEXT_MAX]
         if "topics" in b:
@@ -124,7 +124,7 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
                 raise ValueError("change the kind and the depth one at a time")
             self._wizard_deeper(w, new["depth"])
         reopened = []
-        if any(k in new and new[k] != w.get(k) for k in ("path", "kind", "genre", "topics")):
+        if any(k in new and new[k] != w.get(k, "") for k in ("path", "kind", "genre", "feeling", "session", "topics")):
             for sid, s in w["stages"].items():
                 if s.get("status") == "approved":
                     s["status"] = "open"

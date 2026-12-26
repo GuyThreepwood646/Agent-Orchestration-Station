@@ -9,6 +9,8 @@ import os
 import re
 import threading
 
+from . import funsheet
+
 _SAVE_LOCK = threading.RLock()
 # Settings revisions are "<this run>-<count>", so a page loaded before AOS restarted never matches.
 _RUN = os.urandom(4).hex()
@@ -360,8 +362,31 @@ Score FUN, always out of 10, only when BASIS is played or partly played; otherwi
 _PLAYTEST_HEAD = PLAYTEST_BRIEF[:PLAYTEST_BRIEF.index(PLAYTEST_END_LINES)] + PLAYTEST_KIT_BRIEF
 # Before task_types_version 27 (renewed by _renew_briefs, as SCENE_CHECK_BRIEF_V26 is).
 PLAYTEST_BRIEF_KIT_V26 = _PLAYTEST_HEAD + PLAYTEST_KIT_TAIL
-PLAYTEST_BRIEF_KIT = _PLAYTEST_HEAD + ("Score against the design brief's fun bar only. If you also use the kit's "
+# Before task_types_version 30, when it asked for one fun score out of 10 (renewed by _renew_briefs too).
+PLAYTEST_BRIEF_KIT_V29 = _PLAYTEST_HEAD + ("Score against the design brief's fun bar only. If you also use the kit's "
                                        "own checklist, report it in the body, never on the FUN line.\n") + PLAYTEST_KIT_TAIL
+# {fun_sheet} is filled in when a session starts (Engine), so a stored brief always gets the current sheet.
+PLAYTEST_BRIEF_KIT = """## What this check proves
+Is this build ready for people to judge? Your review decides that; only a person's rating says it is fun. Play
+timed journeys with the kit as the game-playtester skill says (first ten minutes, one whole core loop, a return
+session), as two or three of its personas. Judge what you saw, not what the code promises.
+
+### The fun sheet
+{fun_sheet}
+
+### The report
+- Each question's level with its evidence, and why where it differs from its measure. Then the weakest two, what in the rules causes each, and a change that
+  would fix the cause: a new goal, choice or action before polish.
+- The moments where a player would stop, with their times.
+- Measurements (times, counts, earnings) apart from your judgement of them. Say what the scripted player itself
+  causes, such as perfect aim, waiting by script or a single seed.
+- For each FEEL the item lists: `FEEL #<id>: keep | change | undo - <what you saw>`.
+""" + PLAYTEST_KIT_BRIEF + """End the report with exactly these four lines:
+BASIS: played | partly played | code only  (code only: you ran no journey)
+LOOP: works | broken  (works: a player can go round the core loop from the boot scene unaided)
+""" + funsheet.MEASURE_LINE + "\n" + funsheet.SHEET_LINE + """
+In MEASURES give plain numbers and leave out what you did not measure; AOS works out an estimated score. <n> is 0 to 4, "not seen" or "not aimed for". With BASIS: code only, write FUN SHEET: not scored.
+"""
 # The scene-check brief before task_types_version 27, when its last line was a free form. Stored briefs
 # that still hold it are renewed first (_renew_briefs), so the migrations below match the current text.
 SCENE_CHECK_BRIEF_V26 = """## What this check proves
@@ -440,6 +465,13 @@ a player action also says what the player sees, hears and feels at once (within 
 reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
 Only unity-editor and play-check items can run Unity: never put a run in another item's pass_mark, give it to one of those.
+Plan fun, not only features. Eight questions (the fun sheet) judge play: a near goal, busy hands, real choices,
+novelty before things go stale, payoff, mastery, rewards that change how you play, surprise.
+- Before a new stretch of play (a new tier, mode or area, or ten more minutes of game), a design item answers them
+  for it in one page, and the plan aims at the weakest two. None for bug fixes, wiring, polish or a small wave.
+- An item that changes play has a pass_mark line `FEEL: <feeling> at <moment>; shown by <what a playtest would
+  see>`. The next playtest says keep, change or undo; plan the changes and undos.
+- For a big new idea (a new system or mode), a design item compares three different designs before one is built.
 The playtest kit comes before the first play check: a unity-scene item writes PlayMode journey tests
 that start from the boot scene and drive the loop with simulated input (input test fixtures), one of
 which reads its input script from a file, and the journeys write a telemetry file (time to first input, deaths,
@@ -449,20 +481,17 @@ can tile them). Capture with ScreenCapture.CaptureScreenshotAsTexture() after Wa
 helper MonoBehaviour (a [UnityTest] cannot in batch mode), with the Game view at the target size; it needs
 graphics, and a bare camera render would leave out the overlay UI. Give that wait a timeout: in some projects it
 never resumes in batch mode, and the kit then renders the camera and draws the overlay UI over it. The
-pictures, bursts and telemetry go into the AOS_EVIDENCE folder. When the world is random, journeys and captures
-all start from one fixed seed. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
-Copy these into the pass_mark of every item that builds or extends the kit, so its reviewer holds them:
-it compiles in Unity, not only in the .NET test project; journeys hold the input test fixture (in a
-small test asmdef) rather than derive from it; each run of a networked game takes a free port; captures
-are at the target resolution, wait for the game's own ready signals and, for single pictures but not bursts,
-then a settled picture (about 3 minutes at most, the time logged), and skip the remaining points after the
-first timeout.
+pictures, bursts and telemetry go into the AOS_EVIDENCE folder. When the world is random, captures start from one
+fixed seed. A unity-editor item runs them once. Extend the kit whenever a new step joins the loop.
+Its scripted players include a slow one, a distracted one and a sensible buyer, each on three seeds or more; none
+waits by script while something could be done. Telemetry also logs idle stretches, goals reached, purchases, earnings and each first new thing.
 A visual defect that two code fixes have missed gets one unity-editor item that captures it, looks, fixes the
 code and captures it again.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
 Every item that adds a player action or screen says which sounds it needs; an audio item makes them.
 Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
-single assets). Any change to numbers (prices, yields, damage, timers, costs) gets a balance item.
+single assets). Any change to numbers (prices, yields, damage, timers, costs) gets a balance item; where the
+rules run without the engine, it simulates price and pacing changes before they are built.
 AOS adds an integration-check, a playtest and a triage item when a wave's work has settled, if the wave
 planned none: you need not plan those, but plan the fixes their reports and the triage list ask for
 before new work."""
@@ -471,8 +500,9 @@ before new work."""
 DESIGN_BRIEF_PLAN_NOTE = """This game has no design brief yet ({path}). Make the first item of this plan a design
 item that writes it, one page from the game's own design documents (GDD, narrative design, pillars): the
 pillars in a line each, the core loop in one paragraph, the tone with three examples of right and wrong,
-what a player must feel in the first ten minutes, and the fun bar (what a playtest must see to call it
-fun). Its files: that path. Every other item of the plan depends on it."""
+what a player must feel in the first ten minutes, the fun bar (the score people must give it), and, for a game
+that leaves some out on purpose, a line "Not aimed for:" naming them (of goal, hands, choice, novelty, payoff,
+mastery, growth, surprise). Its files: that path. Every other item of the plan depends on it."""
 # The same for the art bible, which only art work waits for.
 ART_BIBLE_PLAN_NOTE = """This game has no art bible yet ({path}). Make the first art item of this plan write it,
 one page: palette, shapes, lighting, camera, scale, UI tokens and references. Its files: that path. Every other
@@ -909,7 +939,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 29,         # 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 30,         # 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1487,14 +1517,18 @@ def _newer_claude_models(data):
                 vision[k] = CLAUDE_MODELS_V24.get(vision[k], vision[k])
 
 
-def _renew_briefs(data):
-    """task_types_version 27: the scene check and the playtest kit give fixed verdict lines. Each old block that
-    a stored brief holds is swapped for the new one, and text the owner added around it stays. Done first, so the
+def _renew_briefs(data, version):
+    """task_types_version 27: the scene check gives a fixed verdict line. 30: the playtest fills in the fun sheet.
+    Each old block that a stored brief holds is swapped for the new one, and text the owner added around it stays;
+    a brief whose block the owner edited stays as it is (its FUN line is still read). Done first, so the
     migrations below match the briefs as they match the current text."""
+    blocks = [(PLAYTEST_BRIEF_KIT_V26, PLAYTEST_BRIEF_KIT), (PLAYTEST_BRIEF_KIT_V29, PLAYTEST_BRIEF_KIT)]
+    if version < 27:
+        blocks.append((SCENE_CHECK_BRIEF_V26, SCENE_CHECK_BRIEF))
     for tt in (data.get("task_types") or {}).values():
         br = tt.get("brief") if isinstance(tt, dict) else None
         if isinstance(br, str):
-            for old, new in ((SCENE_CHECK_BRIEF_V26, SCENE_CHECK_BRIEF), (PLAYTEST_BRIEF_KIT_V26, PLAYTEST_BRIEF_KIT)):
+            for old, new in blocks:
                 br = br.replace(old, new)
             tt["brief"] = br
 
@@ -1537,8 +1571,8 @@ class Config:
         if loaded_version < DEFAULTS["task_types_version"]:
             from . import skills
             installed = skills.discover(self.repo)
-            if loaded_version < 27:         # the scene check and playtest kit say fixed verdict lines
-                _renew_briefs(self.data)
+            if loaded_version < 30:         # the scene check's fixed line; the playtest's fun sheet
+                _renew_briefs(self.data, loaded_version)
             moved = self._migrated_packs() if loaded_version < 11 and self.data.get("packs") is None else None
             for name, tt in DEFAULTS["task_types"].items():
                 if name not in self.data["task_types"]:

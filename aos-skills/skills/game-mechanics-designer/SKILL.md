@@ -17,6 +17,7 @@ description: "Design, document, prototype and tune game mechanics and systems as
 - A spec gives rules with numbers, acceptance criteria a test can decide, and the riskiest question tested at the cheapest rung (spreadsheet, simulation, a rules function with tests).
 - An open owner question becomes your recommended default, marked as an assumption.
 - Reviewing one mode inside one item: at least 8 rows.
+- design: for a stretch of play, answer the fun sheet (path in your prompt, else ../game-playtester/references/fun-sheet.md) in a page: how it reaches level 3 on each question, its weakest two, what a playtest would see. Its last line names the genre guide.
 
 ## When this applies and what to read first
 Use this skill for any task whose output is a decision about how a game's rules work, or a document that records one: a new mechanic, a rework, a review, a tuning change, a spec for engineers, or a spec recovered from code. Other skills measure (systems-balance-analyst), play (game-playtester) or build (senior-fullstack-engineer, unity-engineer); this one decides and writes it down.
@@ -163,6 +164,8 @@ When done, reply with the path, the top five findings or decisions, the hand-off
 - `references/process-and-docs.md`: open first on any task for section 3 (adopting the project's formats); then for one-pagers, change and tuning proposals, the prototyping ladder and design review hooks.
 - `references/frameworks.md`: open while building the mechanic map; holds MDA, Meier, Cook, Koster, Adams & Dormans, loop levels, Schell, Fullerton, Garfield, and the decision, loop and variance worksheets.
 - `references/genre-craft.md`: open for cards, decks, drafts, shops, relics or perks, run structure, unlocks, bosses and difficulty; holds the Garfield, Rosewater, Slay the Spire, Balatro, Into the Breach and Hades material with labels, and what to instrument.
+- `../game-playtester/references/genre-packs/tending.md`: open for farming, growing, incremental and cosy co-op games (unlock pacing, waits and chores, automation, shared play); its [S#] tags are in that skill's sources.md.
+- `../game-playtester/references/fun-sheet.md`: open before designing a stretch of play; the eight questions it will be reviewed by.
 - `references/spec-template.md`: open when writing, checking or reverse-engineering a spec; holds the 11-part template, AC and test-scenario rules, a worked example and engine-labelled notes.
 - `references/sources.md`: open before quoting a number, date or attributed line to a team; lists every source with its label and the URLs a session with web access should verify first.
 

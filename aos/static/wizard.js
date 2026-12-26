@@ -67,7 +67,11 @@ function wzBasicsHtml(w, opts, reopened, depths) {
     ${sel("wzKind", "Kind", [["web app", "Web app"], ["game", "Unity game"], ["other", "Something else"]], kind)}
     <div class="muted">AOS has packs for web apps and Unity games. Other kinds can be planned, but there is no pack for them.</div>
     <div id="wzGameOnly"${kind === "game" ? "" : ' style="display:none"'}>
-    <label class="wzField">Genre<input id="wzGenre" value="${esc(w.genre || "")}"></label>
+    <label class="wzField">Genre<input id="wzGenre" list="wzGenres" value="${esc(w.genre || "")}"></label>
+    <datalist id="wzGenres">${((opts && opts.genres) || []).map(g => `<option value="${esc(g)}">`).join("")}</datalist>
+    <div class="muted">AOS judges a game's fun by its genre. It knows the ones in the list; for another it can draft a profile for you to approve.</div>
+    <label class="wzField">Main feeling<input id="wzFeeling" value="${esc(w.feeling || "")}" placeholder="What should a player feel most?"></label>
+    <label class="wzField">Session length<input id="wzSession" value="${esc(w.session || "")}" placeholder="30 minutes"></label>
     ${opts && opts.unity && opts.unity.length ? sel("wzUnity", "Unity version", opts.unity.map(v => [v, v]), w.unity || opts.unity[0]) : ""}
     </div>
     ${area("wzMeans", "Means: your hours a week and money to spend", w.means)}
@@ -439,7 +443,7 @@ async function wzBasics() {
   const kind = v("wzKind"), path = kind === "game" ? "game" : "app";
   const body = {path, depth: (document.querySelector('input[name="wzDepth"]:checked') || {}).value || "quick", kind,
                 means: v("wzMeans"), why: v("wzWhy"), topics: Object.fromEntries(WZ_TOPICS.map(([k]) => [k, v("wzTopic-" + k)]))};
-  if (path === "game") { body.genre = v("wzGenre"); if (v("wzUnity")) body.unity = v("wzUnity"); }
+  if (path === "game") { body.genre = v("wzGenre"); body.feeling = v("wzFeeling"); body.session = v("wzSession"); if (v("wzUnity")) body.unity = v("wzUnity"); }
   const j = await post("/api/plan/basics", body);
   WZ.reopened = j.reopened || [];
   if (WZ.reopened.length) toast("Reopened: " + WZ.reopened.join(", "));

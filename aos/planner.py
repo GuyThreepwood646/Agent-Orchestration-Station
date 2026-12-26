@@ -483,6 +483,7 @@ class PlannerMixin:
     def _planner_basics(self, w):
         out = ["## The project", f"Name: {w['name']}"]
         for label, value in (("Kind", w["kind"] or w["path"]), ("Depth", w["depth"]), ("Genre", w["genre"]),
+                             ("Main feeling", w.get("feeling")), ("Session length", w.get("session")),
                              ("Unity version", w["unity"]), ("Installed on this machine, so plan for these versions",
                                                            self.wizard_machine(w["path"])), ("Means", w["means"]), ("Why", w["why"])):
             if value:
