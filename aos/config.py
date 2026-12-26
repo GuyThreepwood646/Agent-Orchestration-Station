@@ -711,7 +711,7 @@ DEFAULTS = {
     # you). trigger_weight: in auto mode, the merged-item weight that ends a chapter (an item counts 1, or
     # 2 when its type is in heavy_types or it took more than one round). cost_limit: input tokens of the
     # conversation's last call above which the chapter ends in any mode, since each call re-reads it all.
-    "chapters": {"mode": "", "epic": "", "trigger_weight": 15, "heavy_types": [], "cost_limit": 150000},
+    "chapters": {"mode": "", "epic": "", "trigger_weight": 15, "heavy_types": [], "cost_limit": 300000},
     # Goals planned in waves (aos/goalrun.py). A plan that says its goal is not done becomes a run: once a
     # wave is merged, AOS plans the next by itself. enabled: off, a run stops after its current wave.
     # max_waves: the most waves one run plans. max_stalled_waves: waves in a row that merged nothing before
@@ -939,7 +939,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 30,         # 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 31,         # 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1036,6 +1036,10 @@ DEFAULTS = {
     # A change to a protected file never merges on its own: the item waits for you to merge it anyway
     # or send it back (MCP servers, skills and agents included, since they take effect after a merge).
     "guard": {"enabled": True,
+              # The most characters one Read may bring into the orchestrator's conversation, which every later
+              # call reads again; a larger file is searched or read in parts. Logs, evidence and guidance.md
+              # have a lower limit (guard.BULK_READ). 0: no limit.
+              "orchestrator_read_chars": 20000,
               "protect": [".git", ".aos", ".agents/plugins/aos-guard", ".agents/hooks.json",
                           ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks",
                           ".mcp.json", ".claude/skills", ".agents/skills", ".claude/agents"],
@@ -1387,7 +1391,7 @@ def tidy(data):
         if "trigger_weight" in chs:
             chs["trigger_weight"] = _number(chs["trigger_weight"], 15, 1, 1000, int)
         if "cost_limit" in chs:
-            chs["cost_limit"] = _number(chs["cost_limit"], 150000, 0, 10_000_000, int)
+            chs["cost_limit"] = _number(chs["cost_limit"], 300000, 0, 10_000_000, int)
     gr = data.get("goal_runs")
     if isinstance(gr, dict):
         base = DEFAULTS["goal_runs"]
@@ -1493,6 +1497,8 @@ def tidy(data):
                             "services": [u.strip() for u in svc if isinstance(u, str) and u.strip()][:5]
                             if isinstance(svc, list) else []}
     g = data.get("guard")
+    if isinstance(g, dict) and "orchestrator_read_chars" in g:
+        g["orchestrator_read_chars"] = _number(g["orchestrator_read_chars"], 20000, 0, 10_000_000, int)
     if isinstance(g, dict) and isinstance(g.get("protect"), list):
         g["protect"] += [p for p in DEFAULTS["guard"]["protect"] if p not in g["protect"]]
     return data
@@ -1737,6 +1743,10 @@ class Config:
             if moved is not None:
                 self.data["packs"] = moved
                 self.data["packs_suggested"] = moved
+            if loaded_version < 31:         # a plan alone can read 100,000 tokens, so 150000 changed hands too often
+                chs = self.data.get("chapters")
+                if isinstance(chs, dict) and chs.get("cost_limit") == 150000:
+                    chs["cost_limit"] = 300000
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

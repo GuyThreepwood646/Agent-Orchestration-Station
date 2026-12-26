@@ -964,6 +964,43 @@ def _check_claim(sess, path):
             f"end your report with the line 'NEEDS_FILE: {rel} - <why>'")
 
 
+BULK_READ = 8000            # characters of a log, an evidence file or guidance.md in one read
+_BULK = re.compile(r"/\.aos/(?:logs/|evidence/|guidance\.md$)|/\.aos-scratch/evidence/", re.I)
+_NOT_TEXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".pdf", ".ipynb")
+READ_LINES = 2000           # what Claude Code's Read returns when no limit is given
+
+
+def check_read_size(sess, args):
+    """Why one Read brings too much into a conversation that every later call reads again ('' when it does not).
+    Any part of the file may still be read: only the size of one read is held to the limit."""
+    cap, path = int(sess.get("read_chars") or 0), str((args or {}).get("file_path") or "")
+    if not cap or not path or path.lower().endswith(_NOT_TEXT):
+        return ""
+    full = os.path.join(sess.get("worktree") or "", _native(path))
+    bulk = bool(_BULK.search(full.replace("\\", "/")))
+    cap = min(cap, BULK_READ) if bulk else cap
+    try:
+        if os.path.getsize(full) <= cap:
+            return ""
+        first = max(int(args.get("offset") or 1), 1)
+        last = first + int(args.get("limit") or READ_LINES)
+        got = 0
+        with open(full, encoding="utf-8", errors="replace") as f:
+            for n, line in enumerate(f, 1):
+                if n >= last or got > cap:
+                    break
+                if n >= first:
+                    got += len(line)
+    except (OSError, ValueError, TypeError):
+        return ""                                  # the Read itself says what is wrong
+    if got <= cap:
+        return ""
+    how = ("search it with Grep (for a test result: the totals and the failures)" if bulk
+           else "find the part you need with Grep")
+    return (f"this read is over {cap:,} characters, and every later call in this conversation would read them again; "
+            f"{how}, then Read that part with offset and limit")
+
+
 def decide(sess, tool, args):
     """(reason or '') for one tool call, given its name and arguments.
 
@@ -971,6 +1008,8 @@ def decide(sess, tool, args):
     are not held to the list (redirects, scripts, formatters): the check after the session catches those."""
     if sess.get("role") in PLAN_ROLES:
         return check_planner(sess, tool, args)
+    if tool == "Read":
+        return check_read_size(sess, args)
     cmd = _command_in(args)
     if cmd or SHELL_TOOL.match(tool or ""):
         return check_command(sess, cmd)

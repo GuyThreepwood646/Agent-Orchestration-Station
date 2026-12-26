@@ -197,7 +197,7 @@ class ChapterMixin(RulesMixin):
         c.setdefault("epic", "")
         c.setdefault("trigger_weight", 15)
         c.setdefault("heavy_types", [])
-        c.setdefault("cost_limit", 150000)
+        c.setdefault("cost_limit", 300000)
         return c
 
     def chapter_mode(self):
@@ -534,7 +534,7 @@ class ChapterMixin(RulesMixin):
             if not self.store.kv_get("chapter_close"):
                 self.store.kv_set("chapter_close", due[:300])
             self._closing = True
-            threading.Thread(target=self.close_chapter, args=(due,), daemon=True).start()
+            threading.Thread(target=self.close_chapter, args=(due, self.chapter()["id"]), daemon=True).start()
             return
         self._curate_when_due(self)
 
@@ -588,12 +588,25 @@ class ChapterMixin(RulesMixin):
         finally:
             self._closing = False
 
-    def close_chapter(self, reason):
+    def _handover_lock(self):
+        """Held for a whole handover, the read-back included, and while a plan decides whether it needs one."""
+        return self.__dict__.setdefault("_handover_rlock", threading.RLock())
+
+    def close_chapter(self, reason, chapter_id=None):
         """The close-out: the outgoing orchestrator curates and writes its summary; the chapter ends; the
         incoming orchestrator reads back. Runs at a quiet point. When the close-out call could not reach the
-        model, the chapter stays open and chapter_tick tries again (up to CALL_TRIES calls in all)."""
+        model, the chapter stays open and chapter_tick tries again (up to CALL_TRIES calls in all).
+        chapter_id: the chapter the reason is about; when another handover ended it first, nothing is closed."""
+        with self._handover_lock():
+            self._close_chapter(reason, chapter_id)
+
+    def _close_chapter(self, reason, chapter_id):
         try:
             ch = self.chapter()
+            if chapter_id is not None and ch["id"] != chapter_id:
+                if self.store.kv_get("chapter_close") == reason[:300]:
+                    self.store.kv_set("chapter_close", "")
+                return
             summary, notes = "", []
             if ch["conv"]:
                 fold = self._fold_list()
@@ -834,6 +847,14 @@ class ChapterMixin(RulesMixin):
         approve it)."""
         if followup:
             return True                            # its answers belong in the conversation that asked
+        # A handover under way ends first: judged before it, this plan would close the new orchestrator for the
+        # size of the old one's conversation.
+        with self._handover_lock():
+            return self._chapter_before_plan(goal, est)
+
+    def _chapter_before_plan(self, goal, est):
+        if self.readback_pending():                # a handover that ended just now left it
+            return self._hold_plan(goal)
         why = self.plan_overflow(est) if est else ""
         if why:
             self.store.kv_set("chapter_close", why[:300])
@@ -851,11 +872,12 @@ class ChapterMixin(RulesMixin):
             self.close_chapter(why)
         finally:
             self.planning = True
-        if self.readback_pending():
-            self.store.kv_set("plan_after_readback", goal)
-            self.log("orchestrator", "the plan starts once you approve the new orchestrator's read-back")
-            return False
-        return True
+        return self._hold_plan(goal) if self.readback_pending() else True
+
+    def _hold_plan(self, goal):
+        self.store.kv_set("plan_after_readback", goal)
+        self.log("orchestrator", "the plan starts once you approve the new orchestrator's read-back")
+        return False
 
     def chapter_after_plan(self, made):
         """After a plan in "auto" mode: work far from the chapter's so far is a change of subject. The

@@ -4348,6 +4348,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "allow_run": list(allow_run or []),
                 "allow_urls": list(allow_urls or []),
                 "aos_port": guard.aos_port(),
+                "read_chars": self.cfg["guard"].get("orchestrator_read_chars", 20000) if role == "orchestrator" else 0,
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),

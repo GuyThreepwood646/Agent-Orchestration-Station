@@ -523,7 +523,7 @@ turns the folder off.
 A fresh orchestrator takes over at a break: per epic you name ("Next epic" in the top bar), per goal
 you plan, or, by default, when AOS decides (a merged-item weight of 15, where an item counts double
 when its type is listed as heavy or it took more than one round, or a change of subject). In every mode,
-a conversation whose last model call read more than 150,000 input tokens (`chapters.cost_limit`) also
+a conversation whose last model call read more than 300,000 input tokens (`chapters.cost_limit`) also
 hands over. That is one model call, not the whole run: an answer that reads a few files makes several
 calls, and their total says nothing about the conversation's size. AOS asks once which you want, and Settings, **Automation** has it under **New orchestrator** with the weight,
 the token limit and the heavy types; "New orchestrator" in the top bar starts one now. The handover
@@ -548,6 +548,11 @@ beyond the first few are in `.aos/findings.md`, and the starting request of a go
 and a cut section names the file with the rest. A resumed conversation gets only what changed since its
 last plan, because it already holds the rest. A fresh conversation starts before a plan would pass
 `chapters.cost_limit`, not after, so the first plan of a chapter never pays for a long history twice.
+
+What the orchestrator reads stays in its conversation, and every later call reads it again. So one file read may
+bring in at most 20,000 characters (`guard.orchestrator_read_chars`), and 8,000 from a log, an evidence file or
+`.aos/guidance.md`. The guard refuses a larger one and says to search the file and read the part that matters;
+any part can still be read. A handover under way finishes before a waiting plan is judged against the token limit.
 
 ### Keeping the rules short
 
