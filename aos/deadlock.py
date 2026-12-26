@@ -330,6 +330,9 @@ class DeadlockMixin:
             name = f"{eng.workspace_role()} #{x}" if eng.workspace_role() else f"#{x}"
             lines.append(f"- {name} {it['title']} ({it['task_type']}; files: {', '.join(it['files']) or 'any'}): "
                          f"{eng._stuck_scan()[0].get(x, 'waits on it')}. {(it['description'] or '')[:300]}")
+            why = eng.first_why(it, dead_id) if eng is self else ""
+            if why:
+                lines.append(f"  It was made to wait for it because: {why}")
         lines.append("Its chain: " + " -> ".join(f"#{p['id']} {p['status']}" for p in path)
                      + f". Its last note: {(dead['notes'] or '')[:300]}")
         return "\n".join(lines)

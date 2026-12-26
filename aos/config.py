@@ -323,6 +323,26 @@ PLAY_BRIEF = PLAY_BRIEF.replace(
     "  a camera render with the overlay UI drawn over it is then right, not a finding.\n"
     "- A burst shows motion, so it waits for the ready signals only, never for a settled picture.\n")
 PLAY_BRIEF = PLAY_BRIEF.replace(UNITY_NO_QUIT, UNITY_NO_QUIT + UNITY_THEN)
+# Task_types_version 33: a project can have several Unity lanes (tools.unity.lanes), so the lane texts no
+# longer say one item runs at a time. Applied last, so the older brief texts above keep the old wording.
+LANE_WORDING = [
+    ("  so Unity starts in minutes, not hours. One unity-editor item runs at a time.",
+     "  so Unity starts in minutes, not hours. A lane holds one item at a time."),
+    ("shared with unity-editor items (one item at a time).", "shared with unity-editor items (one item per lane)."),
+    ("tests. One runs at a time in a persistent copy of the project.",
+     "tests. Each runs in a persistent copy of the project (a lane)."),
+]
+
+
+def lane_wording(text):
+    for old, new in LANE_WORDING:
+        text = text.replace(old, new)
+    return text
+
+
+UNITY_EDITOR_BRIEF = lane_wording(UNITY_EDITOR_BRIEF)
+PLAY_BRIEF = lane_wording(PLAY_BRIEF)
+UNITY_EDITOR_PLAN_NOTES = lane_wording(UNITY_EDITOR_PLAN_NOTES)
 INTEGRATION_CHECK_BRIEF = """## What this check proves
 Is what the wave built actually in the game? For every feature the item lists, find the route a player
 takes to it from the boot scene (scene, menu, input, prefab, spawn) and prove it in PlayMode with the kit,
@@ -883,12 +903,14 @@ DEFAULTS = {
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
                                       "compiled and checked later by the batch's headless Unity",
                                 plan_notes=UNITY_SCENE_PLAN_NOTES, plan_needs=["unity_project"]),
-        # Work that only Unity itself can do runs in one persistent copy of the project (the lane), so it
-        # does not import the whole project from scratch for every item.
-        "unity-editor":     _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=4, ram=8,
+        # Work that only Unity itself can do runs in a persistent copy of the project (a lane), so it
+        # does not import the whole project from scratch for every item. tools.unity.lanes says how many
+        # copies there are; each holds one item at a time. The session reserves little (cpu, ram): the agent
+        # mostly waits, and each Unity run it starts reserves the tool's own cpu, ram and vram.
+        "unity-editor":     _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", cpu=1, ram=2,
                                 about="Work that needs Unity to run: editor generators and menus, prefabs and "
                                       "assets Unity must serialize, Addressables, imports, editor audits and tests",
-                                lane=True, max_running=1, needs_tool="unity", allow_commands=[UNITY_HELPER],
+                                lane=True, needs_tool="unity", allow_commands=[UNITY_HELPER],
                                 timeout_minutes=180, brief=UNITY_EDITOR_BRIEF,
                                 # Unity starts with a graphics device (still -batchmode, no window), so
                                 # Editor code can render a camera to a picture. False: -nographics.
@@ -903,28 +925,28 @@ DEFAULTS = {
         # Game checks (game-unity pack). The three that run the game share unity-editor's lane, so the
         # project's Library is imported once; they report and change no files.
         "integration-check": _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
-                                 cpu=4, ram=8,
+                                 cpu=1, ram=2,
                                  about="Is what was built reachable in the running game: walks each feature's route "
                                        "from the boot scene in PlayMode and scans for code nothing uses",
-                                 lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
+                                 lane="unity-editor", needs_tool="unity", graphics=True,
                                  report_commands=[UNITY_HELPER, LOOK_HELPER, ORPHANS_HELPER], timeout_minutes=180,
                                  brief=PLAY_BRIEF + INTEGRATION_CHECK_BRIEF, plan_needs=["unity_project"],
                                  plan_notes="proves what a wave built is in the game. List the features to reach in "
                                             "the description."),
         "playtest":         _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
-                                cpu=4, ram=8,
+                                cpu=1, ram=2,
                                 about="Plays timed journeys through the built game and judges fun, pacing and "
                                       "feedback against the design brief",
-                                lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
+                                lane="unity-editor", needs_tool="unity", graphics=True,
                                 report_commands=[UNITY_HELPER, LOOK_HELPER], timeout_minutes=180,
                                 brief=PLAY_BRIEF + PLAYTEST_BRIEF_KIT, plan_needs=["unity_project"],
                                 plan_notes="after gameplay work: depends on the items it plays. Say which loop steps "
                                            "and journeys to play."),
         "scene-check":      _tt("mid", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5", report=True,
-                                cpu=4, ram=8,
+                                cpu=1, ram=2,
                                 about="Judges scenes as the player sees them: scale against the player, composition, "
                                       "readability and mood",
-                                lane="unity-editor", max_running=1, needs_tool="unity", graphics=True,
+                                lane="unity-editor", needs_tool="unity", graphics=True,
                                 report_commands=[UNITY_HELPER, LOOK_HELPER], timeout_minutes=120,
                                 brief=PLAY_BRIEF + SCENE_CHECK_BRIEF, plan_needs=["unity_project"],
                                 plan_notes="after art or level work lands in a scene: name the scenes and places to "
@@ -939,7 +961,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 32,         # 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 33,         # 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -976,7 +998,11 @@ DEFAULTS = {
                   "seed_library": False,
                   # A batch check with -runTests is split across this many copies of the project,
                   # run at the same time (each copy keeps its own Library). 1 = no split.
-                  "shards": 1},
+                  "shards": 1,
+                  # Unity lanes: copies of the project that unity-editor items and play checks run in at the
+                  # same time, one item each (_lane-unity-editor, then _lane-unity-editor-2 ...). Each keeps
+                  # its own Library: disk the size of one project copy, and one import the first time. 1 to 4.
+                  "lanes": 1},
         "blender": {"enabled": True, "exe": "", "exclusive": False, "where": "anywhere",
                     "cpu": 2, "ram_gb": 4.0, "vram_gb": 2.0, "timeout_minutes": 15},
         # Not a program checks call. browsers_path: where AOS's own Playwright keeps its browsers, passed as
@@ -1469,6 +1495,9 @@ def tidy(data):
         kinds = ("tests", "spec", "bug", "scope", "style", "other")
         rv["escalate_on"] = ([str(k).strip().lower() for k in eo if str(k).strip().lower() in kinds]
                              if isinstance(eo, list) else list(DEFAULTS["review"]["escalate_on"]))
+    un = (data.get("tools") or {}).get("unity")
+    if isinstance(un, dict) and "lanes" in un:
+        un["lanes"] = _number(un["lanes"], 1, 1, 4, int)
     tts = data.get("task_types")
     for name, tt in (tts.items() if isinstance(tts, dict) else []):
         if not isinstance(tt, dict):
@@ -1571,6 +1600,27 @@ def _renew_briefs(data, version):
             for old, new in blocks:
                 br = br.replace(old, new)
             tt["brief"] = br
+
+
+LANE_TYPES = ("unity-editor", "integration-check", "playtest", "scene-check")
+
+
+def _lanes_migration(data):
+    """task_types_version 33: the lane types run one item per lane, not one in all, so a max_running of 1 goes
+    (the lane count decides); a session reservation still at the old shipped cpu 4, ram 8 drops to cpu 1,
+    ram 2 (the Unity run reserves its own); the lane texts stop saying one runs at a time. Values the owner
+    changed stay."""
+    for name in LANE_TYPES:
+        tt = (data.get("task_types") or {}).get(name)
+        if not isinstance(tt, dict):
+            continue
+        if tt.get("max_running") == 1:
+            tt.pop("max_running")
+        if tt.get("cpu") == 4 and tt.get("ram_gb") in (8, 8.0):
+            tt["cpu"], tt["ram_gb"] = 1, 2.0
+        for key in ("brief", "plan_notes"):
+            if isinstance(tt.get(key), str):
+                tt[key] = lane_wording(tt[key])
 
 
 class Config:
@@ -1775,6 +1825,8 @@ class Config:
                     chs["cost_limit"] = 300000
             if loaded_version < 32:         # Opus and Sonnet back to 5.5, except the art types
                 _art_only_newer_models(self.data)
+            if loaded_version < 33:         # several Unity lanes
+                _lanes_migration(self.data)
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

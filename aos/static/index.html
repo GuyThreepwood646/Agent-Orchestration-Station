@@ -889,7 +889,8 @@
             <label class="fld" title="1 is most urgent"><span>Priority</span><input id="niPrio" type="number" min="1" max="9" value="5"></label>
           </div>
           <label class="fld"><span>Files it may change</span><input id="niFiles" placeholder="Comma separated, globs allowed"></label>
-          <label class="fld"><span>How to check each condition of the pass mark, one line each, in order. Start with read (by reading the change), run (by running something) or item (another item checks it). An item that cannot do a check waits for you.</span><textarea id="niSettled" rows="3" placeholder="read: docs/a.md&#10;run: unity&#10;item: #12"></textarea></label>
+          <div class="fld"><span><label for="niSettled">How to check each condition, one line each</label></span><textarea id="niSettled" aria-describedby="niSettledHint" rows="3" placeholder="read&#10;run: unity&#10;item: #12"></textarea>
+            <span id="niSettledHint"><b>read</b>: by reading the change. <b>run</b>: by a test or program. <b>item: #12</b>: item 12 checks it. <b>later: unity</b>: the next Unity run checks it.</span></div>
           <label class="fld"><span>What it may not do, one line each</span><textarea id="niLimits" rows="2" placeholder="e.g. Do not edit a test"></textarea></label>
           <label class="fld"><span>If it cannot be done</span><input id="niBlocked" placeholder="e.g. change nothing, report why"></label>
           <div class="duo">
@@ -1299,6 +1300,7 @@
         <div class="gb">
           <div class="sf"><label class="sk" for="unityWhere">Run Unity in</label><div class="sc"><select id="unityWhere" class="m"><option value="batch">Batch only</option><option value="anywhere">Batch and item checks</option></select></div></div>
           <div class="sf"><label class="sk" for="unityShards" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label><div class="sc"><input id="unityShards" class="n" type="number" min="1" max="16"><span class="su">copies testing at once</span></div></div>
+          <div class="sf"><label class="sk" for="unityLanes" title="Copies of the project that unity-editor items and play checks run in at the same time, one item each. Each copy keeps its own Library: disk the size of one project copy, and one import the first time (copied from the first lane when it can).">Unity lanes</label><div class="sc"><input id="unityLanes" class="n" type="number" min="1" max="4"><span class="su">items using Unity at once</span></div></div>
           <label class="sw" title="Copy the main checkout's Library into the integration worktree once, to skip a full import (can be many GB)"><input type="checkbox" id="unitySeed"> Copy Library once</label>
           <details class="adv"><summary>Paths</summary><div class="gb">
             <div class="sf"><label class="sk" for="unityExe">Unity.exe</label><div class="sc"><input id="unityExe" class="mono" placeholder="empty = the editor matching the project"><button class="b" data-browse="unityExe" data-kind="file">Browse</button></div></div>
@@ -4106,6 +4108,7 @@ function loadCfgForms() {
   $("#unityExe").value = (tl.unity || {}).exe || ""; $("#unityProj").value = (tl.unity || {}).project_path || "";
   $("#unityWhere").value = (tl.unity || {}).where || "batch"; $("#unitySeed").checked = !!(tl.unity || {}).seed_library;
   $("#unityShards").value = (tl.unity || {}).shards || 1;
+  $("#unityLanes").value = (tl.unity || {}).lanes || 1;
   $("#hkClear").value = (c.housekeeping || {}).clear_after_days ?? 7;
   $("#allowCmds").value = ((c.guard || {}).allow_commands || []).join(", ");
   $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 120;
@@ -5365,7 +5368,8 @@ $("#saveSimple").onclick = async () => {
   c.tools.playwright = {...(c.tools.playwright || {}), browsers_path: $("#pwPath").value.trim()};
   c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), editors_dir: $("#unityEditors").value.trim(), project_path: $("#unityProj").value.trim(),
                    where: $("#unityWhere").value, seed_library: $("#unitySeed").checked,
-                   shards: Math.max(1, +$("#unityShards").value || 1)};
+                   shards: Math.max(1, +$("#unityShards").value || 1),
+                   lanes: Math.min(4, Math.max(1, +$("#unityLanes").value || 1))};
   c.tools.blender = {...(c.tools.blender || {}), exe: $("#blenderExe").value.trim()};
   c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
   c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_files_after_days: Math.max(0, +$("#hkDeleteFiles").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};

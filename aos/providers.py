@@ -152,11 +152,13 @@ item, its pass mark, the files you are cleared to change and its checks are at t
    instead of a question; the coordinator gets it granted and runs the item again with it.
 6. Find out what you can yourself: read the code, run the project's scripts, look in git history.
    Never ask the user to run a command, paste output or look something up for you. If you cannot
-   finish without a decision only the user can make (the code, the pass mark and the training
-   document do not settle it), do not guess. An error is not such a decision (rule 5). Keep what
+   finish without a decision only the user can make (the code, the brief with its limits, the pass mark and the
+   training document do not settle it), do not guess. When the brief says what to do in a case like yours, such as
+   "if none fits, change nothing and report it", do that: it is not a question. An error is not such a decision (rule 5). Keep what
    you have done, say in your report what you tried, and end it with one line:
    QUESTION: <the question, with the one answer you recommend and why>. If it is a choice, add after it one
-   line per answer, 2 to 5 of them, each complete by itself: OPTION: <the answer>. Your work and
+   line per answer, 2 to 5 of them, each complete by itself: OPTION: <the answer>. An answer that goes against
+   something the brief says ends with "(changes the task: <what it goes against>)". Your work and
    this conversation stay as they are: the answer comes back to you here. Never ask again something
    listed under "Questions already answered": act on that answer.
 7. If the work is already done and nothing needs to change, change nothing and start your report
@@ -362,9 +364,11 @@ you work from what this brief shows you.
 1. Change only the files you are cleared to change. If you must touch another file, do not write it: keep what
    you have done and end your report with one line per file: NEEDS_FILE: <path in the repo> - <why you need it>.
 2. Do not edit {brief}. The coordinator commits after review; you do not.
-3. If you cannot finish without a decision only the user can make, do not guess. Keep what you have done and end
+3. When the brief says what to do in a case like yours ("if none fits, change nothing and report it"), do that. If you
+   cannot finish without a decision only the user can make, do not guess. Keep what you have done and end
    your report with one line: QUESTION: <the question, with the one answer you recommend and why>. If it is a choice,
-   add after it one line per answer, 2 to 5 of them, each complete by itself: OPTION: <the answer>.
+   add after it one line per answer, 2 to 5 of them, each complete by itself: OPTION: <the answer>. An answer that goes
+   against something the brief says ends with "(changes the task: <what it goes against>)".
 4. If the work is already done and nothing needs to change, write no file block and start your report with
    `STATUS: complete`, then a line ALREADY DONE: and the evidence (file and line).
 
@@ -513,13 +517,11 @@ Guidance:
    case. Each can be checked by reading the change or running the named check. Ask for nothing that cannot
    be met, such as evidence in a folder that gets deleted or in a commit message. A description is cut at
    4,000 characters.
-   settled_by: how each condition is shown, one entry per condition, in order: {{"by": "read", "changes": ["path"]}} by
-   reading ("changes": those of its files it must change for it, if any), {{"by": "run", "with": "web"}} by something
-   the session runs ("with": a name from the type list; none for own scripts and tests), or {{"by": "item", "with":
-   "title or #id"}} by another item it is linked to by depends_on. AOS holds an item that cannot do it.
-   limits: what the item may not do, beyond files.
-   if_blocked: what finishes the item when the work proves impossible or a run fails for a cause outside its files
-   ("change nothing, report the numbers"); that counts as done.
+   settled_by: one entry per condition, in order: {{"by": "read", "changes": ["path"]}} (shown by reading; "changes":
+   files it must change for it), {{"by": "run", "with": "web"}} (by a run; "with": a name the sheet lists, none for own
+   scripts and tests) or {{"by": "item", "with": "title or #id"}} (by an item linked by depends_on).
+   limits: what it may not do beyond files. if_blocked: what finishes it, counted as done, when the work proves
+   impossible or a run fails for a cause outside its files ("change nothing, report the numbers").
 4. tests: one targeted command that checks just this item (for example a single test file), or ""
    if there is none. Never the full suite: the coordinator runs it once per batch.
 5. tier: leave it out to use the task type's default tier. To start higher, set tier to "mid" or
@@ -672,7 +674,11 @@ Decide:
   An unchanged caller that still works is not a finding.
 Do not send back for style preferences.
 Reply with ONLY a JSON object, no prose and no code fence:
-{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "incomplete" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."]}}
+{{"verdict": "accept" or "send_back", "kind": "tests" | "spec" | "bug" | "scope" | "style" | "incomplete" | "other", "summary": "one or two sentences", "findings": ["1. ...", "2. ..."], "needs_first": null}}
+"needs_first" is for a send_back only: when a pass-mark condition cannot be met until something outside the item's files is
+changed first, so that another attempt at this item alone would fail the same way, name it: {{"what": "what must be done",
+"files": ["path"], "why": "the condition it blocks, and how you know", "user_decides": true only when it needs a choice of the
+user's (design, taste, money, an agreed contract)}}. Give the findings as well. What the item could do itself is not such a case.
 "kind" is the main reason for a send_back: "tests" (missing or weak tests), "spec" (does not match the brief or spec),
 "bug" (wrong behaviour), "scope" (outside the cleared files, or too much or too little), "style" (naming, structure,
 docs), "incomplete" (what is there is right, but part of the pass mark, or a named user of the change, is missing;
@@ -994,7 +1000,18 @@ below you may use:
   anything it should know in "answer". Open items:
 {items}"""
 
+CONSULT_FIRST = """- first: another item must be done before this one. Write that one item in "items" ("title", "description", "files",
+  "task_type", "tests", "pass_mark"), complete for someone who has not seen this item: what is wrong and where, what to
+  change, and a pass mark of its own. Take a type that may do the work. It must be possible without this item. This item
+  waits until it is merged and then goes on from its own work, with no attempt used up. Say in "reason" why it is needed."""
+
 CONSULT_OPTIONS = {
+    "needs_first": """- depend: an item that is there already does this. Put its number in "depends_on" (a list of integers).
+- widen: it is small and belongs to this item. List the full set of files the item may touch in "files".
+- retry: the reviewer is wrong and the item can do it itself; say how in "reason".
+- split: the work is really several items; give them in "items", like a split of a failed item.
+- drop: the item is not worth doing.
+- ask_user: it needs a choice only the user can make (design, taste, money, an agreed contract); put it in "question".""",
     "contract": """- approve: the item may change the contract it is held for: the description calls for the change, or
   its files only happen to include the contract's, and the parts that use the contract will still work or are
   covered by other items. Say in "reason" what you checked.

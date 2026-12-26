@@ -5,14 +5,14 @@ import re
 from .status import IN_FLIGHT
 
 
-def one_at_a_time(task_types, lane_name):
+def one_at_a_time(task_types, lane_name, lane_count=None):
     """{task type: the types it takes turns with, itself included, as text} for the types that run one at a time: those
-    of one lane, or a type with max_running 1."""
+    of a lane with one folder (lane_count(lane) is 1, or no lane_count), or another type with max_running 1."""
     lanes = {}
     for k in task_types:
-        if lane_name(k):
+        if lane_name(k) and (lane_count is None or lane_count(lane_name(k)) == 1):
             lanes.setdefault(lane_name(k), []).append(k)
-    out = {k: k for k, v in task_types.items() if v.get("max_running") == 1}
+    out = {k: k for k, v in task_types.items() if v.get("max_running") == 1 and not lane_name(k)}
     out.update({k: ", ".join(names) + (" (one lane)" if len(names) > 1 else "") for names in lanes.values() for k in names})
     return out
 

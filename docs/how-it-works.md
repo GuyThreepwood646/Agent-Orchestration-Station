@@ -404,7 +404,7 @@ may do, without a model call, and looks at the fields only, never at the wording
   consult that splits or rewrites an item is checked in the same way.
 - An item that still cannot meet a condition does not start. It waits with the reason and has a card in Needs you. **Fix it**
   asks the orchestrator once to change or split it, **Start as it is** lets it and its later attempts start with the problems
-  shown, and **Cancel** drops it. Editing the item also lifts the hold. With Work without me on, the orchestrator is asked by
+  shown, and **Cancel the item** drops it. Editing the item also lifts the hold. With Work without me on, the orchestrator is asked by
   itself and may change or cancel the item; it can never let it start as it is.
 - A session that finds the work cannot be done follows `if_blocked`, says so on an `IF BLOCKED APPLIED:` line, and is
   finished: it is not sent back as partial, and the reviewer checks only that the obstacle is real and the instruction was
@@ -413,6 +413,17 @@ may do, without a model call, and looks at the fields only, never at the wording
   and the goal check is told, also for a plan too small to be checked otherwise. Items that wait for it, or left a
   condition of their own to it, stay held as they do for a failed dependency: after `autonomy.deadlock_minutes` the orchestrator is asked once whether to
   retry it, split it, drop the dependency or drop the items. A condition left to it stays open until the user settles it.
+- **Something else must come first.** A reviewer who finds that a condition cannot be met until something outside the
+  item's files is changed says so in its verdict; a session does it by ending its report as blocked. The orchestrator then
+  writes the item that comes first, with its own files, pass mark and checks, or names one that is there already, and the
+  blocked item waits until it is merged. It then goes on from its own work with that change merged in, on the same tier,
+  and no attempt is counted. When you approve plans yourself, the new item waits for your approval too. A choice that is
+  yours (design, taste, money, an agreed contract) is asked of you when the project does not settle it already, and the
+  orchestrator acts on your answer. An item waits this way at most twice, for a new item or one that is there already, and
+  never for one that could not be done. An item made this way may ask for one more and that one for none, and none is made
+  for files whose item already waits for this one: then the orchestrator picks another way or leaves the item to you, with
+  what has to be done first on its card. If the first item fails, is cancelled or could not be done, the orchestrator is
+  asked what to do, as for any item that others wait for.
 - With Work without me on, AOS asks the orchestrator at most twice about one item and its later attempts. After that the
   card stays for the user.
 
@@ -836,7 +847,11 @@ phone: reply commit or stash).
 - **Questions.** An implementer that cannot finish without a decision only you can make keeps its
   work and ends with `QUESTION: ...`. The item waits as `needs_input` (its files stay claimed). The
   orchestrator is consulted first and may answer from the code, the goal or your earlier answers; only
-  what it cannot settle waits for you. Answer in the chat window: the item continues in the same
+  what it cannot settle waits for you. AOS puts beside the question what the task itself says for such a
+  case (its limits, "if it cannot be done", and sentences such as "if none fits, change nothing"), and
+  which offered answers need a file the item may not change. It makes no model call for this and never
+  answers by itself: the orchestrator judges, and says so when it lifts a limit. An answer offered to
+  you that goes against the task ends with "(changes the task: ...)". Answer in the chat window: the item continues in the same
   worktree and branch and, when the provider and model are unchanged and the CLI can resume (Claude,
   Antigravity), in the same conversation. Other providers (ChatGPT/Codex, Ollama) start a fresh session
   in the same worktree, with the question and answer in the brief. The orchestrator may return up to 3

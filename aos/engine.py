@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import abilities, advice, adviser, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import abilities, advice, adviser, decided, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DeadlockMixin
 from .unattended import UnattendedMixin
@@ -41,6 +41,7 @@ from .openchecks import OpenChecksMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
+from . import needsfirst
 from .canmeet import AWAY_CANNOT_MEET, CHANGED_SECTION, HOLD, MARKER, CanMeetMixin, conditions, texts, typed
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
@@ -298,7 +299,7 @@ def wait_code(why):
         return "auth" if "signed out" in why else "provider_cap"
     if "items run" in why or "VGAC already has" in why:
         return "max_running"
-    if " lane is in use by " in why:
+    if " lane is in use by " in why or " lanes are in use (" in why:
         return "lane"
     if " is held by #" in why:
         return "files"
@@ -416,7 +417,7 @@ JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate", "trim", "r
 # What a consult may only advise while you are there: {(situation, action): how its advice starts on the card}.
 ADVISES = "The orchestrator advises "
 ADVICE_ONLY = {**{(s, "drop"): ADVISES + "cancelling it:" for s in ("exhausted", "unclear_pass_mark", "scope_creep",
-                                                                      "blocked_dependency", "cannot_meet")},
+                                                                      "blocked_dependency", "cannot_meet", needsfirst.KIND)},
                ("stuck_review", "accept"): ADVISES + "accepting it:"}
 FRESH_CONSULT_SITUATIONS = ("stuck_review", "scope_creep")
 
@@ -1184,7 +1185,7 @@ from .batching import BatchMixin  # after the names it imports from this module 
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, CanMeetMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin):
+             ContractMixin, CanMeetMixin, needsfirst.NeedsFirstMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1228,6 +1229,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self._prep_lock = threading.Lock()
         self._install_turn_lock = threading.Lock()    # one worktree install at a time (see _install_turn)
         self._install_turn_lock2 = threading.Lock()   # the second slot, used only when install_parallel is 2
+        # item id -> the lane folder its start took, from the moment the item turns running (start_session) until
+        # its session row names the worktree, so two lane items started back to back never take one folder.
+        self._lane_claims = {}
         self.install_runner = self._run_install_step
         self.services = services     # None (tests, embedding): treat every provider as available
         self.app_settings = None     # a callable returning the app settings dict; None: read .aos-app.json
@@ -2602,7 +2606,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if why:
             return why
         tt = self.cfg["task_types"][item["task_type"]]
-        if tt.get("max_running"):
+        lane = self.lane_name(item["task_type"])
+        if tt.get("max_running") and not lane:          # a lane type: the lane count decides (below)
             n = self.store.query("SELECT COUNT(*) AS n FROM work_items WHERE status='running' AND task_type=?",
                                  (item["task_type"],))[0]["n"]
             if n >= tt["max_running"]:
@@ -2615,14 +2620,14 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if tt.get("needs_tool") and not self.tools.exe(tt["needs_tool"]):
             return (f"{tt['needs_tool']} is not installed, or its path is not set in Settings "
                     f"(requirement: {self._tool_requirement(tt['needs_tool'])})")
-        lane = self.lane_name(item["task_type"])
         if lane:
-            sharing = [k for k in self.cfg["task_types"] if self.lane_name(k) == lane]
-            busy = self.store.query(f"SELECT id, status FROM work_items WHERE task_type IN ({','.join('?' * len(sharing))}) "
-                                    "AND id<>? AND status IN ('running','review','needs_input')", (*sharing, item["id"]))
-            if busy:
-                return (f"the {lane} lane is in use by #{busy[0]['id']} ({busy[0]['status']}); "
-                        "one item uses it at a time")
+            folder, busy = self.free_lane(item)
+            if not folder:
+                if self.lane_count(lane) == 1:
+                    return (f"the {lane} lane is in use by #{busy[0]['id']} ({busy[0]['status']}); "
+                            "one item uses it at a time")
+                return (f"all {self.lane_count(lane)} {lane} lanes are in use ("
+                        + ", ".join(f"#{b['id']} {b['status']}" for b in busy[:4]) + "); each holds one item")
         svc = tt.get("needs_service")
         url = (self.vgac_base() + "/api/health") if svc and item["task_type"] == VGAC_TYPE else (svc or {}).get("url")
         if svc and url and not self._service_up(url):
@@ -3588,6 +3593,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             cur = self.store.get("work_items", item["id"])
             if not cur or cur["status"] != "queued":
                 return None
+            if self.lane_name(item["task_type"]) and not res:
+                folder, _ = self.free_lane(cur)
+                if not folder:
+                    return None                       # another start took the last free lane since the queue was read
+                self._lane_claims[item["id"]] = folder
             sid = self.store.insert("sessions", role="implementer", work_item_id=item["id"], provider=provider_name,
                                     model=model, status="starting", res_cpu=need["cpu"], res_ram=need["ram"],
                                     res_vram=need["vram"], gpu_index=gpu, base_commit=base_commit,
@@ -3780,7 +3790,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         else:
             branch = f"agent/{item['id']}-s{sid}-{slug(item['title'])}"
             lane = self.lane_name(item["task_type"])
-            wt = os.path.join(self.cfg.worktree_root, f"_lane-{lane}" if lane else f"s{sid}-item{item['id']}")
+            wt = (self._lane_claims.get(item["id"]) or self.lane_folders(lane)[0]) if lane else \
+                os.path.join(self.cfg.worktree_root, f"s{sid}-item{item['id']}")
             # Only what was not there before is this start's to remove. A lane is shared and only reset
             # while it is on this session's branch (see remove_worktree).
             if lane or not os.path.exists(wt):
@@ -5428,9 +5439,17 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         holds to AOS's default for an untrusted repo; the session cannot change it)."""
         rel = self.tools.unity_project() or ""
         t = self.tools.spec("unity") or {}
+        # Where a new lane copies its Library from, best first: the lane's first folder (a later lane), whose
+        # Library is imported, then the main checkout's. The wrapper skips one that Unity has open.
+        seeds = [os.path.join(self.repo, rel, "Library")]
+        key = lambda p: os.path.normcase(os.path.normpath(p))
+        for lane in {self.lane_name(k) for k in self.cfg["task_types"]} - {None}:
+            first, *later = self.lane_folders(lane)
+            if key(wt) in {key(f) for f in later}:
+                seeds.insert(0, os.path.join(first, rel, "Library"))
         return {"AOS_UNITY_EXE": self.tools.exe("unity") or "",
                 "AOS_UNITY_PROJECT": os.path.normpath(os.path.join(wt, rel)),
-                "AOS_UNITY_SEED_FROM": os.path.join(self.repo, rel, "Library"),
+                "AOS_UNITY_SEED_FROM": os.pathsep.join(seeds),
                 "AOS_UNITY_TIMEOUT_MIN": str(t.get("timeout_minutes", 45)),
                 "AOS_UNITY_LOG_DIR": self.logs,
                 "AOS_UNITY_GRAPHICS": "1" if (tt or {}).get("graphics") is True else "0"}
@@ -6084,27 +6103,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                 "ORDER BY id DESC LIMIT 40" % ",".join("?" * len(IN_FLIGHT)),
                                 (*IN_FLIGHT, item["id"]))
         return providers.CONSULT_BLOCKED.format(
-            items="\n".join(f"  #{r['id']} [{r['status']}] {r['title'][:120]}" for r in rows) or "  (none)")
+            items="\n".join(f"  #{r['id']} [{r['status']}] {r['title'][:120]}" for r in rows) or "  (none)") \
+            + ("" if self.no_first(item) else "\n" + providers.CONSULT_FIRST)
 
     def _add_dependency(self, item, wanted, answer):
         """The blocked item waits for other items and then goes on. False when none of the ids can be used
         (unknown, cancelled, or waiting on this item itself)."""
-        chain, cur = set(), item
-        while cur:
-            chain.add(cur["id"])
-            cur = self.store.get("work_items", cur["parent_id"]) if cur["parent_id"] else None
-
         def usable(d):
-            seen, todo = set(), [d]
-            while todo:
-                x = todo.pop()
-                if x in chain:
-                    return False
-                if x not in seen:
-                    seen.add(x)
-                    todo += (self._latest_attempt(x) or {}).get("depends_on") or []
             last = self._latest_attempt(d)
-            return bool(last) and last["status"] != "cancelled"
+            return bool(last) and last["status"] != "cancelled" and not self._waits_on(d, item)
 
         ids = [d for d in dict.fromkeys(wanted if isinstance(wanted, list) else []) if isinstance(d, int) and usable(d)]
         if not ids:
@@ -6114,6 +6121,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
         if s and not s["touched"]:
             self._free_worktree(s, keep_branch=True)     # nothing to keep: start later from the newer base
+        elif s and not self.local_mode:
+            self.store.kv_set(f"conflict_merge:{self._root(item)['id']}", "1")    # takes in what it waited for
         names = ", ".join(f"#{d}" for d in ids)
         self._requeue_answered(self.store.get("work_items", item["id"]),
                                f"This item now waits for {names} and goes on after that. {answer}".strip(),
@@ -6867,6 +6876,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                   notes=((f"Not run here: {not_run}. " if not_run else "")
                                          + f"Review accepted it. {summary}")[:500])
                 self.log("review", f"#{item['id']} accepted by {model}")
+            elif verdict == "send_back" and self._put_first(item, needsfirst.need_of(data.get("needs_first")),
+                                                            findings or [f"1. {summary}"], impl):
+                pass                                 # an item that must come first: this one waits for it
             elif verdict == "send_back" and self._unchanged_attempt(item):
                 # The attempt changed nothing since the last send-back, so another round would repeat
                 # it: the reviewer and the implementer disagree, and you decide.
@@ -7221,10 +7233,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _tier_history(self, item, tier, kind):
         """The attempts on this tier that led to item, newest first, as (item, send-back kind), leaving out
-        the ones that used no round (an infra retry's predecessor). kind is item's own send-back kind."""
+        the ones that used no round (an infra retry's predecessor, one that waited for another item). kind is item's own send-back kind."""
         out, cur, child = [], item, None
         while cur and (cur["tier"] or tier) == tier:
-            if not (child and (child["tier_reason"] or "").startswith("infra retry")):
+            if not (child and (child["tier_reason"] or "").startswith("infra retry")) and cur["review_kind"] != needsfirst.KIND:
                 out.append((cur, kind if cur is item else cur["review_kind"]))
             child, cur = cur, (self.store.get("work_items", cur["parent_id"]) if cur["parent_id"] else None)
         return out
@@ -7270,7 +7282,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         max_r = int(rv.get("max_rounds_per_tier", 3))
         tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
         rnd = item["round"] or 1
-        plain = not (tier_override in TIERS or infra or why.startswith("redo after conflict"))
+        again = why.startswith("redo after conflict") or kind == needsfirst.KIND      # the same attempt, on a newer base
+        plain = not (tier_override in TIERS or infra or again)
         moved = ""
         total, counted, kinds = self._escalation_state(item, tier, kind) if plain else (rnd, rnd, [])
         hard = max_r * 2                  # no item loops on one tier for more than this many rounds
@@ -7288,10 +7301,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return None
         new_tier, new_round, reason, moved = choice.tier, choice.round, choice.reason, choice.moved
         same_line = new_tier == tier and not infra and tier_override not in TIERS
-        # After a merge conflict the branch is kept and the base merged into it when the attempt starts.
+        # After a merge conflict, or a wait for another item, the branch is kept and the base merged into it when the
+        # attempt starts.
         merge = bool(not self.local_mode and start_from and not str(start_from).startswith("patch:") and (
-            why.startswith("redo after conflict")
-            or (self.store.get("work_items", item["id"]) or item)["status"] == "conflict"))
+            again or (self.store.get("work_items", item["id"]) or item)["status"] == "conflict"))
         resume, fresh_why = self._resume_retry(item, session, merge=merge) if same_line else (None, "")
         # An attempt that never ran (its start failed, or its prompt never arrived) still points at the
         # worktree and conversation it was to resume: the infrastructure retry carries them on.
@@ -7354,7 +7367,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return AttemptChoice(tier_override, 1, f"orchestrator: {why}", "")
         if infra:
             return AttemptChoice(tier, rnd, why, "")
-        if why.startswith("redo after conflict"):
+        if why.startswith("redo after conflict") or kind == needsfirst.KIND:
             return AttemptChoice(tier, rnd, item["tier_reason"], "")
         if total < hard and counted < max_r:
             moved = ""
@@ -7491,7 +7504,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         done = self.store.query("SELECT COUNT(*) n FROM consults WHERE root_id=? AND situation<>'cannot_meet'",
                                 (root["id"],))[0]["n"]
         cap = int(auto.get("consults_per_item", 2))
-        if situation == "question" and self._answered(item):
+        if situation in ("question", needsfirst.KIND) and self._answered(item):
             # You have already answered questions on this item: the orchestrator gets to check the new
             # one against those answers first, so a repeat does not come back to you.
             cap += int(auto.get("answered_question_consults", 4))
@@ -7527,13 +7540,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             for eng, x in self._waiting_on(item["id"]) if item["undelivered"] else []:
                 eng.keep_left_open(x, item["id"])         # asked once: a condition left to it is now yours to settle
             return                    # the dead item keeps its own note; the waiting items are under Needs you
+        elif situation == needsfirst.KIND:
+            what = next((ln[len(needsfirst.WHAT):] for ln in detail.splitlines() if ln.startswith(needsfirst.WHAT)), "")
+            note = (needsfirst.NOTE + what[:250].rstrip(".") + ". " + (why[:250].rstrip(".") + ". " if why else "")
+                    + "Retry this item once that is done, or cancel it.")
+            why = ""
         else:
             note = "Left for you: " + detail[:300]
-        upd = {"notes": ((why + " ") if why else "") + note[:450]}
+        upd = {"notes": ((why + " ") if why else "") + note[:600 if situation == needsfirst.KIND else 450]}
         if item["status"] in ("sent_back", "test_failed", "conflict") and not self.store.query(
                 "SELECT id FROM work_items WHERE parent_id=? LIMIT 1", (item["id"],)):
             upd["status"] = "failed"  # no later attempt: without a card in Needs you nobody would see it again
         self.store.update("work_items", item["id"], **upd)
+
+    def _task_says(self, item, root, question):
+        """What the item's own text decides about a session's question, for the orchestrator (aos/decided.py)."""
+        rows = decided.deciding(item["limits"], item["if_blocked"], _strip_answers(self._agreed(root, "description")), item["pass_mark"])
+        tracked = git_ops.git(self.repo, "ls-files", check=False).stdout.splitlines()
+        return decided.note(rows, decided.outside(question, self._may_change(item), lambda p: [
+            f for f in tracked if f == p or f.endswith("/" + p)]))
 
     def _consult_run(self, iid, situation, detail, root):
         sid = None
@@ -7557,14 +7582,23 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "unclear_pass_mark": f"The reviewer keeps sending it back as not matching the brief or pass mark.\n{detail}",
                        "scope_creep": f"The reviewer sent it back for scope.\n{detail}",
                        "rescope": f"The user answered the item's question with a long text, which may bring scope the item does not have.\n{detail}",
+                       needsfirst.KIND: f"The reviewer sent it back because something outside it must be done first.\n{detail}",
                        "contract": f"The item is held: a change to this contract needs approval first.\n{detail}",
                        "cannot_meet": f"The item has not started: its pass mark cannot be met with its files and its type's tools.\n{detail}",
-                       "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
+                       "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}
+                if situation == "question" and item["wants"] in (None, "", "{}"):       # not when it only asks for a grant
+                    said = self._task_says(item, root, detail)
+                    sit["question"] += "\n\n" + said if said else ""
+                sit = sit[situation]
                 options = providers.CONSULT_OPTIONS[situation] + (
                     providers.CONSULT_AWAY if self.away else
                     providers.CONSULT_ADVISE if any(s == situation for s, _ in ADVICE_ONLY) else "")
                 if situation == "question" and self._blocked(item):
                     options = self._blocked_options(item) + "\n" + options
+                elif situation == needsfirst.KIND and "No further item can be made" not in detail:
+                    options = providers.CONSULT_FIRST + "\n" + options
+                elif situation == needsfirst.KIND and self.no_wait(item):
+                    options = options.split("\n", 1)[1]            # nor may it wait for one that is there ("depend")
                 # The whole sheet only where an answer can write or change an item (the options say so), and with
                 # the options, which a resumed conversation gets every time; else the item's own line.
                 writes_items = bool(re.search(r'"(items|description)"', options))
@@ -7691,6 +7725,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.answer_item(item, str(data["answer"]), who="orchestrator")
             return
         blocked = situation == "question" and item["status"] == "needs_input" and self._blocked(item)
+        if (blocked or situation == needsfirst.KIND) \
+                and self._apply_needs_first(item, situation, action, reason, data, detail):
+            return
         if blocked and action == "depend" \
                 and self._add_dependency(item, data.get("depends_on"), str(data.get("answer") or "").strip()):
             return
@@ -7726,7 +7763,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             else:
                 self._to_user(item, situation, detail)
             return
-        if situation in ("unclear_pass_mark", "scope_creep") and action in ("retry", "rewrite", "widen", "keep"):
+        if situation in ("unclear_pass_mark", "scope_creep", needsfirst.KIND) and action in ("retry", "rewrite", "widen", "keep"):
             tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
             s = self.store.get("sessions", item["session_id"]) if item["session_id"] else None
             pm = str(data.get("pass_mark", "")).strip()
@@ -7739,7 +7776,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.store.update("work_items", iid, **upd)
                 item = self.store.get("work_items", iid)
             self._next_attempt(item, f"{action} advised: {reason}"[:200], "The orchestrator reviewed the send-backs and "
-                               f"advised: {reason}" + (f"\nThe pass mark is now: {pm}" if pm else ""),
+                               f"advised: {reason}" + (f"\nThe pass mark is now: {pm}" if pm else "")
+                               + (f"\nWhat the review found:\n{item['review']}" if situation == needsfirst.KIND else ""),
                                self._carry(s), tier_override=tier, description=desc or None)
             return
         if action == "retry" and situation in ("exhausted", "stuck_review"):
@@ -7758,7 +7796,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 and self.apply_blocked_dependency(item, action, reason, data):
             return
         if action == "split" and (blocked or situation in ("exhausted", "blocked_dependency", "unclear_pass_mark",
-                                                           "scope_creep", "cannot_meet")) \
+                                                           "scope_creep", "cannot_meet", needsfirst.KIND)) \
                 and isinstance(data.get("items"), list) and data["items"]:
             if blocked and item["session_id"]:
                 self._free_worktree(self.store.get("sessions", item["session_id"]), keep_branch=True)
@@ -7789,6 +7827,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 for n in made:                    # the parts share what is left of its two turns while you are away
                     self.store.kv_set(self._asked_away(n), self.store.kv_get(self._asked_away(item)) or "0")
             for n in made:
+                self._first_save(self.store.get("work_items", n), **self._first(item))      # its waits count for the parts
                 self.name_settlers({self.store.get("work_items", m)["title"].strip().lower(): m for m in made}, n)
             # One that ended without all of its work keeps its status: what it did is merged or reported.
             self.store.update("work_items", iid, **({"undelivered": ""} if gave_up(item) else {"status": "cancelled"}),
@@ -7796,12 +7835,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     f"{' (in parallel)' if parallel else ' (in order)'}: {reason}"[:500])
             self._repoint_deps(iid, made if parallel else made[-1:])
             return
-        if action == "drop" and situation in ("exhausted", "unclear_pass_mark", "scope_creep"):
+        if action == "drop" and situation in ("exhausted", "unclear_pass_mark", "scope_creep", needsfirst.KIND):
             self.store.update("work_items", iid, status="cancelled", notes=f"Dropped by the orchestrator: {reason}"[:500])
             return
         # ask_user, or nothing usable: it comes to you, with the orchestrator's question when it gave one.
         q = str(data.get("question", "")).strip()
-        if q and situation != "blocked_dependency":
+        if q and situation == needsfirst.KIND:
+            self.store.kv_set(self._away_key(f"q{iid}", q), "1")
+            self._ask_first(item, detail, q)
+        elif q and situation != "blocked_dependency":
             # Its own question is for you: Work without me does not hand it back to the orchestrator.
             self.store.kv_set(self._away_key(f"q{iid}", q), "1")
             chat = json.loads(item["chat"] or "[]") + [{"who": "orchestrator", "text": q, "ts": time.time()}]
@@ -9361,6 +9403,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         answer = (answer or "").strip()
         if not answer:
             raise ValueError("write an answer first")
+        if who == "you" and self.first_answered(item, answer):
+            return item["id"]
         want = json.loads(item.get("wants") or "{}")
         if want and who == "you" and re.fullmatch(r"(?i)\s*(yes|y|ok|okay|allow|allow it|yes,? allow( it)?)[.!]?\s*", answer):
             self.grant(item, want, "you")
@@ -9921,7 +9965,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             new = self.item_action(item["id"], "requeue")
             return f"retried #{item['id']}" + (f" as #{new}" if new else "")
         if k == "item_question":
-            self._consult(item, "question", item["review"] or "")
+            if not self.first_answered(item):
+                self._consult(item, "question", item["review"] or "")
             return f"asked the orchestrator to answer #{item['id']}'s question"
         if k == "review_stuck":
             said = item["review"] or ""
@@ -10027,9 +10072,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif st == "failed":
                 # An AOS fault (its infrastructure retries used up) is not the agent's failure: say so.
                 fault = bool(re.search(r"Retried \d+ times; left for you\.$", it["notes"] or "")) or _hiccup_link(it)
+                waits = (it["notes"] or "").startswith(needsfirst.NOTE)
                 out.append({"who": who, "key": f"f{it['id']}", "kind": "item_failed", "item": it["id"], "ts": it["updated"],
                             "aos_fault": fault,
-                            "text": f"#{it['id']} {it['title']} " + ("stopped by an AOS fault: " if fault else "failed: ")
+                            "text": f"#{it['id']} {it['title']} cannot go on yet. {it['notes']}" if waits else f"#{it['id']} {it['title']} " + ("stopped by an AOS fault: " if fault else "failed: ")
                                     + f"{(it['notes'] or '')[:200]}"})
         out += self._optimizer_cards()
         out += self._upkeep_cards()
@@ -10860,6 +10906,59 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         name = v if isinstance(v, str) else task_type
         return name if re.fullmatch(r"[A-Za-z0-9-]{1,40}", name) else task_type
 
+    def lane_count(self, lane):
+        """How many copies of the project a lane has: the lanes setting of the tool its owning type needs
+        (tools.unity.lanes), 1 to 4."""
+        tool = (self.cfg["task_types"].get(lane) or {}).get("needs_tool")
+        n = ((self.cfg["tools"].get(tool) or {}) if tool else {}).get("lanes", 1)
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            n = 1
+        return max(1, min(4, n))
+
+    def lane_folders(self, lane):
+        """The lane's worktree folders: _lane-<lane> (the first, as it always was), then _lane-<lane>-2 ..."""
+        first = os.path.join(self.cfg.worktree_root, f"_lane-{lane}")
+        return [first] + [f"{first}-{k}" for k in range(2, self.lane_count(lane) + 1)]
+
+    def free_lane(self, item):
+        """(the lane folder this item can start in, or None; the items holding the lane's folders). An item
+        holds a folder while it is running, in review or waiting for an answer (fix-ups and answers resume
+        there), and so does a queued item that will resume in one. A resumed item needs its own folder back."""
+        lane = self.lane_name(item["task_type"])
+        sharing = [k for k in self.cfg["task_types"] if self.lane_name(k) == lane]
+        rows = self.store.query(
+            f"SELECT w.id, w.status, w.resume, s.worktree FROM work_items w LEFT JOIN sessions s ON s.id=w.session_id "
+            f"WHERE w.task_type IN ({','.join('?' * len(sharing))}) AND w.id<>? "
+            "AND (w.status IN ('running','review','needs_input') OR (w.status='queued' AND w.resume IS NOT NULL))",
+            (*sharing, item["id"]))
+        key = lambda p: os.path.normcase(os.path.normpath(p))
+
+        def resume_folder(r):
+            try:
+                return (json.loads(r["resume"] or "null") or {}).get("worktree")
+            except (TypeError, ValueError, AttributeError):
+                return None
+        busy, held = [], set()
+        for r in rows:
+            wt = resume_folder(r) if r["status"] == "queued" else (r["worktree"] or self._lane_claims.get(r["id"]))
+            if r["status"] == "queued" and not (wt and git_ops.is_lane(wt)):
+                continue                                  # a queued retry that starts in a fresh folder
+            busy.append(dict(r))
+            if wt:
+                held.add(key(wt))
+        own = resume_folder(item)
+        if own and git_ops.is_lane(own):
+            return (None if key(own) in held else own), busy
+        folders = self.lane_folders(lane)
+        if len([b for b in busy if b["status"] != "queued"]) >= len(folders):
+            return None, busy
+        for f in folders:
+            if key(f) not in held:
+                return f, busy
+        return None, busy
+
     def packs_needed(self):
         """The Needs you card that asks once which packs to turn on, while none were chosen."""
         if self.cfg.data.get("packs") is not None:
@@ -10925,7 +11024,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """The work in flight and the last settled wave's measured lines, within limit: a long list is cut, not the
         lines. They are left out when they would take more than half of it."""
         try:
-            lines = waves.last_wave_lines(self.store, waves.one_at_a_time(self.cfg["task_types"], self.lane_name))
+            lines = waves.last_wave_lines(self.store, waves.one_at_a_time(self.cfg["task_types"], self.lane_name, self.lane_count))
         except Exception as e:          # a measurement never costs a plan
             self.log("error", f"measuring the last wave: {e}")
             lines = ""
@@ -11101,7 +11200,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             f"- {k}: {v.get('about', '')}. Default tier {v['default_tier']}. Tiers: "
             + ", ".join(f"{t} = {v['tiers'][t]['provider']}/{v['tiers'][t]['model']}" for t in TIERS)
             for k, v in types.items())
-        single = dict.fromkeys(waves.one_at_a_time(types, self.lane_name).values())
+        single = dict.fromkeys(waves.one_at_a_time(types, self.lane_name, self.lane_count).values())
         if single:
             tts += "\nThese run one at a time: " + "; ".join(single) + "."
         notes = [f"- {k}: " + "\n  ".join(text.splitlines())
@@ -11520,7 +11619,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             while up and up not in earlier and up not in going:
                 earlier[up] = n
                 up = (self.store.get("work_items", up) or {}).get("parent_id")
-        held = waves.held_by_one(items, waves.one_at_a_time(types, self.lane_name), going,
+        held = waves.held_by_one(items, waves.one_at_a_time(types, self.lane_name, self.lane_count), going,
                                  lambda w: w.get("task_type") if w.get("task_type") in types else next(iter(types)), earlier)
         if not held or held[0] * 2 <= len(items):
             return []

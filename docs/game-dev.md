@@ -179,10 +179,15 @@ to the `unity-editor` type instead, and the orchestrator splits stories that way
 writes the code and the editor generator, then a `unity-editor` item that depends on it runs the
 generator and the audit and commits what they make.
 
-- **The lane.** `unity-editor` items, and the game checks that run the game, share one persistent copy of
-  the project (`<worktrees>/_lane-unity-editor`; a task type's `lane` names the lane it uses). It is switched to each item's branch and cleaned, but keeps its
-  Library, so Unity imports only what changed. On its first run it copies the main checkout's Library
-  once. One item uses the lane at a time: while it runs, is in review or waits for your answer.
+- **The lanes.** `unity-editor` items, and the game checks that run the game, share persistent copies of
+  the project: `<worktrees>/_lane-unity-editor`, and `_lane-unity-editor-2` and on when Settings, Unity,
+  Unity lanes (`tools.unity.lanes`, 1 to 4) is above 1. A task type's `lane` names the lane it uses. Each copy
+  is switched to an item's branch and cleaned, but keeps its Library, so Unity imports only what changed. On
+  its first run a copy takes its Library from the first lane, or else from the main checkout, unless Unity has
+  that project open. Each copy holds one item at a time: while it runs, is in review or waits for your
+  answer, and an answered item goes back to its own copy. Each copy costs disk the size of one project and,
+  while Unity runs, the Unity run's reservation (`tools.unity.cpu`, `ram_gb`, `vram_gb`); the session itself
+  reserves little. Items whose files overlap still take turns.
 - **Starting Unity.** The session may run Unity only through AOS's wrapper:
   `python -X utf8 <AOS>/aos/unity_cmd.py -executeMethod Namespace.Class.Method`. The wrapper runs Unity
   headless on the lane's project (it ignores any `-projectPath` the session gives), prints the error
