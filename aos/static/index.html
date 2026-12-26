@@ -300,7 +300,10 @@
   /* Needs you */
   #needsPanel { border-color: color-mix(in srgb, var(--accent) 45%, transparent) !important; box-shadow: inset 3px 0 0 var(--accent), var(--shadow); }
   .need { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .need button.b[data-option] { height: auto; min-height: 28px; padding: 4px 10px; line-height: 1.3; white-space: normal; text-align: left; overflow-wrap: anywhere; }
   .need:last-child { border-bottom: none; }
+  .needBtns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .advice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--raised); }
   .need textarea { width: 100%; min-height: 56px; margin-top: 8px; }
 
   /* Chat: docked bottom-left like a messenger window, in a small or a large size. */
@@ -627,7 +630,7 @@
     .need-age:not(:empty)::after { content: " ago"; }
     .need > b { font-weight: 500; color: var(--ink2); }
     .need.dup > .need-kind + b, .need.dup > .need-kind + b + br { display: none; }
-    .need > div:last-child { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px !important; }
+    .need > div:last-child:not(.advice), .need > .needBtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px !important; }
     #needsList:not(.showOpt) > .opt { display: none; }
     #needsList > .opt { order: 2; }
     #needsNone { padding: 8px 0 12px; }
@@ -701,6 +704,7 @@
     .what { color: var(--ink2); font-size: 14px; line-height: 1.45; margin: -8px 0 12px; }
     h2.fold.closed + .what { margin: 4px 0 0; }
     main .need button.b, main td button.b, main .msg .acts button.b, main #optOut ul.recs .b { font-size: 16px; padding: 8px 14px; height: auto; }
+    main .need button.b[data-option] { min-height: 44px; padding: 8px 14px; }
     .dep { display: none; }
     .meter .lbl > span:last-child { font-family: var(--font); white-space: normal; }
     #services .row > .muted:last-child, #repoPanel .row > input { flex: 1 0 100%; }
@@ -1082,6 +1086,21 @@
           </div>
           <div class="sf"><label class="sk" for="grIdle" title="With Work without me on and no goal run going: once nothing is queued, running or waiting to merge for this long, AOS asks the orchestrator for the project's next work.">Find next work after</label><div class="sc"><input id="grIdle" class="n" type="number" min="0" max="1440"><span class="su">minutes idle, 0 for never</span></div></div>
           <div class="sf"><label class="sk" for="grIdleLimit" title="Plans for the next work in a row that queue nothing before AOS stops asking and tells you">Give up after</label><div class="sc"><input id="grIdleLimit" class="n" type="number" min="1" max="100"><span class="su">tries that find nothing</span></div></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="gh"><h3>Recommendations</h3><p>A read-only session looks for the answer the evidence supports on a decision under Needs you. It never decides.</p></div>
+        <div class="gb">
+          <label class="sw" title="A card shows at once; a recommendation is added when it is ready"><input type="checkbox" id="naOn"> Research a recommendation for decisions</label>
+          <div class="gb sub" data-when="#naOn">
+            <div class="sf"><label class="sk" for="naProv">Researched by</label>
+              <div class="sc pm">
+                <select id="naProv" class="provSel" aria-label="Recommendation provider"></select>
+                <select id="naModel" class="modelSel" data-ask="1" aria-label="Recommendation model"></select>
+                <select id="naEff" class="effSel" title="Reasoning effort. Higher thinks longer and costs more."></select></div></div>
+            <div class="sf"><span class="sk"></span><div class="sc"><span class="su">No model has passed AOS's trial yet: Haiku 5.5 and Sonnet 5.6 did not. Check what it recommends.</span></div></div>
+            <div class="sf"><label class="sk" for="naDay" title="One card is researched at most 3 times while it waits">At most</label><div class="sc"><input id="naDay" class="n" type="number" min="0" max="1000"><span class="su">in 24 hours, 0 for no limit</span></div></div>
+          </div>
         </div>
       </div>
       <div class="grp">
@@ -1637,7 +1656,64 @@ function batchRules() {
 // would be a recommendation nobody made, so its buttons are plain, whatever the card below writes.
 function needCard(e) {
   const html = needCardHtml(e);
-  return e.sort === "simple" ? html : html.replaceAll('class="b primary"', 'class="b"');
+  return e.sort === "simple" ? html : needAdvice(e, html.replaceAll('class="b primary"', 'class="b"'));
+}
+// A decision card: each option's button goes through one call, which also writes down what was chosen, and the one a
+// researched recommendation names is highlighted. An option that needs the user's own words keeps its own button.
+const needData = (e, o) => `data-kind="${esc(e.kind)}" data-key="${esc(e.key)}" data-seen="${esc(e.seen || "")}" data-option="${esc(o.id)}"`;
+// What an option asks first: "<card kind> <option>".
+const NEED_ASK = {"batch_held commit": "Commit the changed tracked files on the main branch?",
+                  "batch_held stash": "Stash the changed tracked files (git stash pop brings them back)?"};
+function needAdvice(e, html) {
+  const opts = Array.isArray(e.options) ? e.options.filter(o => o.id) : [], a = e.advice;
+  for (const o of opts) {
+    const label = esc(o.label), main = a && a.option === o.id ? " primary" : "";
+    html = html.replace(/<button (?:type="button" )?class="b"(?:\s[\w-]+="[^"]*")*>([^<]*)<\/button>/g, (m, text) => text !== label ? m
+      : o.form ? m.replace('class="b"', `class="b${main}"`)
+      : `<button class="b${main}" ${needData(e, o)} onclick="needAct(this${e.kind === "records_proposal" ? `, ${+e.proposal}` : ""})">${label}</button>`);
+  }
+  // A question asked as a choice: one button per answer, before the button for an answer in your own words.
+  if (opts.length && (e.kind === "item_question" || e.kind === "orchestrator_questions")) {
+    const own = '<button class="b" onclick="openChat(', all = opts.map(o => `<button class="b${a && a.option === o.id ? " primary" : ""}" ${needData(e, o)} onclick="needAct(this)">${esc(o.label)}</button> `).join("");
+    html = html.replace(own, () => all + own).replace(">Answer</button>", ">Answer in your own words</button>");
+  }
+  // The row of buttons is the card's last block; what follows it here must not take its place (see .need > div:last-child).
+  const row = '<div style="margin-top:6px">', at = html.lastIndexOf(row);
+  if (at >= 0) html = html.slice(0, at) + '<div class="needBtns" style="margin-top:6px">' + html.slice(at + row.length);
+  const drop = e.kind === "item_question" ? [{label: "Cancel the item", loses: "Items that wait for it cannot start."}] : [];
+  const loses = [...opts, ...drop].filter(o => o.loses).map(o => `<li><b>${esc(o.label)}:</b> ${esc(o.loses)}</li>`).join("");
+  return html + (loses ? `<ul class="muted" style="margin:6px 0 0 18px">${loses}</ul>` : "") + (a ? adviceHtml(a, opts, e) : "");
+}
+// The answers of a question stand on the buttons, not in its text (see answers in aos/advice.py).
+const askText = (e, q) => (e.options || []).some(o => o.id) ? q.replace(/^\W*OPTION:.*$/gim, "").trim() : q;
+function needReply(b, kind, id) { openChat(kind, id); $("#chatText").value = b.dataset.text; }
+function adviceHtml(a, opts, e) {
+  if (a.state === "preparing") return `<div class="advice muted">Looking for a recommendation. You can answer without it.</div>`;
+  const name = id => (opts.find(o => o.id === id) || {label: id}).label;
+  const head = a.state === "ready" ? (a.option ? `Recommended: ${name(a.option)}` : `Leans towards "${name(a.leans)}", but not sure enough to recommend it`) : a.state === "none_fits" ? "None of these fits" : "No recommendation: not enough evidence";
+  const from = v => v.own ? v.own : v.item ? `#${v.item}, ${v.part}` : `${v.path}, line ${v.line}`;
+  const quote = v => `<div style="margin-top:4px">"${esc(v.quote)}" <span class="muted">${esc(from(v))}</span></div>`;
+  const costs = Object.entries(a.costs || {}).map(([id, t]) => `<li><b>${esc(name(id))}:</b> ${esc(t)}</li>`).join("");
+  const more = (a.state === "none_fits" ? "" : (a.evidence || []).map(quote).join(""))
+    + (costs ? `<div style="margin-top:6px">${a.state === "none_fits" ? "Why the options do not fit" : "The other options"}</div><ul style="margin:2px 0 0 18px">${costs}</ul>` : "")
+    + (a.would_change ? `<div style="margin-top:6px">What would change this: ${esc(a.would_change)}</div>` : "")
+    + (a.sure ? `<div class="muted" style="margin-top:6px">How sure: ${esc(a.sure)}</div>` : "");
+  return `<div class="advice">${a.state === "ready" && a.option ? `<b>${esc(head)}</b>` : `<div>${esc(head)}</div>`}<div>${esc(a.reason)}</div>`
+    + (a.state === "none_fits" ? `<div style="margin-top:4px"><b>You could answer:</b> ${esc(a.instead)}</div>`
+      + (e.kind === "item_question" || e.kind === "orchestrator_questions" ? `<button class="b" style="margin-top:4px" data-text="${esc(a.instead)}" onclick="needReply(this, ${e.kind === "item_question" ? `'item', ${+e.item}` : "'orch'"})">Put this in the reply box</button>` : "") + (a.evidence || []).map(quote).join("") : "")
+    + (more ? `<details style="margin-top:4px"><summary>${a.state === "ready" ? "Evidence and the other options" : a.state === "none_fits" ? "Why" : "More"}</summary>${more}</details>` : "") + `</div>`;
+}
+async function needAct(b, rule) {
+  const d = b.dataset, ask = NEED_ASK[d.kind + " " + d.option];
+  if (ask && !confirm(ask)) return;
+  b.disabled = true;
+  try {
+    await post("/api/needs/act", {key: d.key, option: d.option, seen: d.seen, keep: rule ? keepTicked(rule) : false});
+    toast(rule && d.option === "trim" ? "The orchestrator is folding it in. The result waits in Needs you." : "Done: " + b.textContent);
+    if (rule && d.option !== "trim") keepTicks.delete(rule);
+    if (rule && curTab === "records") loadRecords();
+    if (d.kind.startsWith("wizard_")) { WZ.at = 0; wzDraw(); wzLoad(); }
+  } finally { b.disabled = false; }
 }
 function needCardHtml(e) {
     let body = "", btns = "";
@@ -1646,10 +1722,10 @@ function needCardHtml(e) {
       body = `<div class="muted" style="margin-top:4px">${String(e.key)[0] === "g" ? "Allowed for this item and its later attempts." : "Allowing adds it to the allowed commands in Settings, so later sessions may run it too."}</div>`;
       btns = `<button class="b primary" onclick="act(${e.item},'allow_commands')">Allow ${esc(e.commands.join(", "))} and continue</button> <button class="b" onclick="act(${e.item},'deny_commands')">Don't allow</button>`;
     } else if (e.kind === "item_question") {
-      body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(e.question)}</div>`;
+      body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(askText(e, e.question))}</div>`;
       btns = `<button class="b primary" onclick="openChat('item', ${e.item})">Answer</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "orchestrator_questions") {
-      body = `<div class="muted" style="margin-top:4px">Goal: ${esc(e.goal.slice(0, 300))}</div><ol style="margin:6px 0 0 18px">${e.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ol>`;
+      body = `<div class="muted" style="margin-top:4px">Goal: ${esc(e.goal.slice(0, 300))}</div><ol style="margin:6px 0 0 18px">${e.questions.map(q => `<li>${esc(askText(e, q))}</li>`).join("")}</ol>`;
       btns = `<button class="b primary" onclick="openChat('orch')">Answer</button> <button class="b" onclick="post('/api/orchestrator/dismiss')">Dismiss</button>`;
     } else if (e.kind === "proposed") {
       btns = `<button class="b primary" onclick="post('/api/items/approve_all')">Approve all</button> <button class="b" onclick="showItems()">Look at them first</button>`;
@@ -2518,7 +2594,7 @@ async function settle(action) {
     const j = await post("/api/checkout/settle", {action}); toast("Done: " + j.result + ".");
     return;
   }
-  if (!confirm(action === "commit" ? "Commit the changed tracked files on the main branch?" : "Stash the changed tracked files (git stash pop brings them back)?")) return;
+  if (!confirm(NEED_ASK["batch_held " + action])) return;
   const j = await post("/api/checkout/settle", {action}); toast("Changes " + j.result + ".");
 }
 async function talk(text) {
@@ -3970,6 +4046,11 @@ function loadCfgForms() {
   $("#optProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === op ? "selected" : ""}>${esc(p)}</option>`).join("");
   $("#optModel").innerHTML = modelOptions(op, om);
   setEffort($("#optEff"), op, oc.effort, om);
+  const na = c.needs_advice || {};
+  $("#naOn").checked = !!na.enabled; $("#naDay").value = na.per_day ?? 20;
+  $("#naProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === na.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
+  $("#naModel").innerHTML = modelOptions(na.provider, na.model, true);
+  setEffort($("#naEff"), na.provider, na.effort, na.model);
   const oh = String(oc.hours || 720);
   if (![...$("#optHours").options].some(o => o.value === oh)) $("#optHours").insertAdjacentHTML("beforeend", `<option value="${esc(oh)}">Last ${esc(oh)} hours</option>`);
   $("#optHours").value = oh;
@@ -4111,17 +4192,18 @@ function setEffort(sel, provider, value, model) {
 const effortOf = pm => { const e = pm.querySelector(".effSel"), p = pm.querySelector(".provSel").value; return e && e.value && hasEffort(p) ? e.value : undefined; };
 // Model dropdowns. M holds each provider's models as listed by its CLI (or the fixed list in settings).
 let M = {}, modelsFor = null;
-function modelOptions(provider, value) {
+function modelOptions(provider, value, ask) {          // ask: without a value, say so instead of showing the first model
   const list = (M[provider] && M[provider].models) || [];
   let html = list.map(m => `<option value="${esc(m.id)}" ${m.id === value ? "selected" : ""}>${esc(m.id)}${m.label && m.label !== m.id ? ` (${esc(m.label)})` : ""}</option>`).join("");
   if (value && !list.some(m => m.id === value)) html = `<option value="${esc(value)}" selected>${esc(value)}${list.length ? " (not listed)" : ""}</option>` + html;
+  if (!value && list.length && ask) html = `<option value="" selected>Choose a model</option>` + html;
   if (!value && !list.length) html = `<option value="">(no models listed)</option>`;
   return html + `<option value="__other">Other...</option>`;
 }
 function refreshModelSelects() {
   document.querySelectorAll("select.modelSel").forEach(sel => {
     const prov = sel.closest(".pm").querySelector(".provSel").value;
-    sel.innerHTML = modelOptions(prov, sel.value === "__other" ? "" : sel.value);
+    sel.innerHTML = modelOptions(prov, sel.value === "__other" ? "" : sel.value, sel.dataset.ask);
     const eff = sel.closest(".pm").querySelector(".effSel");
     if (eff) setEffort(eff, prov, eff.value, sel.value);
   });
@@ -4145,7 +4227,7 @@ document.addEventListener("change", e => {
   if (t.matches("select.provSel")) {
     const sel = t.closest(".pm").querySelector(".modelSel");
     const first = ((M[t.value] || {}).models || [])[0];
-    sel.innerHTML = modelOptions(t.value, first ? first.id : "");
+    sel.innerHTML = modelOptions(t.value, first && !sel.dataset.ask ? first.id : "", sel.dataset.ask);
     const eff = t.closest(".pm").querySelector(".effSel");
     if (eff) setEffort(eff, t.value, eff.value, sel.value);
     const cap = t.closest(".pm").querySelector(".capIn");
@@ -4154,7 +4236,7 @@ document.addEventListener("change", e => {
     const prov = t.closest(".pm").querySelector(".provSel").value;
     if (t.value === "__other") {
       const name = (prompt("Model name, exactly as the CLI expects it:") || "").trim();
-      t.innerHTML = modelOptions(prov, name);
+      t.innerHTML = modelOptions(prov, name, t.dataset.ask);
     }
     const eff = t.closest(".pm").querySelector(".effSel");
     if (eff) setEffort(eff, prov, eff.value, t.value);          // levels differ by model
@@ -5210,12 +5292,15 @@ function optSameView() {
 $("#optSame").onchange = optSameView;
 $("#saveSimple").onclick = async () => {
   const c = structuredClone(S.config);
-  const badModel = [...document.querySelectorAll("select.modelSel")].some(s => !s.disabled && (!s.value || s.value === "__other"));
-  if (badModel) return toast("Pick a model for the orchestrator and every task type first.");
+  const noModel = s => !s.disabled && (!s.value || s.value === "__other"), na = $("#naModel");
+  if ([...document.querySelectorAll("select.modelSel")].some(s => s !== na && noModel(s))) return toast("Pick a model for the orchestrator and every task type first.");
+  if ($("#naOn").checked && noModel(na)) return toast("Pick a model for recommendations, or switch them off.");
   c.orchestrator = {provider: $("#orchProv").value, model: $("#orchModel").value.trim(), effort: effortOf($("#orchProv").closest(".pm")),
                     max_turns: Math.max(0, Math.round(+$("#orchTurns").value || 0))};
   c.optimizer = {...(c.optimizer || {}), same_as_orchestrator: $("#optSame").checked, provider: $("#optProv").value,
                  model: $("#optModel").value.trim(), effort: effortOf($("#optRow")), hours: +$("#optHours").value || 720};
+  c.needs_advice = {...(c.needs_advice || {}), enabled: $("#naOn").checked, provider: $("#naProv").value, model: noModel(na) ? "" : na.value.trim(),
+                    effort: effortOf($("#naEff").closest(".pm")), per_day: Math.max(0, Math.round(+$("#naDay").value || 0))};
   delete c.consult;
   c.task_types = {};
   for (const tr of $("#ttBody").children) {

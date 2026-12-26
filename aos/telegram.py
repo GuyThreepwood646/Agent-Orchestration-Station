@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import setlanding
+from . import advice, setlanding
 from .policy import cut_section
 from .rulekeep import proposal_change
 
@@ -36,6 +36,16 @@ HELP = ("Any message that is not a reply goes to the orchestrator, as in the das
         "/new  start a fresh conversation with the orchestrator\n/help  this message")
 YES = {"yes", "y", "ok", "okay", "approve", "approved", "go", "go ahead", "sure", "yep"}
 # A workspace card's buttons (setlanding's acts): action id -> (label, the reply a tap sends).
+# The reply that stands for each option of a decision card (aos/advice.py); an option not listed is its own reply.
+WORDS = {"goal_aside": {"carry": "carry on"}, "goal_unmet": {"another": "another wave"}, "proposed": {"approve": "yes"},
+         "item_failed": {"requeue": "retry", "start_clean": "start clean"},
+         "review_stuck": {"rereview": "review again", "send_back": "send back"}, "kept_rules": {"no": "not now"},
+         "upkeep_result": {"plan": "plan this", "no": "not now"}}
+# Other ways to say one, and what a plain yes means.
+SAME = {"accepted": "accept", "try again": "retry", "again": "retry", "plan another wave": "another wave",
+        "accept as it is": "accept", "carry on after the new goal": "carry on", "drop it": "drop", "trim and approve": "trim"}
+MEANS_YES = {"review_stuck": "accept", "records_proposal": "approve", "kept_rules": "adopt", "proposed": "approve",
+             "upkeep_result": "plan"}
 WS_BUTTONS = {"retry": ("Retry", "retry"), "revert_all": ("Revert all", "revert all"), "hold": ("Hold", "hold"),
               "push": ("Push", "push"), "dismiss": ("Dismiss", "dismiss")}
 # What a reply to a workspace card means, per card kind (a tap sends the same words).
@@ -164,14 +174,59 @@ class Telegram:
         if reply_to:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         if buttons:
-            params["reply_markup"] = {"inline_keyboard": [[{"text": lbl[:60], "callback_data": data[:60]}]
-                                                          for lbl, data in buttons]}
+            params["reply_markup"] = self._keyboard(buttons)
         m = self._call("sendMessage", **params)
         return m and m.get("message_id")
 
     @staticmethod
-    def _buttons(n):
-        """Tap buttons for something that needs you: each is a canned reply to the message."""
+    def _keyboard(buttons):
+        return {"inline_keyboard": [[{"text": lbl[:60], "callback_data": data[:60]}] for lbl, data in buttons]}
+
+    def _edit(self, mid, text, buttons):
+        """Bring a sent message up to date; Telegram does not buzz the phone for it."""
+        return self._call("editMessageText", chat_id=self.cfg.get("chat_id"), message_id=mid, text=text[:4000],
+                          reply_markup=self._keyboard(buttons))
+
+    @classmethod
+    def _buttons(cls, n):
+        """Tap buttons for something that needs you: each is a canned reply to the message. A decision without buttons
+        of its own here gets one per option, and the recommended one says so."""
+        picks = {word: o for word, o in cls._picks(n).items()}
+        out = cls._own_buttons(n) or [(o["label"], word) for word, o in picks.items() if not o["form"]]
+        best = (n.get("advice") or {}).get("option")
+        return [(f"Recommended: {label}" if best and picks.get(word, {}).get("id") == best else label, word) for label, word in out]
+
+    @staticmethod
+    def _picks(n):
+        """{reply: option} of a decision card."""
+        words = WORDS.get(n["kind"], {})
+        if n["kind"] in ("item_question", "orchestrator_questions"):          # its answers are numbered
+            words = {o["id"]: o["id"].removeprefix("answer") for o in n.get("options") or [] if n.get("seen")}
+        return {words.get(o["id"], o["id"]): o for o in n.get("options") or [] if n.get("seen")}
+
+    @staticmethod
+    def _advice_text(n):
+        """What each option loses, and what research found, as the page shows them."""
+        opts, a = {o["id"]: o for o in n.get("options") or []} if n.get("seen") else {}, n.get("advice") or {}
+        out = [f"{o['label']}: {o['loses']}" for o in opts.values() if o["loses"]]
+        label = lambda i: opts[i]["label"] if i in opts else i  # noqa: E731
+        if a.get("state") == "ready":
+            out.append((f"Recommended: {label(a['option'])}." if a["option"] else
+                        f"Leans towards \"{label(a['leans'])}\", but not sure enough to recommend it.") + f"\n{a['reason']}")
+        elif a.get("state") == "none_fits":
+            out.append(f"None of these fits. {a['reason']}\nYou could answer: {a['instead']}")
+        elif a.get("state") == "unsure":
+            out.append(f"No recommendation: not enough evidence. {a['reason']}")
+        return "".join("\n\n" + x for x in out)
+
+    @staticmethod
+    def _mark(n):
+        """What a sent message showed of a decision card; with another one, the message is brought up to date."""
+        a = n.get("advice") or {}
+        return f"{n['seen']} {a['id'] if a.get('state') not in (None, 'preparing') else ''}" if n.get("seen") else ""
+
+    @staticmethod
+    def _own_buttons(n):
         k = n["kind"]
         if k in ("ws_landing", "ws_push"):
             return [WS_BUTTONS[a["id"]] for a in n["acts"] if a["id"] in WS_BUTTONS]
@@ -245,6 +300,8 @@ class Telegram:
             meta.update(keys=n["keys"])
         if n["kind"] == "optimizer_suggestion":
             meta.update(index=n["index"], analysis_ts=n["analysis_ts"])
+        if n.get("seen"):
+            meta.update(key=n["key"], seen=n["seen"], picks={word: o["id"] for word, o in Telegram._picks(n).items()})
         return dict(meta, check=n["check"]) if n.get("check") else meta
 
     def _format_ws(self, ws, n):
@@ -254,16 +311,21 @@ class Telegram:
 
     def _format(self, eng, n):
         """The text of one card; eng is the repository (or the workspace) it belongs to."""
-        if _is_ws(eng):
-            return self._format_ws(eng, n)
+        return self._format_ws(eng, n) if _is_ws(eng) else self._format_card(eng, n) + self._advice_text(n)
+
+    def _format_card(self, eng, n):
         tag = self._repo_tag(eng) + (f"{n['who']}\n" if n.get("who") else "")
         k = n["kind"]
         if k == "command_blocked":
             return f"{tag}{n['text']}\n\nReply allow or deny."
         if k == "item_question":
-            return f"{tag}{n['text']}\n\n{n['question']}\n\nReply to this message with your answer."
+            q, found = advice.answers(n["question"])
+            return (f"{tag}{n['text']}\n\n{q}" + "".join(f"\n{i}. {a}" for i, a in enumerate(found, 1))
+                    + f"\n\n{'Tap an answer, reply with its number, or reply' if found else 'Reply'} to this message with your answer.")
         if k == "orchestrator_questions":
-            qs = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(n["questions"]))
+            asked = [advice.answers(q) for q in n["questions"]]
+            qs = "\n".join((f"{i + 1}. " if len(asked) > 1 else "") + q + "".join(
+                f"\n   {j if len(asked) == 1 else chr(96 + j)}. {a}" for j, a in enumerate(found, 1)) for i, (q, found) in enumerate(asked))
             return f"{tag}The orchestrator asks, before planning the rest of: {n['goal'][:300]}\n\n{qs}\n\nReply to this message with your answers."
         if k == "records_batch":
             items = "\n".join(f"{i + 1}. {w}" for i, w in enumerate(n["items"]))
@@ -374,14 +436,25 @@ class Telegram:
         sent = set(c.get("sent") or [])
         changed = False
         for eng, n in self._waiting():
-            key = f"{_owner_key(eng)}|{n['key']}"
+            key, mark = f"{_owner_key(eng)}|{n['key']}", self._mark(n)
+            shown = c.setdefault("shown", {})
             if key in sent:
+                was = shown.get(key)
+                if was and mark and was[1] != mark:       # a recommendation arrived, or the card says something else now
+                    changed = True
+                    if self._edit(was[0], self._format(eng, n), self._buttons(n)):
+                        c.setdefault("msgs", {})[str(was[0])] = self._msg_meta(eng, n)
+                    shown[key] = [was[0], mark]           # tried once: an edit Telegram refuses is not repeated
                 continue
             mid = self.send(self._format(eng, n), buttons=self._buttons(n))
             if not mid:
                 return                                   # try again later
             sent.add(key)
             c.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
+            if mark:
+                shown[key] = [mid, mark]
+                for old in list(shown)[:-200]:
+                    del shown[old]
             changed = True
         for eng, m in self._replies():
             key = f"{eng.repo}|oc{m['ts']}"
@@ -652,6 +725,27 @@ class Telegram:
         return f"Done: {a['label']}" + (f" ({a['result']})." if a.get("result") else ".")
 
     def _act(self, eng, t, text, low):
+        """Carry out a reply to a sent card. One that picks an option of a decision card counts only while the card still
+        says what the message showed, and what was picked beside a recommendation is written down."""
+        k, picks = t["kind"], t.get("picks") or {}
+        word = "send back" if re.match(r"send\s*back\b", low) else SAME.get(low, low)
+        pick = picks.get(word) or (picks and low in YES and MEANS_YES.get(k)) or ""
+        if pick not in picks.values():
+            return Telegram._act_kind(self, eng, t, text, low)
+        try:
+            card = eng.needs_card(t["key"], t["seen"])
+            label = next(o["label"] for o in card["options"] if o["id"] == pick)
+            if k in ("item_question", "orchestrator_questions") or k not in WORDS and k not in ("records_proposal", "batch_held"):
+                eng.needs_act(t["key"], pick, t["seen"])
+                return f"Done: {label}."
+        except ValueError as e:
+            return f"Could not do that: {e}. Send /status to see what waits now."
+        said = Telegram._act_kind(self, eng, t, text, low)
+        if not said.startswith("Could not do that"):
+            eng.advice_chosen(card, pick)
+        return said
+
+    def _act_kind(self, eng, t, text, low):
         k, iid = t["kind"], t.get("item")
         item = eng.store.get("work_items", iid) if iid else None
         try:
@@ -748,7 +842,8 @@ class Telegram:
                 return "Reply carry on or drop."
             if k == "proposed":
                 if low in YES:
-                    return f"Approved {len(eng.approve_all())} proposed item(s)."
+                    shown = t.get("key", "")
+                    return f"Approved {len(eng.approve_all([int(i) for i in shown[1:].split(',')] if shown else None))} proposed item(s)."
                 return "Reply yes to approve them all; anything else, use the dashboard."
             if k == "item_failed":
                 if low in ("retry", "try again", "again"):

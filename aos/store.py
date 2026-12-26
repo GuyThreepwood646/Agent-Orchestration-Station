@@ -138,6 +138,18 @@ CREATE TABLE IF NOT EXISTS item_waits (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, ts REAL NOT NULL,
   reason_code TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
 );
+-- One row per Needs you card and set of facts that was researched (aos/adviser.py). state: preparing, ready,
+-- none_fits, unsure or failed. facts: a hash of what it was made from: a card with another hash does not show it.
+-- evidence and costs are JSON text. tries: the runs spent on it, without those a provider or a restart ended.
+-- chosen: what was done in the end, by chosen_by (you or away); empty while the card waits.
+CREATE TABLE IF NOT EXISTS recommendations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, card_key TEXT NOT NULL, kind TEXT NOT NULL, facts TEXT NOT NULL,
+  state TEXT NOT NULL, option TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '[]', costs TEXT NOT NULL DEFAULT '{}', sure TEXT NOT NULL DEFAULT '',
+  would_change TEXT NOT NULL DEFAULT '', instead TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'adviser',
+  sid INTEGER, model TEXT NOT NULL DEFAULT '', made REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+  chosen TEXT NOT NULL DEFAULT '', chosen_by TEXT NOT NULL DEFAULT '', chosen_at REAL, UNIQUE(card_key, facts)
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.

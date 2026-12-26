@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import advice, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import advice, adviser, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DEP_DONE, DeadlockMixin
 from .unattended import UnattendedMixin
@@ -402,6 +402,11 @@ JSON_REPLY_KINDS = ("plan", "consult", "close", "readback", "curate", "trim", "r
 # A33: the consult situations that need no plan history: their item and findings say all, so with
 # orchestrator.consult_model set they run as a fresh call on that model. Every other situation, the chat and
 # the read-back stay in the chapter's conversation.
+# What a consult may only advise while you are there: {(situation, action): how its advice starts on the card}.
+ADVISES = "The orchestrator advises "
+ADVICE_ONLY = {**{(s, "drop"): ADVISES + "cancelling it:" for s in ("exhausted", "unclear_pass_mark", "scope_creep",
+                                                                      "blocked_dependency")},
+               ("stuck_review", "accept"): ADVISES + "accepting it:"}
 FRESH_CONSULT_SITUATIONS = ("stuck_review", "scope_creep")
 
 
@@ -839,6 +844,8 @@ def session_kind(s, is_consult, report_types):
         group, kind = "Planning", "Optimization analysis"
     elif s["role"] == "planner":
         group, kind = "Planning", "New project stages"
+    elif s["role"] == "adviser":
+        group, kind = "Consults", "Advice on a decision"
     else:
         # VGAC sessions report rather than merge, but they drive asset builds: a group of their own,
         # so it is not mistaken for the Reports tab.
@@ -1166,7 +1173,7 @@ from .batching import BatchMixin  # after the names it imports from this module 
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin):
+             ContractMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1359,6 +1366,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         """From now on nothing new starts here. Not the user's pause: self.paused is untouched, nothing
         is persisted, and a new process starts open for work."""
         self._draining = True
+        self.advice_stop()                     # it only reads: it runs again in the new process
         self.log("engine", "restarting: nothing new starts until the new process is up")
 
     def drained(self):
@@ -1602,6 +1610,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if self.workspace is not None:
             self.workspace.detach(self)
         self.stopped = True
+        self.advice_stop()
         self._cancel_prep(None, "shutdown")    # starts still installing: killed, then given back and retried
         spare = self._spare_proc
         if spare is not None and spare.poll() is None:
@@ -1697,6 +1706,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     self.orphan_tick()
                     self.chat_actions_tick()
                     self.wizard_tick()
+                if time.time() - self.__dict__.get("_last_advice_tick", 0) > adviser.TICK_SECONDS:
+                    self._last_advice_tick = time.time()
+                    self.advice_tick()
             except Exception:
                 self.log("error", "scheduler: " + traceback.format_exc(limit=3))
             time.sleep(2)
@@ -1978,6 +1990,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         elif action == "rereview" and item["status"] == "review":
             if item["id"] in self.reviewing:
                 raise ValueError("a review is already running")
+            self.store.kv_set(f"accept_advised:{iid}", "")
             self.store.update("work_items", iid, review="", notes="Review queued again.")
         elif action == "accept" and item["status"] == "review":
             held = self.store.kv_get(f"protect_block:{iid}")
@@ -6126,6 +6139,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         done = git_ops.restore_paths(wt, self._restore_ref(wt, s), files)
         if not done:
             raise ValueError("none of the files could be restored: " + ", ".join(files)[:200])
+        self.store.kv_set(f"accept_advised:{item['id']}", "")
         if self.local_mode:
             self._write_patch(item, wt, s)              # no commit: the patch is made again from the files
         else:
@@ -7429,7 +7443,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                        "rescope": f"The user answered the item's question with a long text, which may bring scope the item does not have.\n{detail}",
                        "contract": f"The item is held: a change to this contract needs approval first.\n{detail}",
                        "blocked_dependency": f"Queued items wait on this item, which can never finish, so they can never start.\n{detail}"}[situation]
-                options = providers.CONSULT_OPTIONS[situation] + (providers.CONSULT_AWAY if self.away else "")
+                options = providers.CONSULT_OPTIONS[situation] + (
+                    providers.CONSULT_AWAY if self.away else
+                    providers.CONSULT_ADVISE if any(s == situation for s, _ in ADVICE_ONLY) else "")
                 if situation == "question" and self._blocked(item):
                     options = self._blocked_options(item) + "\n" + options
                 item_text = providers.CONSULT_ITEM.format(
@@ -7557,6 +7573,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 return
         if situation == "stuck_review" and action == "accept" and self.store.kv_get(f"protect_block:{iid}"):
             self._to_user(item, situation, detail, "it changes protected files, which only you can let through")
+            return
+        if not self.away and (situation, action) in ADVICE_ONLY:
+            # Dropping work and overruling a reviewer are yours: its view goes on the card. While you are away it decides.
+            said = f"{ADVICE_ONLY[situation, action]} {reason[:300].rstrip('. ') or 'it gave no reason'}."
+            if situation == "blocked_dependency":
+                self.advise_drop(iid, said)
+            elif situation == "stuck_review":
+                self.store.kv_set(f"accept_advised:{iid}", json.dumps([item["review"], said]))    # about this review only
+            self._to_user(item, situation, detail, "" if situation == "stuck_review" else said)
             return
         if situation == "stuck_review" and action == "accept":
             self.store.update("work_items", iid, status="ready", ready_at=time.time(),
@@ -9162,8 +9187,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("item", f"retried {len(made)} item(s)")
         return made
 
-    def approve_all(self):
-        ids = [i["id"] for i in self.store.query("SELECT id FROM work_items WHERE status='proposed'")]
+    def approve_all(self, only=None):
+        """Queue the proposed items; only: those a card showed, refused when the plan is another one by now."""
+        ids = [i["id"] for i in self.store.query("SELECT id FROM work_items WHERE archived=0 AND status='proposed'"
+                                                 if only is not None else "SELECT id FROM work_items WHERE status='proposed'")]
+        if only is not None and set(ids) != set(only):
+            raise ValueError("the plan has changed since you saw it; nothing was approved. Look at it again")
         for iid in ids:
             self.store.update("work_items", iid, status="queued")
         self.log("item", f"approved {len(ids)} item(s)")
@@ -9717,6 +9746,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 done = f"could not settle it: {e}"
             if done:
                 self.store.kv_set(key, "1")
+                if n.get("advice"):
+                    self.store.update("recommendations", n["advice"]["id"], chosen_by="away", chosen_at=time.time())
                 self.log("away", f"{n.get('who') or k}: {done}")
 
     @staticmethod
@@ -9742,6 +9773,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if k == "chapter_ask":
             self.decide_chapter_ask(True)
             return "a fresh orchestrator takes over for the new work"
+        if k == "blocked_dependency":
+            return self.ask_again_about_dead(n["item"])
         if k == "survey_first":
             return f"started survey item #{self.survey_run('first open, you are away')}"
         item = self.store.get("work_items", n["item"]) if n.get("item") else None
@@ -9845,8 +9878,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                             "text": f"#{it['id']} {it['title']}: merge blocked because it changes protected files. "
                                     "These take effect once merged. Merge it anyway only if you meant this change."})
             elif st == "review" and it["review"] and it["id"] not in self.reviewing and not (it["notes"] or "").startswith("Waiting for review"):
+                about, said = json.loads(self.store.kv_get(f"accept_advised:{it['id']}") or '["", ""]')
                 out.append({"who": who, "key": f"r{it['id']}", "kind": "review_stuck", "item": it["id"], "ts": it["updated"],
-                            "text": f"#{it['id']} {it['title']}: {it['review'][:200]} Accept it, send it back or "
+                            "text": f"#{it['id']} {it['title']}: {it['review'][:200]} "
+                                    + (said + " " if said and about == it["review"] else "") + "Accept it, send it back or "
                                     "run the review again."})
             elif st == "waiting_vgac":
                 out.append({"who": who, "key": f"v{it['id']}-{it['updated']}", "kind": "vgac_held", "item": it["id"],
@@ -9986,7 +10021,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         out += self.goal_run_needs()
         out += self.wizard_needs()
         out = self.wizard_needs_filter(out)
-        return advice.mark(self._needs_first_seen(self._group_rule_proposals(out) if grouped else out))
+        return self.advised(advice.mark(self._needs_first_seen(self._group_rule_proposals(out) if grouped else out)))
 
     def _group_rule_proposals(self, out):
         """Two or more rule proposals waiting: one card for them (Approve all, Review, Decline all) instead of one
@@ -10430,6 +10465,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         else the project-wide one. A planning turn has its own."""
         if role == "planner":
             return self.cfg["planning"]["turn_timeout_minutes"]
+        if role == "adviser":
+            return adviser.TIMEOUT_MINUTES
         own = (self.cfg["task_types"].get(task_type or "", {}).get("timeout_minutes")
                if role in ("implementer", "report") else None)
         return own or self.cfg["limits"]["session_timeout_minutes"]

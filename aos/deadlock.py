@@ -211,6 +211,33 @@ class DeadlockMixin:
         self._consult(self.store.get("work_items", dead), "blocked_dependency", self.deadlock_detail(dead))
         return True
 
+    def advise_drop(self, dead, said):
+        """Put the orchestrator's advice to cancel on the card of every item that waits for this dead one."""
+        for eng, x in self._waiting_on(dead):
+            eng.store.kv_set(f"drop_advised:{x}", json.dumps([self.repo, dead, said]))
+
+    def _drop_advice(self, x, owner, dead):
+        """That advice, while the item still waits for the same dead one: a new attempt at it makes the advice void."""
+        rec = json.loads(self.store.kv_get(f"drop_advised:{x}") or "null")
+        if rec and owner and rec[:2] == [owner.repo, dead]:
+            return rec[2]
+        if rec:
+            self.store.kv_set(f"drop_advised:{x}", "")
+        return ""
+
+    def ask_again_about_dead(self, x):
+        """Work without me: a card that holds such advice from before you left goes to the orchestrator once more, which
+        now decides. What it did, or "" when there is nothing to ask."""
+        root = self._stuck_scan()[1].get(x)
+        owner, dead = self._dead_owner(root) if root is not None else (None, None)
+        if not owner or dead in owner.consulting or not self._drop_advice(x, owner, dead):
+            return ""
+        detail = owner.deadlock_detail(dead)
+        for eng, y in owner._waiting_on(dead):
+            eng.store.kv_set(f"drop_advised:{y}", "")
+        owner._consult(owner.store.get("work_items", dead), "blocked_dependency", detail)
+        return f"asked the orchestrator again about #{dead}, which #{x} waits for"
+
     # ------------------------------------------------------------------ state
     def _deadlock_state(self):
         st = json.loads(self.store.kv_get(KV) or "null") or {}
@@ -343,9 +370,11 @@ class DeadlockMixin:
                     mins > 0 and dead not in (st if owner is self else owner._deadlock_state())["asked"])):
                 continue
             it = self.store.get("work_items", x)
+            said = self._drop_advice(x, owner, dead)
             out.append({"who": "work that can never start", "key": f"bd{x}-{zlib.crc32(why.encode()):x}",
                         "kind": "blocked_dependency", "item": x, "ts": it["updated"],
                         "dead": dead if owner is self and r is not None else None,
-                        "text": f"#{x} {it['title']} can never start: {why}. Retry the dependency, edit or "
+                        "text": f"#{x} {it['title']} can never start: {why}. " + (said + " " if said else "")
+                                + "Retry the dependency, edit or "
                                 "cancel this item."})
         return out
