@@ -7686,11 +7686,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                           session_id=sid if home is self else None,
                           title=root["title"], task_type=item["task_type"] if item else "", situation=situation,
                           action=action or "none", reason=reason[:1000], detail=json.dumps(data)[:4000])
+        # A dead dependency's answer acts on the items that wait on it, which a scan finds only while the dead one
+        # does not count as being consulted (deadlock.py, deciding).
         try:
-            self._apply_consult(item, situation, detail, action, reason, data)
-        except Exception as e:
-            self.log("error", f"applying the consult on #{iid}: {e}")
-            self._to_user(item, situation, detail, f"The orchestrator's answer could not be used ({e}).")
+            with self.deciding(iid) if situation == "blocked_dependency" else contextlib.nullcontext():
+                try:
+                    self._apply_consult(item, situation, detail, action, reason, data)
+                except Exception as e:
+                    self.log("error", f"applying the consult on #{iid}: {e}")
+                    self._to_user(item, situation, detail, f"The orchestrator's answer could not be used ({e}).")
         finally:
             self.consulting.discard(iid)
 
@@ -7795,6 +7799,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop") \
                 and self.apply_blocked_dependency(item, action, reason, data):
             return
+        if situation == "blocked_dependency" and action in ("retry", "drop_dependency", "drop"):
+            self.log("item", f"#{iid}: the orchestrator's answer ({action}) changed nothing: no queued item waits on "
+                             "it any more, or no new attempt could be made")
         if action == "split" and (blocked or situation in ("exhausted", "blocked_dependency", "unclear_pass_mark",
                                                            "scope_creep", "cannot_meet", needsfirst.KIND)) \
                 and isinstance(data.get("items"), list) and data["items"]:

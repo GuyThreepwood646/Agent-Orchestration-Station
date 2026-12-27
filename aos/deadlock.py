@@ -4,6 +4,7 @@ circle, nothing will ever start the item, and nothing else notices (the queue lo
 more work nor tells you). stuck_items() finds them; deadlock_tick() (from the scheduler loop) gives them
 autonomy.deadlock_minutes to resolve, then asks the orchestrator once per dead dependency what to do; what it
 cannot settle shows under Needs you (and so on Telegram). goalrun.py does not count stuck items as progress."""
+import contextlib
 import json
 import threading
 import time
@@ -31,6 +32,25 @@ def left_to_ids(settled_by):
 
 
 class DeadlockMixin:
+    def _held(self):
+        """The items the orchestrator is being asked about, which no scan counts as dead yet; but for one whose
+        answer is being carried out (deciding), so the items that wait on it are found."""
+        return frozenset(self.consulting) - frozenset(self.__dict__.get("_unheld") or ())
+
+    @contextlib.contextmanager
+    def deciding(self, dead):
+        """While the orchestrator's answer about this dead item is carried out. It is still in self.consulting
+        then (so no card shows meanwhile), and without this every scan would pass over it and find nothing
+        waiting on it: a drop_dependency or drop would change nothing, and its cards would come back."""
+        unheld = self.__dict__.setdefault("_unheld", set())
+        mine = dead not in unheld
+        unheld.add(dead)
+        try:
+            yield
+        finally:
+            if mine:
+                unheld.discard(dead)
+
     def stuck_items(self):
         """Queued, non-archived items that can never start on their own, mapped to a plain reason."""
         return dict(self._stuck_scan()[0])
@@ -40,6 +60,7 @@ class DeadlockMixin:
         the bottom of its chain ((role, id) when that item is another workspace member's; None for a missing
         dependency or a circle, which have no item to retry).
         One query and no more; the answer is kept while the items have not changed."""
+        held = self._held()
         rows = self.store.query("SELECT id, parent_id, status, depends_on, archived, depends_on_external, undelivered, "
                                 "CASE WHEN status='queued' AND settled_by LIKE '%\"item\"%' THEN settled_by END "
                                 "AS left_to FROM work_items")
@@ -60,7 +81,7 @@ class DeadlockMixin:
         key = (tuple((r["id"], r["parent_id"], r["status"], deps_of[r["id"]], r["archived"], r["undelivered"],
                       left_to.get(r["id"])) for r in rows),
                tuple(sorted(waiting)),
-               frozenset(list(self.consulting)), tuple(sorted(outside.items())))
+               held, tuple(sorted(outside.items())))
         hit = self.__dict__.get("_stuck_cache")
         if hit and hit[0] == key:
             return hit[1], hit[2]
@@ -108,15 +129,15 @@ class DeadlockMixin:
                     continue
                 if last["status"] == "cancelled":
                     dead[x] = (f"waits for #{d}{via} was cancelled", last["id"])
-                elif last["status"] in DEAD_END and last["id"] not in self.consulting:
+                elif last["status"] in DEAD_END and last["id"] not in held:
                     dead[x] = (f"waits for #{d}{via} {DEAD_END[last['status']]}", last["id"])
-                elif gave_up(last) and last["id"] not in self.consulting:
+                elif gave_up(last) and last["id"] not in held:
                     dead[x] = (f"waits for #{d}{via} {_could_not(last)}", last["id"])
                 elif last["id"] in queued:
                     edges[x].append((d, last["id"]))
             for d in left_to.get(x, ()):
                 last = latest(d)
-                if x not in dead and gave_up(last) and last["id"] not in self.consulting:
+                if x not in dead and gave_up(last) and last["id"] not in held:
                     dead[x] = (f"left a condition to #{last['id']}, which {_could_not(last)}", last["id"])
             if x not in dead and x in outside:
                 dead[x] = outside[x]
@@ -188,10 +209,10 @@ class DeadlockMixin:
                     if last["status"] == "cancelled":
                         out[r["id"]] = (f"{wait}{via} was cancelled", (role, last["id"]))
                         break
-                    if last["undelivered"] and last["status"] in ACCEPTED and last["id"] not in eng.consulting:
+                    if last["undelivered"] and last["status"] in ACCEPTED and last["id"] not in eng._held():
                         out[r["id"]] = (f"{wait}{via} {_could_not(last)}", (role, last["id"]))
                         break
-                    if last["status"] in DEAD_END and last["id"] not in eng.consulting:
+                    if last["status"] in DEAD_END and last["id"] not in eng._held():
                         out[r["id"]] = (f"{wait}{via} {DEAD_END[last['status']]}", (role, last["id"]))
                         break
                     if last["status"] == "queued" and eng not in busy:
