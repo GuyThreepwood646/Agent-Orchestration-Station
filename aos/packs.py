@@ -10,6 +10,7 @@ yet) the suggestion is used, and Needs you asks once.
 """
 import json
 import os
+import re
 import time
 
 SOFTWARE = "software"
@@ -80,7 +81,7 @@ SECURITY_REVIEW_NOTE = """A goal with any of these ends with one security-review
 that built them."""
 SECURITY_REVIEW_TYPE = "security-review"
 
-from .config import GAME_PLAN_NOTES  # noqa: E402  (config does not import packs at module level)
+from .config import GAME_3D_PLAN_NOTES, GAME_PLAN_NOTES  # noqa: E402  (config does not import packs at module level)
 
 PACKS = {
     "software": {
@@ -162,9 +163,14 @@ PACKS = {
     },
     "game-3d": {
         "label": "3D art (Blender, VGAC)",
-        "about": "Made 3D assets: Blender geometry and VGAC-made creatures and props. Adds the Blender and VGAC settings.",
+        "about": "Real 3D models: concept references, VGAC-made characters, creatures and props, Blender clean-up, "
+                 "rigs, first-person arms and grips. Adds the Blender and VGAC settings.",
         "types": ["asset-3d", "vgac"],
-        "skills": {"vgac": ["vgac-unity-assets"]},
+        # comfyui-game-art draws the concept references (a skill installed for the user, not bundled).
+        "skills": {"vgac": ["vgac-unity-assets"], "asset-3d": ["blender-game-assets", "comfyui-game-art"],
+                   # 3D characters, hands and held items: the geometry gate, the review set and the critic.
+                   "visual-check": ["asset-review-3d"], "scene-check": ["asset-review-3d"]},
+        "plan_notes": GAME_3D_PLAN_NOTES,
         "sections": ["blender", "vgac"],
         "requirements": [
             _req("blender", "Blender",
@@ -221,6 +227,18 @@ def _walk(root, depth):
         yield cur, d, files
 
 
+def is_3d_unity(project):
+    """A Unity project set up for 3D: EditorSettings' default behaviour mode is 0 (3D), not 1 (2D). Unknown
+    (no EditorSettings, as in a bare repo) counts as not 3D."""
+    try:
+        with open(os.path.join(project, "ProjectSettings", "EditorSettings.asset"), encoding="utf-8",
+                  errors="replace") as f:
+            m = re.search(r"m_DefaultBehaviorMode:\s*(\d+)", f.read())
+    except OSError:
+        return False
+    return bool(m) and m.group(1) == "0"
+
+
 def _names_web_framework(pkg_path):
     try:
         with open(pkg_path, encoding="utf-8-sig") as f:
@@ -249,8 +267,11 @@ def detect(repo, vgac=False, fresh=False, max_age=30):
         return list(hit[1])
     from . import tools
     found = {SOFTWARE}
-    if tools.find_unity_project(repo) is not None:
+    unity = tools.find_unity_project(repo)
+    if unity is not None:
         found.add("game-unity")
+        if is_3d_unity(os.path.join(repo, unity)):
+            found.add("game-3d")        # a 3D game needs real models: suggest the 3D art pack with it
     if vgac or any(f.lower().endswith(".blend") for _, d, files in _walk(repo, 3) for f in files):
         found.add("game-3d")
     web = False

@@ -39,7 +39,7 @@ SKIP_ENV = frozenset((
     "AOS_UNITY_EXE", "AOS_UNITY_PROJECT", "AOS_UNITY_SEED_FROM", "AOS_UNITY_LOG_DIR", "AOS_UNITY_TIMEOUT_MIN",
     "AOS_UNITY_GRAPHICS",
     # settings of AOS's picture and browser helpers, which Unity does not use
-    "AOS_LOOK_MODEL", "AOS_LOOK_JUDGE_MODEL", "AOS_LOOK_MAX_EDGE", "AOS_LOOK_LOG", "AOS_LOOK_CMD",
+    "AOS_LOOK_MODEL", "AOS_LOOK_JUDGE_MODEL", "AOS_LOOK_MAX_EDGE", "AOS_LOOK_LOG", "AOS_LOOK_CMD", "AOS_BLENDER",
     "AOS_BROWSE_LOG", "AOS_DASHBOARD_PORT",
     # what Git Bash or PowerShell sets for itself: the same run may come from either
     "PATH", "PWD", "OLDPWD", "SHLVL", "_", "SHELL", "HOME", "TERM", "MSYSTEM", "EXEPATH", "PLINK_PROTOCOL", "PROMPT",

@@ -19,7 +19,7 @@ example, wants the game packs and the web pack together.
 | Software (always on) | `feature`, `bugfix`, `tests`, `refactor`, `design`, `docs`, `trivial`, `debugging`, `code-review`, `research`, `build-config`, `ui`, `visual-check`, `feature-review`, `migration`, `dependency` | A coding agent CLI and git |
 | Web | `e2e`; web skills for `visual-check`, `feature-review` (`product-reviewer`) and `e2e` (`qa-engineer`); the dev server and `browse.py` | Node.js when the repository has a `package.json`; optionally Playwright for AOS |
 | Game (Unity), `game-unity` | `unity-scene`, `unity-editor`, `balance`, and game skills for `design`, `ui`, `visual-check` and `feature-review` | The Unity Editor matching `ProjectVersion.txt` |
-| 3D art (Blender, VGAC), `game-3d` | `asset-3d`, `vgac`, and the Blender and VGAC settings | Blender; VGAC running |
+| 3D art (Blender, VGAC), `game-3d` | `asset-3d`, `vgac`, the `blender-game-assets`, `comfyui-game-art` and `vgac-unity-assets` skills, planner notes for the concept, build and wire route, and the Blender and VGAC settings | Blender; VGAC running; ComfyUI for concept pictures |
 | Story and text, `narrative` | `creative-writing`, `storyboard`, `copy` | Nothing |
 
 The game packs are covered in [Game development](game-dev.md).
@@ -31,7 +31,8 @@ packs. The Settings sections for Unity, Blender and VGAC show only while their p
 **Detection.** The first time a repository is opened, AOS looks at its files and suggests packs:
 
 - a `ProjectVersion.txt` in a Unity project: Game (Unity);
-- `.blend` files (up to three folders down), or a VGAC project linked to the game: 3D art;
+- `.blend` files (up to three folders down), a VGAC project linked to the game, or a Unity project set up for
+  3D (`m_DefaultBehaviorMode: 0` in `EditorSettings.asset`): 3D art;
 - a `package.json` (at the root or one folder down) that names a web framework such as `react`, `vue`,
   `svelte`, `next`, `nuxt`, `vite`, `astro`, `solid-js` or `@angular/core`, or an `index.html` at the
   root, or a `public/index.html`: Web;
