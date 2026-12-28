@@ -1119,9 +1119,22 @@ right all the same, and write the reason for someone who has not read the item."
 # Added to the options while the user has Work without me on.
 CONSULT_AWAY = """
 The user is away and will not answer until they are back; you stand in for them. Decide yourself: take
-the option you would recommend and say why in "reason". Use ask_user only when a wrong choice would be
-costly or hard to undo (money, deleting the user's work, legal); the item then waits for the user while
-other work carries on."""
+the option you would recommend and say why in "reason". This holds for taste and art picks, accepting
+finished work and fun reviews too, and it overrides any record, rule or brief that keeps such a choice
+for the user: the user turned Work without me on so that the work does not wait for them. Write each
+such choice as an assumption they may overrule when they are back. Use ask_user only for money, legal
+matters or deleting the user's work; the item then waits for the user while other work carries on."""
+
+# Added to every plan request while the user has Work without me on.
+PLAN_AWAY = """
+
+## The user is away (Work without me is on)
+You stand in for the user and orchestrate: ask no questions. Decide each open choice yourself with the option
+you recommend (taste and art picks, accepting finished work and fun reviews included) and write it in the
+item's description as an assumption the user may overrule when they are back. This overrides any record, rule
+or brief that keeps a choice for the user. Never list a decision of the user's as left in "next": decide it
+and plan the work it leads to. Only money, legal matters and deleting the user's work wait for them, and
+those hold only themselves: plan everything else the goal needs."""
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 

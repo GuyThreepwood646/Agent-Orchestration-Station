@@ -1164,8 +1164,10 @@ DEFAULTS = {
                      "per_day": 20},                 # sessions in any 24 hours; 0: no limit
     # The New project wizard (aos/wizard.py). web: the planner may search. max_spend_usd and max_turns cap the
     # planning sessions; max_spend_usd 0 means no limit, otherwise planning stops and asks at that spend.
-    # stages: {stage: {"provider", "model", "effort"}}, empty takes the stage's default.
-    "planning": {"web": True, "critic": True, "away_epics": True, "max_spend_usd": 0, "max_turns": 40,
+    # stages: {stage: {"provider", "model", "effort"}}, empty takes the stage's default. auto_epics: once an epic
+    # is finished the next one is written, approved and started by the orchestrator, the user there or not;
+    # off, that happens only while Work without me is on (away_epics) and otherwise waits for the user.
+    "planning": {"web": True, "critic": True, "away_epics": True, "auto_epics": True, "max_spend_usd": 0, "max_turns": 40,
                  "turn_timeout_minutes": 20, "stages": {}},
 }
 # The built-in providers a saved config has been offered. A saved "providers" replaces the built-in list

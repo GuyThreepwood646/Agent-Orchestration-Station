@@ -511,8 +511,9 @@ VGAC_SECTION_END = "(End of the VGAC build state.)"
 # The goal in each brief (characters), its sibling items (lines) and "Built before you" (characters).
 PLAN_GOAL_CAP, SIBLING_LINES, BUILT_CAP = 600, 12, 2500
 HOLD_WAITS = (10, 20, 40, 60)     # minutes before a held batch is tried again: the first, or with Work without me on each in turn
-AWAY_PLAN_ANSWER = ("I am away and cannot answer now. Decide each question yourself: take the option you would "
-                    "recommend, state the assumption in the item's description, and plan on.")
+AWAY_PLAN_ANSWER = ("I am away and cannot answer now. Decide each question yourself, taste, art picks and "
+                    "acceptance included, whatever the records keep for me: take the option you would recommend, "
+                    "state the assumption in the item's description, and plan on.")
 MODEL_FAULT_NOTE = "Model fault: "           # an item whose session stayed on the wrong model twice over
 VGAC_HELD_NOTE = "Needs you in VGAC: "      # an item waiting on a build the user must fix or continue
 
@@ -11392,6 +11393,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             prov = self.cfg["providers"][pname]
             taken = {}
             tickets = self._gather_tickets(goal, followup)      # may wait on Jira (15 s at most): here, in the plan thread
+            tickets += self.project_line() + (providers.PLAN_AWAY if self.away else "")
 
             def make_text(resumed, seen, records=""):
                 # The chapter's conversation goes on from plan to plan. One that has planned before holds the
