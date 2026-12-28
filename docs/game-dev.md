@@ -7,7 +7,14 @@ Back to the [README](../README.md).
 This guide covers the two game packs, `game-unity` (Game (Unity) in Settings) and `game-3d` (3D art
 (Blender, VGAC)). Packs are explained in [Web apps and software projects](web-and-software.md#packs-and-detection).
 AOS turns them on when it finds a Unity project (`ProjectVersion.txt`), `.blend` files or a VGAC project
-linked to the game, and asks once in Needs you. You can change them any time in the **Packs** row of
+linked to the game, and asks once in Needs you. A Unity project set up for 3D (`m_DefaultBehaviorMode: 0` in
+`ProjectSettings/EditorSettings.asset`) is offered `game-3d` along with `game-unity`, because a 3D game needs real
+models.
+
+**Turning on 3D art for a project that chose its packs already:** Settings, **Project**, **Packs**: tick
+**3D art (Blender, VGAC)**. Or add `"game-3d"` to `"packs"` in `.aos/config.json` (for example
+`["software", "game-unity", "game-3d"]`). Then set `tools.blender.exe` if the newest Blender is not the one to use
+(MPFB2 needs Blender 4.2 or newer), and start VGAC. You can change them any time in the **Packs** row of
 Settings. While a pack is off, its task types leave plans and its settings sections are hidden:
 Unity under Game (Unity); Blender and VGAC under 3D art. The look command below is not game-only: any
 project can use it, and [browse.py](web-and-software.md#screenshots-of-the-running-app-browsepy) makes pictures for it.
@@ -22,7 +29,8 @@ one as found or missing, with its download link and a Browse button.
   which is where Unity Hub installs editors; Hub's Preferences let you put it on any drive. AOS searches
   that folder before Hub's default folders. Settings labels: **Editors folder** and **Unity.exe**.
 - **Blender.** `tools.blender.exe`, the `blender.exe` of an installation or an unpacked portable zip (empty:
-  find the newest).
+  find the newest under `C:\Program Files\Blender Foundation`, or `blender` on the PATH). asset-3d sessions get
+  it as `AOS_BLENDER_EXE`.
 - **VGAC.** `vgac.url` is the address VGAC listens on, default `http://127.0.0.1:8765`; AOS checks
   `<address>/api/health` and gives the address to vgac sessions as `VGAC_URL`. `vgac.exe` is optional: the
   VGAC program, which makes an **Open VGAC** button appear when VGAC is not running. AOS starts it only when
@@ -61,8 +69,13 @@ visual pass full of screenshots is the most expensive kind of session. AOS keeps
     model; `--frames` orders a burst by the number in each name and samples it past 48 tiles.
   - `look.py contrast [image] <text> <background>` gives the measured contrast ratio of points, regions or
     colours, with no model.
-  - `look.py judge <image> [--rubric <file>] [--ref <image>...]` scores how a picture looks, row by row, on a
-    stronger model (`AOS_LOOK_JUDGE_MODEL`, default Sonnet) and ends with a PASS, FAIL or UNSURE verdict.
+  - `look.py judge <image> [--rubric <file or name>] [--rubric-text "<rows>"] [--ref <image>...] [--model <model>]`
+    scores how a picture looks, row by row, on a stronger model (`AOS_LOOK_JUDGE_MODEL`, default Sonnet) and ends
+    with a PASS, FAIL or UNSURE verdict. `--rubric` also takes a built-in name (`general`, `character`, `hands`,
+    `item`) and `--rubric-text` the rows inline, so a reviewer that may not write files can still judge; the
+    `character` and `hands` rubrics need `--ref`.
+  - `look.py geom`, `views`, `critic` and `crop` audit 3D assets: see
+    [Auditing 3D characters, hands and held items](#auditing-3d-characters-hands-and-held-items).
   - `look.py colors <files or folders> [--tokens <file>]` lists every colour literal with its count and where it is,
     as a table capped at 40 colours, with no model and no writes; `--tokens` marks the colours of a token file and
     names the nearest token for the rest.
@@ -87,19 +100,53 @@ Sessions on every provider can use it, since it runs as a command.
 
 ## 3D assets: VGAC, Blender or Unity
 
+Characters, hands, first-person arms and held items are real meshes. Engine primitives (cubes, capsules,
+tubes, lofts in C#) stand in only while a mechanic still changes, named `*_Placeholder` at the right size, and
+never as the finished character. The planner notes of `game-unity` say this to every game plan; when `game-3d`
+is off, the plan keeps the placeholder and says that the real models need the pack.
+
 Four task types make or use 3D work. The orchestrator picks by what an item delivers:
 
 | Task type | For | Examples |
 |---|---|---|
-| `vgac` | A new look that is organic, textured, rigged or animated, made with the Video Game Asset Creator | creatures, characters, NPCs, weapons, held items, props with character, vehicles, buildings, plants, tileable textures |
-| `asset-3d` | Geometry where the numbers are the spec, or an edit to a mesh that exists, as Blender scripts | modular kit pieces, greybox blockouts, collision meshes, simple geometric props, pivot, scale, decimation and UV fixes, renders and icons |
+| `vgac` | A new look that is organic, textured, rigged or animated, made with the Video Game Asset Creator from an approved concept picture | humanoid characters, creatures, NPCs, weapons, held items, props with character, vehicles, buildings, plants, tileable textures |
+| `asset-3d` | Headless Blender work, and the concept references | concept turnarounds and hand sheets (comfyui-game-art skill), first-person arms with finger bones and grip poses, MPFB2 human bases, Grip sockets, clean-up of generated meshes, kit pieces, blockouts, collision, renders |
 | `unity-scene` | Unity work done by editing text; it cannot run Unity | game code, editor scripts and generators, small text edits to scenes and assets |
 | `unity-editor` | Work that needs Unity itself to run | running generators and menus, prefabs and assets Unity must create, Addressables, imports, editor audits and EditMode tests |
 
+### The route from concept to the game
+
+1. **Concept.** An `asset-3d` item draws the references with the comfyui-game-art skill on the local
+   ComfyUI. It asks for ComfyUI and a GPU with `NEEDS_SERVICE` and `NEEDS_GPU`, and AOS grants them. For a
+   character, that means an A-pose front, side and back turnaround on plain grey plus a hand sheet. For a
+   held item it is its picture. With them goes `sheet.md`: height in heads and metres, triangle budget and
+   each handle radius. They go in `docs/look/concept/<asset>/`, or the folder the art bible names. The build
+   uses them, and so does the review (`look --ref`).
+2. **Build**, depending on the concept item:
+   - Humanoid characters, creatures, and organic or detailed props: a `vgac` item started from the approved
+     front picture (`make --image`). VGAC draws the other sides, builds the mesh with Pixal3D or TRELLIS.2,
+     and rigs it as a Unity Humanoid with Mixamo bones and sockets.
+   - First-person arms, MPFB2 humans, measured or hard-surface props, Grip sockets on held items and
+     clean-up of any generated mesh: `asset-3d` items with the bundled `blender-game-assets` skill. Its
+     `bgame.py` runs headless in Blender 3.4 or newer.
+3. **Wire.** A `unity-editor` item imports the model and attaches each held item by lining up its `Grip`
+   socket with `Socket_Hand_R`. An off hand uses Animation Rigging's Two Bone IK. Hand-set offsets are not
+   used.
+
+**First-person arms** are their own asset, because VGAC caps finger bones. The asset is an arms-only Generic
+rig parented to the camera, with three bones per finger (Mixamo names) and `Socket_Hand_R` and `Socket_Hand_L`
+at the grip centre. It has one grip pose per handle-radius class: `Grip_Pinch` (up to 6 mm), `Grip_Precision`
+(up to 10 mm), `Grip_Tool` (up to 16 mm), `Grip_Wide` (up to 25 mm), `Grip_Palm` and `Grip_Open`. Sockets and
+`Grip` empties share VGAC's axes: in Unity, +Z along the handle and +Y up. The skill's
+`references/first-person-arms.md` has the Unity attach code and the IK set-up.
+
+**Free tools only.** VGAC's models (TRELLIS.2, Pixal3D: MIT) and its rigger run locally. The Hunyuan3D builder
+adds licence conditions, and its licence excludes the EU, UK and South Korea. MPFB2's MakeHuman assets are
+CC0. Mixamo has no API and is not used.
+
 A creature is two items: a `vgac` item that makes it, then a `unity-editor` item that depends on it,
-wires the prefab into the game and tests it. When the plan has no such item, AOS adds one (below). While a mechanic is still changing, the orchestrator plans primitives or
-a Blender blockout instead, and leaves VGAC (15 to 30 minutes of GPU time per asset) until the design
-settles.
+wires the prefab into the game and tests it. When the plan has no such item, AOS adds one (below). VGAC
+builds take 15 to 30 minutes of GPU time per asset, so the orchestrator plans them once the design settles.
 
 How a `vgac` item runs:
 
@@ -170,6 +217,82 @@ asset needs `--folder`.
   (and Telegram sends the same notice with a Commit button, or reply `commit`). It commits exactly those
   files to the base branch in the main checkout and nothing else. Committing them yourself works just as
   well: the dependent item starts once the files on the base branch match the ones on disk.
+
+## Auditing 3D characters, hands and held items
+
+Vision models forgive primitive-built "balloon" characters and miscount fingers, so a 3D asset is audited in three
+steps, cheapest and most certain first. Each is a look command (`python -X utf8 <AOS>\aos\look.py ...`).
+
+1. **The geometry gate**, `look geom <file> --type character|hands|item`, measures the mesh with no model, in
+   under a second for a game asset. It reads `.glb`, `.gltf` and `.obj` itself and converts `.fbx`, `.blend`,
+   `.dae`, `.ply` and `.stl` with headless Blender first. It checks:
+   - scale in metres (height within the type's range; a centimetre export is caught),
+   - the triangle budget and the number of separate pieces,
+   - primitive assembly: pieces that are spheres, eggs, capsules or bent tubes (rings of equal hop distance fitted
+     with ellipses; code-built shapes measure 0) making up most of the asset,
+   - a skinned skeleton with enough joints and finger bones per hand, named by finger and side,
+   - a hand socket (characters, hands) and a grip socket (items),
+   - head units against the style sheet's target,
+   - for a held pairing (`--item <file>`, placed at the hand socket by its grip socket, or `--held <regex>` for an
+     item posed in the same file): the palm-to-handle gap, how deep the handle goes into the hand, and how far
+     round the handle the hand touches,
+   - the Khronos glTF validator, when `gltf_validator` is on the PATH (free).
+
+   A hard failure prints `GEOM: FAIL - <checks>` with a fix for each, exits 1, and ends the audit: no vision
+   call is made. The thresholds are named defaults in `aos\geom.py` (`THRESHOLDS`, `GRIP`); a style sheet
+   (`--style`, JSON or `name: value` lines such as `head_units: 6` or `fingers: 4`) and `--set name=value`
+   override them.
+2. **The review set**, `look views <file> --type <type> [--ref <picture>] [--prev <previous best>] [--game-shot
+   <capture>]`, renders with headless Blender (Workbench, no GPU needed, a few seconds) into
+   `<evidence>\<name>-review\`: six neutral views on mid grey (front, back, left, right and two three-quarter
+   views), crops of each hand and the face at full size (1024 px, never shrunk; framed on the hand and head bones,
+   or on the ends of the bounding box), a solid black silhouette, `sheet.png` of the views and `panel.png` side by
+   side with the reference, the previous best and the in-game view. `manifest.json` names every file.
+3. **The critic**, `look critic --views <folder> --type <type> --ref <picture> [--prev <previous best>] [--held]
+   [--mesh <file>] [--expect "<what it should be>"]`, is a separate one-off call with fresh context, never the
+   maker. With `--mesh` it runs the gate first and stops there on a hard failure. Then: a blind "what is this?"
+   look with no hints; a call that lists defects first and then answers a built-in counted checklist (fingers per
+   hand, knuckle bends, palm, thumb, primitive-looking parts, seams, joints, head units, silhouette, and for a held
+   item wrap, gap and penetration), in neutral wording, from the views, the full-size crops, the silhouette and the
+   reference; then pairwise comparison with the reference and with the previous best, each asked twice with the
+   order swapped (agreement in both orders counts, else "similar"). The code, not the model, decides each checklist
+   row from the answer and has the last word: it ends with `CRITIC: pass|repair|regenerate|replace_with_library`
+   and exits 0 only on pass. `--json` prints the structured result: `decision`, `defects` (region, severity,
+   evidence view, description, suggested fix), `checklist`, `compared_to_reference`, `compared_to_previous`.
+   `--ref` is required for characters and hands. `--model` overrides `vision.judge_model` for one call; the
+   strongest vision model you allow is the better critic, since the judge model matters more than the prompt.
+
+**Reference and style sheet.** The concept item of an asset puts its turnaround in `docs/look/concept/<asset>/`
+(`front.png`, `side.png`, `back.png`, and `hands.png` for hands and first-person arms) with a `sheet.md` of head
+units, height and triangle budget, unless the art bible names another folder. Give `front.png` (or `hands.png`) as
+`--ref` and `sheet.md` as `--style`: the gate reads lines such as `- Head units: 4.5` or `- Triangle budget: 20000`
+as they are written.
+
+`look crop <shot> x,y,w,h --name <name>` cuts a region of a capture at full resolution into the evidence folder, for
+hand and face crops of engine captures.
+
+**Engine captures.** For a character or hand built or posed in the engine, a capture test produces the same set:
+six neutral views of the asset alone on a grey background with flat light, the in-game camera view, a crop of each
+hand and the face at full resolution (or `look crop` on a 2560x1440 capture), and a black silhouette (an unlit black
+material on a white background). To run the gate on a mesh built in code (such as one from `ShapeBuilder`), the
+capture test also exports it in metres: bake each `SkinnedMeshRenderer` (`BakeMesh`) or take each `MeshFilter`'s
+mesh, transform the vertices to world space and write an OBJ (`v x y z` lines, an `o <name>` line per part and
+`f a b c` lines, 1-based). Write the skeleton and sockets beside it as `<name>.rig.json`:
+`{"bones": {"LeftHandIndex1": [x, y, z], ...}, "sockets": {"hand_R_socket": [x, y, z]}}`. For a skinned
+character, the glTFast package's exporter (free) writes a GLB that keeps the skeleton. Export a held item posed in
+the hand into the same file and use `--held <the item's name>`.
+
+**Rules AOS applies to these assets** (items of type `asset-3d` or `vgac`, and items whose title or description names
+a character, hands, arms, a glove, a held item or a creature):
+- The maker's brief carries the three steps and asks for the last `GEOM` and `CRITIC` lines in its report, with a
+  `METHOD: <how it was built>` line. The maker's own reading of a picture is never approval.
+- A failing `GEOM` line, a `CRITIC` line other than pass, or a judge `VERDICT: FAIL` in the maker's report cannot be
+  downgraded: when the reviewer accepts past one, AOS turns the accept into a send-back with those lines as findings.
+- Integration-check screenshots prove a route, never a look; that check's brief says so.
+- After two failed rounds with the same method, the next attempt's brief says to switch method (regenerate by a
+  different route, or adapt a library or base asset), and an attempt that names the same method again is sent back.
+- Visual and scene checks of such items get the `asset-review-3d` skill (the 3D art pack also suggests it for
+  `visual-check` and `scene-check`).
 
 ## Work that needs Unity to run (`unity-editor`)
 

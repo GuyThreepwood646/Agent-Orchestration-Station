@@ -326,7 +326,7 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `planning.stages` | `{}` | For each planning stage, the `provider`, `model` and `effort` the planner uses. Empty: each stage's default |
 | `design_brief` | `docs/design-brief.md` | Game projects: the one-page design brief (pillars, core loop, tone, fun bar) that plans and sessions read; a file inside the repository |
 | `art_bible` | `docs/art-bible.md` | Game projects: the one-page art bible (palette, shapes, lighting, camera, scale, UI tokens, references); when missing, a plan's first art item writes it |
-| `vision.judge_model` | `claude-sonnet-5-5` | The model `look judge` scores pictures with; `vision.model` (Haiku) keeps the factual checks |
+| `vision.judge_model` | `claude-sonnet-5-5` | The model `look judge` scores pictures with and `look critic` audits 3D assets with; `vision.model` (Haiku) keeps the factual checks. `--model` overrides it for one call |
 
 Chapters are the orchestrator's conversations. A new chapter starts when a new orchestrator takes over:
 
@@ -479,6 +479,8 @@ type follows the packs that are on:
 | game-playtester | game-unity | feature-review, playtest |
 | narrative-designer | narrative, game-unity | creative-writing, copy, storyboard (its story architecture workflow, once the story-architect skill) |
 | vgac-unity-assets | game-3d | vgac (needs the Video Game Asset Creator app running locally) |
+| blender-game-assets | game-3d | asset-3d: headless Blender clean-up, rigs, sockets, first-person arms and grip poses (`scripts/bgame.py`) |
+| comfyui-game-art (yours, not bundled) | game-3d | asset-3d concept references, when the skill is installed in `~/.claude/skills` |
 
 These also ship, for other uses:
 

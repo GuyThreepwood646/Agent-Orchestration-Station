@@ -41,7 +41,7 @@ from .openchecks import OpenChecksMixin
 from .goalrun import GoalRunMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
-from . import needsfirst
+from . import assetreview, needsfirst
 from .canmeet import AWAY_CANNOT_MEET, CHANGED_SECTION, HOLD, MARKER, CanMeetMixin, conditions, texts, typed
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
@@ -3899,7 +3899,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             static_card = providers.moved(static_card)
         card = static_card + "\n\n" + session          # the guard restates both parts
         lean = self._lean_on(prov)
-        use = skills.brief_section(tt.get("skills") or [], self.repo, wt,
+        use = skills.brief_section(self._session_skills(item, tt), self.repo, wt,
                                    hook_kind(prov), prov.get("kind") == "text", inline=lean,
                                    workflow="haiku" in (model or "").lower(), task_type=item["task_type"])
         if lean and conv:
@@ -3951,6 +3951,10 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     no_images=providers.SCRATCH_NO_IMAGES.format(look=LOOK_SCRIPT)))
             if self._browse_brief_on(tt):
                 shared.append(self._browse_brief())
+            if not report and self._asset_item(item):
+                shared.append(assetreview.MAKER_RULES.format(look=LOOK_SCRIPT))
+            if item["task_type"] == "integration-check":
+                shared.append(assetreview.INTEGRATION_LOOK_NOTE)
             session += "\n" + self._scratch_where(item, scratch, report)
         if not report:
             tier_cfg = tt.get("tiers", {}).get(tier, {})
@@ -4037,6 +4041,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         extra_env.update(prep_env)
         extra_env.update(self._scratch_env(sid, scratch))
         extra_env.update(self._price_step_env(provider_name, model))
+        if "tool:blender" in (tt.get("plan_needs") or []):
+            # The Blender AOS found or was given (Settings), so a skill's headless runs use the same program.
+            extra_env["AOS_BLENDER_EXE"] = self.tools.exe("blender") or ""
         if item["task_type"] == VGAC_TYPE:
             # The helper pins the game's project, and allows setting one up only to the session asked to.
             pinned = self.vgac_project().get("id") or ""
@@ -4308,12 +4315,52 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         ui = (self._images_likely(name, self.cfg["task_types"].get(name) or {})
               or self._kept_pictures(item))
         rules = self.policy.review_type_rules(fix, ui)
+        if self._asset_item(item) and not self.is_report(item):
+            rules = (rules + "\n" if rules else "") + assetreview.REVIEWER_RULES
         if rules:
             rules = "## Rules for this item\n" + rules
         if tests:
             rules += "\n\n## Tests\n" + testing.REVIEW_RULES.format(
                 budget=self.cfg["testing"]["max_new_tests_per_item"])
         return providers.review_checks(rules, tests=tests, fix=fix, run=self._run_only(item))
+
+    def _session_skills(self, item, tt):
+        """The type's skills, plus the 3D asset review skill for a visual or scene check of a 3D asset (a config
+        saved before that skill existed lacks it)."""
+        own = list(tt.get("skills") or [])
+        if (item.get("task_type") in assetreview.REVIEW_SKILL_TYPES and assetreview.REVIEW_SKILL not in own
+                and self._asset_item(item) and assetreview.REVIEW_SKILL in skills.discover(self.repo)):
+            own.append(assetreview.REVIEW_SKILL)
+        return own
+
+    def _asset_item(self, item):
+        """Whether item makes or changes a 3D character, hands or arms, or a held item (aos/assetreview.py)."""
+        return assetreview.is_asset_item(item.get("task_type"), item.get("title"), item.get("description"))
+
+    def _method_history(self, item, failed_now=False):
+        """[(method, failed)] for every attempt at item so far, oldest first: the METHOD line of each attempt's report,
+        and whether it was sent back. failed_now: item itself is being sent back right now."""
+        out = []
+        for it in self._chain(self._root(item)["id"]):
+            s = self.store.get("sessions", it["session_id"]) if it.get("session_id") else None
+            failed = it["status"] == "sent_back" or (failed_now and it["id"] == item["id"])
+            out.append((assetreview.method_of((s or {}).get("summary") or ""), failed))
+            if it["id"] == item["id"]:
+                break
+        return out
+
+    def _asset_hold(self, item, report):
+        """Why an accept of an asset item may not stand: the maker's own failing GEOM, CRITIC or judge lines, or a
+        method the last two failed rounds ruled out. [] for any other item, or when nothing holds it."""
+        if self.is_report(item) or not self._asset_item(item):
+            return []
+        held = assetreview.maker_failures(report)
+        hist = self._method_history(item)[:-1]          # the attempts before this one
+        banned = assetreview.banned_method(hist)
+        if banned and assetreview.method_of(report) == banned:
+            held.append(f"METHOD: {banned} again, after {assetreview.SWITCH_AFTER} failed rounds with it; this round "
+                        "had to switch method")
+        return held
 
     def _kept_pictures(self, item):
         """Whether any attempt at item kept a picture as evidence."""
@@ -4890,6 +4937,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             os.makedirs(os.path.join(scratch, sub), exist_ok=True)
         return scratch
 
+    def _blender_exe(self):
+        """The Blender look views and geom use (tools.blender), or None. Never raises: a session runs without it."""
+        try:
+            return self.tools.exe("blender")
+        except Exception:
+            return None
+
     def _scratch_env(self, sid, scratch):
         v = self.cfg["vision"]
         env = {"AOS_SESSION_ID": str(sid), "AOS_SCRATCH": scratch,
@@ -4897,6 +4951,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                "AOS_LOOK_MODEL": v.get("model") or "", "AOS_LOOK_JUDGE_MODEL": v.get("judge_model") or "",
                "AOS_LOOK_MAX_EDGE": str(v.get("max_edge") or ""),
                "AOS_LOOK_LOG": os.path.join(self.logs, "look.log")}
+        blender = self._blender_exe()
+        if blender:
+            env["AOS_BLENDER"] = blender
         if v.get("cmd"):
             env["AOS_LOOK_CMD"] = json.dumps(v["cmd"])
         # browse.py: AOS's own port (it refuses it), where it logs its calls, and the browsers folder chosen in
@@ -6962,6 +7019,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             findings = [str(f) for f in data.get("findings", []) if str(f).strip()]
             raw_kind = str(data.get("kind") or "").strip().lower()
             kind = (raw_kind if raw_kind in REVIEW_KINDS else "other") if raw_kind else None
+            asset_held = self._asset_hold(item, impl["summary"] or "") if verdict == "accept" else []
+            if asset_held and sid not in self.killed:
+                # A maker's failing audit stands: the reviewer may not accept past it.
+                self.log("review", f"#{item['id']}: accept turned into send-back: " + "; ".join(asset_held)[:200])
+                verdict, kind = "send_back", "spec"
+                findings = [f"{n}. {line}" for n, line in enumerate(asset_held, 1)] + findings
+                summary = ("The asset's own audit failed and a review cannot downgrade it: " + "; ".join(asset_held)
+                           + (f" (reviewer: {summary})" if summary else ""))[:900]
             self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                               exit_code=code, summary=(summary + "\n" + "\n".join(findings)).strip()[:3000])
             if sid in self.killed:
@@ -7094,6 +7159,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("review", f"#{item['id']} sent back: {why}"[:300])
         extra = ("A previous attempt is already in your worktree (it starts from that attempt's branch). "
                  "Keep what is right and fix these findings:\n" + text)
+        if self._asset_item(item):
+            extra += assetreview.switch_note(self._method_history(item, failed_now=True))
         return self._next_attempt(item, why, extra, self._carry(s), session=s, kind=kind,
                                   findings=text)
 

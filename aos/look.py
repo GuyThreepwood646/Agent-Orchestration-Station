@@ -11,6 +11,10 @@ separate, one-off call, and only a few lines of text come back:
     python -X utf8 <AOS>/aos/look.py contrast shot.png 120,340 140,352 [TEXT BACKGROUND ...]
     python -X utf8 <AOS>/aos/look.py judge shot.png [--rubric art.txt] [--ref target.png ...]
     python -X utf8 <AOS>/aos/look.py colors <files or folders> [--tokens tokens.json] [--max-rows 40]
+    python -X utf8 <AOS>/aos/look.py geom <mesh.glb|obj|fbx> --type character|hands|item [--item tool.glb] [--held RE]
+    python -X utf8 <AOS>/aos/look.py views <mesh> --type character|hands|item [--ref ref.png] [--prev best.png]
+    python -X utf8 <AOS>/aos/look.py critic [pictures] [--views DIR] --type T --ref ref.png [--prev best.png] [--mesh F]
+    python -X utf8 <AOS>/aos/look.py crop shot.png x,y,w,h --name hands
 
 check: one PASS / FAIL / UNSURE line per check. Exit 0 when all pass, 1 when any fails or is unsure.
 ask:   a short answer to one question. Exit 0.
@@ -28,10 +32,24 @@ judge: scores each row of a rubric 0-10 with the stronger vision model, and ends
 colors: every colour literal in some source files (hex, Color(...), Color32(...), Unity YAML), with the count
        and where each is, as a table. No model, reads only. --tokens marks the colours of a token file and
        names the nearest token for the rest. Capped at --max-rows (default 40) colours.
+judge --rubric also takes a built-in name (general, character, hands, item), and --rubric-text the rows inline, so a
+       session that may not write files can still judge. character and hands need --ref.
+geom:  the geometry gate (aos/geom.py), no model: scale, triangle and island budget, primitive assembly, skeleton and
+       finger bones, sockets, head units, and for a held pairing the palm gap, penetration and wrap. Exit 1 on a
+       hard failure, with the reasons and the fix for each.
+views: the standard review set of a mesh, rendered by headless Blender (aos/blender_review.py): six neutral views on
+       grey, hand and face crops at full resolution, a black silhouette, a sheet and a panel beside the reference
+       and the previous best. Exit 0.
+critic: the critic protocol: the geometry gate first when --mesh is given (a hard failure stops there), then a
+       blind "what is this" look, then defects and a counted checklist from a fresh call (the code decides pass or
+       fail from the answers), then pairwise comparison with the reference and the previous best in both orders.
+       Ends with CRITIC: pass|repair|regenerate|replace_with_library. Exit 0 only on pass.
+crop:  a region of a picture at full resolution into the evidence folder (never shrunk).
 Exit 2 on any error (missing file, no Pillow, the vision call failed).
 
 The coordinator sets the model, the size limit and the folders in the environment:
-AOS_LOOK_MODEL, AOS_LOOK_JUDGE_MODEL (judge only), AOS_EVIDENCE, AOS_LOOK_MAX_EDGE, AOS_LOOK_CMD (a JSON list; {model} is filled in, the prompt goes on
+AOS_LOOK_MODEL, AOS_LOOK_JUDGE_MODEL (judge and critic; --model overrides it per call), AOS_BLENDER (views, and geom
+for FBX), AOS_EVIDENCE, AOS_LOOK_MAX_EDGE, AOS_LOOK_CMD (a JSON list; {model} is filled in, the prompt goes on
 stdin), AOS_SCRATCH (the session's scratch folder) and AOS_LOOK_LOG (one JSON line per vision call).
 """
 import argparse
@@ -136,10 +154,13 @@ def _log(rec):
         pass
 
 
-def _call_model(image, prompt, kind="ask", refs=()):
+def _call_model(image, prompt, kind="ask", refs=(), intro=None, model=None):
     """Send one image (and any reference images) and a prompt to the vision model in a fresh one-off
-    session. Returns its reply."""
-    if kind == "judge":
+    session. Returns its reply. intro: the lines that name the images, in place of the usual ones (the critic
+    names each image itself). model: this call's model, in place of the configured one."""
+    if model:
+        pass
+    elif kind in ("judge", "critic"):
         model = os.environ.get("AOS_LOOK_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL
     else:
         model = os.environ.get("AOS_LOOK_MODEL") or DEFAULT_MODEL
@@ -156,8 +177,8 @@ def _call_model(image, prompt, kind="ask", refs=()):
     also = "".join(f"\nReference image {i}: {r}" for i, r in enumerate(refs, 1))
     if also:
         also = f"\nRead these reference images too, to compare with:{also}"
-    full = (f"Read the image file at {image} and look at it.{also}\nDo not open any other file and do not run "
-            f"commands.\n\n{prompt}")
+    head = intro if intro is not None else f"Read the image file at {image} and look at it.{also}"
+    full = f"{head}\nDo not open any other file and do not run commands.\n\n{prompt}"
     started = time.time()
     try:
         p = subprocess.run(cmd, input=full, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -185,8 +206,9 @@ def _call_model(image, prompt, kind="ask", refs=()):
     return reply
 
 
-CHECK_PROMPT = """You are checking a screenshot for someone who cannot see it. Answer each numbered check with
-exactly one line in this form, and nothing before them:
+CHECK_PROMPT = """You are checking a screenshot for someone who cannot see it. Each check is a claim to test, not a
+fact: many are false. For each, first look for what would make it false, then decide. Answer each numbered check
+with exactly one line in this form, and nothing before them:
 <n>. PASS|FAIL|UNSURE - <what you see, at most 20 words>
 Say UNSURE when the image does not show enough to decide; never guess. After the checks, add one line
 "Other: <any obvious defect the checks did not ask about: clipped or overlapping text, missing images,
@@ -373,14 +395,14 @@ def read_rubric(text):
     return bars["pass"], bars["floor"], rows
 
 
-def judge(image, rubric=DEFAULT_RUBRIC, refs=()):
+def judge(image, rubric=DEFAULT_RUBRIC, refs=(), model=None):
     """(verdict, [one line per row], summary). A row with no readable score makes the verdict UNSURE."""
     need, floor, rows = read_rubric(rubric)
     small = shrink(image)
     copies = [shrink(r, tag=f"-ref{i}") for i, r in enumerate(refs, 1)]
     numbered = "\n".join(f"{i}. {name}" + (f": {what}" if what else "") for i, (name, what) in enumerate(rows, 1))
     about = "Compare it with the reference images where a row calls for it. " if copies else ""
-    reply = _call_model(small, JUDGE_PROMPT.format(refs=about, rows=numbered), "judge", copies)
+    reply = _call_model(small, JUDGE_PROMPT.format(refs=about, rows=numbered), "judge", copies, model=model)
     lines, scores = [], []
     for i, (name, _) in enumerate(rows, 1):
         found = re.findall(rf"^[\s*#-]*{i}\.\s*\**(\d+(?:\.\d+)?)\**(?:\s*/\s*10)?\s*(?:[-:\u2013\u2014]\s*(.*))?$",
@@ -397,6 +419,476 @@ def judge(image, rubric=DEFAULT_RUBRIC, refs=()):
     mean = sum(scores) / len(scores)
     verdict = "PASS" if mean >= need and min(scores) >= floor else "FAIL"
     return verdict, lines, f"average {mean:.1f}, lowest {min(scores):g}; {bar}"
+
+
+# ------------------------------------------------------------------------------------------ built-in rubrics
+# For `judge --rubric <name>`: a reviewer that may not write files can still judge against a fixed rubric.
+RUBRICS = {
+    "general": DEFAULT_RUBRIC,
+    "character": """pass: 7
+floor: 6
+- anatomy: limbs, hands and head have joints, tapers and volumes of a body, not tubes and balls of even width
+- proportion: head, torso and limbs keep the proportions of the reference and the style sheet
+- continuity: the body reads as one surface; no visible seams or gaps at neck, shoulders, wrists or hips
+- hands: each hand shows a palm, a thumb and separate fingers with knuckle bends
+- silhouette: the black silhouette alone reads as the intended figure from the front and the side
+- finish: materials, edges and detail match the reference's level; no placeholder look""",
+    "hands": """pass: 7
+floor: 6
+- palm: a palm broader than the wrist, with the fingers starting from its edge
+- fingers: separate fingers of the counted number, each with knuckle bends and a taper to the tip
+- thumb: the thumb starts low on the side of the palm and opposes the fingers
+- grip: fingers curl round a held handle and meet it, with no gap and no handle through the hand
+- wrist: the hand joins a wrist or sleeve with no gap or seam
+- finish: skin or glove material and detail match the reference; no tube or balloon look""",
+    "item": """pass: 7
+floor: 5
+- identity: a stranger would name the object correctly from the picture alone
+- proportion: handle thickness and length suit a hand of the game's scale
+- contact: where it is held, the hand meets it, with no gap and no part through the hand
+- silhouette: the outline reads at play distance
+- finish: material and detail match the reference and the art bible""",
+}
+REF_REQUIRED = ("character", "hands")
+
+
+def rubric_text(name_or_path=None, inline=None):
+    """A rubric's text from --rubric-text, a built-in name, or a file."""
+    if inline:
+        return inline.replace("\\n", "\n")
+    if not name_or_path:
+        return DEFAULT_RUBRIC
+    if name_or_path in RUBRICS:
+        return RUBRICS[name_or_path]
+    try:
+        return open(name_or_path, encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        raise LookError(f"Cannot read the rubric (built-in names: {', '.join(RUBRICS)}): {e}")
+
+
+# ------------------------------------------------------------------------------------------ the critic
+# Questions of fact, phrased so the answer is not suggested; the code, not the model, decides pass or fail from
+# the answer. kind: count (a number), choice (one of the options), yesno. fail: when the answer fails the check,
+# and the decision the failure calls for.
+CHECKLISTS = {
+    "character": [
+        {"id": "fingers_left", "q": "How many separate fingers, thumb included, can you count on the figure's left hand? "
+                                    "A number, or 'not visible'.", "kind": "count", "expect": "fingers",
+         "decision": "regenerate", "region": "left hand"},
+        {"id": "fingers_right", "q": "How many separate fingers, thumb included, can you count on the figure's right "
+                                     "hand? A number, or 'not visible'.", "kind": "count", "expect": "fingers",
+         "decision": "regenerate", "region": "right hand"},
+        {"id": "head_units", "q": "How many head heights fit into the figure's full standing height? A number to one "
+                                  "decimal.", "kind": "count", "expect": "head_units", "decision": "repair",
+         "region": "whole body"},
+        {"id": "joints", "q": "Elbows and knees: are they shaped (a bend, a narrowing or a bulge at the joint), or are "
+                              "the limbs tubes of even width? Answer: shaped / even tubes / not visible.",
+         "kind": "choice", "good": ("shaped",), "decision": "regenerate", "region": "limbs"},
+        {"id": "primitive_parts", "q": "How many body parts look like simple geometric shapes (spheres, eggs, capsules, "
+                                       "cylinders) joined at their ends without blending? A number.",
+         "kind": "count", "max": 2, "decision": "regenerate", "region": "whole body"},
+        {"id": "seams", "q": "How many visible gaps or seams are there where parts should join (neck, shoulders, "
+                             "wrists, hips)? A number.", "kind": "count", "max": 0, "decision": "repair",
+         "region": "joins"},
+        {"id": "silhouette", "q": "From the black silhouette alone (or the outline if there is none), what does the "
+                                  "shape read as? Answer: a person / a toy or balloon figure / an abstract shape / "
+                                  "cannot tell.", "kind": "choice", "good": ("a person", "person"),
+         "decision": "regenerate", "region": "silhouette"},
+    ],
+    "hands": [
+        {"id": "fingers_left", "q": "How many separate fingers, thumb included, can you count on the left hand? A "
+                                    "number, or 'not visible'.", "kind": "count", "expect": "fingers",
+         "decision": "regenerate", "region": "left hand"},
+        {"id": "fingers_right", "q": "How many separate fingers, thumb included, can you count on the right hand? A "
+                                     "number, or 'not visible'.", "kind": "count", "expect": "fingers",
+         "decision": "regenerate", "region": "right hand"},
+        {"id": "knuckles", "q": "How many bends or segments does a typical finger show from base to tip? A number "
+                                "(1 means a straight tube).", "kind": "count", "min": 2, "decision": "regenerate",
+         "region": "fingers"},
+        {"id": "palm", "q": "Is there a palm broader than the wrist, with the fingers starting from its edge? "
+                            "Answer: yes / no / not visible.", "kind": "yesno", "good": ("yes",),
+         "decision": "regenerate", "region": "palm"},
+        {"id": "thumb", "q": "Where does the thumb start: from the side of the palm below the fingers, or in a row "
+                             "with the fingers? Answer: side / in a row / not visible.", "kind": "choice",
+         "good": ("side",), "decision": "regenerate", "region": "thumb"},
+        {"id": "primitive_parts", "q": "How many parts of the hands look like simple geometric shapes (spheres, eggs, "
+                                       "capsules, tubes) joined at their ends without blending? A number.",
+         "kind": "count", "max": 1, "decision": "regenerate", "region": "hands"},
+        {"id": "wrist", "q": "Where the hand meets the wrist or sleeve, is there a visible gap or seam? Answer: yes / "
+                             "no / not visible.", "kind": "yesno", "good": ("no",), "decision": "repair",
+         "region": "wrist"},
+    ],
+    "item": [
+        {"id": "silhouette", "q": "From the outline alone, could a stranger name this object? Answer: yes / no.",
+         "kind": "yesno", "good": ("yes",), "decision": "regenerate", "region": "silhouette"},
+    ],
+}
+# Asked whenever the picture shows a hand holding something (--held).
+GRIP_CHECKLIST = [
+    {"id": "wrap", "q": "Do the fingers curl round the handle so that part of the handle is hidden behind them? "
+                        "Answer: yes / no / not visible.", "kind": "yesno", "good": ("yes",), "decision": "repair",
+     "region": "grip"},
+    {"id": "gap", "q": "Is there empty space between the palm or fingers and the handle? Answer: yes / no / "
+                       "not visible.", "kind": "yesno", "good": ("no",), "decision": "repair", "region": "grip"},
+    {"id": "penetration", "q": "Does the handle pass into or through the fingers or palm? Answer: yes / no / not "
+                               "visible.", "kind": "yesno", "good": ("no",), "decision": "repair", "region": "grip"},
+]
+
+BLIND_PROMPT = """Say what this is, as if to someone who cannot see it. Answer with exactly these two lines:
+OBJECT: <what it is, in a few words>
+BUILT FROM: <the shapes it seems made of, or 'one continuous form'>"""
+
+CRITIC_PROMPT = """You are a strict art critic reviewing a 3D game asset for someone who cannot see it. The maker
+did not write this review and will not see your reasoning; do not give it the benefit of the doubt.
+What it should be: {expect}
+A first look by someone told nothing said: {blind}
+
+First, list every defect you can see, worst first: anatomy, proportion, how parts join, contact with held items,
+silhouette, finish. Then answer each numbered question with what you see, not with what the asset is meant to
+be. Then judge whether it is what it should be.
+
+Images:
+{images}
+
+Questions:
+{questions}
+
+Reply with ONLY a JSON object, no prose and no code fence:
+{{"defects": [{{"region": "...", "severity": "critical|major|minor", "evidence_view": "<image name>",
+"description": "what is wrong, as seen", "suggested_fix": "what to change"}}],
+"answers": {{"<question id>": "<answer>"}},
+"identified": "yes|no",
+"decision": "pass|repair|regenerate|replace_with_library"}}
+decision: pass only with no critical or major defect; repair for local fixes; regenerate when the build method
+itself shows (primitives, tubes, balloons); replace_with_library when a ready base asset would serve better."""
+
+PAIR_PROMPT = """Two images of a game asset ({kind}) are named above as A and B. Which shows the better-made asset:
+anatomy and proportion, how the parts join, how it holds anything it holds, finish? Ignore the background and the
+camera. Answer with exactly one line:
+BETTER: A | B | same"""
+
+DECISIONS = ("pass", "repair", "regenerate", "replace_with_library")
+
+
+def _stronger(a, b):
+    return a if DECISIONS.index(a) >= DECISIONS.index(b) else b
+
+
+def _count(ans):
+    m = re.search(r"-?\d+(?:\.\d+)?", str(ans or ""))
+    return float(m.group(0)) if m else None
+
+
+def evaluate_checklist(items, answers, fingers=5, head_units=0.0, head_tol=1.0):
+    """[(item, answer, expected, result)] where result is pass, fail or unsure. The code decides, from the answer."""
+    out = []
+    for it in items:
+        ans = str(answers.get(it["id"], "")).strip()
+        low = ans.lower()
+        if not ans or "not visible" in low or "cannot" in low or "unsure" in low:
+            out.append((it, ans or "(no answer)", _expected(it, fingers, head_units, head_tol), "unsure"))
+            continue
+        if it["kind"] == "count":
+            n = _count(ans)
+            if n is None:
+                res = "unsure"
+            elif it.get("expect") == "fingers":
+                res = "pass" if n == fingers else "fail"
+            elif it.get("expect") == "head_units":
+                res = "pass" if not head_units or abs(n - head_units) <= head_tol else "fail"
+            elif "max" in it:
+                res = "pass" if n <= it["max"] else "fail"
+            elif "min" in it:
+                res = "pass" if n >= it["min"] else "fail"
+            else:
+                res = "pass"
+        else:
+            first = re.split(r"[\s,.;:!()-]+", low)[0]
+            good = it.get("good", ())
+            res = "pass" if any(low == g or first == g or (" " in g and low.startswith(g)) for g in good) else "fail"
+        out.append((it, ans, _expected(it, fingers, head_units, head_tol), res))
+    return out
+
+
+def _expected(it, fingers, head_units, head_tol):
+    if it.get("expect") == "fingers":
+        return str(fingers)
+    if it.get("expect") == "head_units":
+        return f"{head_units:g} +/- {head_tol:g}" if head_units else "(any: no target set)"
+    if "max" in it:
+        return f"at most {it['max']}"
+    if "min" in it:
+        return f"at least {it['min']}"
+    return " / ".join(it.get("good", ()))
+
+
+def _pair(a, b, kind, model):
+    """One pairwise call: 'A', 'B' or 'same'."""
+    intro = (f"Read image A at {a} and image B at {b} with the Read tool and look at both.")
+    reply = _call_model(a, PAIR_PROMPT.format(kind=kind), "critic", intro=intro, model=model)
+    m = re.search(r"BETTER:\s*\**\s*(A|B|same)\b", reply, re.I)
+    return m.group(1).upper() if m and m.group(1).lower() != "same" else "same"
+
+
+def compare(current, other, kind, model=None):
+    """Pairwise in both orders: 'better', 'worse' or 'similar' (the two orders disagree, or both say the same)."""
+    first = _pair(current, other, kind, model)          # current is A
+    second = _pair(other, current, kind, model)         # current is B
+    if first == "A" and second == "B":
+        return "better"
+    if first == "B" and second == "A":
+        return "worse"
+    return "similar"
+
+
+def critic(images, asset_type, refs=(), prev=None, expect="", crops=(), silhouette=None, held=False,
+           fingers=5, head_units=0.0, head_tol=1.0, geometry=None, model=None):
+    """The critic protocol: geometry first (a hard failure ends it), a blind look, defects and a counted checklist
+    from a fresh call, then pairwise comparison with the reference and the previous best in both orders. Returns
+    the structured result; the code, not the model, has the last word on the decision."""
+    result = {"decision": "pass", "defects": [], "checklist": [], "compared_to_reference": None,
+              "compared_to_previous": None, "blind": None, "geometry": None, "type": asset_type}
+    if geometry is not None:
+        result["geometry"] = {"failed": geometry["failed"], "decision": geometry["decision"]}
+        if geometry["failed"]:
+            result["decision"] = geometry["decision"]
+            result["defects"] = [{"region": c["name"], "severity": "critical", "evidence_view": "geometry gate",
+                                  "description": c["detail"], "suggested_fix": c["fix"]}
+                                 for c in geometry["checks"] if c["status"] == "FAIL"]
+            result["skipped_vision"] = True
+            return result
+    if asset_type in REF_REQUIRED and not refs:
+        raise LookError(f"A {asset_type} is judged against a reference: give --ref (the art bible's picture or a "
+                        "library asset of the target quality).")
+    if not images:
+        raise LookError("Give at least one picture of the asset.")
+    main = [shrink(p, tag=f"-v{i}") for i, p in enumerate(images)]
+    full = [_full_copy(p, f"-c{i}") for i, p in enumerate(crops)]     # crops go at full resolution
+    sil = shrink(silhouette, tag="-sil") if silhouette else None
+    ref_copies = [shrink(r, tag=f"-ref{i}") for i, r in enumerate(refs, 1)]
+    blind = _call_model(main[0], BLIND_PROMPT, "critic", model=model)
+    result["blind"] = " ".join(l.strip() for l in blind.splitlines() if l.strip())[:300]
+    named = []
+    for i, p in enumerate(main, 1):
+        named.append((f"view{i}", p))
+    for i, p in enumerate(full, 1):
+        named.append((f"crop{i}", p))
+    if sil:
+        named.append(("silhouette", sil))
+    for i, p in enumerate(ref_copies, 1):
+        named.append((f"reference{i}", p))
+    items = list(CHECKLISTS.get(asset_type, [])) + (GRIP_CHECKLIST if held else [])
+    questions = "\n".join(f"{it['id']}: {it['q']}" for it in items)
+    images_text = "\n".join(f"- {n}: {p}" + (" (the target to compare with)" if n.startswith("reference") else "")
+                            for n, p in named)
+    intro = "Read each of these image files with the Read tool and look at them:\n" + images_text
+    reply = _call_model(named[0][1], CRITIC_PROMPT.format(expect=expect or f"a game-ready {asset_type}",
+                                                          blind=result["blind"], images=images_text,
+                                                          questions=questions), "critic", intro=intro, model=model)
+    data = _json_reply(reply)
+    defects = [d for d in data.get("defects") or [] if isinstance(d, dict)]
+    for d in defects:
+        d["severity"] = str(d.get("severity") or "major").lower()
+        for k in ("region", "evidence_view", "description", "suggested_fix"):
+            d[k] = str(d.get(k) or "")
+    rows = evaluate_checklist(items, data.get("answers") or {}, fingers, head_units, head_tol)
+    result["checklist"] = [{"id": it["id"], "question": it["q"], "answer": ans, "expected": exp, "result": res}
+                           for it, ans, exp, res in rows]
+    decision = str(data.get("decision") or "repair").lower()
+    decision = decision if decision in DECISIONS else "repair"
+    for it, ans, exp, res in rows:
+        if res == "fail":
+            decision = _stronger(_stronger(decision, "repair"), it["decision"])
+            defects.append({"region": it["region"], "severity": "critical" if it["decision"] != "repair" else "major",
+                            "evidence_view": "checklist", "description": f"{it['id']}: answered {ans!r}, expected {exp}",
+                            "suggested_fix": _fix_for(it["id"])})
+    if str(data.get("identified") or "").lower().startswith("n"):
+        decision = _stronger(decision, "regenerate")
+        defects.append({"region": "whole", "severity": "critical", "evidence_view": "view1",
+                        "description": f"not recognised as what it should be; seen as: {result['blind']}",
+                        "suggested_fix": "regenerate it so it reads as what it should be"})
+    if refs:
+        result["compared_to_reference"] = compare(main[0], ref_copies[0], asset_type, model)
+        if result["compared_to_reference"] == "worse":
+            defects.append({"region": "whole", "severity": "minor", "evidence_view": "reference1",
+                            "description": "worse made than the reference in both orders",
+                            "suggested_fix": "close the gap to the reference first where the defects above say"})
+    if prev:
+        result["compared_to_previous"] = compare(main[0], shrink(prev, tag="-prev"), asset_type, model)
+        if result["compared_to_previous"] == "worse":
+            decision = _stronger(decision, "repair")
+            defects.append({"region": "whole", "severity": "major", "evidence_view": "previous",
+                            "description": "worse than the previous best in both orders",
+                            "suggested_fix": "keep the previous best; change method rather than repeat this one"})
+    if decision == "pass" and any(d["severity"] in ("critical", "major") for d in defects):
+        decision = "repair"
+    order = {"critical": 0, "major": 1, "minor": 2}
+    result["defects"] = sorted(defects, key=lambda d: order.get(d["severity"], 3))
+    result["decision"] = decision
+    return result
+
+
+CHECK_FIXES = {
+    "fingers_left": "model or generate the hand with the right finger count; a code-built hand cannot be counted on",
+    "fingers_right": "model or generate the hand with the right finger count; a code-built hand cannot be counted on",
+    "head_units": "rescale the head against the body to the style sheet's head units",
+    "joints": "regenerate with modelled joints (elbows, knees) instead of even tubes",
+    "primitive_parts": "regenerate as one continuous sculpted or generated mesh, or take a library base mesh",
+    "seams": "join the parts into one surface (remesh) or hide joins under clothing by design",
+    "silhouette": "regenerate: the outline must read as the figure at play distance",
+    "knuckles": "fingers need knuckle bends: use a rigged hand mesh posed by bones, not tubes",
+    "palm": "give the hand a real palm (a library hand mesh is the quickest)",
+    "thumb": "move the thumb root to the side of the palm, below the fingers",
+    "wrist": "close the gap at the wrist: one mesh, or a cuff that overlaps",
+    "wrap": "pose the fingers round the handle (curl until they meet it)",
+    "gap": "move the grip socket onto the palm, or close the fingers on the handle",
+    "penetration": "open the grip pose or move the handle out of the palm",
+}
+
+
+def _fix_for(cid):
+    return CHECK_FIXES.get(cid, "")
+
+
+def _json_reply(text):
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
+    try:
+        return json.loads(t)
+    except ValueError:
+        pass
+    start, end = t.find("{"), t.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            return json.loads(t[start:end + 1])
+        except ValueError:
+            pass
+    raise LookError(f"The critic's reply was not JSON: {t[:200]}")
+
+
+def _full_copy(path, tag=""):
+    """A copy at full resolution (crops must not be shrunk), as PNG in the scratch folder."""
+    img = _open(path)
+    if img.mode not in ("RGB", "RGBA"):
+        img = img.convert("RGB")
+    stem = os.path.splitext(os.path.basename(path))[0]
+    out = os.path.join(_work_dir(), f"{stem}{tag}-full-{img.size[0]}x{img.size[1]}.png")
+    img.save(out)
+    return out
+
+
+def format_critic(r):
+    lines = []
+    if r.get("geometry") and r["geometry"]["failed"]:
+        lines.append(f"Geometry gate failed ({', '.join(r['geometry']['failed'])}): no vision call was made.")
+    if r.get("blind"):
+        lines.append(f"Blind look: {r['blind']}")
+    for i, d in enumerate(r["defects"], 1):
+        lines.append(f"DEFECT {i} [{d['severity']}] {d['region']} ({d['evidence_view']}): {d['description']}"
+                     + (f" -> fix: {d['suggested_fix']}" if d.get("suggested_fix") else ""))
+    for c in r["checklist"]:
+        lines.append(f"CHECK {c['id']}: {c['result'].upper()} - answered {c['answer']!r}, expected {c['expected']}")
+    if r.get("compared_to_reference"):
+        lines.append(f"Against the reference (both orders): {r['compared_to_reference']}")
+    if r.get("compared_to_previous"):
+        lines.append(f"Against the previous best (both orders): {r['compared_to_previous']}")
+    fails = sum(1 for c in r["checklist"] if c["result"] == "fail")
+    lines.append(f"CRITIC: {r['decision']} ({len(r['defects'])} defects, {fails} checklist failures)")
+    return lines
+
+
+def crop(image, box, name):
+    """A region of a picture at full resolution, saved in the evidence folder (for hand and face crops of an
+    engine capture). box: x,y,w,h in pixels."""
+    folder = _sheet_folder() or _work_dir()
+    if not re.fullmatch(r"[\w .-]+", name):
+        raise LookError("--name is a plain file name, with no folders.")
+    v = [int(n) for n in box.split(",")] if _POINT.match(box) and box.count(",") == 3 else None
+    if not v:
+        raise LookError("The box is x,y,w,h in pixels.")
+    img = _open(image)
+    x, y, w, h = v
+    if w < 1 or h < 1 or x < 0 or y < 0 or x + w > img.width or y + h > img.height:
+        raise LookError(f"{box} is outside the {img.width}x{img.height} image.")
+    out = os.path.join(folder, (name[:-4] if name.lower().endswith(".png") else name) + ".png")
+    os.makedirs(folder, exist_ok=True)
+    img.crop((x, y, x + w, y + h)).save(out)
+    return out
+
+
+# ------------------------------------------------------------------------------------------ the review sheet
+VIEW_NAMES = ("front", "back", "left", "right", "front_three_quarter", "back_three_quarter")
+
+
+def views(mesh, asset_type="character", out=None, refs=(), prev=None, game_shot=None, size=1024, crop_size=1024):
+    """The standard review set of a mesh file, rendered by headless Blender: six neutral views on grey, full-size
+    crops of the hands and face, a black silhouette, then a sheet of the views and a side-by-side panel with the
+    reference and the previous best. Returns the manifest (paths)."""
+    geom = _geom()
+    folder = out or os.path.join(_sheet_folder() or _work_dir(), os.path.splitext(os.path.basename(mesh))[0] + "-review")
+    base = _sheet_folder()
+    if out and base and not _inside(os.path.join(out, "x"), base):
+        raise LookError(f"views --out writes only inside {base} (the evidence or scratch folder).")
+    os.makedirs(folder, exist_ok=True)
+    try:
+        geom.run_blender(["render", os.path.abspath(mesh), os.path.abspath(folder), "--type", asset_type,
+                          "--size", str(size), "--crop-size", str(crop_size)])
+    except geom.GeomError as e:
+        raise LookError(str(e))
+    path = os.path.join(folder, "manifest.json")
+    try:
+        man = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise LookError(f"Blender wrote no manifest: {e}")
+    return finish_review_set(man, folder, refs, prev, game_shot)
+
+
+def finish_review_set(man, folder, refs=(), prev=None, game_shot=None):
+    """Add the sheet and the panel to a review set's manifest (also for engine captures given as files)."""
+    Image, _, ImageDraw = _pil()
+    shots = [man["views"][k] for k in VIEW_NAMES if man.get("views", {}).get(k)]
+    if shots:
+        man["sheet"] = _tile(shots + ([man["silhouette"]] if man.get("silhouette") else []),
+                             os.path.join(folder, "sheet.png"), cols=4)
+    current = (man.get("views") or {}).get("front_three_quarter") or (shots[0] if shots else None)
+    panel = [p for p in ([refs[0]] if refs else []) + ([current] if current else []) + ([prev] if prev else [])
+             + ([game_shot] if game_shot else []) if p]
+    if len(panel) > 1:
+        man["panel"] = _tile(panel, os.path.join(folder, "panel.png"), cols=len(panel),
+                             labels=(["reference"] if refs else []) + ["current"] + (["previous best"] if prev else [])
+                             + (["in game"] if game_shot else []))
+    with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(man, f, indent=2)
+    return man
+
+
+def _tile(paths, out, cols=4, width=512, labels=None):
+    Image, _, ImageDraw = _pil()
+    imgs = [_open(p).convert("RGB") for p in paths]
+    cell_h = max(round(i.height * width / i.width) for i in imgs)
+    rows = -(-len(imgs) // cols)
+    canvas = Image.new("RGB", (cols * width, rows * (cell_h + 20)), (128, 128, 128))
+    draw = ImageDraw.Draw(canvas)
+    for n, img in enumerate(imgs):
+        img = img.resize((width, round(img.height * width / img.width)), Image.LANCZOS)
+        x, y = (n % cols) * width, (n // cols) * (cell_h + 20)
+        canvas.paste(img, (x, y + 20))
+        text = labels[n] if labels and n < len(labels) else os.path.splitext(os.path.basename(paths[n]))[0]
+        draw.text((x + 4, y + 4), text[:60], fill=(255, 255, 255))
+    canvas.save(out)
+    return out
+
+
+def views_from_manifest(folder):
+    """(views, crops, silhouette) from a review set folder made by `look views`."""
+    try:
+        man = json.load(open(os.path.join(folder, "manifest.json"), encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise LookError(f"No review set in {folder}: {e}")
+    v = man.get("views") or {}
+    shots = [v[k] for k in VIEW_NAMES if v.get(k)]
+    crops = [p for group in (man.get("crops") or {}).values() for p in (group if isinstance(group, list) else [group])]
+    return ([man["sheet"]] if man.get("sheet") else []) + shots[:2], crops, man.get("silhouette")
 
 
 def diff(image, baseline, tolerance=0.001, out=None):
@@ -442,6 +934,16 @@ def diff(image, baseline, tolerance=0.001, out=None):
     out = out or os.path.join(_work_dir(), os.path.splitext(os.path.basename(image))[0] + "-diff.png")
     marked.save(out)
     return share, boxes, out, ""
+
+
+def _geom():
+    """aos/geom.py, also when look.py runs as a script."""
+    try:
+        from aos import geom
+    except ImportError:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from aos import geom
+    return geom
 
 
 def _colour_script():
@@ -544,8 +1046,51 @@ def main(argv=None):
     cl.add_argument("--max-rows", type=int, default=COLOUR_ROWS, help="colours to list (default 40)")
     j = sub.add_parser("judge", help="score how an image looks against a rubric")
     j.add_argument("image")
-    j.add_argument("--rubric", help="a text file of rows; without it a short general rubric")
+    j.add_argument("--rubric", help="a built-in rubric (general, character, hands, item) or a text file of rows")
+    j.add_argument("--rubric-text", help="the rubric itself, rows separated by \\n (no file needed)")
     j.add_argument("--ref", nargs="+", action="extend", default=[], help="reference image(s) to compare with")
+    j.add_argument("--model", help="the judge model for this call (default: the configured judge model)")
+    g = sub.add_parser("geom", help="geometry gate for a 3D asset file, no model")
+    g.add_argument("mesh")
+    g.add_argument("--type", default="character", choices=("character", "hands", "item"))
+    g.add_argument("--item", help="a held item's file, placed at the hand socket by its grip socket")
+    g.add_argument("--held", help="regex of the node or group names that are the held item, when posed in the file")
+    g.add_argument("--style", help="a style sheet: JSON or 'name: value' lines (head_units, fingers, max_tris ...)")
+    g.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="override one threshold")
+    g.add_argument("--up", default="y", choices=("y", "z"))
+    g.add_argument("--json", action="store_true")
+    v = sub.add_parser("views", help="render the standard review set of a mesh with headless Blender")
+    v.add_argument("mesh")
+    v.add_argument("--type", default="character", choices=("character", "hands", "item"))
+    v.add_argument("--out", help="folder (default: <evidence>/<name>-review)")
+    v.add_argument("--ref", action="append", default=[], help="reference picture for the side-by-side panel")
+    v.add_argument("--prev", help="the previous best attempt's picture, for the panel")
+    v.add_argument("--game-shot", help="the in-game camera capture, for the panel")
+    v.add_argument("--size", type=int, default=1024)
+    v.add_argument("--crop-size", type=int, default=1024)
+    cr = sub.add_parser("critic", help="the critic protocol for a 3D asset: geometry, blind look, defects, "
+                                       "counted checklist, pairwise comparison")
+    cr.add_argument("images", nargs="*", help="pictures of the asset (the first is the main one)")
+    cr.add_argument("--views", help="a review set folder made by look views")
+    cr.add_argument("--type", required=True, choices=("character", "hands", "item"))
+    cr.add_argument("--ref", action="append", default=[], help="the reference picture (required for character, hands)")
+    cr.add_argument("--prev", help="the previous best attempt's picture")
+    cr.add_argument("--crop", action="append", default=[], help="a hand or face crop, sent at full resolution")
+    cr.add_argument("--silhouette", help="the black silhouette picture")
+    cr.add_argument("--expect", default="", help="what the asset should be, in a few words")
+    cr.add_argument("--held", action="store_true", help="the pictures show a hand holding an item: ask the grip checks")
+    cr.add_argument("--fingers", type=int, default=5, help="fingers per hand the style asks for, thumb included")
+    cr.add_argument("--head-units", type=float, default=0.0, help="the style sheet's head units (0: no target)")
+    cr.add_argument("--head-tolerance", type=float, default=1.0)
+    cr.add_argument("--mesh", help="the asset file: run the geometry gate first, and stop there on a hard failure")
+    cr.add_argument("--item", help="geometry gate: the held item's file")
+    cr.add_argument("--style", help="geometry gate: style sheet")
+    cr.add_argument("--model", help="the critic model for this call (default: the configured judge model)")
+    cr.add_argument("--json", action="store_true", help="print the structured result as JSON")
+    cp = sub.add_parser("crop", help="a region at full resolution, into the evidence folder (hand or face crops)")
+    cp.add_argument("image")
+    cp.add_argument("box", metavar="x,y,w,h")
+    cp.add_argument("--name", required=True)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "check":
@@ -587,16 +1132,62 @@ def main(argv=None):
             print("\n".join(contrast(a.items)))
             return 0
         if a.cmd == "judge":
-            rubric = DEFAULT_RUBRIC
-            if a.rubric:
-                try:
-                    rubric = open(a.rubric, encoding="utf-8", errors="replace").read()
-                except OSError as e:
-                    raise LookError(f"Cannot read the rubric: {e}")
-            verdict, lines, summary = judge(a.image, rubric, a.ref)
+            rubric = rubric_text(a.rubric, a.rubric_text)
+            if a.rubric in REF_REQUIRED and not a.ref:
+                raise LookError(f"The {a.rubric} rubric judges against a reference: give --ref.")
+            verdict, lines, summary = judge(a.image, rubric, a.ref, a.model)
             print("\n".join(lines))
             print(f"VERDICT: {verdict} ({summary})")
             return 0 if verdict == "PASS" else 1
+        if a.cmd == "geom":
+            geom = _geom()
+            over = {}
+            for kv in a.set:
+                k, eq, val = kv.partition("=")
+                if not eq:
+                    raise LookError(f"--set takes NAME=VALUE, not {kv}")
+                over[k.strip()] = val.strip()
+            try:
+                r = geom.gate(a.mesh, a.type, a.item, a.held, a.style, over, a.up)
+            except geom.GeomError as e:
+                raise LookError(str(e))
+            print(json.dumps(r, indent=1, default=str) if a.json else "\n".join(geom.format_result(r)))
+            return 1 if r["failed"] else 0
+        if a.cmd == "views":
+            man = views(a.mesh, a.type, a.out, a.ref, a.prev, a.game_shot, a.size, a.crop_size)
+            for k, p in sorted((man.get("views") or {}).items()):
+                print(f"view {k}: {p}")
+            for k, group in sorted((man.get("crops") or {}).items()):
+                for p in (group if isinstance(group, list) else [group]):
+                    print(f"crop {k}: {p} (full resolution)")
+            for k in ("silhouette", "sheet", "panel"):
+                if man.get(k):
+                    print(f"{k}: {man[k]}")
+            for note in man.get("notes") or []:
+                print(f"note: {note}")
+            return 0
+        if a.cmd == "critic":
+            images, crops, sil = list(a.images), list(a.crop), a.silhouette
+            if a.views:
+                v_imgs, v_crops, v_sil = views_from_manifest(a.views)
+                images, crops, sil = images + v_imgs, crops + v_crops, sil or v_sil
+            geometry = None
+            if a.mesh:
+                geom = _geom()
+                try:
+                    geometry = geom.gate(a.mesh, a.type, a.item, None, a.style)
+                except geom.GeomError as e:
+                    raise LookError(str(e))
+                print("\n".join(geom.format_result(geometry)))
+            r = critic(images, a.type, a.ref, a.prev, a.expect, crops, sil, a.held, a.fingers, a.head_units,
+                       a.head_tolerance, geometry, a.model)
+            if a.json:
+                print(json.dumps(r, indent=1))
+            print("\n".join(format_critic(r)))
+            return 0 if r["decision"] == "pass" else 1
+        if a.cmd == "crop":
+            print(f"Crop: {crop(a.image, a.box, a.name)} (full resolution)")
+            return 0
         if a.cmd == "colors":
             if a.max_rows < 1:
                 raise LookError("--max-rows is at least 1.")

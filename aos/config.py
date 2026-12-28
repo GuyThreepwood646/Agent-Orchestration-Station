@@ -70,6 +70,14 @@ VGAC_PLAN_NOTES_V23 = VGAC_PLAN_NOTES
 VGAC_PLAN_NOTES = VGAC_PLAN_NOTES + """
 Thin, folded or finely branching shapes (draped cloth, bonsai, chandeliers) often fail its mesh checks: plan
 those as asset-3d."""
+# VGAC_PLAN_NOTES before task_types_version 34, when it did not start from concept references or keep
+# carried things off the body.
+VGAC_PLAN_NOTES_V33 = VGAC_PLAN_NOTES
+VGAC_PLAN_NOTES = VGAC_PLAN_NOTES + """
+A vgac item depends on the concept item for its assets and starts each from the approved front picture.
+Carried things VGAC does not recognise (anything but weapons, shields, bags, hats, helmets, crowns, lanterns,
+torches) are their own prop_rigid assets that get a Grip socket in an asset-3d item, never painted into the
+hand. Its finger bones are capped: first-person arms and hand close-ups are asset-3d."""
 VGAC_PLAN_NOTES_V9 = """a new look that is organic, textured, rigged or animated: creatures, characters, NPCs,
 weapons, held items, props with character, vehicles, buildings, plants, tileable textures. One asset
 list per item; it changes no repo files itself and reports what it made.
@@ -83,6 +91,19 @@ grid, greybox blockouts, collision meshes, simple geometric props) and edits to 
 ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES_V23 + """ The pass_mark of a prop the player
 sees asks for a preview render from the distance and eye height it is seen at in the game: a close-up hides
 detail too small to read there."""
+# ASSET_3D_PLAN_NOTES before task_types_version 34, when Blender was for measured geometry only.
+ASSET_3D_PLAN_NOTES_V33 = ASSET_3D_PLAN_NOTES
+ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES + """
+Also real meshes with the blender-game-assets skill: first-person arms (finger bones, grip poses, hand
+sockets), MPFB2 human bases, Grip sockets on held items, and clean-up of generated meshes (scale, facing,
+triangle budget, sockets). And concept items: reference pictures with the comfyui-game-art skill (the
+session asks for ComfyUI and a GPU). Never a character or hand from primitives: without references it
+reports them missing."""
+ASSET_3D_ABOUT_V33 = ("Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, collision meshes, "
+                      "mesh fixes, renders), checked by a headless Blender render")
+ASSET_3D_ABOUT = ("Headless Blender work: measured geometry (kit pieces, blockouts, collision), clean-up, rigging "
+                  "and sockets on generated meshes, first-person arms with grip poses, and concept reference "
+                  "pictures; checked by a headless Blender render")
 # Before task_types_version 24, debugging and ui had no notes. Before task_types_version 28, debugging had only
 # the first sentence below: DEBUGGING_PLAN_NOTES_V27 is that text, and a stored copy of it is renewed by the 28 step.
 DEBUGGING_PLAN_NOTES_V27 = """when the cause is unknown, ask for a logged reason on every silent early return on the
@@ -514,7 +535,24 @@ single assets). Any change to numbers (prices, yields, damage, timers, costs) ge
 rules run without the engine, it simulates price and pacing changes before they are built.
 AOS adds an integration-check, a playtest and a triage item when a wave's work has settled, if the wave
 planned none: you need not plan those, but plan the fixes their reports and the triage list ask for
-before new work."""
+before new work.
+Characters, hands and held items are real meshes. Never build a humanoid, hand, first-person arm or grip from
+engine primitives or C# mesh code (tubes, lofts, capsules), and never bake a grip into vertices. A primitive
+or blockout stands in only while a mechanic still changes: it is named *_Placeholder, at the right size, and
+the item says so. The real ones come from the 3D art pack (game-3d: concept references, then VGAC or Blender).
+When that pack is off, plan the placeholder and say in the plan that the real models need game-3d turned on."""
+# Notes for the planner on 3D art (the game-3d pack's plan_notes): the route from concept to a wired model.
+GAME_3D_PLAN_NOTES = """Real 3D art is three items per asset or set of assets:
+1. Concept: an asset-3d item makes the references with the comfyui-game-art skill: for a character an A-pose
+   front, side and back turnaround and a hand sheet, for a held item its picture, and sheet.md (height in heads
+   and metres, triangle budget, each handle radius). They go in docs/look/concept/<asset>/ (or the folder the art
+   bible names); the build and its review both compare with them.
+2. Build, depending on the concept: humanoid characters, creatures and organic or detailed props as a vgac item
+   from the front picture; first-person arms (an arms-only rig with three bones per finger, a hand socket, one
+   grip pose per handle-radius class), MPFB2 humans, measured or hard-surface props, Grip sockets on held items
+   and clean-up of any generated mesh as asset-3d items.
+3. Wire: a unity-editor item imports it and attaches held items by lining up their Grip socket with
+   Socket_Hand_R (Two Bone IK for an off hand), never with hand-set offsets."""
 # The game's design brief: one page the planner and every session read (pillars, core loop, tone, the
 # first ten minutes, the fun bar). Planned as a design item when the file is missing.
 DESIGN_BRIEF_PLAN_NOTE = """This game has no design brief yet ({path}). Make the first item of this plan a design
@@ -867,8 +905,7 @@ DEFAULTS = {
                                       "that plays them",
                                 plan_notes=AUDIO_PLAN_NOTES),
         "asset-3d":         _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", cpu=2, ram=4,
-                                about="Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, "
-                                      "collision meshes, mesh fixes, renders), checked by a headless Blender render",
+                                about=ASSET_3D_ABOUT,
                                 plan_notes=ASSET_3D_PLAN_NOTES, plan_needs=["tool:blender"]),
         # VGAC (Video Game Asset Creator) runs on this PC and imports what it makes into the Unity project
         # its game project is linked to, not into a worktree: so a vgac item changes no files itself and
@@ -961,7 +998,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 33,         # 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 34,         # 34: real meshes for characters, hands and held items (asset-3d and vgac notes, asset-3d skills). 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1625,6 +1662,24 @@ def _lanes_migration(data):
                 tt[key] = lane_wording(tt[key])
 
 
+def _real_mesh_migration(data, installed):
+    """task_types_version 34: characters, hands and held items become real meshes. The asset-3d and vgac notes
+    and the asset-3d about line still at their built-in text get the new text (the owner's own stay), and an
+    asset-3d with no skills gets the ones the packs suggest (blender-game-assets, comfyui-game-art) that are
+    installed here, as _fill_skills does when packs change."""
+    from . import skills
+    tts = data.get("task_types") or {}
+    for name, key, old, new in (("asset-3d", "plan_notes", ASSET_3D_PLAN_NOTES_V33, ASSET_3D_PLAN_NOTES),
+                                ("asset-3d", "about", ASSET_3D_ABOUT_V33, ASSET_3D_ABOUT),
+                                ("vgac", "plan_notes", VGAC_PLAN_NOTES_V33, VGAC_PLAN_NOTES)):
+        tt = tts.get(name)
+        if isinstance(tt, dict) and tt.get(key) == old:
+            tt[key] = new
+    a3 = tts.get("asset-3d")
+    if isinstance(a3, dict) and not a3.get("skills"):
+        a3["skills"] = skills.suggested_for("asset-3d", installed)
+
+
 class Config:
     def __init__(self, repo):
         self._saves = 0
@@ -1829,6 +1884,8 @@ class Config:
                 _art_only_newer_models(self.data)
             if loaded_version < 33:         # several Unity lanes
                 _lanes_migration(self.data)
+            if loaded_version < 34:         # real meshes: built-in notes renewed, Blender skills for asset-3d
+                _real_mesh_migration(self.data, installed)
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)
