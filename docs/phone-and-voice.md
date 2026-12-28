@@ -23,6 +23,12 @@ suggestions as tap buttons. Tap one to do it, or answer in words: its number, "y
 one suggestion), its name, or "no". A short answer counts even if you do not use Telegram's reply.
 With several repos open, start the message with "<repo>: ".
 
+Pictures go both ways. A card that names pictures (a question about a screenshot, a stuck review's
+evidence) is followed by up to 4 of them as photos, each a reply to the card; replying to a photo answers
+the card. Send a photo, with or without a caption, to show it to the orchestrator, or as a reply to a
+question to answer with it. AOS keeps it in the project, as a picture pasted in the dashboard, and adds
+its path to the message. Pictures from anyone but your paired account are never fetched.
+
 Other messages carry buttons too: Approve all for proposed items, Retry or Cancel for a failed item,
 Allow and continue or Don't allow for a refused command, Accept for a stuck review, Commit them or
 Stash them for a held batch, Clear and merge or Always clear for untracked files in a batch's way,

@@ -650,6 +650,11 @@ It cannot change anything itself. When something should be done it adds buttons 
 (plan a goal, cancel, retry or answer an item, approve the proposed items, merge and test, pause or
 resume; up to 20 at a time, with a line saying how many more did not fit), marked "Not done yet. Press to do it". Nothing happens until you press one, and each runs
 once. While the orchestrator has open questions about a plan, your message answers them instead.
+To show it a picture, paste one (Ctrl+V) or drop a file into the box. AOS keeps it in
+`.aos/evidence/pasted/` and puts `[Pasted picture: <path>]` in your message; the conversation shows the
+picture; the orchestrator opens that file. Answers to an agent's question take pictures the same way. A CLI
+that cannot open pictures sees only the path. Photos sent to the Telegram bot come in the same way.
+
 "New orchestrator" clears the chat and hands over to a fresh orchestrator (see [Orchestrators, chapters and records](#orchestrators-chapters-and-records)). Chat sessions are listed as "Chat with you" in Reports.
 
 ## What each task type may do
@@ -847,7 +852,10 @@ phone: reply commit or stash).
 - **Questions.** An implementer that cannot finish without a decision only you can make keeps its
   work and ends with `QUESTION: ...`. The item waits as `needs_input` (its files stay claimed). The
   orchestrator is consulted first and may answer from the code, the goal or your earlier answers; only
-  what it cannot settle waits for you. AOS puts beside the question what the task itself says for such a
+  what it cannot settle waits for you. A picture the question names (a path such as
+  `Assets/Art/hero.png`, or the name of one the item kept as evidence) shows on the card; click it to see it
+  full size. A question that speaks of screenshots without naming one shows the item's newest pictures. Any
+  Needs you card shows the pictures its text names, from the project, the item's worktree and its evidence. AOS puts beside the question what the task itself says for such a
   case (its limits, "if it cannot be done", and sentences such as "if none fits, change nothing"), and
   which offered answers need a file the item may not change. It makes no model call for this and never
   answers by itself: the orchestrator judges, and says so when it lifts a limit. An answer offered to

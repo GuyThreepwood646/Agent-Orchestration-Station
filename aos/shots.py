@@ -1,5 +1,7 @@
 """The pictures sessions keep as evidence, for the dashboard: listing them, thumbnails, and which step of a
 log each belongs to. They go to the browser only; nothing here is put in a brief or a session's context.
+Also the pictures a Needs you card names in its text (resolve), and those the owner pastes into a chat (save_pasted):
+a pasted picture's path goes into the message, and the session opens the file itself.
 
 A picture is named to the page by its id, made of its time, size and name. The id stays the same when the file
 moves from the session's scratch folder to .aos/evidence/item<id>, and the page never sends a path.
@@ -157,3 +159,106 @@ def attach(steps, shots):
             if len(got) > STEP_SHOTS:
                 step["shots_more"] = len(got) - STEP_SHOTS
     return [public(s) for s in shots if s["id"] not in used]
+
+
+# ---- pictures a Needs you card names in its text, and pictures the owner pastes into a chat
+
+EXT = r"(?:png|jpe?g|webp|gif|bmp)"
+# A path or name ending in a picture extension: in backticks or quotes (may hold spaces), or bare.
+REF = re.compile(r"`([^`\n]+?\." + EXT + r")`|\"([^\"\n]+?\." + EXT + r")\"|'([^'\n]+?\." + EXT + r")'"
+                 r"|((?<![\w.-])[^\s`'\"()<>\[\]{},;|*?]+?\." + EXT + r")(?![\w-])", re.I)
+REFS_MAX = 12           # pictures one card shows from its text
+
+
+def mentioned(texts):
+    """The picture paths and names the texts mention, in order, each once."""
+    out = []
+    for t in texts:
+        for m in REF.finditer(str(t or "")):
+            c = next(g for g in m.groups() if g).strip().rstrip(".:")
+            if c and c not in out:
+                out.append(c)
+    return out
+
+
+def _inside(path, root):
+    try:
+        return os.path.commonpath([os.path.normcase(path), os.path.normcase(root)]) == os.path.normcase(root)
+    except ValueError:                          # another drive
+        return False
+
+
+def entry(path):
+    """A picture file as a card or chat shows it, its id made like a kept picture's."""
+    st = os.stat(path)
+    tag = zlib.crc32(os.path.normcase(os.path.abspath(path)).encode())
+    return {"id": f"{st.st_mtime_ns}-{st.st_size}-{tag:x}", "name": os.path.basename(path), "at": st.st_mtime,
+            "older": False, "path": os.path.abspath(path)}
+
+
+def resolve(names, roots):
+    """The picture files the names point to, inside one of the roots (a relative name is tried against each root
+    in turn; an absolute one must lie inside one). Nothing outside the roots is ever shown."""
+    roots = [os.path.abspath(r) for r in roots if r and os.path.isdir(r)]
+    out, seen = [], set()
+    for n in names:
+        n = n.replace("/", os.sep) if os.sep != "/" else n
+        tries = [n] if os.path.isabs(n) else [os.path.join(r, n.lstrip("\\/")) for r in roots]
+        for t in tries:
+            full = os.path.normpath(os.path.abspath(t))
+            if os.path.splitext(full)[1].lower() in TYPES and any(_inside(full, r) for r in roots) \
+                    and os.path.isfile(full) and os.path.normcase(full) not in seen:
+                seen.add(os.path.normcase(full))
+                try:
+                    out.append(entry(full))
+                except OSError:
+                    continue
+                break
+        if len(out) >= REFS_MAX:
+            break
+    return out
+
+
+PASTE_MAX = 25_000_000  # bytes of one pasted picture
+PASTED_NAME = re.compile(r"[\w-]{1,80}\.(?:png|jpg|gif|webp|bmp)")
+_MAGIC = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"), (b"BM", "bmp"))
+
+
+def kind_of(data):
+    """The picture type its first bytes say, or ''."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return next((ext for magic, ext in _MAGIC if data.startswith(magic)), "")
+
+
+def save_pasted(folder, data):
+    """Keep a picture the owner pasted, as <folder>/<time>-<n>.<ext>. Returns its path. Only real pictures."""
+    if not data:
+        raise ValueError("the picture is empty")
+    if len(data) > PASTE_MAX:
+        raise ValueError(f"the picture is larger than {PASTE_MAX // 1_000_000} MB")
+    ext = kind_of(data)
+    if not ext:
+        raise ValueError("only PNG, JPEG, GIF, WebP and BMP pictures can be pasted")
+    os.makedirs(folder, exist_ok=True)
+    import time
+    stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
+    while True:
+        path = os.path.join(folder, f"pasted-{stamp}-{n}.{ext}")
+        try:
+            with open(path, "xb") as f:         # never over one already there
+                f.write(data)
+            return path
+        except FileExistsError:
+            n += 1
+
+
+def pasted(folder, name):
+    """A pasted picture by its file name, or None. Only a plain name of that folder."""
+    if not PASTED_NAME.fullmatch(name or ""):
+        return None
+    path = os.path.join(folder, name)
+    try:
+        return entry(path) if os.path.isfile(path) else None
+    except OSError:
+        return None

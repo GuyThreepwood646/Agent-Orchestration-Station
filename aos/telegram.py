@@ -30,6 +30,7 @@ HELP = ("Any message that is not a reply goes to the orchestrator, as in the das
         "Reply to one of my other messages to answer it: to a question, your answer; to proposed items, yes to "
         "approve them all; to a failed item, retry or cancel; to a review that needs you, accept, or send back "
         "followed by what to fix.\n"
+        "Send a picture, with or without words, to show it: it goes with the message or the answer.\n"
         "With several repos open, start a message with <repo>: to say which.\n"
         "Commands:\n/status  what waits on you\n/plan <goal>  plan a goal straight away\n"
         "/away  work without me: the orchestrator decides for you\n/back  decisions wait for you again\n"
@@ -177,6 +178,104 @@ class Telegram:
             params["reply_markup"] = self._keyboard(buttons)
         m = self._call("sendMessage", **params)
         return m and m.get("message_id")
+
+    PHOTO_MAX = 10_000_000          # bytes Telegram takes as a photo; a larger picture goes as a file
+    PICTURES_PER_CARD = 4
+
+    def _upload(self, method, field, name, data, **params):
+        """A Bot API call that sends a file (multipart/form-data). Returns its result, or None."""
+        token = self.cfg.get("token")
+        if not token:
+            return None
+        bound = "aos" + "".join(random.choice("0123456789abcdef") for _ in range(24))
+        parts = []
+        for k, v in params.items():
+            v = json.dumps(v) if isinstance(v, (dict, list)) else str(v)
+            parts.append(f'--{bound}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        safe = re.sub(r'[^\w.-]', "_", name) or "picture"
+        parts.append(f'--{bound}\r\nContent-Disposition: form-data; name="{field}"; filename="{safe}"\r\n'
+                     "Content-Type: application/octet-stream\r\n\r\n".encode() + data + b"\r\n")
+        parts.append(f"--{bound}--\r\n".encode())
+        req = urllib.request.Request(f"{API}/bot{token}/{method}", data=b"".join(parts),
+                                     headers={"Content-Type": f"multipart/form-data; boundary={bound}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r).get("result")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            self.last_error = f"could not send a picture: {getattr(e, 'reason', e)}"
+            return None
+
+    def send_picture(self, name, path, reply_to=None):
+        """Send one picture under a card (as a reply to it): a photo, or a file when Telegram will not take it as one.
+        Returns the message id, or None."""
+        chat = self.cfg.get("chat_id")
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        if not chat or not data:
+            return None
+        params = {"chat_id": chat, "caption": name[:200]}
+        if reply_to:
+            params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        m = self._upload("sendPhoto", "photo", name, data, **params) if len(data) <= self.PHOTO_MAX else None
+        if not m:                                        # too large or too tall for a photo
+            m = self._upload("sendDocument", "document", name, data, **params)
+        return m and m.get("message_id")
+
+    def _send_pictures(self, eng, n, mid):
+        """The pictures a card names, each as a reply to the card's message; a reply to one answers the card too."""
+        find = getattr(eng, "card_picture_files", None)
+        if not find:
+            return
+        try:
+            pics = find(n, self.PICTURES_PER_CARD)
+        except Exception:                                # a card goes out without its pictures rather than not at all
+            return
+        for name, path in pics:
+            pid = self.send_picture(name, path, reply_to=mid)
+            if pid:
+                self.cfg.setdefault("msgs", {})[str(pid)] = self._msg_meta(eng, n)
+
+    def _fetch_picture(self, msg):
+        """(bytes, kind) of the picture in an incoming message, the largest size of a photo or an image file; or None."""
+        photo = msg.get("photo") or []
+        doc = msg.get("document") or {}
+        fid = (max(photo, key=lambda x: x.get("file_size") or x.get("width", 0) * x.get("height", 0))["file_id"] if photo
+               else doc.get("file_id") if str(doc.get("mime_type") or "").startswith("image/") else None)
+        if not fid:
+            return None
+        f = self._call("getFile", file_id=fid)
+        if not f or not f.get("file_path"):
+            return None
+        try:
+            with urllib.request.urlopen(f"{API}/file/bot{self.cfg.get('token')}/{f['file_path']}", timeout=60) as r:
+                return r.read(30_000_000)
+        except (urllib.error.URLError, OSError) as e:
+            self.last_error = f"could not fetch your picture: {getattr(e, 'reason', e)}"
+            return None
+
+    def _picture_in(self, msg, text):
+        """The text of a message with a picture in it: the picture is kept in the repository it goes to (the one the
+        replied-to card belongs to, else the one the text names) and its path added, as when pasted in the dashboard.
+        Returns (text, a reason it could not be kept or '')."""
+        data = self._fetch_picture(msg)
+        if data is None:
+            return text, "I could not fetch that picture from Telegram."
+        ref = (msg.get("reply_to_message") or {}).get("message_id")
+        target = self.cfg.get("msgs", {}).get(str(ref)) if ref else None
+        try:
+            eng = self.app.get(target["repo"]) if target and target.get("repo") else self._pick(text)[0]
+        except ValueError:
+            eng = "That repository is no longer open in AOS."
+        if isinstance(eng, str):
+            return text, eng
+        try:
+            got = eng.save_pasted_picture(data)
+        except ValueError as e:
+            return text, f"I could not keep that picture: {e}."
+        return (text + "\n" if text else "") + f"[Pasted picture: {got['path']}]", ""
 
     @staticmethod
     def _keyboard(buttons):
@@ -451,6 +550,8 @@ class Telegram:
                 return                                   # try again later
             sent.add(key)
             c.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
+            if not _is_ws(eng):
+                self._send_pictures(eng, n, mid)
             if mark:
                 shown[key] = [mid, mark]
                 for old in list(shown)[:-200]:
@@ -502,10 +603,11 @@ class Telegram:
                     self.last_error = f"handling a message failed: {e}"
 
     def _handle(self, msg):
-        text = (msg.get("text") or "").strip()
+        text = (msg.get("text") or msg.get("caption") or "").strip()
         chat = (msg.get("chat") or {}).get("id")
         user = (msg.get("from") or {}).get("id")
-        if not text or chat is None or user is None:
+        pic = bool(msg.get("photo") or str((msg.get("document") or {}).get("mime_type") or "").startswith("image/"))
+        if not (text or pic) or chat is None or user is None:
             return
         c = self.cfg
         # Telegram stamps every message with the sender's account id; it cannot be set by the sender.
@@ -535,6 +637,11 @@ class Telegram:
         if chat != c["chat_id"] or user != c.get("user_id", user) or not private:
             self._stranger(msg)
             return
+        if pic:                                          # only now, from you: a stranger's picture is never fetched
+            text, why = self._picture_in(msg, text)
+            if why:
+                self.send(why, reply_to=msg.get("message_id"))
+                return
         reply = self._dispatch(text, msg)
         if reply:
             self.send(reply, reply_to=msg.get("message_id"))

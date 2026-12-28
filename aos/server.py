@@ -515,8 +515,11 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, app.get(q.get("repo")).screens_view())
                 if path == "/api/shot":                     # one of them: a small copy, or the file itself
                     eng, thumb = app.get(q.get("repo")), q.get("thumb") == "1"
-                    got = (eng.screen_data(q.get("id", ""), thumb) if q.get("item") == "screen"
-                           else eng.shot_data(int(q.get("item") or 0), q.get("id", ""), thumb))
+                    kind = q.get("item")
+                    got = (eng.screen_data(q.get("id", ""), thumb) if kind == "screen"
+                           else eng.pasted_data(q.get("id", ""), thumb) if kind == "pasted"      # pasted into a chat
+                           else eng.ref_pic_data(q.get("id", ""), thumb) if kind == "ref"        # named by a card
+                           else eng.shot_data(int(kind or 0), q.get("id", ""), thumb))
                     if not got:
                         return self._send(404, {"error": "This picture is no longer kept."})
                     return self._send(200, got[0], got[1], headers={"X-Content-Type-Options": "nosniff"})
@@ -798,6 +801,10 @@ def make_handler(app, port, phone=None, address=""):
                 if p == "/api/orchestrator/answer":
                     eng.answer_orchestrator(b.get("text", ""))
                     return self._send(200, {"ok": True})
+                if p == "/api/paste_picture":           # a picture pasted into a chat box: kept, its path goes in the text
+                    import base64
+                    data = str(b.get("data") or "")
+                    return self._send(200, eng.save_pasted_picture(base64.b64decode(data.split(",", 1)[-1], validate=True)))
                 if p == "/api/orchestrator/talk":
                     return self._send(200, {"result": eng.talk(b.get("text", ""))})
                 if p == "/api/orchestrator/action":

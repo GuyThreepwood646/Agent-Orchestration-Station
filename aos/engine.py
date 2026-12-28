@@ -1237,6 +1237,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.app_settings = None     # a callable returning the app settings dict; None: read .aos-app.json
         self._plan_jira = {}         # what the plan under way gathered: {"tickets": [{key,url}], "epic": str}
         self.reviewing = set()    # item ids with a review in progress
+        self._ref_pics = {}       # id -> path of a picture a Needs you card names (ref_pic_data serves only these)
         self.consulting = set()    # item ids the orchestrator is being consulted on
         # Plans, consults and the chat resume one conversation (the chapter's), so they take turns:
         # two calls resuming one conversation at once would fork it. orch_busy says whose turn it is.
@@ -5213,10 +5214,108 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return out
         for i in items:
             i["shots_n"] = sum(len(own(x)) for x in line(i["id"]))
+        wt = {i["id"]: i.get("worktree") for i in items}
         for n in needs:
             if n.get("kind") in ("review_stuck", "protect_blocked") and n.get("item"):
                 got = [dict(shots.public(s), item=x) for x in line(n["item"]) for s in reversed(own(x))]
                 n["shots"], n["shots_n"] = got[:6], len(got)
+            try:
+                self._card_pictures(n, line(n["item"]) if n.get("item") else [], wt)
+            except Exception:                   # a card must not fail over its pictures
+                pass
+
+    PICTURE_WORDS = re.compile(r"\b(?:screenshots?|pictures?|images?|photos?|shots?|frames?|renders?|captures?)\b", re.I)
+    _CARD_TEXT_SKIP = {"key", "kind", "who", "ts", "first_seen", "seen", "shots", "shots_n", "options", "advice", "sort"}
+
+    def _card_pictures(self, n, chain, worktrees):
+        """Put on a Needs you card the pictures its text names (a path or a file name, found in the item's worktree,
+        its kept evidence, the project or AOS's pasted pictures), so what it asks about can be looked at. A question
+        that speaks of pictures without naming one gets its item's newest. Only picture files inside those folders."""
+        texts = [v for k, v in n.items() if k not in self._CARD_TEXT_SKIP and isinstance(v, str)]
+        texts += [x for k, v in n.items() if k not in self._CARD_TEXT_SKIP and isinstance(v, list)
+                  for x in v if isinstance(x, str)]
+        names = shots.mentioned(texts)
+        roots = []
+        for x in chain:
+            w = worktrees.get(x)
+            if w:
+                scratch = os.path.join(w, git_ops.SCRATCH_DIR)
+                roots += [w, os.path.join(scratch, "evidence"), scratch]
+            roots.append(os.path.join(self.evidence_dir, f"item{x}"))
+        roots += [self.repo, self.evidence_dir, self.pasted_dir]
+        found = shots.resolve(names, roots) if names else []
+        have = n.get("shots") or []
+        ids = {s["id"] for s in have} | {s["name"].lower() for s in have}
+        add = []
+        for f in found:
+            if f["id"] not in ids and f["name"].lower() not in ids:
+                self._ref_pics[f["id"]] = f["path"]
+                add.append(dict(shots.public(f), item="ref"))
+                ids.add(f["id"])
+        if n.get("kind") == "item_question" and chain and not found \
+                and (names or self.PICTURE_WORDS.search(" ".join(texts))):
+            for x in chain:                                 # the newest attempt first
+                for s in reversed(self._item_shots(x)):
+                    if s["id"] not in ids and len(add) < 6:
+                        add.append(dict(shots.public(s), item=x))
+                        ids.add(s["id"])
+        if len(self._ref_pics) > 2000:                      # ids of cards long gone
+            for k in list(self._ref_pics)[:1000]:
+                del self._ref_pics[k]
+        if add:
+            n["shots"] = add + have
+            n["shots_n"] = max(n.get("shots_n") or 0, len(n["shots"]))
+
+    def card_picture_files(self, n, limit=4):
+        """[(name, path)] of the pictures a Needs you card shows, for the phone bridge, which sends the files."""
+        chain, wts, i = [], {}, n.get("item")
+        while i and i not in chain:
+            it = self.store.get("work_items", i)
+            if not it:
+                break
+            chain.append(i)
+            s = self.store.get("sessions", it["session_id"]) if it["session_id"] else None
+            wts[i] = s["worktree"] if s else None
+            i = it["parent_id"]
+        c = {k: v for k, v in n.items() if k not in ("shots", "shots_n")}
+        if c.get("kind") in ("review_stuck", "protect_blocked"):
+            c["shots"] = [dict(shots.public(x), item=i) for i in chain
+                          for x in reversed(shots.scan(os.path.join(self.evidence_dir, f"item{i}")))][:limit]
+        self._card_pictures(c, chain, wts)
+        out = []
+        for x in c.get("shots") or []:
+            path = self._ref_pics.get(x["id"]) if x["item"] == "ref" else next(
+                (y["path"] for y in self._item_shots(x["item"]) if y["id"] == x["id"]), None)
+            if path:
+                out.append((x["name"], path))
+        return out[:limit]
+
+    @property
+    def pasted_dir(self):
+        """Pictures the owner pasted into a chat. Inside the evidence folder, which every session may read."""
+        return os.path.join(self.evidence_dir, "pasted")
+
+    def save_pasted_picture(self, data):
+        """Keep a pasted picture; returns {"name", "path"}: the path goes into the message, so the session opens it."""
+        path = shots.save_pasted(self.pasted_dir, data)
+        self.log("chat", f"you pasted a picture: {path}")
+        return {"name": os.path.basename(path), "path": os.path.abspath(path)}
+
+    def pasted_data(self, name, thumb=False):
+        """(bytes, content type) of a pasted picture, or None."""
+        got = shots.pasted(self.pasted_dir, name)
+        return shots.data(got, thumb) if got else None
+
+    def ref_pic_data(self, id_, thumb=False):
+        """(bytes, content type) of a picture a card named, by the id the card gave it, or None."""
+        path = self._ref_pics.get(id_)
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            got = shots.entry(path)
+            return shots.data(got, thumb) if got["id"] == id_ else None
+        except OSError:
+            return None
 
     # ------------------------------------------------------------------ preparing worktrees
     def _ws_install(self):
@@ -9416,7 +9515,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if want and who == "you" and re.fullmatch(r"(?i)\s*(yes|y|ok|okay|allow|allow it|yes,? allow( it)?)[.!]?\s*", answer):
             self.grant(item, want, "you")
             answer += f" (granted: {', '.join(_grant_labels(want))}; on this run and every later attempt)"
-        if who == "you" and len(answer) >= self.PASTED_TICKET_MIN:
+        if who == "you" and len(re.sub(r"\[Pasted picture: [^\]\n]*\]", "", answer).strip()) >= self.PASTED_TICKET_MIN:
             self._save_pasted_ticket(item, answer)
             ref = self._save_answer_file(item, answer)
             self._rescope(item, answer, ref)            # the orchestrator re-checks the scope; the item waits

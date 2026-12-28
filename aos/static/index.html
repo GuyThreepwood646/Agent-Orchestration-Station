@@ -867,7 +867,7 @@
         <div class="form">
           <div class="muted" id="orchInfo"></div>
           <div id="orchConv" aria-live="polite"><div id="orchThread"></div><div id="orchStatus" class="muted"></div></div>
-          <textarea id="goal" rows="3" placeholder="Message the orchestrator, or describe a goal to plan. Enter sends, Shift+Enter starts a new line."></textarea>
+          <textarea id="goal" rows="3" placeholder="Message the orchestrator, or describe a goal to plan. Enter sends, Shift+Enter starts a new line. Paste or drop a picture to send it."></textarea>
           <div class="row"><span class="muted" id="planState"></span><button class="b shrink" id="orchChatBtn" title="Open this same conversation in the chat window">Open in window</button> <button class="b shrink" id="approveAllBtn">Approve all proposed</button> <button class="b shrink" id="planBtn">Plan work items</button> <button class="b primary shrink" id="orchSend">Send message</button></div>
           <div class="warn" id="planWarn" style="display:none"></div>
           <div class="muted" id="orchWho">The same conversation as the chat window and planning. Only New orchestrator starts a fresh one.</div>
@@ -1660,8 +1660,14 @@ function batchRules() {
 // Only a card with one obvious next step (aos/advice.py) has a highlighted button. On any other card a fixed highlight
 // would be a recommendation nobody made, so its buttons are plain, whatever the card below writes.
 function needCard(e) {
-  const html = needCardHtml(e);
+  const html = needPics(e, needCardHtml(e));
   return e.sort === "simple" ? html : needAdvice(e, html.replaceAll('class="b primary"', 'class="b"'));
+}
+// The pictures a card names (aos/engine.py _card_pictures) go above its row of buttons, unless the card drew them.
+function needPics(e, html) {
+  if (!(e.shots || []).length || html.includes('class="shots"')) return html;
+  const row = '<div style="margin-top:6px">', at = html.lastIndexOf(row), pics = needShots(e);
+  return at < 0 ? html + pics : html.slice(0, at) + pics + html.slice(at);
 }
 // A decision card: each option's button goes through one call, which also writes down what was chosen, and the one a
 // researched recommendation names is highlighted. An option that needs the user's own words keeps its own button.
@@ -2511,7 +2517,48 @@ function msgHtml(m, kind, play) {
   const who = you ? "You" : m.who === "orchestrator" || kind === "orch" ? "Orchestrator" : "Agent";
   const when = m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>${m.ts ? " ago" : ""}`;
   const pl = !play || you || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
-  return `<div class="msg ${you ? "you" : "agent"}${m.partial ? " partial" : ""}"><div class="who">${who}, ${when}${pl}</div>${esc(m.text)}${kind === "orch" ? actsHtml(m) : ""}</div>`;
+  return `<div class="msg ${you ? "you" : "agent"}${m.partial ? " partial" : ""}"><div class="who">${who}, ${when}${pl}</div>${msgText(m.text)}${kind === "orch" ? actsHtml(m) : ""}</div>`;
+}
+// Pictures pasted into a chat box stand in the text as "[Pasted picture: <path>]": the session opens that file. The
+// thread shows the picture in its place.
+const PASTED_RE = /\[Pasted picture: ([^\]\n]*?[\\/](pasted-[\w-]+\.(?:png|jpg|gif|webp|bmp)))\]/g;
+function msgText(t) {
+  const parts = String(t || "").split(PASTED_RE), out = [];
+  for (let k = 0; k < parts.length; k += 3) {
+    if (parts[k]) out.push(esc(parts[k]));
+    if (k + 2 < parts.length) out.push(`<div class="shots">${shotHtml({item: "pasted", id: parts[k + 2], name: parts[k + 2]}, "pasted")}</div>`);
+  }
+  return out.join("");
+}
+// Paste or drop a picture into a chat box: it is kept in the project (.aos/evidence/pasted) and its path goes into the
+// text where the cursor is, so the orchestrator or the session can open it.
+async function pastePictures(box, files) {
+  const pics = [...files].filter(f => f && /^image\//.test(f.type));
+  if (!pics.length) return false;
+  for (const f of pics) {
+    const data = await new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = bad; r.readAsDataURL(f); });
+    try {
+      const j = await post("/api/paste_picture", {data});
+      const a = box.selectionStart ?? box.value.length, b = box.selectionEnd ?? a, before = box.value.slice(0, a);
+      const tok = `${before && !/\s$/.test(before) ? "\n" : ""}[Pasted picture: ${j.path}]\n`;
+      box.value = before + tok + box.value.slice(b);
+      box.selectionStart = box.selectionEnd = a + tok.length;
+      box.dispatchEvent(new Event("input"));
+      toast("Picture added. It goes with your message.");
+    } catch (err) { /* post already showed why */ }
+  }
+  return true;
+}
+function pictureBox(box) {
+  box.addEventListener("paste", e => {
+    const files = [...(e.clipboardData || {}).items || []].filter(x => x.kind === "file").map(x => x.getAsFile());
+    if (files.some(f => f && /^image\//.test(f.type))) { e.preventDefault(); pastePictures(box, files); }
+  });
+  box.addEventListener("dragover", e => { if ([...(e.dataTransfer || {}).items || []].some(x => x.kind === "file")) e.preventDefault(); });
+  box.addEventListener("drop", e => {
+    const files = (e.dataTransfer || {}).files || [];
+    if ([...files].some(f => /^image\//.test(f.type))) { e.preventDefault(); pastePictures(box, files); }
+  });
 }
 let orchHtml = "";
 function renderOrchInline(scroll) {
@@ -2522,7 +2569,7 @@ function renderOrchInline(scroll) {
     : `<div class="empty">No messages yet. Ask what is happening, or say what you want done next.</div>`;
   const atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 40, saved = th.scrollTop;
   const last = thread[thread.length - 1];
-  if (orchHtml !== html || !th.firstChild) { th.innerHTML = html; orchHtml = html; th.scrollTop = scroll || atBottom || (last && last.who === "you") ? th.scrollHeight : saved; }
+  if (orchHtml !== html || !th.firstChild) { th.innerHTML = html; orchHtml = html; loadShots(th); th.scrollTop = scroll || atBottom || (last && last.who === "you") ? th.scrollHeight : saved; }
   th.querySelectorAll(".ago").forEach(x => { const t = ago(+x.dataset.ts); if (x.textContent !== t) x.textContent = t; });
   $("#orchStatus").textContent = status;
   $("#orchSend").disabled = false;
@@ -2565,7 +2612,7 @@ function renderChat(scroll) {
   const grew = thread.length > chatSeen;
   // The thread is rebuilt only when its content changed. The ages tick on every poll, so they are
   // written into their own spans: rebuilding for them would replace a button under a click.
-  if (chatHtml !== html || !th.firstChild) { th.innerHTML = html; chatHtml = html; }
+  if (chatHtml !== html || !th.firstChild) { th.innerHTML = html; chatHtml = html; loadShots(th); }
   th.querySelectorAll(".ago").forEach(s => { const t = ago(+s.dataset.ts); if (s.textContent !== t) s.textContent = t; });
   if (grew && last && last.who === "you") scroll = true;
   if (grew && !scroll && !atBottom) $("#chatLatest").classList.add("new");
@@ -2577,8 +2624,8 @@ function renderChat(scroll) {
   // orchestrator, sent: it is queued) while the last one is being answered.
   const orch = chatFor.kind === "orch", newLineKey = PHONE.matches ? "." : ", Ctrl+Enter starts a new line.";
   $("#chatSend").disabled = !orch && !waiting;
-  $("#chatText").placeholder = orch ? (waiting ? "Message the orchestrator. Enter sends" + newLineKey : "Write your next message. Enter queues it until the orchestrator is free.")
-    : waiting ? "Your answer. Enter sends" + newLineKey : "The session is not asking anything right now.";
+  $("#chatText").placeholder = orch ? (waiting ? "Message the orchestrator. Enter sends" + newLineKey + " Paste or drop a picture to send it." : "Write your next message. Enter queues it until the orchestrator is free.")
+    : waiting ? "Your answer. Enter sends" + newLineKey + " Paste or drop a picture to send it." : "The session is not asking anything right now.";
   // Last, once the status line below the thread has its final height.
   th.scrollTop = scroll || atBottom ? th.scrollHeight : saved;
   chatArrow();
@@ -3385,6 +3432,7 @@ document.querySelector('nav button[data-tab="reports"]').addEventListener("click
 $("#repRefresh").onclick = () => { loadReports(); loadMetrics(); loadMeasures(); };
 document.querySelector('nav button[data-tab="reports"]').addEventListener("click", loadReports);
 $("#chatSend").onclick = sendChat;
+pictureBox($("#chatText")); pictureBox($("#goal"));
 // Enter sends; Ctrl+Enter (or Shift+Enter) starts a new line.
 $("#chatText").onkeydown = e => {
   if (e.key !== "Enter" || e.isComposing) return;
@@ -4781,7 +4829,7 @@ document.addEventListener("click", e => {
   if (!b) return;
   if (b.closest("#shotStrip")) return openShot(shotAt, +b.dataset.past);
   // Previous and Next go through every picture of the log, gallery, card or panel it was opened from.
-  const all = [...(b.closest("#modalSteps, .need, #screens") || b.parentNode).querySelectorAll(".shot")];
+  const all = [...(b.closest("#modalSteps, .need, #screens, .msg") || b.parentNode).querySelectorAll(".shot")];
   shotList = all.map(x => {
     const scr = x.dataset.screen && screensData.screens.find(s => s.name === x.dataset.screen);
     return scr ? {name: screenName(scr.name), past: scr.shots.map(p => ({id: p.id, at: p.at, url: shotUrl(repo, "screen", p.id),
