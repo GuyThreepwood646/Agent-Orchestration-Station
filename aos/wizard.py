@@ -5,6 +5,7 @@ The record is kv "wizard" (JSON). The documents are the truth about the project;
 only says where you are. What follows Start building is in wizlaunch.py. planform and planstages are imported where they are used."""
 import json
 import os
+import threading
 import time
 
 from .planlife import PlanLifeMixin
@@ -20,6 +21,23 @@ HELD_CARDS = frozenset(("packs", "survey_first", "survey_settings", "no_tests", 
 MATTER_KINDS = ("assumption", "risk", "task", "decision")
 MATTER_STATES = ("open", "done", "assumed", "dropped", "later")
 MATTER_FIELDS = ("topic", "by", "owner", "due", "blocking", "state", "stage", "check")
+MATTER_KV = "matter_asked:"      # + id: "pending" while the orchestrator settles it, "asked" once it left it to you
+MATTER_CONSULT = """## A matter of the project's plan is due
+The New project plan keeps a register of open matters: tasks, assumptions and risks. This one is due before {at}.
+You orchestrate: settle it yourself. Read the repository and the plan documents (docs/planning/, the records)
+to find out whether it is done already or still applies. Ask the user only when you cannot find out and a
+wrong guess would be costly or hard to undo (money, legal, deleting their work).
+
+The matter ({kind}{blocking}): {text}
+
+Answer with one of:
+- done: it is done already (a task), or the plan documents already say it; name the file in "reason".
+- assume: go on with it as an assumption (an assumption, or a risk you accept); say why in "reason".
+- drop: it does not apply, or no longer does; say why in "reason".
+- later: it is not needed yet; it comes up again at the next epic. Say why in "reason".
+- ask_user: you cannot find out; put the question for the user in "question", with your recommendation.
+
+Reply with JSON only: {{"action": "done", "reason": "...", "question": ""}}"""
 DEPTHS = ("quick", "standard", "thorough")
 TOPICS = ("accounts", "payments", "personal-data", "minors", "regulated", "user-content", "multiplayer",
           "ai-content")
@@ -232,7 +250,7 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
 
     def _wizard_next_epic(self, w):
         for eid, e in w["epics"].items():
-            if e.get("state") != "done":
+            if e.get("state") not in ("done", "waits"):
                 return eid
         return ""
 
@@ -315,21 +333,105 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
             out.append(card("wizard_launch", "wl" + str(w["launch"].get("step")), w["created"],
                             f"A launch step failed: {str(error)[:300]}", ("retry", "Try again"),
                             ("by_hand", "Do it by hand")))
+        eid, due = self._due_matters(w)
+        for m in due:
+            asked = self.store.kv_get(MATTER_KV + str(m["id"]))
+            if asked != "asked":
+                continue                 # the orchestrator settles it first, and comes to you only if it cannot
+            q = self.store.kv_get(f"matter_q:{m['id']}")
+            out.append(card("wizard_matter", f"wm{m['id']}", m["ts"],
+                            f"A matter is due before {eid} can start: {m['text'][:300]}"
+                            + (f" The orchestrator could not settle it and asks: {q[:600]}" if q else ""),
+                            ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),
+                            ("drop", "Does not apply"), matter=m["id"], matter_kind=m["kind"]))
+            out[-1]["acts"].insert(1, {"id": "later", "label": "Remind me at the next epic"})
+        return out + self.life_needs(w, card)
+
+    def _due_matters(self, w):
+        """(epic id, [matter]): the open matters due before the next epic can start, or "" and []."""
         eid = self._wizard_next_epic(w) if w["state"] == "building" else ""
-        if (w["epics"].get(eid) or {}).get("state") in ("planning", "building", "stuck"):
+        if (w["epics"].get(eid) or {}).get("state") in ("planning", "building", "stuck", "waits"):
             eid = ""                     # it has started: what was due before it is no longer a question
         if not eid and w["state"] == "building" and not self._life_going(w) and self._life_last(w):
             nxt = self._life_next(w)     # the epic after the last one: matters due at it hold it, with a card
             eid = nxt["id"] if nxt else ""
+        if not eid:
+            return "", []
         due = {eid} | {i for i, e in w["epics"].items() if e.get("state") == "done"}     # left open when that one started
-        for m in self.matters() if eid else []:
-            if m["due"] in due and m["state"] in ("open", "later"):
-                out.append(card("wizard_matter", f"wm{m['id']}", m["ts"],
-                                f"A matter is due before {eid} can start: {m['text'][:300]}",
-                                ("done", "Done") if m["kind"] == "task" else ("assume", "Go on with the assumption"),
-                                ("drop", "Does not apply"), matter=m["id"], matter_kind=m["kind"]))
-                out[-1]["acts"].insert(1, {"id": "later", "label": "Remind me at the next epic"})
-        return out + self.life_needs(w, card)
+        return eid, [m for m in self.matters() if m["due"] in due and m["state"] in ("open", "later")]
+
+    # ---------------------------------------------------------------- the orchestrator settles matters
+    def matters_tick(self):
+        """From the building tick: the orchestrator settles each matter due before the next epic, one at a time,
+        in its own conversation. Only a matter it cannot settle comes to you as a card, with its question."""
+        w = self.wizard_record()
+        if not w or w["state"] != "building" or not self.cfg.trusted or self.paused or self._draining:
+            return
+        if self.__dict__.get("_matter_busy"):
+            return
+        eid, due = self._due_matters(w)
+        todo = [m for m in due if self.store.kv_get(MATTER_KV + str(m["id"])) != "asked"]   # pending: AOS stopped mid-way
+        if not todo:
+            return
+        m = todo[0]
+        self.store.kv_set(MATTER_KV + str(m["id"]), "pending")
+        self._matter_busy = True
+        threading.Thread(target=self._matter_consult, args=(m, eid), daemon=True, name="matter-consult").start()
+
+    def _matter_consult(self, m, eid):
+        from . import providers
+        from .engine import RESEND_REPLY, _SignedOut
+        key = MATTER_KV + str(m["id"])
+        try:
+            data, sid = {}, None
+            with self.orch_session() as home:
+                home.orch_busy = f"a matter due before {eid}"
+                try:
+                    text = MATTER_CONSULT.format(at=eid, kind=m["kind"], text=m["text"][:2000],
+                                                 blocking=", it holds the epic" if m["blocking"] else "")
+                    self.log("orchestrator", f"settling a matter due before {eid}: {m['text'][:120]}")
+                    r = home._orch_call("consult", lambda resumed, seen: (text, None),
+                                        f"matter {m['id']} due before {eid}",
+                                        max_turns=home.cfg["orchestrator"].get("max_turns", 15), log_name="consult",
+                                        about=self, resend_text=RESEND_REPLY)
+                    sid = r["sid"]
+                    if r["killed"]:
+                        raise RuntimeError("the consult was stopped")
+                    data = providers.extract_json(r["result"] or "") or providers.extract_json(r["out"]) or {}
+                    home.store.update("sessions", sid, status="done" if r["code"] == 0 else "failed", ended=time.time(),
+                                      exit_code=r["code"], summary=f"{data.get('action', '')}: {data.get('reason', '')}"[:3000])
+                finally:
+                    home.orch_busy = ""
+            self._matter_apply(m, eid, data)
+        except _SignedOut:
+            self.store.kv_set(key, "")           # asked again once it is signed in
+        except Exception as e:                   # noqa: BLE001
+            self.log("error", f"the matter due before {eid}: {e}"[:300])
+            self.store.kv_set(key, "asked")      # it comes to you
+        finally:
+            self._matter_busy = False
+
+    def _matter_apply(self, m, eid, data):
+        action, reason = str(data.get("action", "")).strip(), " ".join(str(data.get("reason", "")).split())[:300]
+        key = MATTER_KV + str(m["id"])
+        if not self.store.get("plan_matters", m["id"]):
+            return
+        if action in ("done", "assume", "drop"):
+            self.matter_set(m["id"], {"done": "done", "assume": "assumed", "drop": "dropped"}[action])
+            said = {"done": "is done", "assume": "goes on as an assumption", "drop": "does not apply"}[action]
+        elif action == "later":
+            said = f"waits until {self.matter_later(m['id'])}"
+            self.store.kv_set(key, "")           # asked again when it is due again
+        else:
+            q = " ".join(str(data.get("question", "")).split())[:1200]
+            if q:
+                self.store.kv_set(f"matter_q:{m['id']}", q)
+            self.store.kv_set(key, "asked")
+            self.log("orchestrator", f"the matter due before {eid} is left to you: {q or reason or 'no answer'}"[:400])
+            return
+        if action != "later":
+            self.store.kv_set(key, "asked")
+        self.log("orchestrator", f"matter settled: \"{m['text'][:100]}\" {said}" + (f" ({reason})" if reason else ""))
 
     # ---------------------------------------------------------------- ticks
     def wizard_tick(self):

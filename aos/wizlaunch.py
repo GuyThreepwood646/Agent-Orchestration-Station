@@ -5,7 +5,7 @@ The step under way is launch.step in the wizard record. The scheduler's tick run
 after AOS was stopped in the middle of it, and finds what it already did. launch keeps:
   {step, item, survey, error, note, commands, engine}
 commands: what the user approved with Start building. An epic's entry: {state, goal, plans, started, ended}; state is
-todo, planning, building, stuck, stopped or done."""
+todo, planning, building, stuck, waits (set aside for the owner by Work without me), stopped or done."""
 import copy
 import glob
 import json
@@ -568,6 +568,7 @@ class LaunchMixin:
         if self._draining:
             return
         self.life_tick(w)
+        self.matters_tick()
         eid = next((i for i, e in w["epics"].items() if e.get("state") in ("planning", "building", "stuck")), "")
         if not eid:
             return
@@ -584,8 +585,9 @@ class LaunchMixin:
         state = self.wizard_epic_state(eid)
         if state != w["epics"][eid]["state"]:
             self._epic_set(eid, state=state, **({"ended": time.time()} if state == "done" else {}))
-            self.log("wizard", f"{eid} is " + {"done": "finished", "stuck": "stuck: its card in Needs you says why"}.get(
-                state, "being built again"))
+            self.log("wizard", f"{eid} is " + {"done": "finished", "stuck": "stuck: its card in Needs you says why",
+                                               "waits": "waiting for you (its card in Needs you); Work without me "
+                                                        "moves on to the next epic"}.get(state, "being built again"))
 
     def wizard_epic_state(self, eid):
         """planning, building, done or stuck, from the epic's goal run, goal check and items."""
@@ -593,16 +595,18 @@ class LaunchMixin:
         if e.get("state") not in ("building", "stuck"):
             return e.get("state") or "todo"
         plans, run = set(e.get("plans") or []), self.goal_run()
+        if any(r.get("owner") and not r.get("wanted") and self._run_is_epic(r, eid, e) for r in self._aside()):
+            return "waits"                           # Work without me set its run aside for you: the next epic may go on
         recs = [r for r in self._checks().values() if plans & set(r["plans"])]
         if any(r["state"] == "card" for r in recs):
             return "stuck"
-        if run and (run.get("goal") == e["goal"] or plans & set(run.get("plans") or [])):
+        if run and self._run_is_epic(run, eid, e):
             if run["state"] == "stopped":
                 return "stuck"
             if run["state"] in ("running", "planning"):
                 return "building"
             return "done"                            # done, or unmet and its card was accepted
-        if recs or any(r.get("goal") == e["goal"] or plans & set(r.get("plans") or []) for r in self._aside()):
+        if recs or any(self._run_is_epic(r, eid, e) for r in self._aside()):
             return "building"                        # an epic's run set aside for another goal is not done
         items = [it for _, _, it in self._plan_items(sorted(plans))]
         if any(it["status"] in IN_FLIGHT and not it["archived"] for it in items):
@@ -610,19 +614,67 @@ class LaunchMixin:
         return "done" if any(it["status"] in DEP_DONE and not it["undelivered"] for it in items) else "stuck"
 
     # ---------------------------------------------------------------- hooks in goalrun.py
-    def _epic_of(self, goal, followup=None):
-        """The epic a plan was made for, or "". A goal run's later wave has AOS's own wrapping of the goal."""
+    def _epic_of(self, goal, followup=None, epic=""):
+        """The epic a plan was made for, or "". A goal run's later wave has AOS's own wrapping of the goal. A plan
+        for an epic in other words (your change to it, or its run planned again) is known by the epic's id: the
+        one its "next" names, else the one its goal starts with."""
         w = self.wizard_record()
         if not w or w["state"] not in ("launching", "building"):
             return ""
         texts, run = {goal, (followup or {}).get("goal")}, self.goal_run()
-        if run and texts & {run.get("pending") or None, run.get("wave_goal") or None} - {None}:
+        mine = run and texts & {run.get("pending") or None, run.get("wave_goal") or None} - {None}
+        if mine:
             texts.add(run["goal"])
-        return next((i for i, e in w["epics"].items() if e.get("goal") and e["goal"] in texts), "")
+        found = next((i for i, e in w["epics"].items() if e.get("goal") and e["goal"] in texts), "")
+        return found or self._epic_id(epic, w) or (self._epic_id(run.get("epic"), w) if mine else "") \
+            or self._epic_id(str(goal or "")[:60], w)
 
-    def wizard_planned(self, goal, plan_id, made, followup=None):
+    @staticmethod
+    def _epic_id(text, w):
+        """The one epic id of w that text names (E2 in "Epic E2 'Feed Snapjaws'"), or ""."""
+        ids = {i for i in _EPIC_ID.findall(str(text or "")) if i in w["epics"]}
+        return ids.pop() if len(ids) == 1 else ""
+
+    def _run_is_epic(self, run, eid, e):
+        """Whether a goal run (current or set aside) works on epic eid: by its goal, its plans or its epic's id."""
+        return bool(run.get("goal") == e.get("goal") or set(e.get("plans") or []) & set(run.get("plans") or [])
+                    or _EPIC_ID.findall(str(run.get("epic") or ""))[:1] == [eid])
+
+    def epic_place(self, name):
+        """" (epic 4 of 8)" for a card that names an epic of a new project, else ""."""
+        try:
+            w = self.wizard_record()
+            ids = [e["id"] for e in self.wizard_epics()] if w else []
+        except Exception:                                    # noqa: BLE001
+            return ""
+        eid = self._epic_id(name, {"epics": dict.fromkeys(ids)}) if ids else ""
+        return f" (epic {ids.index(eid) + 1} of {len(ids)})" if eid else ""
+
+    def project_line(self):
+        """For every plan while a new project is being built: where the whole project stands, so a plan for one
+        epic or one change keeps the rest in view. "" outside a new project."""
+        try:
+            w = self.wizard_record()
+        except Exception:                                    # noqa: BLE001
+            return ""
+        if not w or w["state"] != "building":
+            return ""
+        say = {"done": "done", "planning": "being planned", "building": "being built", "stuck": "stuck",
+               "waits": "waits for the user", "stopped": "stopped"}
+        epics = [f"{e['id']} {e['name']} ({say.get((w['epics'].get(e['id']) or {}).get('state'), 'not started')})"
+                 for e in self.wizard_epics()]
+        if not epics:
+            return ""
+        left = [f"- {r.get('epic') or ' '.join(r['goal'].split())[:80]}: {self._left(r)}" for r in self._aside()
+                if self._left(r)]
+        return ("\n\n## The whole project\nThe user's goal is the whole project, built epic by epic in this order: "
+                + "; ".join(epics) + ". This plan is one step of it: plan what it asks, keep the rest in view, and "
+                "never treat one epic or one change as the whole goal."
+                + ("\nWork of other goals that was set aside and is still open:\n" + "\n".join(left[:6]) if left else ""))
+
+    def wizard_planned(self, goal, plan_id, made, followup=None, epic=""):
         """goal_run_after_plan: note which plans belong to which epic."""
-        eid = self._epic_of(goal, followup) if plan_id and made else ""
+        eid = self._epic_of(goal, followup, epic) if plan_id and made else ""
         if not eid:
             return
 
@@ -630,8 +682,8 @@ class LaunchMixin:
             e = w["epics"][eid]
             if plan_id not in e.setdefault("plans", []):
                 e["plans"].append(plan_id)
-            if e.get("state") in ("planning", "stuck"):
-                e["state"] = "building"
+            if e.get("state") in ("planning", "stuck", "waits", "done"):
+                e["state"] = "building"            # done: your change to a finished epic opens it again
         self.wizard_update(note)
         with self._check_lock:           # an epic planned again (a change held its items) has one goal check, over both plans
             recs, plans = self._checks(), set(self.wizard_record()["epics"][eid]["plans"]) - {plan_id}
@@ -639,6 +691,18 @@ class LaunchMixin:
                 rec = recs.pop(key)
                 recs[plan_id] = dict(rec, plans=[*rec["plans"], plan_id])
                 self._save_checks(recs)
+
+    def wizard_run_resumed(self, run):
+        """A run set aside for you carries on: its epic is being built again."""
+        w = self.wizard_record()
+        if not w or w["state"] != "building":
+            return
+        plans = set(run.get("plans") or [])
+        eid = next((i for i, e in w["epics"].items() if e.get("state") == "waits"
+                    and (e.get("goal") == run.get("goal") or plans & set(e.get("plans") or []))), "")
+        if eid:
+            self._epic_set(eid, state="building")
+            self.log("wizard", f"{eid} is being built again")
 
     def wizard_next(self, goal, nxt, followup=None):
         """goal_run_after_plan: the plan's "next" without what belongs to other epics. A planner that lists later

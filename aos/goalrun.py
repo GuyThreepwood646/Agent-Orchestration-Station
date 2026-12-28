@@ -101,6 +101,27 @@ def _not_named(stories, texts):
     return out
 
 
+_ONE_WAVE = re.compile(r"\bno (?:further|more|other) waves?\b|\b(?:only|just) (?:one|a single) wave\b|\bone wave only\b",
+                       re.I)
+_EPIC_SHORT = re.compile(r"\bE\d+\b")
+
+
+def _one_wave(goal):
+    """Whether the request says it is one wave only: it then starts no goal run of its own."""
+    return bool(_ONE_WAVE.search(str(goal or "")))
+
+
+def _epics_match(new, running):
+    """Whether a plan whose "next" names epic new belongs to the run of epic running: it names none, or the same
+    one (E2 and "Epic E2 'Feed Snapjaws'" are one; so are "Epic 6" and "Epic 6: Combat")."""
+    if not new.strip():
+        return True
+    a, b = _EPIC_SHORT.findall(new), _EPIC_SHORT.findall(running)
+    if a and b:
+        return a[0] == b[0]
+    return _same_epic({"epic": new, "goal": "\0new"}, {"epic": running, "goal": "\0running"})
+
+
 def _same_epic(a, b):
     """Whether two runs work through the same epic ("Epic 6" and "Epic 6: Combat" are one), or the same goal."""
     def key(run):
@@ -644,10 +665,11 @@ class GoalRunMixin:
             self.log("orchestrator", f"the queue is empty and {st['tries']} plan(s) in a row found nothing to do; "
                                      "AOS stops asking until new work is planned")
             return
-        st["tries"], st["since"], st["pending"] = int(st.get("tries", 0)) + 1, 0, IDLE_GOAL
+        goal = IDLE_GOAL + self._held_note()
+        st["tries"], st["since"], st["pending"] = int(st.get("tries", 0)) + 1, 0, goal
         self.store.kv_set(IDLE_KV, json.dumps(st))
         try:
-            self.plan(IDLE_GOAL)
+            self.plan(goal)
         except ValueError as e:
             self.log("orchestrator", f"the queue is empty, but the plan for the next work could not start: {e}")
             return
@@ -684,7 +706,8 @@ class GoalRunMixin:
         """Called by _plan with the parsed reply, the items made and the newest item id before the plan.
         Starts a run when a plan says its goal is not done, moves a running one on, or ends it."""
         self._idle_after_plan(goal, made)
-        self.wizard_planned(goal, plan_id, made, followup)
+        self.wizard_planned(goal, plan_id, made, followup,
+                            str((data.get("next") if isinstance(data.get("next"), dict) else {}).get("epic") or ""))
         nxt = self._settled_next(self.wizard_next(goal, data.get("next") if isinstance(data.get("next"), dict) else None,
                                                   followup))
         if nxt and nxt.get("overruled"):
@@ -718,9 +741,15 @@ class GoalRunMixin:
                          + ("this is the last wave" if run["done"] else f"left after it: {self._left(run)}"))
             self._save_run(run)
             return
+        if nxt and nxt.get("done") is False and _one_wave((followup or {}).get("goal") or goal):
+            self.log("orchestrator", "the request asked for one wave only, so it starts no goal run"
+                     + (f"; what the plan listed as left: {self._left(nxt)}" if self._left(nxt) else ""))
+            nxt = None
         if not nxt or nxt.get("done") is not False or not str(nxt.get("next_goal") or "").strip():
             self._watch_plan(goal, followup, plan_id, made)
             return                  # the goal fits in this plan; a run in progress (if any) goes on after it
+        if live and not run.get("single") and _epics_match(str(nxt.get("epic") or ""), str(run.get("epic") or "")):
+            return self._fold_in(run, nxt, plan_id, data)
         old = run if live else None
         run = {"goal": goal, "epic": str(nxt.get("epic") or "").strip()[:120], "wave": 1, "floor": floor,
                "floors": floors or {},
@@ -742,6 +771,32 @@ class GoalRunMixin:
         self.log("orchestrator", f"goal run started: wave 1 planned with {len(made)} item(s); left after it: "
                                  f"{self._left(run)}. AOS plans the next wave once this one is merged")
         self._follow_epic(run["epic"])
+
+    def _fold_in(self, run, nxt, plan_id, data):
+        """A plan for the running goal in other words (your change to it, its epic planned again, or a request
+        that names no other epic) joins the run. Its work counts in the wave and its "next" is the newer word on
+        what is left, but the run's goal and epic stay, so the change never takes the place of the goal: what
+        the run still had left that this plan does not name is kept, and the next wave is told of it."""
+        if plan_id and plan_id not in run.setdefault("plans", []):
+            run["plans"].append(plan_id)
+        old = list(run.get("remaining") or [])
+        titles = [w.get("title") for w in data.get("work_items") or [] if isinstance(w, dict)]
+        new = [str(r).strip()[:200] for r in nxt.get("remaining") or [] if str(r).strip()][:60]
+        step = str(nxt.get("next_goal") or "").strip()[:4000]
+        lost = _not_named(old, titles + new + [step])
+        run["remaining"] = (new + [r for r in lost if r not in new])[:60]
+        if lost:
+            run["carried"] = list(dict.fromkeys((run.get("carried") or []) + lost))[:60]
+        run["next_goal"] = step or run.get("next_goal") or ""
+        run["done"], run["why"] = False, ""
+        named = self._plan_jira or {}
+        if named.get("tickets"):              # tickets the request named: later waves fetch them again
+            have = {t.get("key") for t in run.get("tickets") or []}
+            run["tickets"] = (run.get("tickets") or []) + [t for t in named["tickets"] if t.get("key") not in have]
+        self._save_run(run)
+        name = run.get("epic") or " ".join(run["goal"].split())[:80]
+        self.log("orchestrator", f"the request joins the goal run for {name}; the run's goal stays. Left: "
+                                 f"{self._left(run) or 'not listed'}")
 
     # ------------------------------------------------------------------ a run another goal took the place of
     def _aside(self):
@@ -796,12 +851,15 @@ class GoalRunMixin:
             now, aside = self.goal_run(), self._aside()
             if now and now.get("state") not in ("done", "unmet"):
                 return
+            mine = [r for r in aside if not r.get("owner")]       # one set aside for you waits for your word
             run = next((r for r in aside if r.get("wanted")),
-                       aside[0] if aside and self.away and not self.fun_needs_people() else None)
+                       mine[0] if mine and self.away and not self.fun_needs_people() else None)
             if not run:
                 return
             self._save_aside([r for r in aside if r is not run])
             run.pop("wanted", None)
+            if run.pop("owner", None):
+                self.wizard_run_resumed(run)
             run["goal_file"] = os.path.join(self.cfg.dir, GOAL_FILE)    # the run in between wrote its own there
             self._carry_on(run)
         self._write_goal_file(run)
@@ -1016,7 +1074,10 @@ class GoalRunMixin:
         if not g["enabled"] and not run.pop("manual", None):      # manual: you asked for this wave
             return
         if run["stalls"] >= int(g["max_stalled_waves"]):
-            return self._end_run(run, "stopped", f"{run['stalls']} wave(s) in a row merged nothing")
+            why = f"{run['stalls']} wave(s) in a row merged nothing"
+            if self.away:
+                return self._hold_for_owner(run, why)
+            return self._end_run(run, "stopped", why)
         if run["wave"] >= int(g["max_waves"]):
             return self._end_run(run, "stopped", f"it reached the limit of {g['max_waves']} waves")
         spent, limit = self.goal_run_spend(run), self.goal_run_limit(run)
@@ -1618,6 +1679,31 @@ class GoalRunMixin:
             out.append(f"#{i} {(it['title'] if it else '')[:80]} can never start: {reasons[i]}")
         return out
 
+    def _hold_for_owner(self, run, why):
+        """Work without me: a run that can go no further without you (what is left is a decision of yours, or
+        nothing it plans merges) is set aside for you instead of stopped, so the rest of the project goes on: the
+        next epic, or the project's next work. Its card waits for you; it carries on only on your word."""
+        run.update(state="stopped", why=why, ended=time.time(), pending="", owner=True)
+        run.pop("wanted", None)
+        with self._check_lock:
+            self._ledger(run)
+            self._save_aside(self._aside() + [run])
+            self.store.kv_set(KV, "")
+        name = run.get("epic") or run["goal"].splitlines()[0][:80]
+        self.log("orchestrator", f"goal run set aside for you: {name}, after {run['wave']} wave(s): {why}. "
+                                 f"Left: {self._left(run) or 'not listed'}. Work without me moves on to other work")
+
+    def _owner_held_plans(self):
+        """The plans of runs set aside to wait for you: their goal checks wait with them."""
+        return {p for r in self._aside() if r.get("owner") and not r.get("wanted") for p in r.get("plans") or []}
+
+    def _held_note(self):
+        """For the plan of the project's next work: the goals that wait for you are not planned again."""
+        names = [r.get("epic") or " ".join(r["goal"].split())[:120] for r in self._aside()
+                 if r.get("owner") and not r.get("wanted")]
+        return ("\n\nThese goals are set aside to wait for the user's own answer. Do not plan them again; "
+                "plan the next work after them:\n" + "\n".join(f"- {n}" for n in names)) if names else ""
+
     def _end_run(self, run, state, why):
         if state != "done":
             run.pop("people", None)
@@ -1767,7 +1853,7 @@ class GoalRunMixin:
     def _watch_plan(self, goal, followup, plan_id, made):
         """Remember a single plan and your whole goal, to check once it has settled."""
         text = (followup or {}).get("goal") or goal
-        if not plan_id or text == IDLE_GOAL or not self.goal_runs_cfg()["goal_check"]:
+        if not plan_id or str(text).startswith(IDLE_GOAL) or not self.goal_runs_cfg()["goal_check"]:
             return
         with self._check_lock:
             recs = self._checks()
@@ -1825,7 +1911,7 @@ class GoalRunMixin:
     def _hold_for_check(self, run):
         """True while a run whose last wave has settled waits for its goal check. A run that Work without me
         started has the idle request as its goal: it is checked against its epic, and not at all without one."""
-        idle = run["goal"] == IDLE_GOAL
+        idle = str(run["goal"]).startswith(IDLE_GOAL)
         if (not self.goal_runs_cfg()["goal_check"] or run.get("checked") or not run.get("plans")
                 or (idle and not run.get("epic"))):
             return False
@@ -1872,6 +1958,8 @@ class GoalRunMixin:
         """One record's next step. False once it is finished with."""
         run = self.goal_run()
         mine = bool(run and rec.get("run") and run.get("started") == rec["run"])
+        if rec["state"] != "card" and set(rec.get("plans") or []) & self._owner_held_plans():
+            return True                     # its run waits for you: so does its check
         if rec.get("run") and rec["state"] != "card" and not (mine and run["state"] in ("running", "planning")):
             if rec.get("item"):
                 self._drop_check_item(rec["item"])
@@ -2169,11 +2257,16 @@ class GoalRunMixin:
         for r in self._aside():
             if not r.get("wanted"):
                 name = r.get("epic") or " ".join(r["goal"].split())[:120]
+                name += self.epic_place(name)
                 out.append({"who": "orchestrator: goal run", "key": f"ga{r['ended']}", "kind": "goal_aside",
                             "check": str(r["ended"]), "ts": r["ended"],
-                            "text": f"Set aside: {name}, after {r['wave']} wave(s); {r['why']}. Left: "
-                                    f"{self._left(r) or 'not listed'}. With Work without me on, it carries on by "
-                                    "itself once the new goal is done."})
+                            "text": (f"Waits for you: {name}, after {r['wave']} wave(s); {r['why']}. Left: "
+                                     f"{self._left(r) or 'not listed'}. Work without me moved on to other work. "
+                                     "Carry it on when you can answer, or tell the orchestrator your answer."
+                                     if r.get("owner") else
+                                     f"Set aside: {name}, after {r['wave']} wave(s); {r['why']}. Left: "
+                                     f"{self._left(r) or 'not listed'}. With Work without me on, it carries on by "
+                                     "itself once the new goal is done.")})
         try:
             out += [c for c in (self.owner_rate_card(), self.fun_correction_card(), self.fun_criteria_card(),
                                 self.fun_genre_card())
@@ -2184,6 +2277,7 @@ class GoalRunMixin:
         if not run or run.get("state") not in ("done", "stopped"):
             return out
         name = run.get("epic") or run["goal"].splitlines()[0][:120]
+        name += self.epic_place(name)
         if run["state"] == "done" and run.get("people") in ("ready", "needs"):
             text = (f"{'Ready for people' if run['people'] == 'ready' else 'Needs people to play it'}: {name}. "
                     f"{run['wave']} wave(s) planned and merged. Play it and rate it: only a person's rating says it is "
@@ -2388,7 +2482,7 @@ class GoalRunMixin:
         elif people == "short" and plans and report:
             with self._check_lock:
                 recs = self._checks()
-                recs[plans[0]] = {"goal": f"All of {run.get('epic')}." if run["goal"] == IDLE_GOAL else run["goal"],
+                recs[plans[0]] = {"goal": f"All of {run.get('epic')}." if str(run["goal"]).startswith(IDLE_GOAL) else run["goal"],
                                   "plans": plans, "state": "card", "waves": run.get("check_waves", 0), "item": None,
                                   "report": report, "missing": said, "owner": True, "ts": time.time(),
                                   "was": run["started"], "run": None}

@@ -251,9 +251,9 @@ function wzOverviewHtml(p) {
   const docs = [];
   Object.entries(w.stages || {}).forEach(([id, s]) => Object.keys(s.hashes || {}).forEach(path => docs.push([path, id])));
   const epics = (p.epics || []).map(e => {
-    const s = (e.state !== "todo" && e.state) || (e.thin ? "not written in full" : "not started");
+    const s = e.state === "waits" ? "waits for you (see Needs you)" : (e.state !== "todo" && e.state) || (e.thin ? "not written in full" : "not started");
     const act = st !== "building" ? "" : ["building", "planning", "stuck"].includes(s) ? wzBtn("Stop here", "epic", {id: e.id, action: "stop"})
-      : s === "done" ? "" : e.thin ? (!(p.later || {}).epic ? `<span class="muted">Writing later epics in full is not available yet</span>` : wzBtn("Plan it", "epic", {id: e.id, action: "plan"}, true)) : wzBtn("Start", "epic", {id: e.id, action: "start"}, true);
+      : s === "done" || e.state === "waits" ? "" : e.thin ? (!(p.later || {}).epic ? `<span class="muted">Writing later epics in full is not available yet</span>` : wzBtn("Plan it", "epic", {id: e.id, action: "plan"}, true)) : wzBtn("Start", "epic", {id: e.id, action: "start"}, true);
     return `<div class="wzMatter"><span><b>${esc(e.id)} ${esc(e.name)}</b> <span class="muted">${esc(s)}</span><br>${esc(e.outcome)}</span>${act}</div>`;
   }).join("");
   const open = (p.matters || []).filter(m => m.kind !== "task");

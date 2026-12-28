@@ -25,8 +25,9 @@ LESSONS_LIMIT = 4000
 LANDED = ("merged", "applied")
 AFFECTED_V = 2                      # of the "affected" list: 1 also held work already in step with the change
 FOUND = re.compile(r"\b(?:R-\d+|E\d+)\b")
-AWAY_TEXT = ("The user is away. Do not ask: decide each open choice yourself, say each one in \"decided\" with "
-             "\"by\": \"assumed\", and write the epic in full now. ")
+AWAY_TEXT = ("You plan this epic by yourself, as the orchestrator, and the user is not asked. Do not ask: decide each "
+             "open choice yourself, say each one in \"decided\" with \"by\": \"assumed\", and write the epic in full "
+             "now. ")
 
 
 def _is_doc(path):
@@ -576,6 +577,52 @@ class PlanLifeMixin:
                     rec["goal"] = rec["goal"].replace(old, new)
             self._save_checks(recs)
 
+    def _life_settle_affected(self, w):
+        """What the orchestrator does by itself with a change that left work out of date: plan the epic again from
+        the new text (its queued items are cancelled), put merged work built to the old text in the next epic's
+        plan, have queued items of no epic checked in its chat, and plan again an epic that could not be planned.
+        Each step is tried a few times at most; what is left stays on the card."""
+        if self.planning or self.planner_busy() or self._planning_waits():
+            return
+        life = _life(w)
+        rp = life.get("replan")
+        if rp:
+            key = f"life_auto:replan:{rp['eid']}"
+            tries = int(self.store.kv_get(key) or 0)
+            if tries < 3:
+                self.store.kv_set(key, str(tries + 1))
+                try:
+                    self.life_retry_plan()
+                    self.log("wizard", f"{rp['eid']} is planned again by itself from the changed plan")
+                except ValueError as e:
+                    self.log("wizard", f"{rp['eid']} could not be planned again yet: {e}"[:300])
+            return
+        aff = life.get("affected")
+        if not aff:
+            return
+        key = f"life_auto:affected:{int(aff.get('ts') or 0)}"
+        tries = int(self.store.kv_get(key) or 0)
+        if tries >= 4:
+            return
+        self.store.kv_set(key, str(tries + 1))
+        items, merged = self._life_waiting(aff), aff.get("merged") or []
+        eid, _, _ = self._life_hold_plan(w, items)
+        try:
+            if eid:
+                self.life_hold(eid)
+                self.log("wizard", f"the orchestrator plans {eid} again from the changed plan")
+            elif merged:
+                self.life_epic_for()
+                self.log("wizard", "work merged to the old plan text goes in the next epic's plan")
+            elif [i for i in items if i["id"] not in (aff.get("asked") or [])]:
+                if not self.orch_home().orchestrator_questions() and not getattr(self, "talking", False):
+                    self.life_check()
+                    self.log("wizard", "the orchestrator was asked to check the queued items the change touched")
+            else:
+                self.life_leave()                 # checked in the chat: they stay as they are
+        except ValueError as e:
+            self.log("wizard", f"the change that left work out of date: {e}"[:300])
+
     def life_retry_plan(self):
         r = _life(self.wizard_record()).get("replan")
         if not r:
@@ -776,7 +823,10 @@ class PlanLifeMixin:
 
     # ---------------------------------------------------------------- the tick
     def _life_unattended(self):
-        return bool(self.away and self.cfg["planning"].get("away_epics", True))
+        """Whether the next epic is written, approved and started without the user: always with planning.auto_epics
+        (the default), else while Work without me is on (planning.away_epics)."""
+        p = self.cfg["planning"]
+        return bool(p.get("auto_epics", True) or (self.away and p.get("away_epics", True)))
 
     def life_tick(self, w):
         """From the building tick, every 10 s. Starts an approved epic; with Work without me, plans and starts the
@@ -790,11 +840,23 @@ class PlanLifeMixin:
             built = self._life_built(w, path)
             if built:
                 self.life_drift(path, "take", built=True)
+            elif built is False and self._life_unattended() and not git_ops.git(
+                    self.repo, "status", "--porcelain", "--", path, check=False).stdout.strip():
+                # Committed in the repository: the newer word on the plan, taken in by itself. Only an edit
+                # still being made (not committed) asks the user.
+                try:
+                    self.life_drift(path, "take")
+                except ValueError as e:
+                    self._life_by_hand[path] = now
+                    self.log("wizard", f"{path}: the committed change could not be taken in by itself: {e}"[:300])
             elif built is False:
                 self._life_by_hand[path] = now
         life = _life(w)
         if life.get("affected") and life["affected"].get("v") != AFFECTED_V:
             self._life_recheck(life["affected"])
+        if self._life_unattended() and (life.get("affected") or life.get("replan")):
+            self._life_settle_affected(w)
+            w, life = self.wizard_record(), _life(self.wizard_record())
         eid = life.get("start")
         if eid:
             self._life_start(eid)
@@ -848,7 +910,7 @@ class PlanLifeMixin:
         """Start unattended work on the next epic when nothing stands in its way."""
         life = _life(w)
         last = self._life_last(w)
-        if (self._life_going(w) or not last or last.get("state") != "done" or life.get("writing") or life.get("start")
+        if (self._life_going(w) or not last or last.get("state") not in ("done", "waits") or life.get("writing") or life.get("start")
                 or self._planning_waits()):
             return                                    # a stopped epic is not followed by planning on its own
         nxt = self._life_next(w)
@@ -858,10 +920,12 @@ class PlanLifeMixin:
         if limit > 0 and self.wizard_spend() >= limit:
             return                                    # the Needs you card for the limit says so
         accepted = any(self.store.kv_get(f"goal_accepted:{p}") for p in last.get("plans") or [])
+        if self.away:                                 # Work without me: these are noted, and the next epic goes on
+            accepted = True
         if self.life_unseen(last["id"]) and not accepted:
             return self._life_halt(nxt["id"], f"the visual check of {last['id']} saw no page, so the goal check's \"met\" "
                                    "rests on the code alone")
-        if self.fun_needs_people():
+        if self.fun_needs_people() and not self.away:
             return self._life_halt(nxt["id"], f"the last playtests of {last['id']} brought no real gain in fun, so a "
                                    "person has to play it first")
         if not nxt["thin"]:
@@ -922,7 +986,7 @@ class PlanLifeMixin:
                     return                              # a waiting approval is landed by the planner's own tick
                 return self._life_halt(eid, "approval was refused: " + "; ".join(str(c["text"])[:100] for c in r.get("problems", [])[:3]))
             self.wizard_update(lambda w: _life(w).update(auto=None))      # life_approved has set the epic to start
-            self.log("wizard", f"{eid} was written and approved while the user was away")
+            self.log("wizard", f"{eid} was written and approved by the orchestrator" + (" while the user was away" if self.away else ""))
 
     def _life_assumed(self, mark):
         """What was decided while away is `assumed`, whatever the reply said; listed on return."""
@@ -941,7 +1005,7 @@ class PlanLifeMixin:
         w = self.wizard_record()
         life = dict((w or {}).get("life") or {})
         life.pop("ids", None)
-        life["unattended"] = bool(self.away and self.cfg["planning"].get("away_epics", True))
+        life["unattended"] = self._life_unattended()
         return life
 
     # ---------------------------------------------------------------- a visual check that saw nothing
