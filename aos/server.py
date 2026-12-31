@@ -17,10 +17,10 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import canmeet
+from . import canmeet, rounds
 from . import drift
 from . import optdata
-from . import wizardapi
+from . import modelreview, wizardapi
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -30,7 +30,14 @@ except ImportError:
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 # The only files served under /static/: a fixed set, never a path taken from the request.
-STATIC_FILES = {"wizard.js": "text/javascript; charset=utf-8", "wizard.css": "text/css; charset=utf-8"}
+_JS, _CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
+STATIC_FILES = {"wizard.js": _JS, "wizard.css": _CSS, "modelreview.js": _JS, "modelreview.css": _CSS, "modelstage.js": _JS,
+                "lookboard.js": _JS, "lookboard.css": _CSS}
+# three.js for the 3D review tab: GLTFLoader, OrbitControls and what they import (THIRD-PARTY-NOTICES.md).
+STATIC_FILES.update({f"vendor/three/{n}": _JS for n in (
+    "build/three.module.js", "build/three.core.js", "examples/jsm/controls/OrbitControls.js",
+    "examples/jsm/loaders/GLTFLoader.js", "examples/jsm/utils/BufferGeometryUtils.js",
+    "examples/jsm/utils/SkeletonUtils.js")})
 
 
 def load_token(control_dir):
@@ -202,12 +209,13 @@ def log_stamp(p):
 
 PHONE_READ_S = 30             # a phone request that stalls longer than this is dropped
 PHONE_REPLY_S = 600           # sending may take longer: a slow link, or a voice reply the phone has paused
-PHONE_BODY_S = 120            # for a whole request body, however slowly it comes
-PHONE_BODY_MAX = 100_000_000
+PHONE_BODY_S = 600            # for a whole request body, however slowly it comes: 10 minutes, as PHONE_REPLY_S
+PHONE_BODY_MAX = 1_000_000_000  # 1 GB, held in memory while it is read
 PHONE_CONNS = 64              # open connections; more are closed with no reply
 PAIR_BODY_MAX = 1000
 # Refused from the phone: these open a window on the PC. So is every /api/phone change but unpair.
-PC_ONLY = ("/api/browse", "/api/browse_file", "/api/providers/signin", "/api/requirements/open_vgac")
+PC_ONLY = ("/api/browse", "/api/browse_file", "/api/providers/signin", "/api/requirements/open_vgac",
+           "/api/review3d/publish")         # it reads a file by path
 
 
 class Answered(Exception):
@@ -437,9 +445,13 @@ def make_handler(app, port, phone=None, address=""):
                 if name in STATIC_FILES and os.path.isfile(os.path.join(STATIC, name)):
                     with open(os.path.join(STATIC, name), "rb") as f:
                         return self._send(200, f.read(), STATIC_FILES[name])
-                if path == "/api/plan" or path.startswith(("/api/plan/", "/api/newproject/")):
+                if path in ("/api/plan", "/api/feedback") or path.startswith(("/api/plan/", "/api/newproject/")):
                     eng = None if path.startswith("/api/newproject/") else app.get(q.get("repo"))
                     r = wizardapi.handle(eng, "GET", path, q, None)
+                    if r:
+                        return self._send(*r)
+                if path == "/api/review3d" or path.startswith("/api/review3d/"):
+                    r = modelreview.handle(app.get(q.get("repo")).cfg.repo, "GET", path, q, None)
                     if r:
                         return self._send(*r)
                 if path == "/api/jira":
@@ -511,6 +523,8 @@ def make_handler(app, port, phone=None, address=""):
                                       "text/plain; charset=utf-8")
                 if path == "/api/shots":                    # the pictures kept for an item, all attempts
                     return self._send(200, app.get(q.get("repo")).item_shots(int(q.get("item") or 0)))
+                if path == "/api/rounds":                   # the versions kept when you sent an art item back
+                    return self._send(200, app.get(q.get("repo")).item_rounds(int(q.get("item") or 0)))
                 if path == "/api/screens":                  # Current look: the newest picture of each screen
                     return self._send(200, app.get(q.get("repo")).screens_view())
                 if path == "/api/shot":                     # one of them: a small copy, or the file itself
@@ -519,6 +533,7 @@ def make_handler(app, port, phone=None, address=""):
                     got = (eng.screen_data(q.get("id", ""), thumb) if kind == "screen"
                            else eng.pasted_data(q.get("id", ""), thumb) if kind == "pasted"      # pasted into a chat
                            else eng.ref_pic_data(q.get("id", ""), thumb) if kind == "ref"        # named by a card
+                           else rounds.data(eng.repo, q.get("id", ""), thumb) if kind == "round"     # a kept version
                            else eng.shot_data(int(kind or 0), q.get("id", ""), thumb))
                     if not got:
                         return self._send(404, {"error": "This picture is no longer kept."})
@@ -707,6 +722,13 @@ def make_handler(app, port, phone=None, address=""):
                 if p == "/api/away":
                     return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
+                if p.startswith("/api/review3d/"):
+                    r = modelreview.handle(eng.cfg.repo, "POST", p, q, b)
+                    if r and p == "/api/review3d/verdict" and r[0] == 200:
+                        # A Fix or Rethink becomes work (aos/modelwork.py).
+                        r = (200, dict(r[1], work=eng.model_verdict(b.get("asset"), b.get("version"))))
+                    if r:
+                        return self._send(*r)
                 if p.startswith("/api/plan/"):
                     r = wizardapi.handle(eng, "POST", p, q, b)
                     if r:
@@ -767,7 +789,8 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, eng.canmeet_act(int(m.group(1)), b.get("what")))
                 m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|start_clean|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
                 if m:
-                    r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"))
+                    r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"),
+                                        **({"spot": b["spot"]} if m.group(2) == "send_back" and b.get("spot") else {}))
                     return self._send(200, {"result": r} if m.group(2) == "commit_vgac" else {"id": r})
                 m = re.match(r"^/api/sessions/(\d+)/kill$", p)
                 if m:

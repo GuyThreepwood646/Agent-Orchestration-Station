@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import advice, setlanding
+from . import advice, pickq, setlanding
 from .policy import cut_section
 from .rulekeep import proposal_change
 
@@ -179,6 +179,7 @@ class Telegram:
         m = self._call("sendMessage", **params)
         return m and m.get("message_id")
 
+    CAPTION_MAX = 1024              # characters Telegram takes under a photo
     PHOTO_MAX = 10_000_000          # bytes Telegram takes as a photo; a larger picture goes as a file
     PICTURES_PER_CARD = 4
 
@@ -223,6 +224,42 @@ class Telegram:
         if not m:                                        # too large or too tall for a photo
             m = self._upload("sendDocument", "document", name, data, **params)
         return m and m.get("message_id")
+
+    def _send_card(self, eng, n, buttons):
+        """Send one card and remember what its messages stand for. A picture question goes as its sheet, with the
+        buttons under it; a text too long for a caption goes first, as its own message. Returns the id of the
+        message that carries the buttons, or None."""
+        text = self._format(eng, n)
+        sheet = "" if _is_ws(eng) or not n.get("picks") else pickq.files(eng, n)["sheet"]
+        try:
+            with open(sheet, "rb") as f:
+                data = f.read()
+        except OSError:                                  # no sheet: the card goes as text, its pictures under it
+            data = b""
+        if data:
+            short, caption = len(text) > self.CAPTION_MAX, text
+            if short:
+                first = self.send(text)
+                if not first:
+                    return None
+                self.cfg.setdefault("msgs", {})[str(first)] = self._msg_meta(eng, n)
+                caption = "Tap an answer, or reply to this message with your own."
+            params = {"chat_id": self.cfg.get("chat_id"), "caption": caption}
+            if buttons:
+                params["reply_markup"] = self._keyboard(buttons)
+            m = self._upload("sendPhoto", "photo", pickq.SHEET, data, **params) if len(data) <= self.PHOTO_MAX else None
+            m = m or self._upload("sendDocument", "document", pickq.SHEET, data, **params)
+            mid = m and m.get("message_id")
+            if mid:
+                self.cfg.setdefault("msgs", {})[str(mid)] = dict(self._msg_meta(eng, n),
+                                                                photo="short" if short else "full")
+            return mid
+        mid = self.send(text, buttons=buttons)
+        if mid:
+            self.cfg.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
+            if not _is_ws(eng):
+                self._send_pictures(eng, n, mid)
+        return mid
 
     def _send_pictures(self, eng, n, mid):
         """The pictures a card names, each as a reply to the card's message; a reply to one answers the card too."""
@@ -283,6 +320,12 @@ class Telegram:
 
     def _edit(self, mid, text, buttons):
         """Bring a sent message up to date; Telegram does not buzz the phone for it."""
+        photo = (self.cfg.get("msgs", {}).get(str(mid)) or {}).get("photo")
+        if photo:                                        # a sheet: only its caption and buttons can change
+            caption = {"caption": text[:self.CAPTION_MAX]} if photo == "full" else {}
+            return self._call("editMessageCaption" if caption else "editMessageReplyMarkup",
+                              chat_id=self.cfg.get("chat_id"), message_id=mid,
+                              reply_markup=self._keyboard(buttons), **caption)
         return self._call("editMessageText", chat_id=self.cfg.get("chat_id"), message_id=mid, text=text[:4000],
                           reply_markup=self._keyboard(buttons))
 
@@ -291,7 +334,8 @@ class Telegram:
         """Tap buttons for something that needs you: each is a canned reply to the message. A decision without buttons
         of its own here gets one per option, and the recommended one says so."""
         picks = {word: o for word, o in cls._picks(n).items()}
-        out = cls._own_buttons(n) or [(o["label"], word) for word, o in picks.items() if not o["form"]]
+        number = (lambda word: f"{word}. ") if n.get("picks") else lambda word: ""     # the sheet numbers its pictures
+        out = cls._own_buttons(n) or [(number(word) + o["label"], word) for word, o in picks.items() if not o["form"]]
         best = (n.get("advice") or {}).get("option")
         return [(f"Recommended: {label}" if best and picks.get(word, {}).get("id") == best else label, word) for label, word in out]
 
@@ -419,6 +463,9 @@ class Telegram:
             return f"{tag}{n['text']}\n\nReply allow or deny."
         if k == "item_question":
             q, found = advice.answers(n["question"])
+            if n.get("picks"):
+                tag = self._repo_tag(eng)     # the title once, whole: the "who" header repeats it cut short
+                found = [o["label"] for o in n["options"]]
             return (f"{tag}{n['text']}\n\n{q}" + "".join(f"\n{i}. {a}" for i, a in enumerate(found, 1))
                     + f"\n\n{'Tap an answer, reply with its number, or reply' if found else 'Reply'} to this message with your answer.")
         if k == "orchestrator_questions":
@@ -506,7 +553,8 @@ class Telegram:
         if pend:
             text += "\n\nNot done yet. Reply with a number to do it, or no:\n" + "\n".join(
                 f"{a['id'] + 1}. {a['label']}" for a in pend) + "\n(Tap a button, or reply with the number or yes.)"
-        return text
+        line = eng.feedback_line(m.get("fb"), bool(pend))
+        return text + (f"\n\n{line}" if line else "")
 
     def _replies(self):
         """Orchestrator chat replies to messages sent from Telegram, oldest first."""
@@ -542,16 +590,14 @@ class Telegram:
                 if was and mark and was[1] != mark:       # a recommendation arrived, or the card says something else now
                     changed = True
                     if self._edit(was[0], self._format(eng, n), self._buttons(n)):
-                        c.setdefault("msgs", {})[str(was[0])] = self._msg_meta(eng, n)
+                        kept = (c.setdefault("msgs", {}).get(str(was[0])) or {}).get("photo")
+                        c["msgs"][str(was[0])] = dict(self._msg_meta(eng, n), **({"photo": kept} if kept else {}))
                     shown[key] = [was[0], mark]           # tried once: an edit Telegram refuses is not repeated
                 continue
-            mid = self.send(self._format(eng, n), buttons=self._buttons(n))
+            mid = self._send_card(eng, n, self._buttons(n))
             if not mid:
                 return                                   # try again later
             sent.add(key)
-            c.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
-            if not _is_ws(eng):
-                self._send_pictures(eng, n, mid)
             if mark:
                 shown[key] = [mid, mark]
                 for old in list(shown)[:-200]:
@@ -559,7 +605,12 @@ class Telegram:
             changed = True
         for eng, m in self._replies():
             key = f"{eng.repo}|oc{m['ts']}"
+            waits = c.setdefault("landing", {})             # sent replies whose feedback had not landed yet
             if key in sent:
+                row = eng.store.get("feedback", m["fb"]) if key in waits else None
+                if row and row["landed"] and self.send(f"{self._repo_tag(eng)}Feedback: {row['landed']}"):
+                    del waits[key]
+                    changed = True
                 continue
             pend = [a for a in m.get("actions", []) if a.get("status") == "pending"]
             btns = [(a["label"], str(a["id"] + 1)) for a in pend] + ([("No", "no")] if pend else [])
@@ -567,6 +618,11 @@ class Telegram:
             if not mid:
                 return
             sent.add(key)
+            row = eng.store.get("feedback", m.get("fb")) if m.get("fb") else None
+            if row and not row["landed"] and not row["dropped"] and row["kind"] not in ("none", "answer"):
+                waits[key] = m["ts"]
+                for old in sorted(waits, key=waits.get)[:-50]:
+                    del waits[old]
             c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": "orch_reply", "ts": m["ts"]}
             changed = True
         if changed:
@@ -688,6 +744,9 @@ class Telegram:
                 self.send(summary)
             for eng, n in w:                              # resend each, so each can be replied to
                 # Workspace cards keep their buttons; a repository's resent card goes as it always did.
+                if n.get("picks"):                        # its sheet again, with its buttons
+                    self._send_card(eng, n, self._buttons(n))
+                    continue
                 mid = self.send(self._format(eng, n), buttons=self._buttons(n) if _is_ws(eng) else None)
                 if mid:
                     self.cfg.setdefault("msgs", {})[str(mid)] = self._msg_meta(eng, n)
@@ -796,11 +855,9 @@ class Telegram:
 
     def _talk(self, eng, text):
         try:
-            r = eng.talk(text, source="telegram")
+            eng.talk(text, source="telegram")
         except ValueError as e:
             return f"Could not send it: {e}"
-        if r == "answered":
-            return "Sent as your answers to the orchestrator's questions. It is planning the rest."
         return None                                        # its answer is pushed when it arrives
 
     def _answer_suggestion(self, eng, m, low):

@@ -2,7 +2,7 @@
 
 Every package that ships with Agent Orchestration Station, with its licence. AOS is written in
 Python using its standard library, and its dashboard is a single HTML page with no outside
-libraries. Each package carries its own full licence text (in its folder or on its project page).
+libraries except three.js in the 3D review tab. Each package carries its own full licence text (in its folder or on its project page).
 Keep this file with the app when you share it. This is information, not legal advice.
 
 ## Python packages
@@ -13,6 +13,17 @@ Installed from `requirements.txt` into `.venv` by `run.ps1`.
 |---|---|---|
 | psutil | 7.2.2 | BSD-3-Clause |
 | Pillow | 13.0.0 | MIT-CMU (HPND) |
+| yt-dlp | 2026.12.12 | Unlicense |
+
+## Shipped with AOS: three.js, for the 3D review tab
+
+In `aos/static/vendor/three`, unchanged from the npm package `three` 0.188.0
+(https://registry.npmjs.org/three/-/three-0.188.0.tgz): the core module, `OrbitControls`, `GLTFLoader`
+and the two utility files it imports. Its licence is in `aos/static/vendor/three/LICENSE`.
+
+| Package | Version | Licence |
+|---|---|---|
+| three (three.js) | 0.188.0 | MIT |
 
 ## Downloaded on request: the Read aloud voice
 

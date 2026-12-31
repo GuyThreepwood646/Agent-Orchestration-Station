@@ -59,6 +59,56 @@ THRESHOLDS = {
         "require_grip_socket": True,
         "head_units": 0, "head_units_tolerance": 1.0,
     },
+    # Scenery and buildings: no skeleton, no sockets, no held pairing. Every piece of noticeable size must touch the
+    # ground or another piece (max_floating), and no piece may be inside out (max_inside_out).
+    "prop": {                                                # a small set piece: crate, barrel, sign, rock
+        "min_height_m": 0.05, "max_height_m": 10.0,
+        "min_tris": 12, "max_tris": 60000,                   # a low-poly crate is 12 triangles
+        "max_islands": 40,
+        "assembly_min_islands": 0,
+        "assembly_primitive_share": 1.0,
+        "primitive_residual": 0.02,
+        "require_skeleton": False, "fingers": 0, "require_hand_socket": False,
+        "head_units": 0, "head_units_tolerance": 1.0,
+        "max_floating": 0, "floating_gap_m": 0.01,
+        "max_inside_out": 0, "inside_out_ratio": -0.5,
+    },
+    "building": {                                            # a house, shop or tower
+        "min_height_m": 2.0, "max_height_m": 60.0,
+        "min_tris": 24, "max_tris": 200000,
+        "max_islands": 80,
+        "assembly_min_islands": 0,
+        "assembly_primitive_share": 1.0,
+        "primitive_residual": 0.02,
+        "require_skeleton": False, "fingers": 0, "require_hand_socket": False,
+        "head_units": 0, "head_units_tolerance": 1.0,
+        "max_floating": 0, "floating_gap_m": 0.01,
+        "max_inside_out": 0, "inside_out_ratio": -0.5,
+    },
+    "vehicle": {                                             # a car, cart or boat: wheels on the ground
+        "min_height_m": 0.5, "max_height_m": 6.0,
+        "min_tris": 40, "max_tris": 120000,
+        "max_islands": 60,
+        "assembly_min_islands": 0,
+        "assembly_primitive_share": 1.0,
+        "primitive_residual": 0.02,
+        "require_skeleton": False, "fingers": 0, "require_hand_socket": False,
+        "head_units": 0, "head_units_tolerance": 1.0,
+        "max_floating": 0, "floating_gap_m": 0.01,
+        "max_inside_out": 0, "inside_out_ratio": -0.5,
+    },
+    "plant": {                                               # a tree, bush or flower: leaves on a stem or branch
+        "min_height_m": 0.05, "max_height_m": 15.0,
+        "min_tris": 12, "max_tris": 150000,
+        "max_islands": 200,                                  # a bush is many leaves
+        "assembly_min_islands": 0,
+        "assembly_primitive_share": 1.0,
+        "primitive_residual": 0.02,
+        "require_skeleton": False, "fingers": 0, "require_hand_socket": False,
+        "head_units": 0, "head_units_tolerance": 1.0,
+        "max_floating": 0, "floating_gap_m": 0.01,
+        "max_inside_out": 0, "inside_out_ratio": -0.5,
+    },
 }
 # A held pairing (--item or --held): how close the palm must come to the handle, and how far around it.
 GRIP = {
@@ -91,11 +141,16 @@ FIXES = {
     "penetration": "The handle passes through the hand: open the grip pose or move the socket out of the palm.",
     "wrap": "The fingers do not wrap the handle: pose them around it (curl so they meet the far side).",
     "gltf": "Fix the file so the Khronos glTF validator reports no errors.",
+    "floating": "A piece floats: it touches neither the ground nor another piece. Move it onto the part it is "
+                "fixed to (a roof onto its walls, a leaf onto its branch, a wheel onto the ground), or join it.",
+    "inside_out": "A piece is inside out: its faces point into it. Flip its normals (recalculate outside) and export "
+                  "again; check the winding of any mesh built by hand or by a script.",
 }
 # What a failed check suggests the next round does, from mildest to strongest.
 DECISION_ORDER = ("pass", "repair", "regenerate", "replace_with_library")
 DECISION_OF = {"scale": "repair", "max_tris": "repair", "hand_socket": "repair", "grip_socket": "repair",
                "head_units": "repair", "gap": "repair", "penetration": "repair", "wrap": "repair", "gltf": "repair",
+               "floating": "repair", "inside_out": "repair",
                "min_tris": "regenerate", "max_islands": "regenerate", "primitive_assembly": "regenerate",
                "skeleton": "replace_with_library", "fingers": "replace_with_library"}
 
@@ -410,8 +465,8 @@ def blender_exe():
 BLENDER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_review.py")
 
 
-def run_blender(args, timeout=600):
-    exe = blender_exe()
+def run_blender(args, timeout=600, exe=None):
+    exe = exe or blender_exe()
     if not exe:
         raise GeomError("Blender was not found: set tools.blender.exe in Settings (or AOS_BLENDER).")
     cmd = [exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", BLENDER_SCRIPT, "--", *args]
@@ -781,7 +836,7 @@ def read_style(path):
     except ValueError:
         pass
     out = {}
-    known = set(THRESHOLDS["character"]) | set(THRESHOLDS["item"]) | set(GRIP)
+    known = set().union(*THRESHOLDS.values()) | set(GRIP)
     for line in text.splitlines():
         mm = re.match(r"\s*[-*|]?\s*\**([a-z][a-z _-]*?)\**\s*[:=|]\s*([^#|]+)", line, re.I)
         if not mm:
@@ -891,6 +946,24 @@ def gate(path, asset_type="character", item_path=None, held=None, style=None, ov
             short = {s: len(f) for s, f in sides.items() if len(f) < want}
             detail = ", ".join(f"{s}: {len(f)} ({' '.join(sorted(f))})" for s, f in sorted(sides.items()))
             add("fingers", "FAIL" if short else "PASS", f"finger bones per hand {detail}; need {want}")
+    # floating pieces and inside-out pieces (the new kinds only)
+    if th.get("max_floating") is not None:
+        fl = floating_pieces(m, big, float(th.get("floating_gap_m", 0.01)))
+        n_fl = sum(len(g) for g in fl)
+        names = ", ".join(sorted({m.tri_names[g[0][0]] for g in fl})[:5])
+        if n_fl > int(th["max_floating"]):
+            add("floating", "FAIL", f"{n_fl} pieces of noticeable size touch neither the ground nor another piece "
+                                    f"({len(fl)} loose group(s): {names}); allowed {th['max_floating']}")
+        else:
+            add("floating", "PASS", "every piece of noticeable size is fixed to the ground or to another piece")
+    if th.get("max_inside_out") is not None:
+        flipped = [t for t in big if inside_out_ratio(m, t) < float(th.get("inside_out_ratio", -0.5))]
+        names = ", ".join(sorted({m.tri_names[t[0]] for t in flipped})[:5])
+        if len(flipped) > int(th["max_inside_out"]):
+            add("inside_out", "FAIL", f"{len(flipped)} pieces have their faces pointing inward ({names}); "
+                                      f"allowed {th['max_inside_out']}")
+        else:
+            add("inside_out", "PASS", "no piece of noticeable size is inside out")
     # head units
     target = float(th.get("head_units") or 0)
     if target:
@@ -951,6 +1024,57 @@ def _island_size(m, tris):
     idx = {v for t in tris for v in m.tris[t]}
     lo, hi = m.bbox(idx)
     return max(hi[i] - lo[i] for i in range(3))
+
+
+def _island_box(m, tris):
+    idx = {v for t in tris for v in m.tris[t]}
+    return m.bbox(idx)
+
+
+def _boxes_touch(a, b, gap):
+    return all(a[0][i] <= b[1][i] + gap and b[0][i] <= a[1][i] + gap for i in range(3))
+
+
+def floating_pieces(m, big, gap):
+    """Pieces (lists of islands) that touch neither the ground nor any other piece. Touching is by bounding box within
+    gap metres, and a group of pieces counts as fixed when any of its members reaches the ground."""
+    boxes = [_island_box(m, t) for t in big]
+    ground = m.bbox()[0][1]
+    parent = list(range(len(big)))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(len(big)):
+        for j in range(i + 1, len(big)):
+            if _boxes_touch(boxes[i], boxes[j], gap):
+                parent[find(i)] = find(j)
+    groups = {}
+    for i in range(len(big)):
+        groups.setdefault(find(i), []).append(i)
+    out = []
+    for members in groups.values():
+        if any(boxes[i][0][1] <= ground + gap for i in members):
+            continue
+        out.append([big[i] for i in members])
+    return out
+
+
+def inside_out_ratio(m, tris):
+    """Signed volume of one piece over the sum of the absolute volumes of its tetrahedra, taken from its box centre:
+    about +1 for a closed piece with faces out, about -1 for one with faces in, near 0 for an open or mixed piece."""
+    lo, hi = _island_box(m, tris)
+    c = [(lo[i] + hi[i]) / 2 for i in range(3)]
+    signed = total = 0.0
+    for t in tris:
+        a, b, cc = (_sub(m.points[v], c) for v in m.tris[t])
+        v6 = _dot(a, _cross(b, cc))
+        signed += v6
+        total += abs(v6)
+    return signed / total if total else 0.0
 
 
 def _head_units(m, lo, hi):

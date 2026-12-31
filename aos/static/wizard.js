@@ -28,6 +28,7 @@ const wzBtn = (label, act, data = {}, primary = false, off = false) =>
   `<button type="button" class="b${primary ? " primary" : ""}" data-wz="${esc(act)}"`
   + Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("") + (off ? " disabled" : "") + `>${esc(label)}</button>`;
 const wzDone = s => s === "approved" || s === "skipped";
+const wzLeft = s => !wzDone(s.status) && !(s.extra && s.status === "todo");      // a stage that may be left holds nothing
 
 /* ---- Start dialog ---- */
 function wzStartHtml(st) {
@@ -53,7 +54,7 @@ function wzDrivesHtml(drives, need) {
 function wzDepthsHtml(depths, path, cur) {
   const ready = (depths || {})[path] || [], pick = ready.includes(cur) ? cur : ["standard", "quick"].find(d => ready.includes(d));
   return `<legend>Depth</legend>` + ready.map(d =>
-    `<label class="wzChoice"><input type="radio" name="wzDepth" value="${d}"${d === pick ? " checked" : ""}> <b>${d}</b> <span class="muted">stages: ${WZ_STAGES[d].map(x => WZ_LABEL[x] || x).join(", ")}. ${WZ_COST[d]}. Rough estimates.</span></label>`).join("");
+    `<label class="wzChoice"><input type="radio" name="wzDepth" value="${d}"${d === pick ? " checked" : ""}> <b>${d}</b> <span class="muted">stages: ${WZ_STAGES[d].map(x => WZ_LABEL[x] || x).join(", ")}${d === "quick" && path === "game" ? ", Look (short, optional)" : ""}. ${WZ_COST[d]}. Rough estimates.</span></label>`).join("");
 }
 
 function wzBasicsHtml(w, opts, reopened, depths) {
@@ -160,6 +161,7 @@ function wzStageBarHtml(d, state, result) {
       + (p.text ? `<div class="muted">Kept: ${esc(p.text)}</div>` : "");
   }
   if (!wrong) h += said;
+  if (d.board) h += `<div class="wzRow"><button type="button" class="b" data-lbopen>Open the board</button></div>`;
   if (result && result.conflict) h += `<div class="warn">You edited this file and the plan has a newer draft. Which do you keep?</div>`
     + `<div class="wzRow">${wzBtn("Keep the draft", "keep", {stage: id, keep: "draft"}, true)}${wzBtn("Keep my edit", "keep", {stage: id, keep: "mine"})}</div>`;
   return h;
@@ -190,7 +192,7 @@ function wzStripHtml(p, view) {
   const item = (v, label, sub) => `<button type="button" class="b${view === v ? " primary" : ""}" data-wz="view" data-view="${esc(v)}"`
     + `${view === v ? ' aria-current="step"' : ""}>${esc(label)}${sub ? ` <span class="muted">${esc(sub)}</span>` : ""}</button>`;
   return `<div class="wzRow">` + item("plan", "Overview") + item("basics", "Basics")
-    + (p.stages || []).map(s => item(s.id, s.label || s.id, (WZ_STATE_WORD[s.status] || s.status) + (s.open ? `, ${s.open} open` : ""))).join("")
+    + (p.stages || []).map(s => item(s.id, s.label || s.id, (s.extra && s.status === "todo" ? "optional" : WZ_STATE_WORD[s.status] || s.status) + (s.open ? `, ${s.open} open` : ""))).join("")
     + item("launch", "Launch") + `</div>`;
 }
 
@@ -215,7 +217,7 @@ function wzLaunchHtml(p) {
   const due = wzOpenMatters(p).filter(m => ["design", "launch", "E1"].includes(m.due) && m.kind !== "decision");
   const loose = due.filter(m => !m.blocking && m.kind !== "task");
   const blocking = due.filter(m => m.blocking);
-  const unfinished = (p.stages || []).filter(s => !wzDone(s.status));
+  const unfinished = (p.stages || []).filter(wzLeft);
   const commands = Object.entries(cmds).filter(([, v]) => v);
   const why = unfinished.length ? `Finish or skip first: ${unfinished.map(s => s.label || s.id).join(", ")}`
     : blocking.length ? "Matters below block the launch."
@@ -277,6 +279,23 @@ function wzOverviewHtml(p) {
 }
 
 /* ---- Needs you cards ---- */
+// The impact card: the changed requirements and the queued items as keep, edit and replace, then the work not stopped.
+function wzImpact(e) {
+  const row = (i, more = "") => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}${i.why ? ": " + esc(i.why) : ""}</span>${more}</li>`;
+  const group = (name, list, more) => `<div style="margin-top:8px"><b>${name}</b> <span class="muted">${list.length}</span></div>`
+    + (list.length ? `<ul style="margin:2px 0">${list.map(i => row(i, more ? more(i) : "")).join("")}</ul>` : `<div class="muted">None</div>`);
+  const said = (e.said || []).map(r => `<li>${esc(r.id)}<div class="muted">Was: ${esc(r.old || "not there")}</div><div>Now: ${esc(r.new || "removed")}</div></li>`).join("");
+  const p = e.impact;
+  return (said ? `<ul style="margin:6px 0 0">${said}</ul>` : "")
+    + group("Keep", p.keep)
+    + group("Edit", p.edit, i => Object.entries(i.set || {}).map(([k, v]) => `<div>New ${k === "pass_mark" ? "pass mark" : "brief"}: ${esc(v)}</div>`).join(""))
+    + group("Replace", p.replace, i => `<div>New item: ${esc(i.new)}</div>`)
+    + ((e.running || []).length ? group("Running, not stopped", e.running) : "")
+    + ((e.merged || []).length ? group("Merged, built to the old text", e.merged) : "")
+    + `<div class="muted" style="margin-top:8px">Keep all queued: nothing changes; the queued items run as they are.</div>
+      <div class="muted">Apply edits: the items under Edit get their new text; those under Replace stay as they are.</div>
+      <div class="muted">Apply edits and replacements: the edits are made, and each item under Replace is cancelled for its new one.</div>`;
+}
 function wizardCard(e) {
   let body = "", btns = "";
   const stage = e.stage || "";
@@ -290,10 +309,10 @@ function wizardCard(e) {
     btns = (e.written ? wzBtn("Start it", "epic", {id: e.epic, action: "start"}, true) : wzBtn("Plan it", "epic", {id: e.epic, action: "plan"}, true)) + " " + wzBtn("Stop here", "epic", {id: e.epic, action: "stop"});
   } else if (e.kind === "wizard_affected") {
     const m = (e.merged || []).length;
-    body = `<ul>${(e.items || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}${i.why ? ": " + esc(i.why) : ""}</span></li>`).join("")}</ul>`
+    body = e.impact ? wzImpact(e) : `<ul>${(e.items || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)} <span class="muted">${esc(i.status)}${i.why ? ": " + esc(i.why) : ""}</span></li>`).join("")}</ul>`
       + (m ? `<div class="muted">Merged, built to the old text:</div><ul>${(e.merged || []).map(i => `<li>#${esc(i.id)} ${esc(i.title)}${i.why ? ` <span class="muted">${esc(i.why)}</span>` : ""}</li>`).join("")}</ul>` : "");
     if (e.replan) btns = wzBtn("Try again", "epic", {id: "affected", action: "retry"}, true) + " " + wzBtn("Leave it", "epic", {id: "replan", action: "leave"});
-    else btns = (e.acts || []).map(a => wzBtn(a.label, "epic", {id: a.id === "hold" ? e.epic : "affected", action: a.id})).join(" ");
+    else btns = (e.acts || []).map(a => wzBtn(a.label, "epic", {id: "affected", action: a.id}, a.id === "apply_edits")).join(" ");
   } else if (e.kind === "wizard_draft") {
     btns = wzBtn("Open it", "open", {view: e.stage}, true) + " " + wzBtn("Put it aside", "epic", {id: e.stage, action: "discard"});
   } else btns = wzBtn("Take the change in", "epic", {id: e.path, action: "take"}, true) + " " + wzBtn("Put the approved one back", "epic", {id: e.path, action: "restore"});
@@ -315,7 +334,7 @@ function wzDefaultView(p) {
   const w = p.wizard;
   if (!w.depth) return "basics";
   if (w.state !== "planning") return "plan";
-  const s = (p.stages || []).find(x => !wzDone(x.status));
+  const s = (p.stages || []).find(wzLeft);
   return s ? s.id : "launch";
 }
 const wzIsStage = v => !!v && !["plan", "basics", "launch"].includes(v);
@@ -342,6 +361,34 @@ async function wzGet(url) {
   if (!r.ok) throw new Error(j.error || ("Error " + r.status));
   return j;
 }
+// The feedback list under the Plan tab: every owner message, newest first. Full text opens on tap.
+const FB_KIND = {fix: "Fix", adjust: "Adjust", add: "Add", later: "Later", direction: "Direction", answer: "Answer", none: "No kind"};
+async function fbLoad(mine) {
+  let j;
+  try { j = await wzGet("/api/feedback"); } catch (e) { return; }
+  if (mine === repo) fbDraw(j.records || []);
+}
+function fbRowHtml(r) {
+  const short = r.message.length > 140 ? r.message.slice(0, 140) + "..." : r.message;
+  const from = r.source === "telegram" ? "Telegram" : "Chat";
+  const items = r.items.map(i => `<button type="button" class="b shrink" onclick="showItems(${+i.id})">#${+i.id}${i.title ? " " + esc(i.title) : ""}</button>`).join(" ");
+  const targets = [items, r.epic ? `<span class="fbTag">Epic ${esc(r.epic)}</span>` : ""].filter(Boolean).join(" ");
+  return `<div class="fbRow">
+    <div class="fbMeta"><span>${esc(when(r.ts))}</span><span class="fbTag">${from}</span><span class="fbTag">${esc(FB_KIND[r.kind] || r.kind)}</span>${r.dropped ? `<span class="fbTag fbDrop">Dropped</span>` : ""}</div>
+    <details><summary>${esc(short)}</summary><div class="fbFull">${esc(r.message)}</div>${r.summary ? `<div>${esc(r.summary)}</div>` : ""}</details>
+    ${targets ? `<div class="fbTargets">${targets}</div>` : `<div class="muted">No target</div>`}
+    ${r.dropped ? `<div class="fbDropped">${esc(r.dropped)}</div>` : ""}
+    <div>${r.landed ? `Landed: ${esc(r.landed)}` : `<span class="muted">Not landed yet</span>`}</div>
+  </div>`;
+}
+function fbDraw(rows) {
+  const box = $("#fbList");
+  if (!box) return;
+  box.style.display = "";
+  setHTML("#fbList", `<h2>Feedback <span class="muted">${rows.length}</span></h2>` +
+    (rows.length ? rows.map(fbRowHtml).join("") : `<div class="muted">Nothing yet. What you tell the orchestrator shows here.</div>`));
+}
+
 async function wzLoad() {
   if (WZ.loading) { WZ.again = true; return; }
   WZ.loading = true;
@@ -350,6 +397,7 @@ async function wzLoad() {
     const p = await wzGet("/api/plan");
     if (mine !== repo || !p.wizard) return;
     WZ.plan = p; WZ.at = Date.now();
+    fbLoad(mine);
     if (!WZ.view) WZ.view = wzDefaultView(p);
     if (WZ.view === "basics" && !WZ.opts) WZ.opts = await wzGet("/api/newproject/options?idea=").catch(() => ({}));
     if (wzIsStage(WZ.view)) {

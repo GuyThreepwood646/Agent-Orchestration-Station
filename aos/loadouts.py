@@ -183,6 +183,7 @@ RESEARCHED = {
     "creative-writing":  ("gemini-4-neon-high", "opus medium", "opus high"),
     "storyboard":        ("sonnet-5.6 medium", "gemini-4-neon-high", "opus-5.6 high"),
     "audio":             ("sonnet-5.6 medium", "opus-5.6 low", "opus-5.6 high"),
+    "art-2d":            ("sonnet-5.6 medium", "opus-5.6 medium", "opus-5.6 high"),
     "asset-3d":          ("sonnet-5.6 medium", "opus-5.6 medium", "opus-5.6 high"),
     "vgac":              ("haiku medium", "sonnet-5.6 medium", "opus-5.6 high"),
     "debugging":         ("sonnet low", "sonnet medium", "opus xhigh"),

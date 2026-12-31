@@ -49,6 +49,7 @@
   header h1::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--accent); flex: none; }
   header .repo { color: var(--muted); font-family: var(--mono); font-size: 12px; flex: 0 1 220px; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header .spacer { flex: 1 1 0; }
+  header #pauseBtn { white-space: nowrap; }
   header .toolbar { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--line); }
   header .toolbar .sep { width: 1px; height: 20px; background: var(--line2); margin: 0 4px; }
   header .clearGroup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
@@ -410,6 +411,36 @@
   .shot.gone img { opacity: .4; }
   .shotSet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .shotSet b { font-weight: 500; color: var(--ink); }
+  /* The versions of an art item you sent back, oldest first, side by side; two fit a phone, more scroll sideways. */
+  .kept { margin: 8px 0; min-width: 0; }
+  .keptHead { font-weight: 600; font-size: 13px; line-height: 20px; color: var(--ink); }
+  .kept .vers { display: flex; align-items: flex-start; gap: 12px; margin-top: 8px; overflow-x: auto; padding: 2px 2px 8px; }
+  .kept .ver { flex: 0 0 min(320px, calc(50% - 6px)); min-width: 0; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+  .kept .ver h4 { margin: 0 0 4px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--ink); }
+  .kept .ver h4 span { font-weight: 400; font-size: 12px; }
+  .kept .vnote { margin: 0 0 8px; white-space: pre-wrap; color: var(--ink2); }
+  .kept .shot { display: block; width: 100%; margin-bottom: 8px; }
+  .kept .shot > span.pic { display: block; position: relative; padding: 0; overflow: visible; }
+  .kept .shot img { aspect-ratio: auto; height: auto; min-height: 40px; object-fit: fill; }
+  .spotRing { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border: 3px solid var(--accent); border-radius: 50%; box-shadow: 0 0 0 2px #fff, inset 0 0 0 2px #fff; box-sizing: border-box; pointer-events: none; }
+  /* The note box for sending an art item back: the note, and its pictures to mark one spot on. */
+  #sbBox { position: fixed; inset: 0; z-index: 15; display: none; align-items: center; justify-content: center; background: rgba(8,8,10,.5); }
+  #sbBox .box { display: flex; flex-direction: column; gap: 8px; width: min(720px, 94vw); max-height: 92vh; overflow: auto; box-sizing: border-box; padding: 16px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r); }
+  #sbBox h3 { margin: 0; font-size: 15px; line-height: 20px; }
+  #sbNote { width: 100%; box-sizing: border-box; min-height: 88px; flex: none; resize: vertical; }
+  #sbPics { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; align-items: start; justify-items: center; padding: 4px; flex: none; }
+  #sbPics .sbPic { display: block; position: relative; width: fit-content; max-width: 100%; padding: 0; border: none; background: var(--sunk); cursor: crosshair; min-height: 40px; }
+  #sbPics img { display: block; max-width: 100%; max-height: max(160px, calc(92vh - 360px)); }
+  #sbBox .sbActs { position: sticky; bottom: -16px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 8px 0 16px; margin-bottom: -16px; background: var(--panel); }
+  #sbClear { margin-right: auto; }
+  @media (max-width: 760px) { #sbBox .box { width: 100vw; height: 100dvh; max-height: 100dvh; border: none; border-radius: 0; } }
+  /* A picture question: the mockups side by side, each with its answer's button under it. */
+  .picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 8px 0; max-width: 960px; }
+  .pick { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .pick .shot { width: 100%; }
+  .pick.chosen .shot img { box-shadow: 0 0 0 3px var(--accent); }
+  .pick .shot img { aspect-ratio: 1; object-fit: contain; }
+  .pick .shot > span { display: none; }
   /* A check's step in a log: the picture, and beside it what look.py said about it. */
   #modalSteps .shots { margin-bottom: 16px; }
   .shotStep { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 16px; }
@@ -742,6 +773,9 @@
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 <link rel="stylesheet" href="/static/wizard.css">
+<link rel="stylesheet" href="/static/modelreview.css">
+<link rel="stylesheet" href="/static/lookboard.css">
+<script type="importmap">{"imports": {"three": "/static/vendor/three/build/three.module.js", "three/addons/": "/static/vendor/three/examples/jsm/"}}</script>
 </head>
 <body>
 <header>
@@ -753,6 +787,7 @@
     <button data-tab="records">Records</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="plan" id="wzTab" style="display:none">Plan</button>
+    <button data-tab="models" id="mrTab" style="display:none">3D review<span id="mrBadge"></span></button>
   </nav>
   <span class="spacer"></span>
   <select id="repoSel" title="Open repositories" style="width:auto;max-width:240px"></select>
@@ -844,7 +879,10 @@
   <div data-pane="plan" class="hidden">
     <section><div id="wzStrip"></div></section>
     <div id="wzMain"></div>
+    <section id="fbList" style="display:none"></section>
   </div>
+
+  <div data-pane="models" class="hidden"><div id="mrRoot"></div></div>
 
   <div data-pane="work">
     <div id="localBanner" class="muted" role="status" style="display:none;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-card)"><b>Local Mode: nothing is committed.</b></div>
@@ -1170,6 +1208,10 @@
         <div class="gb"><div id="packsBoxes"></div><div class="su" id="packsNote"></div></div>
       </div>
       <div class="grp">
+        <div class="gh"><h3>Look</h3><p>The board of a game's look: directions, colours, reference pictures and the lock.</p></div>
+        <div class="gb"><div class="sc"><span class="grow"></span><button class="b" type="button" data-lbopen>Set the look</button></div></div>
+      </div>
+      <div class="grp">
         <div class="gh"><h3>Project survey</h3><p>An agent maps the layout, commands and conventions into .aos/records/PROJECT.md. It changes nothing else.</p></div>
         <div class="gb"><div class="sc"><span id="surveyNote" class="grow"></span><button class="b" id="surveyBtn" onclick="surveyRun()">Survey again</button></div></div>
       </div>
@@ -1476,6 +1518,7 @@
 
 <div id="loDlg"><div class="box"><div class="top"><b id="loDlgTitle"></b></div><div class="body" id="loDlgBody"></div><div class="foot"><button class="b" id="loDlgCancel">Close</button> <button class="b primary" id="loDlgOk">OK</button></div></div></div>
 <div id="shotBox" role="dialog" aria-modal="true" aria-labelledby="shotTitle"><div class="top"><div class="name"><b id="shotTitle"></b><span id="shotMeta"></span></div><div class="ctl"><span class="count" id="shotCount"></span><button class="b" id="shotZoom">Actual size</button><button class="b" id="shotClose" title="Escape">Close</button></div></div><div class="stage"><div class="view" id="shotView"><img id="shotImg" alt=""></div><button class="step" id="shotPrev" title="Previous (left arrow)" aria-label="Previous picture"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><button class="step" id="shotNext" title="Next (right arrow)" aria-label="Next picture"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div><div id="shotStrip" aria-label="Earlier pictures of this screen"></div></div>
+<div id="sbBox" role="dialog" aria-modal="true" aria-labelledby="sbTitle"><div class="box"><h3 id="sbTitle"></h3><label for="sbNote">What must change? One finding per line.</label><textarea id="sbNote" rows="4"></textarea><div class="muted" id="sbHint">Optional: mark a spot. Click or tap a picture. With the keyboard, move to a picture, press Enter, then move the ring with the arrow keys.</div><div id="sbPics"></div><div class="sbActs"><button class="b" id="sbClear">Remove the spot</button><button class="b" id="sbCancel">Cancel</button><button class="b primary" id="sbSend">Send back</button></div></div></div>
 <div id="toast"></div>
 
 <script>
@@ -1554,7 +1597,7 @@ const NEED_HEAD = {
   batch_held: "Merging is on hold", batch_untracked: "Merging is on hold", checkout_off_base: "The project is on another branch",
   signed_out: "Signed out: work waits", usage_limit: "Usage limit reached", readback: "Check the new orchestrator",
   chapter_ask: "Start a fresh orchestrator?", chapter_mode: "When should a fresh orchestrator start?", goal_run: "Goal run stopped",
-  goal_unmet: "The goal is not met yet", goal_aside: "An earlier goal was set aside", idle_stopped: "Nothing left to do",
+  goal_unmet: "The goal is not met yet", goal_aside: "An earlier goal was set aside", goal_offer: "Your goal has work left", idle_stopped: "Nothing left to do",
   records_proposal: "Rule change to approve", records_batch: "Rule changes to approve", survey_settings: "Settings to approve",
   requirement: "A program is missing", provider_missing: "A program is missing", no_tests: "No tests are set", owner_rate: "How good is the result?", fun_correct: "The fun estimates are off", fun_criteria: "How fun is judged would change", fun_genre: "Which genre is this game?",
   packs: "Choose what this project uses", jira_auth: "Jira needs a sign-in", guard_old_claude: "Claude Code is out of date",
@@ -1588,7 +1631,7 @@ function renderNeeds() {
   if (wsOn) return;
   // Shown whenever something waits on you; hidden when nothing does (or you closed it until the next new entry).
   const panel = $("#needsPanel"), sig = n.map(e => e.key).join("|");
-  if (!n.length) panel.style.display = "none";
+  if (!n.length && !picked.size) panel.style.display = "none";
   else if (sig !== renderNeeds.sig && n.some(e => !renderNeeds.keys || !renderNeeds.keys.has(e.key))) panel.style.display = "";
   renderNeeds.sig = sig; renderNeeds.keys = new Set(n.map(e => e.key));
   const nFailed = n.filter(e => e.kind === "item_failed").length;
@@ -1612,6 +1655,10 @@ function renderNeeds() {
   if (a && a.closest && a.closest("#needsList") && a.matches("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
   // One node per entry, keyed by its key: a card is rewritten only when its own content changes, and
   // its age ticks in a span of its own, so buttons stay the same nodes between polls.
+  for (const p of picked.values()) {                 // a just answered picture question, in its old place
+    const i = n.findIndex(e => e.key === p.e.key);
+    if (i < 0) n.splice(p.at, 0, p.e); else n[i] = p.e;
+  }
   const list = $("#needsList");
   list._html = null;
   if (!n.length) { list.replaceChildren(); list.insertAdjacentHTML("beforeend", `<div class="empty">Nothing needs you right now.</div>`); return; }
@@ -1661,12 +1708,19 @@ function batchRules() {
 // Only a card with one obvious next step (aos/advice.py) has a highlighted button. On any other card a fixed highlight
 // would be a recommendation nobody made, so its buttons are plain, whatever the card below writes.
 function needCard(e) {
-  const html = needPics(e, needCardHtml(e));
+  if (picked.has(e.key)) return `${e.who ? `<b>${esc(e.who)}</b><br>` : ""}${esc(e.text)}<div style="white-space:pre-wrap;margin-top:4px">${esc(askText(e, e.question))}</div>` + needPicks(e);
+  const listed = e.item && e.rounds && S.items.find(i => i.id === e.item);
+  const kept = e.item && e.rounds ? roundsHtml(e.item, `${e.rounds}:${listed ? listed.shots_n : 0}`) : "";
+  let html = needPics(e, needCardHtml(kept ? {...e, shots: []} : e));      // the versions replace the loose pictures
+  if (kept) {
+    const row = '<div style="margin-top:6px">', at = html.lastIndexOf(row);
+    html = at < 0 ? html + kept : html.slice(0, at) + kept + html.slice(at);
+  }
   return e.sort === "simple" ? html : needAdvice(e, html.replaceAll('class="b primary"', 'class="b"'));
 }
 // The pictures a card names (aos/engine.py _card_pictures) go above its row of buttons, unless the card drew them.
 function needPics(e, html) {
-  if (!(e.shots || []).length || html.includes('class="shots"')) return html;
+  if (e.picks || !(e.shots || []).length || html.includes('class="shots"')) return html;
   const row = '<div style="margin-top:6px">', at = html.lastIndexOf(row), pics = needShots(e);
   return at < 0 ? html + pics : html.slice(0, at) + pics + html.slice(at);
 }
@@ -1686,14 +1740,14 @@ function needAdvice(e, html) {
   }
   // A question asked as a choice: one button per answer, before the button for an answer in your own words.
   if (opts.length && (e.kind === "item_question" || e.kind === "orchestrator_questions")) {
-    const own = '<button class="b" onclick="openChat(', all = opts.map(o => `<button class="b${a && a.option === o.id ? " primary" : ""}" ${needData(e, o)} onclick="needAct(this)">${esc(o.label)}</button> `).join("");
+    const own = '<button class="b" onclick="openChat(', all = (e.picks ? [] : opts).map(o => `<button class="b${a && a.option === o.id ? " primary" : ""}" ${needData(e, o)} onclick="needAct(this)">${esc(o.label)}</button> `).join("");
     html = html.replace(own, () => all + own).replace(">Answer</button>", ">Answer in your own words</button>");
   }
   // The row of buttons is the card's last block; what follows it here must not take its place (see .need > div:last-child).
   const row = '<div style="margin-top:6px">', at = html.lastIndexOf(row);
   if (at >= 0) html = html.slice(0, at) + '<div class="needBtns" style="margin-top:6px">' + html.slice(at + row.length);
   const drop = e.kind === "item_question" ? [{label: "Cancel the item", loses: "Items that wait for it cannot start."}] : [];
-  const loses = [...opts, ...drop].filter(o => o.loses).map(o => `<li><b>${esc(o.label)}:</b> ${esc(o.loses)}</li>`).join("");
+  const loses = [...(e.impact ? [] : opts), ...drop].filter(o => o.loses).map(o => `<li><b>${esc(o.label)}:</b> ${esc(o.loses)}</li>`).join("");
   return html + (loses ? `<ul class="muted" style="margin:6px 0 0 18px">${loses}</ul>` : "") + (a ? adviceHtml(a, opts, e) : "");
 }
 // The answers of a question stand on the buttons, not in its text (see answers in aos/advice.py).
@@ -1719,13 +1773,41 @@ async function needAct(b, rule) {
   const d = b.dataset, ask = NEED_ASK[d.kind + " " + d.option];
   if (ask && !confirm(ask)) return;
   b.disabled = true;
+  const waiting = (typeof S !== "undefined" && S && S.needs_you) || [], at = waiting.slice().sort((x, y) => needTime(y) - needTime(x)).findIndex(x => x.key === d.key);
+  const card = at < 0 ? null : waiting.find(x => x.key === d.key);
   try {
     await post("/api/needs/act", {key: d.key, option: d.option, seen: d.seen, keep: rule ? keepTicked(rule) : false});
-    toast(rule && d.option === "trim" ? "The orchestrator is folding it in. The result waits in Needs you." : "Done: " + b.textContent);
+    // A picture card says "Answered" itself; a toast would lie over its buttons on a phone.
+    if (!(card && card.picks)) toast(rule && d.option === "trim" ? "The orchestrator is folding it in. The result waits in Needs you." : "Done: " + b.textContent);
     if (rule && d.option !== "trim") keepTicks.delete(rule);
+    if (card && card.picks) {
+      picked.set(d.key, {e: card, id: d.option, at});
+      renderNeeds();
+      setTimeout(() => { picked.delete(d.key); renderNeeds(); }, 6000);
+    }
     if (rule && curTab === "records") loadRecords();
     if (d.kind.startsWith("wizard_")) { WZ.at = 0; wzDraw(); wzLoad(); }
   } finally { b.disabled = false; }
+}
+// A picture question (aos/pickq.py): one picture per option with its button, numbered as on the sheet under them.
+// A picture question just answered stays a few seconds, showing which answer was chosen.
+const picked = new Map();   // card key -> {e: the card as it was, id: the option, at: its place in the list}
+function needPicks(e) {
+  if (!e.picks) return "";
+  const done = picked.get(e.key);
+  const cells = e.picks.map((p, n) => {
+    const o = e.options.find(x => x.id === p.id), label = `${n + 1}. ${o.label}`;
+    // "primary b", not "b primary": needCard takes the latter off every card that is not one obvious step.
+    const chosen = done && done.id === o.id, main = chosen || (!done && e.advice && e.advice.option === o.id);
+    const act = done ? (chosen ? 'aria-pressed="true"' : "disabled") : 'onclick="needAct(this)"';
+    return `<div class="pick${chosen ? " chosen" : ""}">${shotHtml({...p.shot, name: label}, e.item)}<button class="${main ? "primary " : ""}b" ${needData(e, o)} ${act}>${chosen ? "Answered: " : ""}${esc(label)}</button></div>`;
+  }).join("");
+  return `<div class="picks">${cells}</div>` + (e.sheet ? `<button type="button" class="b" data-id="${esc(e.sheet.id)}" onclick="openSheet(this)">Open side by side</button>` : "");
+}
+// The sheet in the picture viewer: the whole width of the screen, and Actual size to look closer.
+function openSheet(b) {
+  shotList = [{name: "Side by side", meta: "", url: shotUrl(repo, "ref", b.dataset.id)}];
+  shotFrom = b; shotZoom(false); openShot(0); $("#shotClose").focus();
 }
 function needCardHtml(e) {
     let body = "", btns = "";
@@ -1734,7 +1816,7 @@ function needCardHtml(e) {
       body = `<div class="muted" style="margin-top:4px">${String(e.key)[0] === "g" ? "Allowed for this item and its later attempts." : "Allowing adds it to the allowed commands in Settings, so later sessions may run it too."}</div>`;
       btns = `<button class="b primary" onclick="act(${e.item},'allow_commands')">Allow ${esc(e.commands.join(", "))} and continue</button> <button class="b" onclick="act(${e.item},'deny_commands')">Don't allow</button>`;
     } else if (e.kind === "item_question") {
-      body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(askText(e, e.question))}</div>`;
+      body = `<div style="white-space:pre-wrap;margin-top:4px">${esc(askText(e, e.question))}</div>` + needPicks(e);
       btns = `<button class="b primary" onclick="openChat('item', ${e.item})">Answer</button> <button class="b" onclick="act(${e.item},'cancel')">Cancel the item</button>`;
     } else if (e.kind === "orchestrator_questions") {
       body = `<div class="muted" style="margin-top:4px">Goal: ${esc(e.goal.slice(0, 300))}</div><ol style="margin:6px 0 0 18px">${e.questions.map(q => `<li>${esc(askText(e, q))}</li>`).join("")}</ol>`;
@@ -1888,6 +1970,7 @@ function needCardHtml(e) {
     if (e.kind === "goal_aside") {
       btns = `<button class="b primary" onclick="post('/api/goal_run', {action: 'carry_aside', check: '${esc(e.check)}'})">Carry on after the new goal</button> <button class="b" onclick="post('/api/goal_run', {action: 'drop_aside', check: '${esc(e.check)}'})">Drop it</button>`;
     }
+    if (e.kind === "goal_offer") btns = `<button class="b">${esc(e.go || "Continue as a goal run")}</button> <button class="b">No, that is enough</button>`;    // needAdvice wires both
     if (e.kind === "idle_stopped") {
       btns = `<button class="b primary" onclick="post('/api/idle/reset').then(() => toast('Asking for the next work again.'))">Look for work again</button> <button class="b" onclick="openChat('orch')">Talk to the orchestrator</button>`;
     }
@@ -2518,7 +2601,7 @@ function msgHtml(m, kind, play) {
   const who = you ? "You" : m.who === "orchestrator" || kind === "orch" ? "Orchestrator" : "Agent";
   const when = m.queued ? "queued, sent when the orchestrator is free" : m.partial ? "writing..." : `<span class="ago" data-ts="${esc(String(m.ts || ""))}"></span>${m.ts ? " ago" : ""}`;
   const pl = !play || you || !m.ts ? "" : `<button class="msgPlay" data-ts="${esc(String(m.ts))}" title="${String(playingTs) === String(m.ts) ? "Stop reading this message" : "Read this message aloud"}">${String(playingTs) === String(m.ts) ? "Stop" : "Play"}</button>`;
-  return `<div class="msg ${you ? "you" : "agent"}${m.partial ? " partial" : ""}"><div class="who">${who}, ${when}${pl}</div>${msgText(m.text)}${kind === "orch" ? actsHtml(m) : ""}</div>`;
+  return `<div class="msg ${you ? "you" : "agent"}${m.partial ? " partial" : ""}"><div class="who">${who}, ${when}${pl}</div>${msgText(m.text)}${m.landing ? `<div class="muted">${esc(m.landing)}</div>` : ""}${kind === "orch" ? actsHtml(m) : ""}</div>`;
 }
 // Pictures pasted into a chat box stand in the text as "[Pasted picture: <path>]": the session opens that file. The
 // thread shows the picture in its place.
@@ -3826,6 +3909,7 @@ function renderWork(full, runningS) {
         ${i.branch ? ` &middot; <span class="muted">branch</span> <span class="mono">${esc(i.branch)}</span>` : ""}
         ${i.worktree ? ` &middot; <span class="muted">worktree</span> <span class="mono">${esc(i.worktree)}</span>` : ""}</div>
       <div class="mono"><span class="muted">Files:</span> ${i.files.map(esc).join(", ") || "none declared"}</div>
+      ${i.rounds ? roundsHtml(i.id, `${i.rounds}:${i.shots_n}:${i.status}`) : ""}
       ${prepLine(i)}
       ${i.undelivered && !["retried", "sent_back", "cancelled"].includes(i.status) ? `<div class="warn"><span class="muted">Not delivered:</span> ${esc(i.undelivered)}</div>` : ""}
       ${i.notes ? `<div><span class="muted">Notes:</span> ${esc(i.notes)}</div>` : ""}
@@ -3849,6 +3933,7 @@ function renderWork(full, runningS) {
       {p: "pa", h: "", v: i => "", td: itemActs, cls: "acts"},
     ], items, {key: i => i.id, open: openItems, detail: itemDetail})
     : `<div class="empty">No work items${showCleared ? "" : " (finished ones may be cleared)"}. Ask the orchestrator for a plan, or add one.</div>`);
+  loadShots($("#itemsTable"));                     // the kept versions in an opened row
 
   setHTML("#batches", S.batches.length ? ftable("batches", [
       {p: "p0", h: "Batch", v: b => String(b.id), td: b => `<span class="ph">Batch </span><span class="mono">${b.id}</span>`},
@@ -4414,7 +4499,7 @@ let curTab = "work";
 function showPanes() {
   const none = !A || (!A.repos.length && !(A.workspaces || []).length), wsOn = !!wsFolder;
   document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", none || wsOn || p.dataset.pane !== curTab));
-  $("#machinePanel").classList.toggle("hidden", !none && !wsOn && curTab === "settings");   // Settings gets the room
+  $("#machinePanel").classList.toggle("hidden", !none && !wsOn && (curTab === "settings" || curTab === "models"));   // Settings and the 3D review get the room
   $("#wsView").classList.toggle("hidden", none || !wsOn || curTab === "reports");
   $("#wsReports").classList.toggle("hidden", none || !wsOn || curTab !== "reports");
   if (none || !wsOn) $("#wsContractForm").style.display = "none";
@@ -4727,9 +4812,81 @@ async function commitVgac(id, n) {
   const j = await post(`/api/items/${id}/commit_vgac`, {}); if (j && j.result) toast(j.result.charAt(0).toUpperCase() + j.result.slice(1) + ".");
 }
 async function sendBack(id) {
+  if ((S.items.find(i => i.id === id) || {}).art) return openNoteBox(id);
   const t = prompt("What must change? One finding per line; a new session gets these on the same tier (or the next tier after the set number of rounds).");
   if (t && t.trim()) await act(id, "send_back", t.trim());
 }
+// An art item is sent back from a note box instead of the prompt: the note, and one spot marked on a picture.
+let sb = null;                                  // {id, from, spot: {id, x, y} or null, urls}
+async function openNoteBox(id) {
+  const mine = sb = {id, from: document.activeElement, spot: null, urls: []};
+  $("#sbTitle").textContent = `Send #${id} back`;
+  $("#sbNote").value = ""; $("#sbPics").textContent = "";
+  $("#sbBox").style.display = "flex"; drawSpot(); $("#sbNote").focus();
+  const d = await fetch(q(`/api/rounds?item=${id}`)).then(r => r.ok ? r.json() : null).catch(() => null);
+  if (sb !== mine) return;
+  $("#sbHint").classList.toggle("hidden", !(d && d.current.length));
+  for (const p of d ? d.current : []) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "sbPic"; b.dataset.id = p.id; b.setAttribute("aria-label", `Mark a spot on ${p.name}`);
+    b.innerHTML = `<img alt="${esc(p.name)}">`;
+    $("#sbPics").appendChild(b);
+    fetch(shotUrl(repo, p.item, p.id)).then(r => r.ok ? r.blob() : Promise.reject()).then(x => {
+      if (sb !== mine) return;
+      const url = URL.createObjectURL(x); mine.urls.push(url); b.querySelector("img").src = url;
+    }).catch(() => b.remove());                 // a picture that cannot be shown cannot be marked
+  }
+}
+function drawSpot() {
+  $("#sbPics").querySelectorAll(".spotRing").forEach(x => x.remove());
+  const s = sb.spot, b = s && [...$("#sbPics").children].find(x => x.dataset.id === s.id);
+  if (b) b.insertAdjacentHTML("beforeend", `<i class="spotRing" style="left:${s.x}%;top:${s.y}%"></i>`);
+  $("#sbClear").classList.toggle("hidden", !b);
+  $("#sbSend").disabled = !$("#sbNote").value.trim() && !s;
+}
+function closeNoteBox() {
+  if (!sb) return;
+  const {id, from, urls} = sb; sb = null;
+  urls.forEach(u => URL.revokeObjectURL(u));
+  $("#sbBox").style.display = "none"; $("#sbPics").textContent = "";
+  const back = from && from.isConnected && from !== document.body ? from : document.querySelector(`[onclick="sendBack(${id})"]`) || $("#needsBtn");
+  back.focus();
+}
+$("#sbNote").oninput = () => drawSpot();
+$("#sbCancel").onclick = closeNoteBox;
+$("#sbClear").onclick = () => { sb.spot = null; drawSpot(); $("#sbNote").focus(); };
+$("#sbSend").onclick = async () => {
+  const mine = sb, text = $("#sbNote").value.trim();
+  $("#sbSend").disabled = true;
+  try { await post(`/api/items/${mine.id}/send_back`, {text, spot: mine.spot}); }
+  catch (e) { if (sb === mine) drawSpot(); return; }
+  if (sb === mine) closeNoteBox();
+};
+$("#sbPics").onclick = e => {
+  const b = e.target.closest(".sbPic");
+  if (!b) return;
+  if (!e.detail) {                              // from the keyboard: the middle, then the arrow keys move it
+    if (!sb.spot || sb.spot.id !== b.dataset.id) sb.spot = {id: b.dataset.id, x: 50, y: 50};
+  } else {
+    const r = b.querySelector("img").getBoundingClientRect(), at = (v, size) => Math.min(100, Math.max(0, Math.round(v / size * 1000) / 10));
+    sb.spot = {id: b.dataset.id, x: at(e.clientX - r.left, r.width), y: at(e.clientY - r.top, r.height)};
+  }
+  drawSpot();
+};
+$("#sbBox").addEventListener("keydown", e => {
+  e.stopPropagation();                          // the page's own shortcuts stay out of the box
+  if (e.key === "Escape") { e.preventDefault(); return closeNoteBox(); }
+  if (e.key === "Tab") {
+    const all = [...$("#sbBox").querySelectorAll("textarea, button")].filter(x => !x.disabled && x.offsetParent);
+    const at = all.indexOf(document.activeElement), next = at + (e.shiftKey ? -1 : 1);
+    e.preventDefault(); all[(next + all.length) % all.length].focus();
+    return;
+  }
+  const s = sb.spot, step = e.shiftKey ? 10 : 2, move = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]}[e.key];
+  if (!s || e.target.dataset.id !== s.id) return;
+  if (move) { e.preventDefault(); s.x = Math.min(100, Math.max(0, s.x + move[0])); s.y = Math.min(100, Math.max(0, s.y + move[1])); drawSpot(); }
+  else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); sb.spot = null; drawSpot(); }
+});
 async function setTier(id, tier) { document.activeElement.blur(); await act(id, "set_tier", tier); toast(`Item #${id} will run on the ${tier} tier.`); }
 async function kill(id) { if (confirm(`Stop session s${id}? Its item will be cancelled.`)) await post(`/api/sessions/${id}/kill`); }
 function openModal(title, text, editable) {
@@ -4792,6 +4949,36 @@ const shotSeen = new IntersectionObserver(es => es.forEach(en => {
   p.then(a => { b.querySelector("img").src = a; }, () => { shotThumbs.delete(url); b.classList.add("gone"); b.title = "This picture is no longer kept."; });
 }), {rootMargin: "200px"});
 const loadShots = root => root.querySelectorAll(".shot").forEach(b => shotSeen.observe(b));
+// The versions of an art item you sent back (aos/rounds.py), for its card and its row. Fetched when the stamp
+// changes; the page is drawn again when they arrive.
+const roundsData = {};
+function roundsHtml(id, stamp) {
+  const key = `${repo}:${id}`, have = roundsData[key];
+  if (!have || have.stamp !== stamp) {
+    roundsData[key] = {stamp, d: have && have.d};
+    fetch(q(`/api/rounds?item=${id}`)).then(r => r.ok ? r.json() : Promise.reject())
+      .then(d => { roundsData[key] = {stamp, d}; render(true); }).catch(() => delete roundsData[key]);
+  }
+  const d = roundsData[key] && roundsData[key].d;
+  return d && d.versions.length ? keptHtml(d) : "";
+}
+function keptHtml(d) {
+  const last = d.versions[d.versions.length - 1].n;
+  const pic = (p, item, label, mark) => `<button type="button" class="shot" data-item="${item}" data-id="${esc(p.id)}" data-label="${esc(label)}" data-meta="${esc(p.name)}"><span class="pic"><img alt="${esc(label)}">${mark ? `<i class="spotRing" style="left:${+mark.x}%;top:${+mark.y}%"></i>` : ""}</span><span>${esc(p.name)}</span></button>`;
+  // Four are shown; the viewer steps through the rest.
+  const some = (list, html) => list.map((p, k) => k < 4 ? html(p) : html(p).replace('class="shot"', 'class="shot hidden"')).join("")
+    + (list.length > 4 ? `<div class="muted">${list.length - 4} more: open one and step through.</div>` : "");
+  const column = v => {
+    const mark = v.spot, pics = [...v.pictures].sort((a, b) => (b.id === (mark && mark.id)) - (a.id === (mark && mark.id)));
+    return `<section class="ver"><h4>Version ${v.n} <span class="muted">${esc(when(v.at))}</span></h4><p class="vnote">Your note: ${esc(v.note || "(none)")}</p>`
+      + (pics.length ? some(pics, p => pic(p, "round", `Version ${v.n}`, mark && mark.id === p.id && mark)) : `<div class="muted">No picture was kept.</div>`)
+      + (v.skipped ? `<div class="warn">${v.skipped} picture(s) could not be kept.</div>` : "")
+      + (v.summary ? `<details><summary>What it reported</summary><div class="vnote">${esc(v.summary)}</div></details>` : "") + `</section>`;
+  };
+  const now = d.later ? `<section class="ver"><h4>Version ${last + 1} <span class="muted">now</span></h4>`
+    + (d.current.length ? some(d.current, p => pic(p, p.item, `Version ${last + 1}`)) : `<div class="muted">No picture yet.</div>`) + `</section>` : "";
+  return `<div class="kept"><div class="keptHead">You sent version ${last} back</div><div class="vers">${d.versions.map(column).join("")}${now}</div></div>`;
+}
 // The viewer. shotList is what Previous and Next step through; a screen of Current look also has its earlier
 // pictures ("past", newest first), shown as a strip under it.
 let shotList = [], shotAt = 0, shotFull = "", shotFrom = null, shotPast = 0;
@@ -4830,7 +5017,7 @@ document.addEventListener("click", e => {
   if (!b) return;
   if (b.closest("#shotStrip")) return openShot(shotAt, +b.dataset.past);
   // Previous and Next go through every picture of the log, gallery, card or panel it was opened from.
-  const all = [...(b.closest("#modalSteps, .need, #screens, .msg") || b.parentNode).querySelectorAll(".shot")];
+  const all = [...(b.closest(".kept, #modalSteps, .need, #screens, .msg") || b.parentNode).querySelectorAll(".shot")];
   shotList = all.map(x => {
     const scr = x.dataset.screen && screensData.screens.find(s => s.name === x.dataset.screen);
     return scr ? {name: screenName(scr.name), past: scr.shots.map(p => ({id: p.id, at: p.at, url: shotUrl(repo, "screen", p.id),
@@ -5638,6 +5825,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 refresh(); setInterval(poll, 2000);
 </script>
 <script src="/static/wizard.js"></script>
+<script src="/static/modelreview.js"></script>
+<script src="/static/lookboard.js"></script>
 <script>
 /* UI help only: section info icons and button tooltips. It reads and restores title attributes and
    adds data-tip text; it never calls the app's code and changes nothing the dashboard sends. */

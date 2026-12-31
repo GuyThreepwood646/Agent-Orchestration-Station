@@ -2,13 +2,21 @@
 
     blender -b --factory-startup --python-exit-code 1 -P aos/blender_review.py -- convert <in> <out.glb>
     blender -b --factory-startup --python-exit-code 1 -P aos/blender_review.py -- render <in> <out folder>
-        [--type character|hands|item] [--size 1024] [--crop-size 1024]
+        [--type character|hands|item|prop|building|vehicle|plant] [--size 1024] [--crop-size 1024] [--texture 1|0]
 
+    blender -b --factory-startup --python-exit-code 1 -P aos/blender_review.py -- peers <list.json> <out folder>
+
+peers:   one textured front three-quarter picture (0.png, 1.png, ...) of each file in the JSON list, all in the
+         same light from the same angle, each framed to fill its picture; heights.json names their heights in metres
+         (aos/consistency.py).
 convert: imports a mesh file (.fbx, .blend, .obj, .glb/.gltf, .dae, .ply, .stl) and exports it as GLB with its
          skeleton and named empties (sockets), for the geometry gate.
 render:  the standard review set, written into the out folder with manifest.json naming every file:
          - six neutral views on mid grey: front, back, left, right, front three-quarter, back three-quarter
            (orthographic, flat studio light, the asset framed whole, Workbench so no GPU or textures are needed)
+         - the same six views with the textures on (Workbench TEXTURE), under texture_views in the manifest, unless
+           --texture 0. The untextured views are kept: texture can hide bad geometry, and shape can hide bad texture,
+           so the critic sees both sets.
          - crops at full size (--crop-size, never shrunk): each hand and the face, framed on the hand and head bones
            when there is a skeleton, else on the hand or head end of the bounding box
          - a solid black silhouette on white, front view
@@ -32,7 +40,7 @@ def args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     if len(argv) < 3:
         raise SystemExit("usage: convert <in> <out.glb> | render <in> <out folder> [--type T] [--size N]")
-    opts = {"type": "character", "size": 1024, "crop-size": 1024}
+    opts = {"type": "character", "size": 1024, "crop-size": 1024, "texture": "1"}
     rest = argv[3:]
     for i in range(0, len(rest) - 1, 2):
         opts[rest[i].lstrip("-")] = rest[i + 1]
@@ -107,7 +115,7 @@ def bone_points():
     return out
 
 
-def setup(size, silhouette=False):
+def setup(size, silhouette=False, color="MATERIAL"):
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.render.resolution_x = scene.render.resolution_y = size
@@ -116,7 +124,7 @@ def setup(size, silhouette=False):
     scene.render.image_settings.file_format = "PNG"
     sh = scene.display.shading
     sh.light = "FLAT" if silhouette else "STUDIO"
-    sh.color_type = "SINGLE" if silhouette else "MATERIAL"
+    sh.color_type = "SINGLE" if silhouette else color
     sh.single_color = (0, 0, 0) if silhouette else (0.8, 0.8, 0.8)
     sh.show_shadows = False
     sh.show_cavity = not silhouette
@@ -186,6 +194,13 @@ def render(src, folder, opts):
     for name, (az, el) in VIEWS.items():
         aim(cam, centre, az, el, extent)
         man["views"][name] = shoot(os.path.join(folder, f"{name}.png"))
+    if opts.get("texture", "1") != "0":
+        setup(size, color="TEXTURE")
+        man["texture_views"] = {}
+        for name, (az, el) in VIEWS.items():
+            aim(cam, centre, az, el, extent)
+            man["texture_views"][name] = shoot(os.path.join(folder, f"texture-{name}.png"))
+        setup(size)                                          # the crops and silhouette stay untextured
     # Crops at full size, framed on the bones (or the ends of the bounding box).
     pts = bone_points()
     targets = {}
@@ -223,9 +238,30 @@ def render(src, folder, opts):
     print(f"rendered: {folder}")
 
 
+def peers(listing, folder, opts):
+    with open(listing, encoding="utf-8") as f:
+        sources = json.load(f)
+    os.makedirs(folder, exist_ok=True)
+    heights = []
+    for i, src in enumerate(sources):
+        import_any(src)                                      # a fresh scene each time
+        objs = meshes()
+        if not objs:
+            raise SystemExit(f"no mesh to render in {src}")
+        lo, hi = bounds(objs)
+        setup(512, color="TEXTURE")
+        aim(camera(), (lo + hi) / 2, *VIEWS["front_three_quarter"], (hi - lo).length * 0.9 or 1.0)    # the diagonal: no angle cuts it off
+        shoot(os.path.join(folder, f"{i}.png"))
+        heights.append(round((hi - lo).z, 3))
+    with open(os.path.join(folder, "heights.json"), "w", encoding="utf-8") as f:
+        json.dump(heights, f)
+
+
 def main():
     mode, src, out, opts = args()
-    if mode == "convert":
+    if mode == "peers":
+        peers(src, out, opts)
+    elif mode == "convert":
         convert(src, out)
     elif mode == "render":
         render(src, out, opts)

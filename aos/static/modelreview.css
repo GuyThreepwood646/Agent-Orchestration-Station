@@ -1,0 +1,38 @@
+/* The 3D review tab. Colours and spacing come from the dashboard's variables. */
+#mrBadge:not(:empty) { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }
+.mrSr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.mrGrid { display: grid; grid-template-columns: 220px minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+.mrGrid > section { min-width: 0; margin: 0; }
+.mrBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.mrStage { position: relative; }
+#mrCanvas { display: block; width: 100%; height: min(56vh, 620px); border-radius: var(--r); background: var(--sunk); touch-action: none; }
+.mrOver { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 6px 10px; border-radius: var(--r); background: var(--panel); border: 1px solid var(--line2); }
+.mrOver:empty { display: none; }
+#mrTags { position: absolute; inset: 0; pointer-events: none; }
+.mrTag { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: var(--r-sm); background: var(--panel); border: 1px solid var(--line2); font-size: 12px; font-weight: 600; }
+[data-split="row"] .mrTag + .mrTag { left: calc(50% + 8px); }
+[data-split="column"] .mrTag + .mrTag { top: calc(50% + 8px); }
+.mrItem { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; margin: 0 0 4px; text-align: left; font: inherit; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; overflow-wrap: anywhere; }
+.mrItem.on { background: var(--accent-soft); border-color: var(--accent); }
+.mrState { font-size: 12px; color: var(--muted); }
+.mrState.to_review { color: var(--accent); font-weight: 600; }
+.mrState.approve { color: var(--ok); }
+#mrList { max-height: 70vh; overflow-y: auto; }
+.mrField { display: flex; flex-direction: column; gap: 4px; }
+.mrSwatch { width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px solid var(--line2); cursor: pointer; }
+.mrSwatch.on { outline: 3px solid var(--accent); outline-offset: 1px; }
+.mrCritic { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
+@media (max-width: 1100px) {
+  .mrGrid { grid-template-columns: minmax(0, 1fr); }
+  #mrList { display: flex; gap: 6px; max-height: none; overflow-x: auto; }
+  #mrList .mrItem { flex: 0 0 auto; width: auto; max-width: 70vw; margin: 0; }
+}
+@media (max-width: 760px) {
+  #mrCanvas { height: 56vh; height: 56dvh; }
+  .mrItem, .mrState, .mrCritic { font-size: 14px; }
+}
+@media (pointer: coarse) {
+  .mrBar .b, .mrItem { min-height: 44px; }
+  .mrSwatch { width: 44px; height: 44px; }
+  #mrText { font-size: 16px; }
+}

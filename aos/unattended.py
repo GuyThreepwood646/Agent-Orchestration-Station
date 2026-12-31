@@ -13,7 +13,8 @@ import time
 
 ORPHAN_SECONDS = 120          # how long an item must look orphaned before it is acted on while AOS runs
 CHAT_ACTION_SECONDS = 1800    # an older suggestion may no longer fit the work: it stays a button
-AWAY_TYPES = ("plan", "retry", "answer", "approve_all", "merge")     # never cancel, pause or resume
+# never cancel, pause or resume
+AWAY_TYPES = ("plan", "retry", "answer", "approve_all", "merge", "note", "later", "reorder", "change", "send_back")
 
 
 class UnattendedMixin:
@@ -97,6 +98,8 @@ class UnattendedMixin:
             for a in m.get("actions") or []:
                 if a.get("status") != "pending" or a.get("type") not in kinds:
                     continue
+                if a.get("type") == "plan":
+                    self.mark_owner_plan(str(a.get("goal") or ""))     # your chat request, carried out for you
                 try:
                     with self._action_lock:
                         self._talk_action(m["ts"], a["id"], True, auto=True)

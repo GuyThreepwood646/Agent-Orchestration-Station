@@ -27,7 +27,7 @@ They live in `docs/look/concept/<asset>/` (or the art bible's folder). The build
 ## 3. Held items and props
 
 - Organic or detailed (a trowel with a worn handle, a watering can, a plant pot with moulding): VGAC `prop_rigid` from a concept picture. Then `bgame.py clean` (size and budget) and `bgame.py grip` (the `Grip` socket and handle radius).
-- Hard-surface, measured or modular (kit pieces, crates on a grid, collision): script it in bmesh with bevels and arrays.
+- Hard-surface, measured or modular (kit pieces, crates on a grid, collision): Bob when it is installed (`bob-kit-pieces.md`), else script it in bmesh with bevels and arrays.
 - Pivot at the base (or at the `Grip` for a hand tool, if the game asks). Real metres, facing Blender -Y.
 
 ## 4. Cleaning image-to-3D output

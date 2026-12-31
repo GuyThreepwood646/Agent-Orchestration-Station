@@ -8,6 +8,7 @@ import os
 import threading
 import time
 
+from .lookstage import LookMixin
 from .planlife import PlanLifeMixin
 from .wizlaunch import LaunchMixin
 
@@ -61,7 +62,7 @@ def _planform():
         return None
 
 
-class WizardMixin(PlanLifeMixin, LaunchMixin):
+class WizardMixin(LookMixin, PlanLifeMixin, LaunchMixin):
     # ---------------------------------------------------------------- record
     def wizard_record(self):
         """The wizard's record, or None for an ordinary project."""
@@ -101,7 +102,14 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
         ps = _planstages()
         if not ps or not w or not w.get("path"):
             return []
+        if w.get("art_only"):                      # the Look stage alone, on no game plan
+            row = ps.STAGES["look"]
+            return [dict(row, id="look", needs=(), writes=(ps.ART_BIBLE,), reads=(), refs=())]
         rows = ps.stage_rows(w["path"], w.get("depth") or "standard")
+        if w["path"] == "game" and w.get("depth") == "quick":     # the Look short form: the owner's to take or leave
+            row = ps.STAGES["look"]
+            rows = rows + [dict(row, id="look", needs=(), writes=(ps.ART_BIBLE,), reads=(ps.PRODUCT,), refs=(),
+                                extra=True)]
         # Readiness is a critic's reading and the fixes to it; without the critic there is nothing in it.
         return rows if self.cfg["planning"].get("critic", True) else [r for r in rows if r["id"] != "ready"]
 
@@ -135,6 +143,12 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
                 raise ValueError("topics must answer yes, no or unsure to the known questions")
             new["topics"] = dict(t)
         started = any(s.get("status") != "todo" for s in w["stages"].values())
+        if "art_only" in b:
+            if started and bool(b["art_only"]) != bool(w.get("art_only")):
+                raise ValueError("art only is chosen before planning starts")
+            if b["art_only"] and new["path"] != "game":
+                raise ValueError("art only is for a game")
+            new["art_only"] = bool(b["art_only"])
         if started and w["depth"] and DEPTHS.index(new["depth"]) < DEPTHS.index(w["depth"]):
             raise ValueError("the depth cannot be lowered once planning has started")
         if started and w["depth"] and new["depth"] != w["depth"]:
@@ -242,7 +256,10 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
 
     def wizard_stage(self, w):
         """The first stage not approved or skipped, or ""."""
-        ids = [r["id"] for r in self.wizard_stage_rows(w)] or list(w["stages"])
+        # A stage that may be left ("extra") is not where the plan stands until it is started.
+        ids = [r["id"] for r in self.wizard_stage_rows(w)
+               if not r.get("extra") or (w["stages"].get(r["id"]) or {}).get("status", "todo") != "todo"] \
+            or list(w["stages"])
         for sid in ids:
             if (w["stages"].get(sid) or {}).get("status", "todo") not in ("approved", "skipped"):
                 return sid
@@ -288,7 +305,8 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
         stages = [{"id": r["id"], "label": r["label"],
                    "status": (w["stages"].get(r["id"]) or {}).get("status", "todo"),
                    "open": sum(pf.progress(docs[p])["open"] for p in r["writes"] if p in docs) if pf else 0,
-                   "spend": float(spent.get(f"planning: {r['id']}") or 0), "optional": bool(r["optional"])} for r in rows]
+                   "spend": float(spent.get(f"planning: {r['id']}") or 0), "optional": bool(r["optional"]),
+                   "extra": bool(r.get("extra"))} for r in rows]
         record = (w or {}).get("epics") or {}
         text = docs.get("docs/planning/epics.md")
         epics = [dict(e, **record.get(e["id"], {})) for e in pf.epics(text)] if pf and text else \
@@ -437,6 +455,9 @@ class WizardMixin(PlanLifeMixin, LaunchMixin):
     def wizard_tick(self):
         """From the scheduler loop, every 10 s. The work of a state is its _wizard_tick_<state> method, added by
         the packages that have any; each must be safe to run twice."""
+        from . import pictures
+        pictures.tick(self)                     # waiting or interrupted picture jobs, wizard or not
+        self.vgac_lock_tick()                   # a locked look not yet in VGAC, wizard or not
         w = self.wizard_record()
         if not w or w["state"] not in ACTIVE:
             return

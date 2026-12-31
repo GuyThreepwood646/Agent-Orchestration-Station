@@ -16,6 +16,8 @@ import re
 import tempfile
 import time
 
+from . import gamefeel
+
 DOCS_FILE = "project_docs.json"
 GIVES = ("whole", "sections", "path")
 # kind: (what it is, the task types that get it, how they get it, whether work is judged against it)
@@ -30,6 +32,8 @@ KINDS = {
                      ("feature", "refactor", "design", "migration", "dependency", "build-config"), "sections", True),
     "decisions": ("choices already made", ("design", "refactor", "dependency"), "path", False),
     "story": ("the story, its world and its voice", ("copy", "creative-writing", "storyboard"), "sections", True),
+    "feel": ("measured timing and size targets for how actions and effects feel",
+             tuple(t for t in gamefeel.TYPES if t != "research"), "sections", True),
 }
 UI_GUIDE = "docs/ui-guide.md"
 
@@ -258,9 +262,14 @@ class ProjectDocsMixin:
                 if clean_path(self.cfg.data.get(k))}
 
     def project_docs(self):
-        """The entries that apply here: a Unity game's brief and bible are left to their own settings."""
+        """The entries that apply here: a Unity game's brief and bible are left to their own settings. A game that
+        has docs/feel/targets.md gets it listed without being asked."""
         game = self._game_docs()
-        return [d for d in self.project_docs_loaded()[0] if d["path"].lower() not in game]
+        out = [d for d in self.project_docs_loaded()[0] if d["path"].lower() not in game]
+        if (set(gamefeel.PACKS) & set(self.packs_active()) and all(d["path"].lower() != gamefeel.DOC for d in out)
+                and os.path.isfile(os.path.join(self.repo, *gamefeel.DOC.split("/")))):
+            out.append(entry({"path": gamefeel.DOC, "kind": "feel"}, []))
+        return out
 
     def _project_docs_save(self, items):
         save(self.project_docs_path(), items)
@@ -375,6 +384,8 @@ class ProjectDocsMixin:
 
         for doc in self.project_docs():
             mine, names = item["task_type"] in types_of(doc), named.get(doc["path"].lower())
+            if doc["kind"] == "feel":                    # by type, only the items about feel
+                mine = mine and gamefeel.is_feel(item.get("title"), item.get("description"))
             if not (mine or names) or (judge and not doc["judge"]):
                 continue
             text = self.project_doc_text(doc)

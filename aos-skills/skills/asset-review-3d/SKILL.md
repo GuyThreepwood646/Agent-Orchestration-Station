@@ -23,6 +23,7 @@ description: "Review of made 3D game assets: characters, first-person hands and 
 2. `look views <file> --type <type> --ref <reference> [--prev <previous best>]`: six grey views, full-size hand and face crops, silhouette, sheet, panel. For engine captures use the in-game view, `look crop` for hands and face (never shrunk), and the silhouette the capture test wrote.
 3. `look critic --views <folder> --type <type> --ref <reference> [--prev <previous best>] [--held] [--mesh <file>]`: blind look, defects first, counted checklist, pairwise comparison in both orders.
 4. Report the CRITIC line as printed, each defect with region, severity, evidence view and fix, and the decision.
+5. Outline overlay, for a VGAC asset with an input picture: `python -X utf8 scripts/front_overlay.py <review folder>/silhouette.png <out>/overlay.png --input docs/look/concept/<asset>/front.png`. It prints the IoU of the model's front silhouette against the input picture's, and saves the overlay (red model only, blue input only, purple both). Include the number and the overlay picture in your report as a warning only, never a fail. With no input picture it prints "no input picture": say so and move on.
 
 ## Traps
 - Vision models count fingers badly and forgive "stylised" primitives: trust the gate and the counted checklist, not a score.

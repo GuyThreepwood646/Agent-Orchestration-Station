@@ -268,8 +268,9 @@ class Tools:
         parts.append("End of output:\n" + full[-3000:])
         return "\n\n".join(p for p in parts if p)
 
-    def run(self, name, argv, cwd, timeout_s, fits):
-        """Run a tool call under its lock and reservation. Returns (exit code, output tail)."""
+    def run(self, name, argv, cwd, timeout_s, fits, tag=None):
+        """Run a tool call under its lock and reservation. Returns (exit code, output tail). A tag goes into the
+        run's environment as AOS_SESSION_TAG, so a run its caller lost (an app restart) can be found and ended."""
         t = self.spec(name)
         cmd, run_cwd = self.build(name, argv, cwd)
         # Exclusive means one run at a time per project folder (Unity locks its folder), so copies
@@ -297,6 +298,8 @@ class Tools:
                                 "res_cpu": need["cpu"], "res_ram": need["ram"], "res_vram": need["vram"],
                                 "gpu_index": gpu, "status": "running", "started": time.time(), "cwd": run_cwd}
             env = dict(os.environ)
+            if tag:
+                env["AOS_SESSION_TAG"] = tag
             if gpu is not None:
                 env["CUDA_VISIBLE_DEVICES"] = str(gpu)
             self.log("tools", f"{name}: {' '.join(cmd[1:])[:200]}")

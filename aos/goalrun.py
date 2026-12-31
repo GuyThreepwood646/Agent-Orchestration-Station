@@ -37,6 +37,8 @@ from .status import DELIVERED, FINAL_ITEM, MERGED, PROGRESSING, WAITS_ON_YOU, ga
 
 KV = "goal_run"
 ASIDE_KV = "goal_runs_aside"
+OWNER_KV = "owner_plan_goals"          # goals you gave yourself, until their plan is in: they start no goal run
+OFFER_KV = "goal_offers"                  # your plans that left work: asked whether to go on as a goal run
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
 MAX_PLAN_FAILURES = 3
 STUCK_GRACE = 300          # seconds past deadlock_minutes a done run waits for the watchdog to settle stuck work
@@ -696,16 +698,46 @@ class GoalRunMixin:
     def owner_plan(self, goal):
         """A goal you gave yourself (typed, sent, or a suggestion you clicked): it also ends the wait for people to
         play. A plan AOS starts by itself goes through plan() and leaves that wait alone."""
-        self.plan(goal)
+        self.mark_owner_plan(goal)
+        try:
+            self.plan(goal)
+        except ValueError:
+            self.orch_home()._drop_owner_plan(goal)
+            raise
         self.fun_wait_over()
+
+    def mark_owner_plan(self, goal):
+        """goal is your feedback: its plan starts, sets aside and switches no goal run and no epic. Kept in the
+        store, so a plan that waits (a held provider, a read-back, open questions) is still known as yours."""
+        home = self.orch_home()
+        home._drop_owner_plan(goal)
+        home.store.kv_set(OWNER_KV, json.dumps((home._owner_plans() + [goal])[-20:]))
+
+    def _owner_plans(self):
+        return json.loads(self.store.kv_get(OWNER_KV) or "[]")
+
+    def _drop_owner_plan(self, goal):
+        self.store.kv_set(OWNER_KV, json.dumps([g for g in self._owner_plans() if g != goal]))
 
     def fun_wait_over(self):
         self.orch_home().store.kv_set(FUN_WAIT_KV, "")
 
     def goal_run_after_plan(self, goal, data, made, floor, followup=None, floors=None, plan_id=""):
         """Called by _plan with the parsed reply, the items made and the newest item id before the plan.
-        Starts a run when a plan says its goal is not done, moves a running one on, or ends it."""
+        Starts a run when a plan says its goal is not done, moves a running one on, or ends it. A plan of your
+        own (owner_plan) only ever joins the running run."""
         self._idle_after_plan(goal, made)
+        asked = (followup or {}).get("goal") or goal          # answers to its questions are still your request
+        owner = asked in self._owner_plans()
+        if owner and (self.orchestrator_questions() or {}).get("base_goal") != asked:
+            self._drop_owner_plan(asked)                       # planned whole: no answers are still to come
+        if owner:
+            self._save_offers([o for o in self._offers() if o["goal"] != asked])     # this plan's word is newer
+        add = self.add_mark_of(asked)
+        if add:
+            if (self.orchestrator_questions() or {}).get("base_goal") != asked:
+                self.drop_add_mark(asked)
+            return self._add_after_plan(add, goal, data, made, plan_id, followup)
         self.wizard_planned(goal, plan_id, made, followup,
                             str((data.get("next") if isinstance(data.get("next"), dict) else {}).get("epic") or ""))
         nxt = self._settled_next(self.wizard_next(goal, data.get("next") if isinstance(data.get("next"), dict) else None,
@@ -750,6 +782,14 @@ class GoalRunMixin:
             return                  # the goal fits in this plan; a run in progress (if any) goes on after it
         if live and not run.get("single") and _epics_match(str(nxt.get("epic") or ""), str(run.get("epic") or "")):
             return self._fold_in(run, nxt, plan_id, data)
+        if owner:
+            # Feedback never starts or sets aside a goal run by itself, and never moves the chapter's epic: the
+            # items are ordinary queued work, and a card asks whether to go on.
+            self.log("orchestrator", "your request starts no goal run by itself; it asks you about what is left: "
+                                     f"{self._left(nxt)}")
+            self._watch_plan(goal, followup, plan_id, made)          # held until the card is answered
+            self._offer(asked, nxt, plan_id, floor, floors)
+            return
         old = run if live else None
         run = {"goal": goal, "epic": str(nxt.get("epic") or "").strip()[:120], "wave": 1, "floor": floor,
                "floors": floors or {},
@@ -771,6 +811,26 @@ class GoalRunMixin:
         self.log("orchestrator", f"goal run started: wave 1 planned with {len(made)} item(s); left after it: "
                                  f"{self._left(run)}. AOS plans the next wave once this one is merged")
         self._follow_epic(run["epic"])
+
+    def _add_after_plan(self, mark, goal, data, made, plan_id, followup):
+        """An addition joins its epic and, when that epic's run is going, the run. It never starts, offers or
+        sets aside a run, and opens no finished epic again."""
+        w = self.wizard_record()
+        eid = next((x["id"] for x in self.wizard_epics() if x["id"].upper() == mark["epic"].upper()), "") if w else ""
+        if eid:                             # also one not started yet: its plan is told of these (epic_added_part)
+            self.wizard_planned(goal, plan_id, made, followup, eid, add=True)
+        run = self.goal_run()
+        if made and run and run.get("state") in ("running", "planning") and not run.get("single") and (
+                self._run_is_epic(run, eid, w["epics"].get(eid) or {}) if eid else _epics_match(mark["epic"], str(run.get("epic") or ""))):
+            nxt = data.get("next") if isinstance(data.get("next"), dict) else None
+            if nxt and nxt.get("done") is False:
+                self._fold_in(run, nxt, plan_id, data)
+            elif plan_id and plan_id not in run.setdefault("plans", []):
+                run["plans"].append(plan_id)
+                self._save_run(run)
+        else:
+            self._watch_plan(goal, followup, plan_id, made)
+        self.add_landed(mark, made, eid or mark["epic"])
 
     def _fold_in(self, run, nxt, plan_id, data):
         """A plan for the running goal in other words (your change to it, its epic planned again, or a request
@@ -797,6 +857,73 @@ class GoalRunMixin:
         name = run.get("epic") or " ".join(run["goal"].split())[:80]
         self.log("orchestrator", f"the request joins the goal run for {name}; the run's goal stays. Left: "
                                  f"{self._left(run) or 'not listed'}")
+
+    # ------------------------------------------------------------------ your plan left work: go on or not
+    def _offers(self):
+        return json.loads(self.store.kv_get(OFFER_KV) or "[]")
+
+    def _save_offers(self, offers):
+        self.store.kv_set(OFFER_KV, json.dumps(offers[-10:]))
+
+    def _offer(self, goal, nxt, plan_id, floor, floors):
+        named = self._plan_jira or {}
+        self._save_offers(self._offers() + [{"goal": goal, "nxt": nxt, "plan": plan_id, "floor": floor,
+                                             "floors": floors or {}, "tickets": named.get("tickets") or [],
+                                             "ts": time.time()}])
+
+    def _run_in_the_way(self):
+        """The goal run that holds the place (going, planning or stopped and not dismissed), or None."""
+        run = self.goal_run()
+        return run if run and run.get("state") not in ("done", "unmet") else None
+
+    def _offer_cards(self):
+        out = []
+        now = self._run_in_the_way()
+        for o in self._offers():
+            left = self._left(o["nxt"]) or "not listed"
+            text = f"Your goal has work left: {' '.join(o['goal'].split())[:120]}. The plan listed as left: {left}."
+            if now:
+                name = now.get("epic") or " ".join(now["goal"].split())[:80]
+                text += (f" The goal run for {name} is {'stopped and waits for you' if now['state'] == 'stopped' else 'going'}"
+                         ", so this one would start after it.")
+            out.append({"who": "orchestrator: goal run", "key": f"go{o['ts']}", "kind": "goal_offer",
+                        "check": str(o["ts"]), "ts": o["ts"], "text": text,
+                        "go": "Continue after that goal run" if now else "Continue as a goal run"})
+        return out
+
+    def _offer_answer(self, action, key):
+        """continue_offer: your goal goes on as a goal run of its own, now or once the run in the way is over.
+        drop_offer: what was planned is all. Neither touches another run or the chapter."""
+        with self._check_lock:
+            offers = self._offers()
+            o = next((o for o in offers if str(o["ts"]) == str(key)), None)
+            if not o:
+                raise ValueError("that offer no longer waits for you")
+            self._save_offers([x for x in offers if x is not o])
+            recs = self._checks()                          # the held check of this plan: the answer settles it
+            for k in [k for k, r in recs.items() if o["plan"] and o["plan"] in (r.get("plans") or [])]:
+                del recs[k]
+            self._save_checks(recs)
+            if action == "drop_offer":
+                if o["plan"]:
+                    self.store.kv_set(f"goal_accepted:{o['plan']}", "1")
+                self.log("orchestrator", "you said that is enough; what the plan listed as left is not planned")
+                return
+            run = {"goal": o["goal"], "epic": "", "single": True, "wave": 1, "floor": o["floor"],
+                   "floors": o["floors"], "state": "running", "pending": "", "started": o["ts"], "stalls": 0,
+                   "failures": 0, "retry_at": 0, "why": "", "done": False,
+                   "goal_file": os.path.join(self.cfg.dir, GOAL_FILE), "plans": [o["plan"]] if o["plan"] else []}
+            self._take_next(run, o["nxt"])                 # single, with no epic: it can never move the chapter
+            if o["tickets"]:
+                run["tickets"] = o["tickets"]
+            if self._run_in_the_way():
+                run.update(wanted=True, ended=o["ts"], why="it waits for the goal run that is going")
+                self._save_aside(self._aside() + [run])    # _aside_tick starts it once the place is free
+                self.log("orchestrator", "your goal carries on as a goal run once the one going is over")
+                return
+            self._save_run(run)
+            self._write_goal_file(run)
+            self.log("orchestrator", f"goal run started from your goal; left: {self._left(run)}")
 
     # ------------------------------------------------------------------ a run another goal took the place of
     def _aside(self):
@@ -1956,6 +2083,8 @@ class GoalRunMixin:
 
     def _check_step(self, key, rec):
         """One record's next step. False once it is finished with."""
+        if rec["state"] == "wait" and {o["plan"] for o in self._offers()} & set(rec.get("plans") or []):
+            return True                     # its card asks whether to go on: the answer comes first
         run = self.goal_run()
         mine = bool(run and rec.get("run") and run.get("started") == rec["run"])
         if rec["state"] != "card" and set(rec.get("plans") or []) & self._owner_held_plans():
@@ -2184,7 +2313,11 @@ class GoalRunMixin:
     def goal_run_action(self, action, check=None):
         """stop: end the run where it is. resume: carry a stopped run on (limits count again from now).
         dismiss: clear a finished or stopped run's Needs you entry. another and accept answer the goal check's
-        card (check: its key). carry_aside and drop_aside answer the card of a run that was set aside."""
+        card (check: its key). carry_aside and drop_aside answer the card of a run that was set aside,
+        continue_offer and drop_offer the card of your plan that left work."""
+        if action in ("continue_offer", "drop_offer"):
+            self._offer_answer(action, check)
+            return self.goal_run_view()
         if action in ("carry_aside", "drop_aside"):
             self._aside_answer(action, check)
             return self.goal_run_view()
@@ -2245,6 +2378,7 @@ class GoalRunMixin:
             out.append({"who": "orchestrator: next work", "key": f"idle{int(st['stopped'])}", "kind": "idle_stopped",
                         "ts": st["stopped"], "text": f"Nothing is left to do: the queue is empty and {st['tries']} plan(s) "
                         "in a row for the project's next work queued nothing. Plan a goal to carry on."})
+        out += self._offer_cards()
         for key, rec in self._checks().items():
             if rec["state"] != "card":
                 continue

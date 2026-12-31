@@ -10,7 +10,7 @@ recommendation is safe, one with a made-up quote is not.
 What cannot be undone is not the adviser's to say: that comes from code (see advice.py)."""
 import hashlib, json, os, re, secrets, shutil, threading, time, traceback
 
-from . import advice, git_ops, planstages, providers
+from . import advice, git_ops, pickq, planstages, providers
 from .hardware import Hardware
 
 TIMEOUT_MINUTES, MAX_TURNS, TRIES = 10, 30, 2
@@ -460,6 +460,10 @@ class AdviserMixin:
             opts = advice.options(c)
             if not opts:                            # a card may have options of another kind of its own
                 continue
+            try:                                    # pictures of a picture question, whether or not advice is on
+                opts = pickq.attach(self, c, opts)
+            except Exception:                       # noqa: BLE001  (a card must not fail over its pictures)
+                self.log("error", "picture question: " + traceback.format_exc(limit=2))
             # seen: a mark of what the card showed; a press on a card that says something else by now is refused
             c.update(options=opts, seen=_hash({k: v for k, v in c.items() if k not in _OWN}, opts)[:16])
             if not on:

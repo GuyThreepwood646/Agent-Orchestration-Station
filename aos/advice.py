@@ -20,6 +20,7 @@ KINDS = {
     "wizard_drift": (DECISION, "whether a change to a plan document should stay is in its diff and who made it"),
     "wizard_matter": (DECISION, "whether an assumption holds, or still applies, is in the plan and the build"),
     "goal_aside": (DECISION, "what is left of the goal, and whether another goal covers it, is in the records"),
+    "goal_offer": (DECISION, "whether the listed work is still wanted is in the goal and the plan"),
     "goal_unmet": (DECISION, "what is missing is in the goal check's report"),
     "goal_run": (DECISION, "why the run stopped, and whether going on would help, is in its waves"),
     "item_question": (DECISION, "the code and the plan bear on most questions an agent asks"),
@@ -129,7 +130,7 @@ _FIXED = {
                      ("restore", "Put the approved one back", "The change is taken out of the document.",
                       lambda e, c: e.wizard_epic(c["path"], "restore"))],
 }
-_LOSES = {("wizard_affected", "hold"): "The items named above are cancelled and planned again.",
+_LOSES = {("wizard_affected", "apply_all"): "The items under Replace are cancelled and new ones made.",
           ("wizard_matter", "drop"): "It is not asked again."}
 _MATTER = {"assume": "assumed", "drop": "dropped"}
 
@@ -185,11 +186,14 @@ def _options(card):
         return [(f"answer{n}", a, "", _answer_plan(a)) for n, a in enumerate(_asked(card), 1)]
     if kind == "wizard_affected":
         return [(a["id"], a["label"], _LOSES.get((kind, a["id"]), ""),
-                 lambda e, c, a=a["id"]: e.wizard_epic(c["epic"] if a == "hold" else "affected", a)) for a in card.get("acts") or []]
+                 lambda e, c, a=a["id"]: e.wizard_epic("affected", a)) for a in card.get("acts") or []]
     if kind == "wizard_matter":
         return [(a["id"], a["label"], _LOSES.get((kind, a["id"]), ""),
                  lambda e, c, a=a["id"]: e.matter_later(c["matter"]) if a == "later" else e.matter_set(c["matter"], _MATTER[a]))
                 for a in card.get("acts") or []]
+    if kind == "goal_offer":
+        return [("continue", card.get("go") or "Continue as a goal run", "", _goal("continue_offer")),
+                ("enough", "No, that is enough", "What the plan listed as left is not planned.", _goal("drop_offer"))]
     out = _FIXED.get(kind, [])
     if kind == "blocked_dependency" and not card.get("dead"):
         out = [o for o in out if o[0] != "retry"]

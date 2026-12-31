@@ -892,11 +892,28 @@ means plan. Otherwise suggest an action only when it is clearly needed. Kinds:
 - {{"type": "approve_all"}}: approve every proposed item
 - {{"type": "merge"}}: merge and test the ready work now
 - {{"type": "pause"}} or {{"type": "resume"}}: stop or restart starting new sessions
+- {{"type": "note", "text": "..."}}: for "adjust": add the note to those queued items' briefs
+- {{"type": "later", "text": "..."}}: for "later": keep it as a matter due at that epic
+- {{"type": "reorder"}}: for "adjust" that changes the order: list in "feedback" items the queued items of one
+  epic in the order wanted
+- {{"type": "change"}}: for "direction": open the change stage with the user's words
+Each kind of "feedback" below offers only its own: "fix" retry and answer (AOS itself offers to send back work
+in review or reported), "adjust" note and reorder, "later" later, "add" plan, "direction" change.
 
 Reply with ONLY a JSON object, no code fence, with "reply" first (it is shown while you write it).
 "actions" lists zero or more of the kinds above, for example:
 {{"reply": "Nothing is queued now. Pausing is ready below, so nothing new starts until you resume.",
- "actions": [{{"type": "pause"}}]}}
+ "actions": [{{"type": "pause"}}], "feedback": {{"kind": "none", "items": [], "epic": "", "summary": ""}}}}
+
+"feedback" says what their message was, as {{"kind", "items", "epic", "summary"}}: items is a list of item
+ids, epic an epic id like "E2" or "", summary one line. Kinds:
+- "fix": something is wrong in work that is running, in review or reported (items: those)
+- "adjust": change or reorder work that is queued or proposed (items: those)
+- "add": new work (epic: the epic it belongs to, when the plan has epics)
+- "later": wanted, but after what is planned now
+- "direction": changes what the plan or an epic is for, its scope or the order of epics
+- "answer": answers your open planning questions; only when you have some
+- "none": a question, a status check, a control command (pause, retry, cancel) or anything else
 """
 
 TALK_STATE = """## Now ({now})
@@ -945,7 +962,8 @@ Actions AOS carries out by itself, without a click: {by_itself}.
 ## Their latest message
 {message}
 
-Reply with ONLY a JSON object, as before: {{"reply": "...", "actions": [...]}}
+Reply with ONLY a JSON object, as before: {{"reply": "...", "actions": [...], "feedback": {{"kind": "fix, adjust,
+add, later, direction, answer or none", "items": [], "epic": "", "summary": ""}}}}
 """
 
 OPTIMIZE_BRIEF = """You are AOS's optimization analyst. The user pressed "Draw inferences and suggest

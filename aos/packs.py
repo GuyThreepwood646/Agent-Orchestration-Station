@@ -165,7 +165,7 @@ PACKS = {
         "label": "3D art (Blender, VGAC)",
         "about": "Real 3D models: concept references, VGAC-made characters, creatures and props, Blender clean-up, "
                  "rigs, first-person arms and grips. Adds the Blender and VGAC settings.",
-        "types": ["asset-3d", "vgac"],
+        "types": ["asset-3d", "vgac", "art-2d"],
         # comfyui-game-art draws the concept references (a skill installed for the user, not bundled).
         "skills": {"vgac": ["vgac-unity-assets"], "asset-3d": ["blender-game-assets", "comfyui-game-art"],
                    # 3D characters, hands and held items: the geometry gate, the review set and the critic.

@@ -3,7 +3,9 @@ engine is looked up and handle after. Both return (status, body), or None for a 
 
 A route whose engine method does not exist yet answers 501: the package that builds the method (under the name
 used here) needs no change to this file."""
-from . import newproject
+import base64
+
+from . import newproject, pictures
 
 NOT_YET = (501, {"error": "this part of New project is not built yet"})
 
@@ -44,10 +46,22 @@ def handle(eng, method, path, query, body):
             return 200, eng.wizard_plan_view()
         if path == "/api/plan/stage":
             return _call(eng, "planner_view", query.get("id", ""))
+        if path == "/api/plan/look":
+            return 200, eng.look_view()
+        if path == "/api/plan/pictures":
+            return 200, pictures.view(eng, query.get("stage", ""))
+        if path == "/api/plan/pictures/image":
+            return 200, pictures.data_url(eng, query.get("id", ""))
+        if path == "/api/feedback":
+            return 200, eng.feedback_list()
         return None
     if not path.startswith("/api/plan/"):
         return None
     what = path[len("/api/plan/"):]
+    if what.startswith("pictures"):             # also for a project without a wizard record
+        return _pictures(eng, what, body or {})
+    if what == "look":
+        return 200, eng.look_action(body or {})
     if what not in ("basics", "send", "stop", "approve", "skip", "reopen", "matter", "launch", "epic", "change",
                     "state"):
         return None
@@ -82,6 +96,20 @@ def handle(eng, method, path, query, body):
         return _call(eng, "wizard_epic", b.get("id"), b.get("action"), b.get("lessons", ""))
     status, sid = _call(eng, "wizard_change", b.get("text", ""))
     return (status, {"sid": sid}) if status == 200 else (status, sid)
+
+
+def _pictures(eng, what, b):
+    if what == "pictures":
+        return 200, pictures.add(eng, b.get("stage"), b.get("request"), b.get("prefix", ""), b.get("avoid") or ())
+    if what == "pictures/upload":
+        try:
+            data = base64.b64decode(str(b.get("data") or "").split(",")[-1], validate=True)
+        except ValueError:
+            raise ValueError("the picture did not arrive whole; upload it again") from None
+        return 200, pictures.upload(eng, b.get("stage"), b.get("subject"), data, b.get("id"))
+    if what == "pictures/retry":
+        return 200, pictures.retry(eng, b.get("id"))
+    return None
 
 
 def _matter(eng, b):

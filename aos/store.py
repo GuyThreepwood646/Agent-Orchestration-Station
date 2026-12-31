@@ -150,6 +150,14 @@ CREATE TABLE IF NOT EXISTS recommendations (
   sid INTEGER, model TEXT NOT NULL DEFAULT '', made REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
   chosen TEXT NOT NULL DEFAULT '', chosen_by TEXT NOT NULL DEFAULT '', chosen_at REAL, UNIQUE(card_key, facts)
 );
+-- One row per owner chat message the orchestrator answered (aos/feedback.py). kind: fix, adjust, add, later,
+-- direction, answer or none. items: the ids it is about (JSON). dropped: buttons not offered because the kind did
+-- not fit. landed: where it ended up (empty until the landing actions exist). chat_ts: the reply in the chat.
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, chat_ts REAL, source TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL, kind TEXT NOT NULL, items TEXT NOT NULL DEFAULT '[]', epic TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '', dropped TEXT NOT NULL DEFAULT '', landed TEXT NOT NULL DEFAULT ''
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
