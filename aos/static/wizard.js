@@ -198,6 +198,30 @@ function wzDocsHtml(d) {
   }).join("");
 }
 
+/* ---- The Look stage of a game: all of it happens on the look board (lookboard.js), so its screen holds only
+   where the board stands and the one button that opens it, never a second coach chat. ---- */
+function wzLookHtml(d) {
+  const look = d.look || {}, g = look.guide, st = d.status || "todo";
+  const done = st === "approved" || st === "skipped";
+  const where = st === "approved" ? "The look is locked." : st === "skipped" ? "This stage was skipped."
+    : st === "todo" ? "Not started. The look board takes you through it one step at a time, starting with reference pictures."
+      : g ? `Step ${g.n} of ${g.of}: ${g.label}` : "";
+  let h = `<section class="wzLookStage"><h2>Look</h2><p class="wzLookWhere" role="status">${esc(where)}</p>`
+    + ((look.lines || []).length && !done && st !== "todo" ? `<div class="wzLook">${look.lines.map(x => `<div>${esc(x)}</div>`).join("")}</div>` : "")
+    + `<div class="wzRow">`;
+  if (st === "approved" || st === "skipped") h += wzBtn("Reopen", "reopen", {stage: d.id}) + (st === "approved" ? `<button type="button" class="b" data-lbopen>See the look board</button>` : "");
+  else h += `<button type="button" class="b primary" data-lbopen>${st === "todo" ? "Start: open the look board" : "Open the look board"}</button>`
+    + (d.optional ? wzBtn("Skip this stage", "skip", {stage: d.id}) : "");
+  h += `</div>`;
+  const docs = d.docs || [];
+  if (docs.length) h += `<details class="wzLookDocs"><summary>Drafts the coach wrote (${docs.length})</summary>${wzDocsHtml(d)}</details>`;
+  return h + `</section>`;
+}
+function wzLookDraw(d, main) {
+  if (WZ.built !== "lookstage") { WZ.built = "lookstage"; main._html = null; main.innerHTML = `<div id="wzLookBox"></div>`; }
+  setHTML("#wzLookBox", wzLookHtml(d));
+}
+
 /* ---- Plan tab and launch ---- */
 function wzStripHtml(p, view) {
   const item = (v, label, sub) => `<button type="button" class="b${view === v ? " primary" : ""}" data-wz="view" data-view="${esc(v)}"`
@@ -440,6 +464,7 @@ function wzDraw() {
   if (wzIsStage(view)) {
     const d = WZ.stage;
     if (!d) return;
+    if (d.board) return wzLookDraw(d, main);
     if (WZ.built !== view) {
       WZ.built = view; main._html = null;
       main.innerHTML = `<div class="wzStage"><section><h2>Conversation</h2><div id="wzTurns"></div><div id="wzBar"></div>

@@ -21,6 +21,7 @@
     --r-sm: 6px; --r: 8px; --r-card: 12px;
     --shadow: 0 1px 2px rgba(0,0,0,.04);
     --shadow-float: 0 12px 32px rgba(0,0,0,.12), 0 2px 6px rgba(0,0,0,.06);
+    --tip-bg: #ffffff; --tip-ink: #18181a; --tip-line: #c2c2be; --tip-edge: rgba(24,24,26,.08); --tip-arrow: #f5f5f4;
     --c1: #c98516; --c2: #2f74d0; --c3: #12937a; --c4: #d4573f; --c5: #c9507f; --c6: #7b61d1; --c7: #66788a;
   }
   @media (prefers-color-scheme: dark) {
@@ -33,6 +34,7 @@
       --chip: #222225;
       --shadow: none;
       --shadow-float: 0 16px 40px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.3);
+      --tip-bg: #28282b; --tip-ink: #ececec; --tip-line: #58585e; --tip-edge: rgba(255,255,255,.09); --tip-arrow: #313134;
       --c1: #eaa53c; --c2: #5b9bea; --c3: #3fbfa0; --c4: #e8705a; --c5: #e07aa8; --c6: #9d86e8; --c7: #8a9aa6;
     }
   }
@@ -536,6 +538,7 @@
   #voiceBadgeMsg { overflow-wrap: anywhere; }
   @keyframes vbPulse { 0%,100% { opacity: 0.35; } 50% { opacity: 1; } }
   #playLight { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-weight: 600; }
+  #playLight[hidden] { display: none; }
   #playLight::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--bad); animation: vbPulse 1.2s infinite; }
   #playList .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 4px 0; }
   #statusBars > div { display: none; padding: 8px 24px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
@@ -556,8 +559,16 @@
     -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E") center / contain no-repeat;
             mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E") center / contain no-repeat; }
   .info:hover, .info:focus-visible, .info.open { color: var(--accent); }
-  #tipLayer { position: fixed; z-index: 100; max-width: 380px; padding: 8px 12px; border-radius: var(--r); background: var(--ink); color: var(--panel); font-size: 13px; font-weight: 400; line-height: 1.5; letter-spacing: 0; text-transform: none; white-space: normal; pointer-events: none; box-shadow: var(--shadow-float); opacity: 0; transform: translateY(-4px); transition: opacity .16s var(--ease), transform .16s var(--ease); }
-  #tipLayer.on { opacity: 1; transform: none; }
+  /* The tip is a card with a grey border and a small pointer to what it describes: graphite in the dark theme,
+     white in the light one. Its fill shades softly into the border (--tip-edge). It grows out of
+     that pointer; --ax is where the pointer sits along the card, and .up means the card is above its target. */
+  #tipLayer { position: fixed; z-index: 100; max-width: 340px; padding: 8px 12px; border-radius: 10px; background: var(--tip-bg); color: var(--tip-ink); border: 1px solid var(--tip-line); font-size: 13px; font-weight: 400; line-height: 20px; letter-spacing: 0; text-transform: none; white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; pointer-events: none; box-shadow: inset 0 0 12px var(--tip-edge), var(--shadow-float); opacity: 0; transform: translateY(-4px) scale(.97); transform-origin: var(--ax, 50%) 0; transition: opacity .12s var(--ease), transform .12s var(--ease); }
+  #tipLayer::before { content: ""; position: absolute; left: var(--ax, 50%); top: -5px; width: 8px; height: 8px; margin-left: -4px; background: var(--tip-arrow); border: 1px solid var(--tip-line); border-right: none; border-bottom: none; border-top-left-radius: 2px; transform: rotate(45deg); }
+  #tipLayer.up { transform: translateY(4px) scale(.97); transform-origin: var(--ax, 50%) 100%; }
+  #tipLayer.up::before { top: auto; bottom: -5px; transform: rotate(225deg); }
+  #tipLayer.on { opacity: 1; transform: none; transition-duration: .18s; }
+  #tipLayer.mono { font-family: var(--mono); font-size: 12px; }
+  @media (prefers-reduced-motion: reduce) { #tipLayer, #tipLayer.up { transform: none; transition: opacity .12s linear; } }
   @media (max-width: 760px) {
     header { padding: 12px 16px; }
     main { padding: 16px 16px 48px; }
@@ -950,7 +961,7 @@
     </section>
     <section id="playPanel" style="display:none">
       <h2 class="fold" data-fold="playtests" data-remember="1" title="Show or hide"><span class="arrow"></span> Voice playtests <span class="info" tabindex="0" role="img" aria-label="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder and never deletes it by itself. Make report turns the speech into text on this PC, takes a picture of the window just before each sentence if you recorded one, and lists your findings with the time and your exact words. They become open findings for the next plan." data-tip="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder and never deletes it by itself. Make report turns the speech into text on this PC, takes a picture of the window just before each sentence if you recorded one, and lists your findings with the time and your exact words. They become open findings for the next plan."></span> <span id="playCount" class="sub"></span></h2>
-      <div id="playBody">
+      <div id="playtestsBody">
         <div class="sc" style="flex-wrap:wrap;gap:8px;align-items:center"><button class="b" id="playRec">Record while I play</button>
           <label><input type="checkbox" id="playScreen" checked> Also record one game window</label>
           <span id="playLight" hidden>Recording 0:00</span></div>
@@ -3139,7 +3150,7 @@ async function sttRender() {
   if (st.installing) sttRender._h = setTimeout(sttRender, 3000);
 }
 $("#sttInstall").onclick = async () => {
-  if (!confirm("Download and install speech to text for voice playtests? About 2 GB, into this AOS folder. It can take 5 to 15 minutes.")) return;
+  if (!confirm("Download and install speech to text for voice playtests? About 1 GB, into this AOS folder. It can take a few minutes.")) return;
   await post("/api/playtests/install"); sttRender();
 };
 const playLen = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -5400,7 +5411,10 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 });
 $("#modelsRefresh").onclick = async () => { toast("Asking each CLI for its models..."); await loadModels(true); toast("Model lists updated."); };
 $("#repoSel").onchange = e => e.target.value.startsWith("ws:") ? switchWorkspace(e.target.value.slice(3)) : switchRepo(e.target.value);
-$("#repoBtn").onclick = () => { panelForced = !panelForced; renderRepos(); };
+$("#repoBtn").onclick = () => {
+  panelForced = !panelForced; renderRepos();
+  if (panelForced && PHONE.matches) $("#repoPanel").scrollIntoView({block: "start"});   // on a phone it opens below the tall header
+};
 $("#wsOpenBtn").onclick = () => openWorkspace($("#wsPath").value);
 $("#wsNewBtn").onclick = () => $("#wsNewForm").classList.toggle("hidden");
 $("#wsAddMember").onclick = addWsMemberRow;
@@ -6050,23 +6064,45 @@ refresh(); setInterval(poll, 2000);
   const layer = document.createElement("div");
   layer.id = "tipLayer"; layer.setAttribute("role", "tooltip");
   document.body.appendChild(layer);
-  let cur = null, timer = 0;
+  let cur = null, timer = 0, lastShown = 0;
+  /* Text the page cut short with an ellipsis: the tip shows all of it. */
+  const isCut = el => el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === "ellipsis";
+  const fullText = el => {
+    if (!isCut(el)) return "";
+    const t = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    return t.length > 600 ? t.slice(0, 597) + "..." : t;
+  };
+  const cutEl = n => {
+    for (let i = 0; n && n.nodeType === 1 && i < 4; i++, n = n.parentElement) {
+      if (isCut(n)) return n;
+      if (n.matches("td, th")) break;
+    }
+    return null;
+  };
   const label = el => {
     if (el.dataset.tip) return el.dataset.tip;
     const t = el.getAttribute("title");
     if (t) return t;
     if (el.matches("button, nav button")) {
       const txt = el.textContent.replace(/\s*\(\d+\)\s*$/, "").trim();
-      return TIPS[txt] || "";
+      if (TIPS[txt]) return TIPS[txt];
     }
-    return "";
+    return fullText(el);
   };
-  const target = n => n && n.closest ? n.closest(".info, [title], button, [data-tip]") : null;
+  const target = n => {
+    if (!n || !n.closest) return null;
+    const t = n.closest(".info, [title], button, [data-tip]");
+    return t && label(t) ? t : cutEl(n) || t;
+  };
   function place(el) {
     const r = el.getBoundingClientRect(), w = layer.offsetWidth, h = layer.offsetHeight;
-    let x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
-    let y = r.bottom + 8;
-    if (y + h > innerHeight - 8) y = Math.max(8, r.top - h - 8);
+    const mid = r.left + r.width / 2;
+    const x = Math.min(Math.max(8, mid - w / 2), innerWidth - w - 8);
+    let y = r.bottom + 10;
+    const up = y + h > innerHeight - 8;
+    if (up) y = Math.max(8, r.top - h - 10);
+    layer.classList.toggle("up", up);
+    layer.style.setProperty("--ax", Math.min(Math.max(14, mid - x), w - 14) + "px");
     layer.style.left = x + "px"; layer.style.top = y + "px";
   }
   function show(el, now) {
@@ -6076,11 +6112,13 @@ refresh(); setInterval(poll, 2000);
     cur = el;
     const t = el.getAttribute("title");
     if (t) { el.dataset.tipTitle = t; el.removeAttribute("title"); }   /* hide the browser's own tooltip */
+    const mono = !el.dataset.tip && !t && text === fullText(el) && /mono|consolas/i.test(getComputedStyle(el).fontFamily);
+    /* The first tip waits a moment; moving on to the next thing straight after shows its tip at once. */
     timer = setTimeout(() => {
-      layer.textContent = text; place(el); layer.classList.add("on");
+      layer.textContent = text; layer.classList.toggle("mono", mono); place(el); layer.classList.add("on");
       if (matchMedia("(hover: none)").matches) timer = setTimeout(hide, Math.max(4000, text.length * 80));   // no pointer to move away: a tip fades by itself
       if (el.classList.contains("info")) el.classList.add("open");
-    }, now ? 0 : 350);
+    }, now || performance.now() - lastShown < 500 ? 0 : 350);
   }
   function hide() {
     clearTimeout(timer);
@@ -6090,6 +6128,7 @@ refresh(); setInterval(poll, 2000);
       delete cur.dataset.tipTitle;
     }
     cur.classList.remove("open");
+    if (layer.classList.contains("on")) lastShown = performance.now();
     layer.classList.remove("on");
     cur = null;
   }

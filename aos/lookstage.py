@@ -3,7 +3,9 @@ critic that reads each direction, the owner's choices and the lock. The stage's 
 (aos/planner.py); the pictures are aos/pictures.py's jobs; the record is aos/stylerecord.py's.
 
 The board is the stage's entry "board" in the wizard record:
-  {step: words|choose|refine|test, record: {base style record}, named: [{name, take, ignore}],
+  {step: refs|styles|words|choose|refine|test|questions|lock (the guided steps; a new board starts at refs, and
+   nothing is drawn while it is at refs or styles), reached: the furthest step so far,
+   styles: {picked: [art style ids], for_me, proposed, why} (the owner's art styles, ART_STYLES), record: {base style record}, named: [{name, take, ignore}],
    directions: {key: {title, record, pics: {subject: {ids, current}}, critique}}, test: {subject: {ids, current}},
    chosen, proposal, changes: {picture id: what changed}, rejected, pending: [picture requests], flags,
    refs: [{id, take, ignore}] (the owner's reference pictures, kept in .aos/look/pictures until the lock),
@@ -30,10 +32,52 @@ SEVEN = FOUR + ("creature", "wide_scene", "menu")
 SEEDS = {"hero": 1101, "creature": 1102, "prop": 1103, "building": 1104, "wide_scene": 1105, "game_view": 1106,
          "menu": 1107}
 SIZES = {s: [1344, 768] if s in ("game_view", "wide_scene", "menu") else [1024, 1024] for s in SEVEN}
-STEPS = ("words", "choose", "refine", "test")
+STEPS = ("refs", "styles", "words", "choose", "refine", "test", "questions", "lock")
+HELD = ("refs", "styles")               # the steps before any picture is drawn
+# The art styles the owner picks from. The first six are VGAC's looks; the rest are common game looks VGAC has no
+# preset for, made with the nearest one. "words" lead every picture request of a direction in that style.
+ART_STYLES = (
+    {"id": "painted", "name": "Painted", "vgac": "painted",
+     "about": "Hand-painted textures and soft brush light. Warm, storybook, rich in colour.",
+     "words": "hand-painted stylised 3D, visible brush texture, soft painterly light"},
+    {"id": "cel", "name": "Cel shaded", "vgac": "cel",
+     "about": "Flat bands of colour with dark outlines, like a cartoon that moves.",
+     "words": "cel-shaded 3D, flat colour bands, crisp dark outlines"},
+    {"id": "lowpoly_flat", "name": "Low poly", "vgac": "lowpoly_flat",
+     "about": "Few large faces and flat colours, no texture. Clean and quick to read.",
+     "words": "low-poly 3D, large flat facets, flat colours, no texture"},
+    {"id": "retro64", "name": "Retro 3D", "vgac": "retro64",
+     "about": "Chunky late-1990s console 3D with small, blurry textures.",
+     "words": "retro late-1990s console 3D, chunky low-poly shapes, small low-resolution textures"},
+    {"id": "realistic_pbr", "name": "Realistic", "vgac": "realistic_pbr",
+     "about": "Real-world materials and light. The most work to keep consistent.",
+     "words": "realistic 3D, physically based materials, natural light"},
+    {"id": "clay", "name": "Clay", "vgac": "clay",
+     "about": "Soft rounded forms with a matte handmade surface, like stop-motion.",
+     "words": "claymation look, soft rounded forms, matte handmade clay surface"},
+    {"id": "pixel", "name": "Pixel art", "vgac": "retro64", "added": True,
+     "about": "Square pixels, a small fixed palette and crisp edges. For 2D or sprite-like games.",
+     "words": "pixel art, crisp square pixels, small fixed palette, no anti-aliasing"},
+    {"id": "voxel", "name": "Voxel", "vgac": "lowpoly_flat", "added": True,
+     "about": "Everything built from small cubes. Blocky, toy-like, easy to build and change.",
+     "words": "voxel art, everything built from small cubes, flat colours"},
+    {"id": "ink", "name": "Hand-drawn ink", "vgac": "cel", "added": True,
+     "about": "Line art with ink and a watercolour wash, like a sketchbook come to life.",
+     "words": "hand-drawn ink line art, watercolour wash, sketchbook paper feel"},
+    {"id": "silhouette", "name": "Silhouette", "vgac": "cel", "added": True,
+     "about": "Dark shapes against bright, simple backgrounds. Moody, few colours, strong outlines.",
+     "words": "silhouette style, dark solid shapes against a bright simple backdrop, very few colours"},
+)
+STYLE = {s["id"]: s for s in ART_STYLES}
+# The guided steps as the board names them, each with the board steps it covers (the page's LB_GUIDE).
+GUIDE = (("References", ("refs",)), ("Art style", ("styles",)), ("Directions", ("words", "choose")),
+         ("Refine", ("refine",)), ("Style test", ("test",)), ("Open questions", ("questions",)), ("Lock", ("lock",)))
+STYLES_MAX = 4
+SAY_MAX = 2000
 PARTS = {"palette": ("palette", "contrast_pairs"), "shapes": ("shapes",), "lighting": ("lighting",),
          "detail": ("vgac_look", "style_words", "modelling")}
 FLAGS_MAX = 20
+BEFORE = ("reference", "style", "refs", "styles", "say", "back")     # what the board does before the stage starts
 REFERENCE = "reference"                # the subject of an owner's reference picture
 NOTE_MAX = 500
 SHORT = "AOS: your reply asked for too few pictures."      # starts the follow-up to the coach
@@ -42,7 +86,7 @@ CAMERA = ("kind", "distance_m", "pitch_deg", "player_screen_share")
 
 
 def new_board():
-    return {"step": "words", "record": {}, "named": [], "directions": {}, "test": {}, "chosen": "", "proposal": None,
+    return {"step": "refs", "reached": "refs", "styles": {"picked": []}, "record": {}, "named": [], "directions": {}, "test": {}, "chosen": "", "proposal": None,
             "changes": {}, "rejected": [], "pending": [], "flags": [], "refs": [], "first": {}}
 
 
@@ -75,6 +119,35 @@ def _said(record):
 def _colours(record):
     palette = record.get("palette") if isinstance(record.get("palette"), list) else []
     return [str(c.get("hex")).lower() for c in palette if isinstance(c, dict)]
+
+
+def _go(board, step):
+    """Move the board to a step, and remember the furthest one reached."""
+    if board.get("step") != step:
+        board["since"] = time.time()          # the coach's messages before this belong to an earlier step
+    # A board from before the guided steps has no "reached": the step it stood at is as far as it got.
+    reached = STEPS[_reached(board)] if board.get("step") in STEPS else "refs"
+    board["step"] = step
+    board["reached"] = step if STEPS.index(step) > STEPS.index(reached) else reached
+
+
+def _reached(board):
+    r = board.get("reached")
+    return max(STEPS.index(r) if r in STEPS else 0, STEPS.index(board["step"]))
+
+
+def _style_of(board, key):
+    """The art style a direction is drawn in: its own, else the one the owner picked when there is only one."""
+    picked = [s for s in (board.get("styles") or {}).get("picked") or [] if s in STYLE]
+    own = (board["directions"].get(key) or {}).get("art_style")
+    if own in picked or own in STYLE and not picked:
+        return STYLE[own]
+    return STYLE[picked[0]] if len(picked) == 1 else None
+
+
+def _styles_text(ids):
+    return "; ".join(f"{STYLE[i]['name']} (\"{i}\", nearest VGAC look {STYLE[i]['vgac']}): {STYLE[i]['words']}"
+                     for i in ids)
 
 
 def _dir(board, key):
@@ -147,13 +220,20 @@ class LookMixin(VgacLockMixin):
                 continue
             own = _dir(board, key)
             own["title"] = str(value.get("title") or own["title"])[:80]
+            if value.get("art_style") in STYLE:
+                own["art_style"] = value["art_style"]
             had = _colours(own["record"])
-            own["record"].update({k: v for k, v in value.items() if k not in ("title", "version")})
+            own["record"].update({k: v for k, v in value.items() if k not in ("title", "version", "art_style")})
             if had and _colours(own["record"]) != had:
                 own["palette_at"] = newest
             board["flags"] = [f for f in board["flags"] if not f.startswith(f"direction {key}: ")]   # checked afresh
             _say(board, *[f"direction {key}: {p}" for p in
                           stylerecord.check({**board["record"], **own["record"]}, final=False)[0]])
+        offered = said.get("styles")
+        if isinstance(offered, list) and (board.get("styles") or {}).get("for_me"):
+            ids = [str(x) for x in offered if str(x) in STYLE][:STYLES_MAX]
+            if ids:
+                board["styles"].update(proposed=ids, why=str(said.get("styles_why") or "")[:600])
         wanted = said.get("pictures")
         wanted = [p for p in wanted if isinstance(p, dict)] if isinstance(wanted, list) else []
         if sent.startswith(SHORT):                  # asked for the missing ones: never a second copy of the others
@@ -164,7 +244,7 @@ class LookMixin(VgacLockMixin):
         else:
             board["pending"] += wanted
         if board["directions"] and board["step"] == "words":
-            board["step"] = "choose"
+            _go(board, "choose")
         if w.get("depth") == "quick" and len(board["directions"]) == 1:
             board["chosen"] = next(iter(board["directions"]))
 
@@ -193,7 +273,7 @@ class LookMixin(VgacLockMixin):
         """After a coach turn (inside wizard_update): a reply that asks for too few pictures gets one follow-up,
         sent by look_tick. If that falls short too, the stage screen offers the button."""
         board = (w["stages"].get(STAGE) or {}).get("board")
-        if not board:
+        if not board or board["step"] in HELD:      # requests written before the styles are dropped anyway
             return
         if not self._look_missing(w, board):
             board.pop("short", None)
@@ -219,10 +299,19 @@ class LookMixin(VgacLockMixin):
     def look_progress(self, w):
         """{lines, see: there is something on the board, busy: pictures are on their way, so it is not yet the
         owner's turn, ask: the message that asks for missing pictures}."""
-        out = {"lines": [], "see": False, "busy": False, "ask": ""}
-        if (w["stages"].get(STAGE) or {}).get("status") != "open":
+        out = {"lines": [], "see": False, "busy": False, "ask": "", "guide": None}
+        status, board = (w["stages"].get(STAGE) or {}).get("status", "todo"), self.look_board(w)
+        guide = [g for g in GUIDE if not (w.get("depth") == "quick" and g[0] in ("Refine", "Style test"))]
+        at = next((i for i, g in enumerate(guide) if board["step"] in g[1]), 2)
+        out["guide"] = {"n": at + 1, "of": len(guide), "label": guide[at][0]}
+        if status in ("todo", "open") and board["step"] in HELD:
+            out["see"] = True
+            out["lines"].append("Your turn: on the look board, add any reference pictures and pick the art styles. "
+                                "Nothing is drawn before that.")
             return out
-        board, lines = self.look_board(w), out["lines"]
+        if status != "open":
+            return out
+        lines = out["lines"]
         rows = {r["id"]: r for r in pictures.rows(self, STAGE)}
         slots = [s for d in board["directions"].values() for s in d["pics"].values()] + list(board["test"].values())
         now = [rows[s["current"]] for s in slots if s["current"] in rows]
@@ -278,8 +367,9 @@ class LookMixin(VgacLockMixin):
         with self.__dict__.setdefault("_look_drawing", threading.Lock()):
             while True:
                 w = self.wizard_record()
-                pending = self.look_board(w)["pending"]
-                if not self._look_on(w) or not pending or not self.cfg.trusted:
+                board = self.look_board(w)
+                pending = board["pending"]
+                if not self._look_on(w) or not pending or not self.cfg.trusted or board["step"] in HELD:
                     return
                 self._look_one(w, pending[0])
 
@@ -300,6 +390,9 @@ class LookMixin(VgacLockMixin):
                 said = stylerecord.picture_prompt(record)
             except (KeyError, TypeError):
                 said, why = {"prefix": "", "avoid": ""}, f"direction {of} has no style words, feel and palette yet"
+            style = _style_of(board, of)
+            if style and style["words"].lower() not in said["prefix"].lower():
+                said["prefix"] = style["words"] + (", " + said["prefix"] if said["prefix"] else "")
             flags = pictures.check(subject, prompt)
             try:
                 row = pictures.add(self, STAGE, {"subject": subject, "prompt": prompt, "seed": SEEDS[subject],
@@ -328,7 +421,7 @@ class LookMixin(VgacLockMixin):
         if not self._look_on(w):
             return ""
         board = self.look_board(w)
-        refs = self._look_refs_note(board)
+        refs = self._look_refs_note(board) + self._look_styles_note(board)
         if not board["directions"] and not board["record"]:
             return refs
         have = ", ".join(f"{k} ({d['title'] or 'no title'})" for k, d in board["directions"].items()) or "none yet"
@@ -337,6 +430,19 @@ class LookMixin(VgacLockMixin):
             out += ["AOS flagged these; put them right when you next write a request:"] + \
                    [f"- {f}" for f in board["flags"]]
         return "\n".join(out) + "\n\n" + refs
+
+    @staticmethod
+    def _look_styles_note(board):
+        """The art styles the owner chose, which every direction must use."""
+        styles = board.get("styles") or {}
+        picked = [s for s in styles.get("picked") or [] if s in STYLE]
+        if board["step"] in HELD and not styles.get("for_me"):
+            return ("The owner has not picked the art styles yet: ask your words questions if you need to, but write "
+                    "no directions and no picture requests until they have.\n\n")
+        if not picked:
+            return ""
+        return ("The owner's art styles; every direction uses one of them and names it in \"art_style\": "
+                + _styles_text(picked) + ".\n\n")
 
     def _look_refs_note(self, board):
         """The owner's reference pictures, copied into the coach's folder so it can open them."""
@@ -386,6 +492,7 @@ class LookMixin(VgacLockMixin):
         refstyle.tick(self)
         if not self._draining:
             self._look_ask_again()
+            self._look_tell_later()
         if self._draining or self.paused and not w.get("art_only"):
             return
         limit = self.wizard_limit()
@@ -509,15 +616,43 @@ class LookMixin(VgacLockMixin):
             return [x for x in warned if "too close in brightness" in x]
 
         chosen_at = (board["directions"].get(board["chosen"]) or {}).get("palette_at", 0)
-        return {"quick": w.get("depth") == "quick", "busy": self.planner_busy(), "refs": board.get("refs") or [],
+        return {**self._look_guide(board, rows),
+                "quick": w.get("depth") == "quick", "busy": self.planner_busy(), "refs": board.get("refs") or [],
                 "camera_changes": self._look_camera_changes(board),
                 "step": board["step"], "status": (w["stages"].get(STAGE) or {}).get("status", "todo"),
                 "record": board["record"], "named": board["named"], "chosen": board["chosen"],
                 "proposal": board["proposal"], "flags": board["flags"], "waiting": len(board["pending"]),
                 "rejected": board["rejected"], "test": shown(board["test"], chosen_at),
                 "directions": {k: {"title": d["title"], "record": d["record"], "critique": d["critique"],
+                                   "art_style": d.get("art_style", ""),
                                    "pictures": shown(d["pics"], d.get("palette_at", 0)), "contrast": contrast(k),
                                    "from": d.get("from")} for k, d in board["directions"].items()}}
+
+    def _look_guide(self, board, rows):
+        """What the guided steps need: the art styles to pick from, each with a picture of it drawn here before if
+        there is one, the owner's choice, the furthest step reached, and the coach's last message."""
+        examples = {}
+        for d in board["directions"].values():
+            slot = (d["pics"].get("hero") or {})
+            if (rows.get(slot.get("current")) or {}).get("status") != "done":
+                continue
+            own = d.get("art_style") or next((s["id"] for s in ART_STYLES
+                                              if s["vgac"] == d["record"].get("vgac_look") and not s.get("added")), "")
+            examples.setdefault(own, slot["current"])
+        last = self.store.query("SELECT text, tail, ts FROM plan_turns WHERE stage=? AND who='coach' "
+                                "ORDER BY id DESC LIMIT 1", (STAGE,))
+        coach = None
+        if last:
+            try:
+                ask = json.loads(last[0]["tail"]).get("ask") if last[0]["tail"] else None
+            except (ValueError, AttributeError):
+                ask = None
+            coach = {"text": str(last[0]["text"])[:3000], "ask": ask if isinstance(ask, dict) else None,
+                     "fresh": (last[0]["ts"] or 0) >= (board.get("since") or float("inf"))}
+        return {"catalogue": [dict({k: s[k] for k in ("id", "name", "about", "vgac")}, added=bool(s.get("added")),
+                                   example=examples.get(s["id"], 0)) for s in ART_STYLES],
+                "styles": board.get("styles") or {"picked": []}, "reached": STEPS[_reached(board)],
+                "coach": coach, "untold": bool(board.get("untold"))}
 
     @staticmethod
     def _look_camera_changes(board):
@@ -540,12 +675,13 @@ class LookMixin(VgacLockMixin):
         action = b.get("action")
         if action == "lock":
             return self.planner_approve(STAGE, b.get("keep") or "")
-        if (w["stages"].get(STAGE) or {}).get("status") != "open":
+        status = (w["stages"].get(STAGE) or {}).get("status", "todo")
+        if status != "open" and not (status == "todo" and action in BEFORE):
             raise ValueError("the Look stage is not open; reopen it first")
         fn = getattr(self, f"_look_act_{action}", None)
         if not fn:
             raise ValueError("action must be choose, combine, accept, reword, reject, restore, back, test, critique, "
-                             "reference, style, palette, redraw or lock")
+                             "reference, style, palette, redraw, refs, styles, say, answers or lock")
         return fn(w, self.look_board(w), b) or {"ok": True}
 
     def _look_key(self, board, b):
@@ -560,7 +696,7 @@ class LookMixin(VgacLockMixin):
         def choose(board):
             own = board["directions"][key]
             board["chosen"] = key
-            board["step"] = "refine"
+            _go(board, "questions" if w.get("depth") == "quick" else "refine")
             crit = own["critique"] or {}
             now = {s: v["current"] for s, v in own["pics"].items()}
             board["proposal"] = self._look_proposal(key, crit.get("biggest")) if crit.get("pics") == now else None
@@ -652,16 +788,158 @@ class LookMixin(VgacLockMixin):
         self._look_change(restore)
 
     def _look_act_back(self, w, board, b):
-        step = b.get("step")
-        if step not in STEPS or STEPS.index(step) > STEPS.index(board["step"]):
-            raise ValueError("go back to an earlier step: " + ", ".join(STEPS))
-        if step == "refine" and not board["chosen"]:
+        """Go to any step reached before, or on to the next one; every earlier answer is kept."""
+        step, quick = b.get("step"), w.get("depth") == "quick"
+        if step == "choose" and not board["directions"]:
+            step = "words"
+        if step not in STEPS:
+            raise ValueError("step must be one of " + ", ".join(STEPS))
+        to = STEPS.index(step)
+        nxt = {"refs": "styles", "refine": "test", "test": "questions", "questions": "lock"}.get(board["step"])
+        if quick and step in ("refine", "test"):
+            raise ValueError("the Quick plan has no refine or style test step")
+        if to > _reached(board) and step != nxt and not (quick and board["step"] in ("choose", "words")
+                                                          and step == "questions"):
+            raise ValueError("finish this step first")
+        if step in ("refine", "test", "questions", "lock") and not board["chosen"]:
             raise ValueError("choose a direction first")
+        if step == "test" and not board["test"]:
+            raise ValueError("run the style test from Refine first")
 
         def back(board):
-            board["step"] = step
-            board["proposal"] = None
+            _go(board, step)
+            board["proposal"] = None if step != "refine" else board["proposal"]
         self._look_change(back)
+        return {"ok": True, "step": step}
+
+    def _look_act_refs(self, w, board, b):
+        """The references are done, or skipped: on to the art styles."""
+        self._look_change(lambda board: _go(board, "styles"))
+        return {"ok": True, "step": "styles"}
+
+    def _look_act_styles(self, w, board, b):
+        """The owner's art styles: "pick" ([ids]) draws directions in them; "for_me" asks the coach to suggest some;
+        "keep" goes on with the directions already drawn. Picking clears requests written before it."""
+        if b.get("keep"):
+            if not board["directions"]:
+                raise ValueError("there are no directions yet; pick the styles to draw them in")
+            self._look_change(lambda board: _go(board, "choose"))
+            return {"ok": True, "step": "choose", "said": "Kept the directions you have."}
+        if self.planner_busy():
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        self._planner_may_talk(w, self._planner_row(w, STAGE))       # says why before anything changes
+        quick = w.get("depth") == "quick"
+        if b.get("for_me"):
+            text = ("Suggest the art styles for this game: pick 1 to 3 of these ids and reply with them in "
+                    "look.styles (a list), and say why in one or two plain sentences in look.styles_why. Use the "
+                    "owner's reference pictures and words. Write no directions and no picture requests yet. The "
+                    "styles: " + _styles_text([s["id"] for s in ART_STYLES]) + ".")
+            self._look_change(lambda board: board.setdefault("styles", {"picked": []}).update(
+                for_me=True, proposed=[], why=""))
+            return {"ok": True, "sid": self._look_tell(text),
+                    "said": "Asked the coach to suggest art styles. Its suggestion appears here to confirm or change."}
+        pick = b.get("pick")
+        if not isinstance(pick, list) or not pick or any(str(x) not in STYLE for x in pick):
+            raise ValueError("pick one or more art styles: " + ", ".join(STYLE))
+        pick = list(dict.fromkeys(str(x) for x in pick))[:STYLES_MAX]
+        again = bool(board["directions"])
+        text = ("The owner picked the art style" + ("s" if len(pick) > 1 else "") + ": " + _styles_text(pick) + ". "
+                + ("Give one direction a in this style, with no picture requests."
+                   if quick else "Write three directions a, b, c in "
+                   + ("these styles, spread across them" if len(pick) > 1 else "this style, differing in shape, colour "
+                      "and detail") + "; each names its style in \"art_style\" and has its four picture requests.")
+                + (" These replace the earlier directions; their pictures stay as earlier versions." if again else "")
+                + " If you still need answers to your words questions, ask them first, one at a time.")
+
+        def choose(board):
+            board["styles"] = {"picked": pick}
+            board["pending"], board["proposal"], board["chosen"] = [], None, ""
+            board["reached"] = "words"
+            _go(board, "words")
+        self._look_change(choose)
+        names = ", ".join(STYLE[i]["name"] for i in pick)
+        return {"ok": True, "sid": self._look_tell(text), "step": "words",
+                "said": f"Asked the coach for {'one direction' if quick else 'three directions'} in {names}. "
+                        + ("" if quick else "AOS draws them as soon as they are written.")}
+
+    def _look_act_say(self, w, board, b):
+        """The owner's own words from the board, sent to the coach with the step they were written at."""
+        text = " ".join(str(b.get("text") or "").split())[:SAY_MAX]
+        if not text:
+            raise ValueError("type a message first")
+        if self.planner_busy():
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        where = {"refs": "reference pictures", "styles": "art style", "words": "directions", "choose": "directions",
+                 "refine": "refine", "test": "style test", "questions": "open questions", "lock": "lock"}
+        if b.get("answer"):                     # a button answering the coach's own question
+            return {"ok": True, "sid": self.planner_send(STAGE, text),
+                    "said": f"Answered: {text}. The coach's next message appears below."}
+        sid = self.planner_send(STAGE, f"From the look board, at the {where[board['step']]} step: {text}\n\n"
+                                       "Act on it: change the record or the directions as it asks, with new picture "
+                                       "requests for any direction whose look changes. Start your message with one "
+                                       "line saying what you changed.")
+        return {"ok": True, "sid": sid, "said": "Sent to the coach. Its answer appears below, and any direction it "
+                                                "changes is drawn again."}
+
+    def _look_act_answers(self, w, board, b):
+        """The owner's answers to the open questions, kept in the shared record; the coach reads them next time."""
+        got = b.get("record")
+        if not isinstance(got, dict):
+            raise ValueError("record must hold the answers")
+        clean = {}
+        for k in ("feel", "avoid"):
+            if k in got:
+                items = got[k] if isinstance(got[k], list) else str(got[k]).split(",")
+                clean[k] = [" ".join(str(x).split())[:80] for x in items if str(x).strip()][:8]
+        for k, fields in (("camera", CAMERA), ("scale", ("player",)), ("ui", ("font",))):
+            part = got.get(k)
+            if not isinstance(part, dict):
+                continue
+            out = {}
+            for f in fields:
+                v = part.get(f)
+                if v in (None, ""):
+                    continue
+                if f in ("distance_m", "pitch_deg", "player_screen_share"):
+                    try:
+                        v = float(v)
+                    except (TypeError, ValueError):
+                        raise ValueError(f"{k} {f.replace('_', ' ')} must be a number") from None
+                    v = int(v) if v == int(v) else v
+                out[f] = v if not isinstance(v, str) else " ".join(v.split())[:200]
+            if out:
+                clean[k] = out
+
+        def keep(board):
+            rec = board["record"]
+            for k, v in clean.items():
+                rec[k] = {**rec[k], **v} if isinstance(v, dict) and isinstance(rec.get(k), dict) else v
+            if b.get("next"):
+                _go(board, "lock")
+        self._look_change(keep)
+        return {"ok": True, "said": "Saved. The coach reads these with its next message."}
+
+    def _look_tell(self, text):
+        """Send the coach a message from the board; when it cannot start now it waits on the board, and the stage's
+        tick sends it."""
+        try:
+            return self.planner_send(STAGE, text)
+        except ValueError as e:
+            if "still working" not in str(e):
+                raise
+            self._look_change(lambda board: board.update(untold=text))
+            return 0
+
+    def _look_tell_later(self):
+        w = self.wizard_record()
+        text = self.look_board(w).get("untold")
+        if not text or self.planner_busy():
+            return
+        self._look_change(lambda board: board.pop("untold", None))
+        try:
+            self.planner_send(STAGE, text)
+        except ValueError as e:
+            self.log("planner", f"look: the board's message could not be sent: {e}")
 
     def _look_act_test(self, w, board, b):
         key = board["chosen"]
@@ -673,7 +951,8 @@ class LookMixin(VgacLockMixin):
             raise ValueError("the coach is still working; wait for it, or stop it")
 
         def start(board):
-            board["step"], board["test"], board["proposal"] = "test", {}, None
+            _go(board, "test")
+            board["test"], board["proposal"] = {}, None
         self._look_change(start)
         done = [board["changes"][str(i)] for s in board["directions"][key]["pics"].values() for i in s["ids"]
                 if str(i) in board["changes"] and i <= s["current"]]

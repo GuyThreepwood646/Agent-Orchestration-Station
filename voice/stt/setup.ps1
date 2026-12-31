@@ -1,5 +1,5 @@
 # Installs the optional speech-to-text engine for voice playtests in its own environment (voice\stt\.venv):
-# faster-whisper on the CPU, and its model in voice\stt\models. About 2 GB. No graphics card is needed.
+# faster-whisper on the CPU, and its model in voice\stt\models. About 1 GB. No graphics card is needed.
 # Settings > Read aloud voice > Speech to text > Install runs this; you can also run it yourself:
 #   powershell -ExecutionPolicy Bypass -File voice\stt\setup.ps1
 $ErrorActionPreference = "Continue"

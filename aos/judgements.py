@@ -90,6 +90,15 @@ def record(repo, entries, context, source, item):
         _save(repo, rows)
 
 
+def replace(repo, source, context, entries):
+    """Put entries in place of the rows that source and context made before (a report made again)."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%S")
+    with _LOCK:
+        rows = [r for r in _load(repo) if not (r.get("source") == source and r.get("context") == context)]
+        rows += [dict(e, id=uuid.uuid4().hex[:12], context=context, source=source, item=None, at=at) for e in entries]
+        _save(repo, rows)
+
+
 def listed(repo):
     """Every judgement, newest first."""
     with _LOCK:

@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from . import providers
+from . import judgements, providers
 from .findings import LANDING_KV, OWNER_SOURCE, VOICE_SOURCE
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +40,7 @@ RECORDING_MAX = 8 * 1024 * 1024 * 1024
 FRAME_LEAD = 1.5                      # seconds before a sentence starts: what the owner was reacting to
 FINDING_CAP = 5                       # findings one playtest raises for planning; the report lists them all
 PROMPT_SENTENCES = 400
-STT_TIMEOUT = 3 * 60 * 60
+STT_TIMEOUT = 45 * 60     # the small model takes about 0.2x real time; a run this long is stuck, so it fails
 _LOCK = threading.Lock()
 _setup = {"proc": None, "error": ""}
 _running = {}                         # (repo, id) -> thread, while a report is made
@@ -50,14 +50,17 @@ GROUP_PROMPT = """You group a game owner's spoken playtest notes into findings.
 Below are the sentences the owner said while playing, numbered, with the time each began{frames_note}.
 
 Rules:
-- A finding is one thing the owner noticed: a problem, a confusion, or something they liked. Put the sentences
-  about the same moment and subject in one finding, in order. Leave out sentences that note nothing (thinking
-  aloud, counting, greetings).
+- A finding is one thing the owner noticed: a problem, a confusion, a wish, or something they liked. Put every
+  sentence about the same subject in one finding, in order, even when the owner comes back to it minutes later.
+  Leave out sentences that note nothing (thinking aloud, counting, greetings).
+- "kind": "praise" when the owner only says something works or they like it ("so far so good", "watering
+  works"); otherwise "problem".
+- "subject": what the finding is about, in 2 to 5 words.
 - Use only what the owner said{frames_rule}. Give no causes, no fixes and no ideas.
 - "seen": {seen_rule}
 
 Reply with ONLY one JSON object and nothing else:
-{{"findings": [{{"sentences": [3, 4], "seen": ""}}]}}
+{{"findings": [{{"sentences": [3, 4], "kind": "problem", "subject": "jump height", "seen": ""}}]}}
 
 Sentences:
 {sentences}
@@ -230,6 +233,10 @@ def listed(eng):
             continue
         m["report"] = os.path.isfile(os.path.join(d, REPORT))
         m["running"] = (eng.repo, n) in _running
+        if m.get("state") in ("transcribing", "grouping") and not m["running"]:
+            # its job ended with the AOS process that ran it (a restart): offer Make report and Delete again
+            m.update(state="failed", error=m.get("error") or "the report stopped before it finished (AOS restarted); "
+                                                               "press Make report again")
         out.append(m)
     return out
 
@@ -298,20 +305,24 @@ def run_report(eng, pid, transcribe=None, group=None):
     if sents:
         try:
             reply = (group or (lambda text, cwd: ask_model(eng, text, cwd)))(group_prompt(sents, frames), d)
-            grouped = parse_groups(reply, len(sents))
+            grouped = merge_same(parse_groups(reply, len(sents)), sents)
             if not grouped:
                 why = "the model's grouping named no sentence"
         except Exception as e:                   # noqa: BLE001
             why = f"the model's grouping failed: {e}"
-    found = []
+    found, liked = [], []
     for g in grouped:
-        words = " ".join(sents[i]["text"].strip() for i in g["sentences"])
+        words = quote(sents, g["sentences"])
         first = g["sentences"][0]
+        if g["praise"]:
+            liked.append({"at": float(sents[first]["start"]), "words": words, "subject": g["subject"]})
+            continue
         found.append({"at": float(sents[first]["start"]), "words": words, "frame": frames.get(first, ""),
                       "seen": g["seen"] if frames.get(first) else "", "repeats": repeats(words, earlier)})
     path = os.path.join(d, REPORT)
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(render(pid, meta, sents, found, why))
+        fh.write(render(pid, meta, sents, found, why, liked))
+    keep_praise(eng, pid, liked)
     raised = raise_findings(eng, check, found) if found else []
     _set(d, state="done", findings=len(found), raised=len(raised), error=why)
     if hasattr(eng, "log"):
@@ -369,8 +380,35 @@ def parse_groups(reply, n):
                 used.add(k)
                 idx.append(k)
         if idx:
-            out.append({"sentences": sorted(idx), "seen": " ".join(str(f.get("seen") or "").split())[:160]})
+            out.append({"sentences": sorted(idx), "seen": " ".join(str(f.get("seen") or "").split())[:160],
+                        "praise": str(f.get("kind") or "").strip().lower() == "praise",
+                        "subject": " ".join(str(f.get("subject") or "").split())[:judgements.MAX_SUBJECT]})
     return sorted(out, key=lambda g: g["sentences"][0])
+
+
+def merge_same(groups, sents):
+    """One finding per subject in a playtest: a problem whose words share the subject of an earlier one (as
+    repeats() counts it) joins that one, even if the model kept them apart."""
+    kept = []
+    for g in groups:
+        words = " ".join(sents[i]["text"] for i in g["sentences"])
+        same = next((k for k in kept if not g["praise"] and not k["praise"]
+                     and repeats(words, [" ".join(sents[i]["text"] for i in k["sentences"])])), None)
+        if same:
+            same["sentences"] = sorted(same["sentences"] + g["sentences"])
+            same["seen"] = same["seen"] or g["seen"]
+        else:
+            kept.append(dict(g))
+    return kept
+
+
+def quote(sents, idx):
+    """The owner's sentences, verbatim; a later return to the subject is marked with its time."""
+    out = []
+    for n, i in enumerate(idx):
+        text = sents[i]["text"].strip()
+        out.append(f"(at {stamp(sents[i]['start'])}) {text}" if n and i - idx[n - 1] > 2 else text)
+    return " ".join(out)
 
 
 def _tokens(text):
@@ -410,7 +448,16 @@ def finding_line(f):
     return f"at {stamp(f['at'])} the owner said \"{f['words']}\"{seen}{more}"
 
 
-def render(pid, meta, sents, found, why):
+def keep_praise(eng, pid, liked):
+    """What the owner liked goes to their judgements (PRAISED, keep it as it is), not to the planner's findings.
+    Making the report again replaces this playtest's rows rather than adding them twice."""
+    context = f"voice playtest {pid}"
+    rows = [{"verdict": "praised", "quote": f["words"][:judgements.MAX_QUOTE],
+             "subject": f["subject"] or " ".join(f["words"].split()[:5])[:judgements.MAX_SUBJECT]} for f in liked]
+    judgements.replace(eng.cfg.repo, VOICE_SOURCE, context, rows)
+
+
+def render(pid, meta, sents, found, why, liked=()):
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("started") or time.time()))
     lines = [f"# Voice playtest {pid}", "",
              f"Recorded {when}" + (", with the game's window" if meta.get("screen") else ", voice only") + ". "
@@ -429,6 +476,10 @@ def render(pid, meta, sents, found, why):
         if f["repeats"]:
             lines.append(f"   - possibly already reported ({f['repeats']}x)")
         lines.append("")
+    if liked:
+        lines += [f"## What you liked ({len(liked)})", "", "Kept in your judgements as praised, not sent to the plan "
+                  "as findings.", ""]
+        lines += [f"- **{stamp(f['at'])}** \"{f['words']}\"" for f in liked] + [""]
     lines += ["## Transcript", ""]
     lines += [f"- {stamp(s['start'])} {' '.join(str(s['text']).split())}" for s in sents] or ["(no speech heard)"]
     return "\n".join(lines) + "\n"

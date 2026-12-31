@@ -1,8 +1,8 @@
 """Speech to text for voice playtests, run in voice/stt/.venv (setup.ps1 makes it). AOS (aos/playtalk.py)
 calls it as a command and reads the JSON it writes:
 
-    python transcribe.py <recording> <out.json> [--model medium]
-    python transcribe.py --download [--model medium]
+    python transcribe.py <recording> <out.json> [--model small]
+    python transcribe.py --download [--model small]
 
 The output is {"model": ..., "seconds": <audio length>, "took": <seconds spent>, "sentences": [{"start", "end",
 "text"}]}: one row per sentence, cut at the end of a sentence from the words' own times. Everything runs on the
@@ -17,7 +17,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("HF_HOME", os.path.join(HERE, "models"))
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-DEFAULT_MODEL = "medium"
+DEFAULT_MODEL = "small"         # medium took 1.9x real time on this CPU; small, beam 1, about 0.2x
 ENDS = (".", "?", "!")
 
 
@@ -63,7 +63,7 @@ def main(argv=None):
         return 0
     if not (a.audio and a.out):
         ap.error("give a recording and an output file")
-    segs, info = model.transcribe(a.audio, vad_filter=True, word_timestamps=True, beam_size=5)
+    segs, info = model.transcribe(a.audio, vad_filter=True, word_timestamps=True, beam_size=1)
     rows = sentences(segs)
     tmp = a.out + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
