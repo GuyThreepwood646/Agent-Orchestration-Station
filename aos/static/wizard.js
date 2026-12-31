@@ -30,6 +30,49 @@ const wzBtn = (label, act, data = {}, primary = false, off = false) =>
 const wzDone = s => s === "approved" || s === "skipped";
 const wzLeft = s => !wzDone(s.status) && !(s.extra && s.status === "todo");      // a stage that may be left holds nothing
 
+/* ---- The guided frame every step shares with the look board: where you are in the whole wizard, what the step is
+   for, what to do now, one main action and a Back button. Its parts reuse the look board's classes (lookboard.css). ---- */
+// What each stage is for, as the owner reads it; the coach's own instructions live in aos-planning/stages.
+const WZ_PURPOSE = {
+  quick: "One conversation that writes the product, the technical plan and the epics. About 6 to 10 questions, 20 to 40 minutes.",
+  explore: "Turns a loose idea into one concept worth building. The coach offers three takes and you pick or combine. About 3 to 5 questions, 10 to 20 minutes.",
+  brief: "Settles who it is for, what version 1 is and what would make you stop. Every later stage reads it. About 4 to 6 questions, 15 to 30 minutes.",
+  product: "Says exactly what the product does, feature by feature, so a builder never has to ask. About 6 to 10 questions, 30 to 60 minutes.",
+  look: "Sets how it looks: colours, type and the feel of each screen. About 4 to 8 questions, 15 to 30 minutes.",
+  technical: "Picks the tools and building blocks it is made with, the rules that keep its parts fitting together, and how AOS tests it. About 3 to 6 questions, 15 to 30 minutes.",
+  epics: "Cuts the work into epics and sets the order they are built in. About 1 to 3 questions, 10 to 20 minutes.",
+  ready: "A critic who has not seen the conversations reads the whole plan. You choose which findings the coach fixes. About 1 to 3 answers, 10 to 20 minutes."};
+const wzOrder = p => ["basics", ...(p.stages || []).map(s => s.id), "launch"];
+function wzLabel(p, v) {
+  if (v === "basics") return "Basics";
+  if (v === "launch") return "Launch";
+  if (v === "plan") return "Overview";
+  const s = (p.stages || []).find(x => x.id === v);
+  return (s && s.label) || WZ_LABEL[v] || v;
+}
+// The step before this one; the overview goes back to wherever the owner came from.
+function wzPrev(p, view) {
+  if (view === "plan") return WZ.prev && WZ.prev !== "plan" ? WZ.prev : null;
+  const o = wzOrder(p), i = o.indexOf(view);
+  return i > 0 ? o[i - 1] : null;
+}
+function wzNextOf(p, view) { const o = wzOrder(p), i = o.indexOf(view); return i >= 0 && i < o.length - 1 ? o[i + 1] : null; }
+const wzBackBtn = (p, view) => { const v = wzPrev(p, view); return v ? wzBtn("Back to " + wzLabel(p, v).toLowerCase(), "view", {view: v}) : ""; };
+function wzHeadHtml(p, view, purpose, now) {
+  const o = wzOrder(p), i = o.indexOf(view);
+  return `<div class="lbStepHead wzHead"><div class="lbStepTop">${wzBackBtn(p, view)}`
+    + (i >= 0 && (p.stages || []).length ? `<span class="lbCount">Step ${i + 1} of ${o.length}</span>` : "") + `</div><h2>${esc(wzLabel(p, view))}</h2>`
+    + (purpose ? `<p class="lbPurpose">${esc(purpose)}</p>` : "") + `<p class="lbNow" role="status">${esc(now)}</p></div><!--wzhead-->`;
+}
+// The foot: secondary actions and what is being done on the left, Back and the one main action on the right.
+function wzFootHtml(p, view, main, more = "") {
+  return `<div class="lbFoot"><span class="lbRow">${more}<span class="wzDoing" role="status">${esc(WZ.doing || "")}</span></span>`
+    + `<span class="lbRow">${p ? `<span class="wzFootBack">${wzBackBtn(p, view)}</span>` : ""}${main}</span></div>`;
+}
+const wzTellHtml = (id, label, placeholder, button, act, extra = "") =>
+  `<div class="lbSayRow"><label for="${id}" class="lbSayLabel">${esc(label)}</label><textarea id="${id}" rows="1" placeholder="${esc(placeholder)}"></textarea>`
+  + `<button type="button" class="b" data-wz="${act}"${act === "send" ? ' id="wzSend"' : ""}>${esc(button)}</button></div>${extra}`;
+
 /* ---- Start dialog ---- */
 function wzStartHtml(st) {
   if (st.phase === "checking") return `<div class="muted">Checking the folder...</div>`;
@@ -53,33 +96,49 @@ function wzDrivesHtml(drives, need) {
 // Only the depths whose stages are written; the deepest up to standard is picked. depths: {app: [...], game: [...]}.
 function wzDepthsHtml(depths, path, cur) {
   const ready = (depths || {})[path] || [], pick = ready.includes(cur) ? cur : ["standard", "quick"].find(d => ready.includes(d));
-  return `<legend>Depth</legend>` + ready.map(d =>
-    `<label class="wzChoice"><input type="radio" name="wzDepth" value="${d}"${d === pick ? " checked" : ""}> <b>${d}</b> <span class="muted">stages: ${WZ_STAGES[d].map(x => WZ_LABEL[x] || x).join(", ")}${d === "quick" && path === "game" ? ", Look (short, optional)" : ""}. ${WZ_COST[d]}. Rough estimates.</span></label>`).join("");
+  const best = ready.includes("standard") ? "standard" : "";
+  const note = {quick: "Leaves out the brief, the readiness review and the separate design and technical talks. You can raise the depth later from the overview.",
+                standard: "The right depth for most projects.", thorough: "The same stages as standard, asked in more depth."};
+  return `<legend>How deep to plan</legend>` + ready.map(d =>
+    `<label class="wzChoice"><input type="radio" name="wzDepth" value="${d}"${d === pick ? " checked" : ""}> <b>${d[0].toUpperCase() + d.slice(1)}${d === best ? " (recommended)" : ""}</b><span class="muted">${note[d] || ""} Stages: ${WZ_STAGES[d].map(x => WZ_LABEL[x] || x).join(", ")}${d === "quick" && path === "game" ? ", Look (short, optional)" : ""}. ${WZ_COST[d][0].toUpperCase() + WZ_COST[d].slice(1)}. Rough estimates.</span></label>`).join("");
 }
 
-function wzBasicsHtml(w, opts, reopened, depths) {
+function wzBasicsHtml(w, opts, reopened, depths, p) {
   const t = w.topics || {};
+  p = p || {wizard: w, stages: []};
   const sel = (id, label, items, cur) => `<label class="wzField">${esc(label)}<select id="${id}">`
     + items.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(l)}</option>`).join("") + `</select></label>`;
-  const area = (id, label, v) => `<label class="wzField">${esc(label)}<textarea id="${id}" rows="2">${esc(v || "")}</textarea></label>`;
+  const area = (id, label, v, hint) => `<label class="wzField">${label}<textarea id="${id}" rows="2" placeholder="${esc(hint)}">${esc(v || "")}</textarea></label>`;
+  const opt = ` <span class="muted">optional</span>`;
   const kind = w.kind || (w.path === "game" ? "game" : "web app");
-  return `<section><h2>Basics${w.depth ? ` <span class="sub">change and save: the stages that depend on it reopen</span>` : ""}</h2>
+  const first = (p.stages || [])[0];
+  const now = w.depth ? "Change what you need and save. The stages that depend on a changed answer reopen."
+    : `Choose the kind and the depth; the rest is optional. Save, and ${first ? "the " + wzLabel(p, first.id) + " stage" : "the first stage"} opens with the coach.`;
+  const sure = WZ_TOPICS.filter(([k]) => t[k] && t[k] !== "unsure").length;
+  return wzHeadHtml(p, "basics", "A few facts that shape every stage: what you are making, how deep to plan, and the time and money you have.", now)
+    + `<section class="lbTell" aria-label="Tell the coach">${wzTellHtml("wzFirstNote", "Tell the coach", "Anything it should know before it starts: a game you love, a must-have, a no-go", "Keep for the coach", "firstnote")}
+      <div class="muted wzTellNote">${wzNote() ? "Kept. It goes with your first message to the coach." : "It goes with your first message to the coach."}</div></section>
+    <section class="wzBasics">
     ${reopened && reopened.length ? `<div class="warn" role="status">Reopened: ${reopened.map(esc).join(", ")}</div>` : ""}
-    ${sel("wzKind", "Kind", [["web app", "Web app"], ["game", "Unity game"], ["other", "Something else"]], kind)}
+    ${sel("wzKind", "What are you making?", [["web app", "Web app"], ["game", "Unity game"], ["other", "Something else"]], kind)}
     <div class="muted">AOS has packs for web apps and Unity games. Other kinds can be planned, but there is no pack for them.</div>
     <div id="wzGameOnly"${kind === "game" ? "" : ' style="display:none"'}>
     <label class="wzField">Genre<input id="wzGenre" list="wzGenres" value="${esc(w.genre || "")}"></label>
     <datalist id="wzGenres">${((opts && opts.genres) || []).map(g => `<option value="${esc(g)}">`).join("")}</datalist>
     <div class="muted">AOS judges a game's fun by its genre. It knows the ones in the list; for another it can draft a profile for you to approve.</div>
-    <label class="wzField">Main feeling<input id="wzFeeling" value="${esc(w.feeling || "")}" placeholder="What should a player feel most?"></label>
-    <label class="wzField">Session length<input id="wzSession" value="${esc(w.session || "")}" placeholder="30 minutes"></label>
+    <label class="wzField"><span>Main feeling${opt}</span><input id="wzFeeling" value="${esc(w.feeling || "")}" placeholder="What should a player feel most?"></label>
+    <label class="wzField"><span>Session length${opt}</span><input id="wzSession" value="${esc(w.session || "")}" placeholder="30 minutes"></label>
     ${opts && opts.unity && opts.unity.length ? sel("wzUnity", "Unity version", opts.unity.map(v => [v, v]), w.unity || opts.unity[0]) : ""}
     </div>
-    ${area("wzMeans", "Means: your hours a week and money to spend", w.means)}
-    ${area("wzWhy", "Why are you building it?", w.why)}
-    ${WZ_TOPICS.map(([k, l]) => sel("wzTopic-" + k, l, [["unsure", "Not sure"], ["yes", "Yes"], ["no", "No"]], t[k] || "unsure")).join("")}
     <fieldset id="wzDepths">${wzDepthsHtml(depths, kind === "game" ? "game" : "app", w.depth)}</fieldset>
-    <div>${wzBtn("Save and continue", "basics", {}, true)}</div></section>`;
+    ${area("wzMeans", `<span>Your hours a week and money to spend${opt}</span>`, w.means, "6 hours a week, $20 a month")}
+    <div class="muted">The coach sizes version 1 to fit these.</div>
+    ${area("wzWhy", `<span>Why are you building it?${opt}</span>`, w.why, "To learn, to sell, for my kids...")}
+    <details class="lbMoreBox"${sure ? " open" : ""}><summary>Things that add checks to the plan (accounts, money, children's data...)</summary>
+      <div class="muted">Each Yes adds the questions and checks that topic needs. Not sure lets the coach ask when it matters.</div>
+      ${WZ_TOPICS.map(([k, l]) => sel("wzTopic-" + k, l, [["unsure", "Not sure"], ["yes", "Yes"], ["no", "No"]], t[k] || "unsure")).join("")}</details>
+    </section>
+    <div class="wzFoot">${wzFootHtml(null, "basics", wzBtn(w.depth ? "Save" : `Save and start ${first ? wzLabel(p, first.id) : "planning"}`, "basics", {}, true))}</div>`;
 }
 
 /* ---- Stage ---- */
@@ -120,49 +179,58 @@ function wzDiff(a, b) {
 // "You decide", "you decide." and the like are one option, whichever copy the planner wrote.
 const wzIsDecide = o => /^you decide\.?$/i.test(String(o || "").trim());
 
-function wzTurnsHtml(d, state) {
+// The coach's open question with its options, when the last word is the coach's. The recommended option is marked
+// with an outline, not filled, so the page keeps one filled button.
+function wzAskHtml(d, state) {
+  const turns = d.turns || [], t = turns[turns.length - 1], a = t && t.who !== "you" && t.ask;
+  if (!a || state === "working" || wzDone(state)) return "";
+  // The planner may offer "You decide" among its options; AOS adds one only when it did not.
+  const options = a.options || [];
+  return `<div class="wzAsk"><b>${esc(a.question)}</b>${a.why ? `<div class="muted">${esc(a.why)}</div>` : ""}<div class="wzRow">`
+    + options.map((o, n) => n === a.recommend ? wzBtn(o + " (recommended)", "say", {text: o}).replace('class="b"', 'class="b wzRec"') : wzBtn(o, "say", {text: o})).join("")
+    + (options.some(wzIsDecide) ? "" : wzBtn("You decide", "say", {text: "You decide."})) + `</div></div>`;
+}
+function wzTurnsHtml(d, state, askApart) {
   const turns = d.turns || [];
   let h = turns.map((t, k) => {
-    const you = t.who === "you", a = t.ask;
+    const you = t.who === "you";
     let body = `<div class="wzTurn${you ? " you" : ""}"><div class="muted">${esc(you ? (t.text.startsWith("AOS:") ? "AOS" : "You") : t.who === "critic" ? "Critic" : "Coach")}</div>${wzText(t.text)}`;
-    if (a && !you && k === turns.length - 1 && state !== "working" && !wzDone(state)) {
-      // The planner may offer "You decide" among its options; AOS adds one only when it did not.
-      const options = a.options || [];
-      body += `<div class="wzAsk"><b>${esc(a.question)}</b>${a.why ? `<div class="muted">${esc(a.why)}</div>` : ""}<div class="wzRow">`
-        + options.map((o, n) => wzBtn(n === a.recommend ? o + " (recommended)" : o, "say", {text: o}, n === a.recommend)).join("")
-        + (options.some(wzIsDecide) ? "" : wzBtn("You decide", "say", {text: "You decide."})) + `</div></div>`;
-    }
+    if (!askApart && k === turns.length - 1) body += wzAskHtml(d, state);
     return body + `</div>`;
   }).join("");
   if (state === "working") h += `<div class="wzTurn" aria-live="polite"><div class="muted">Coach is working...</div>${d.live ? wzText(d.live) : ""}</div>`;
   return h || `<div class="empty">Nothing said yet.</div>`;
 }
 
-// The status line and the actions above the composer.
+// What to do now on a stage screen, by its state.
+function wzStageNow(d, state, p) {
+  const checks = d.checks || [], turns = d.turns || [], last = turns[turns.length - 1];
+  const open = (d.docs || []).reduce((n, x) => n + wzSections(x).filter(s => s.open).length, 0);
+  const nx = p && wzNextOf(p, d.id);
+  if (state === "todo") return "Press Start. The coach asks one question at a time: pick an option or answer in your own words." + (d.optional ? " This stage is optional." : "");
+  if (state === "working") return "The coach is working. Its reply appears in the conversation, and the draft fills in as it writes.";
+  if (state === "waiting") return "Waiting for the provider. Your message is kept and goes by itself when it is free.";
+  if (state === "failed") return "The last turn failed. Your message is back in the box above: send it again.";
+  if (state === "approved") return `Approved.${nx ? ` Go on to ${wzLabel(p, nx)}, or reopen this stage to change it.` : " Reopen this stage to change it."}`;
+  if (state === "skipped") return "Skipped. Reopen it any time to do it after all.";
+  if (checks.some(c => c.level === "error")) return "The checks found errors in the draft. Ask the coach to fix them, then approve.";
+  if (state === "ready") return "The draft is complete. Read it through, then approve: it becomes the plan the next stages build on.";
+  const ask = last && last.who !== "you" && last.ask;
+  return (ask ? "Answer the coach's question just below: pick an option, or type your own answer in Tell the coach."
+    : "Your turn: type your reply in Tell the coach, just below.") + (open ? ` ${open} part${open === 1 ? " of the draft is" : "s of the draft are"} still open; answering the coach closes ${open === 1 ? "it" : "them"}.` : "");
+}
+
+// The status line under the conversation: what the coach is doing or waiting for, and what is wrong.
 function wzStageBarHtml(d, state, result) {
   const id = d.id;
   const checks = (result && result.problems && result.problems.length ? result.problems : d.checks) || [];
-  // What still has to be fixed is said before the button that approves the stage.
-  const wrong = checks.some(c => c && c.level === "error");
-  const said = wzChecksHtml(checks, result && result.warnings)
-    + (wrong && state !== "working" ? `<div class="muted">The stage cannot be approved while an error is left.</div><div>${wzBtn("Ask it to fix these", "fix", {}, true)}</div>` : "");
-  // Under the coach's message: what is being drawn or waited for, and the way to the board.
   const look = d.look || {};
   let h = "";
   if (d.board) h += ((look.lines || []).length ? `<div class="wzLook" role="status">${look.lines.map(x => `<div>${esc(x)}</div>`).join("")}</div>` : "")
     + `<div class="wzRow"><button type="button" class="b${look.see ? " primary" : ""}" data-lbopen>${look.see ? "Go to the look board" : "Open the board"}</button>`
     + (look.ask && state !== "working" ? wzBtn("Ask the coach for them", "say", {text: look.ask}) : "") + `</div>`;
   // Not "Your turn" while pictures are still on their way.
-  h += `<div class="wzRow"><b role="status">${state === "turn" && look.busy ? "" : WZ_STATUS[state]}</b>${wrong ? `</div>${said}<div class="wzRow">` : ""}`;
-  if (state === "working") h += wzBtn("Stop", "stop");
-  else if (state === "approved" || state === "skipped") h += wzBtn("Reopen", "reopen", {stage: id});
-  else {
-    if (state === "todo") h += wzBtn("Start this stage", "start", {}, true);
-    else h += wzBtn("Approve this stage", "approve", {stage: id}, state === "ready");
-    if (d.capped) h += wzBtn("Continue", "say", {text: "Continue."}, true);
-    if (d.optional) h += wzBtn("Skip this stage", "skip", {stage: id});
-  }
-  h += `</div>`;
+  h += `<div class="wzRow"><b role="status" class="wzState s-${state}">${state === "turn" && look.busy ? "" : WZ_STATUS[state]}</b></div>`;
   if (state === "failed") {
     const f = d.failed || {};
     h += `<div class="warn">${esc(f.reason || "The last turn failed.")} Your message is back in the text box.</div>`;
@@ -172,10 +240,31 @@ function wzStageBarHtml(d, state, result) {
     h += `<div class="warn">${esc(p.why || p.reason || "The provider is not available now.")} Your message is kept and sent by itself.</div>`
       + (p.text ? `<div class="muted">Kept: ${esc(p.text)}</div>` : "");
   }
-  if (!wrong) h += said;
+  h += wzChecksHtml(checks, result && result.warnings);
   if (result && result.conflict) h += `<div class="warn">You edited this file and the plan has a newer draft. Which do you keep?</div>`
     + `<div class="wzRow">${wzBtn("Keep the draft", "keep", {stage: id, keep: "draft"}, true)}${wzBtn("Keep my edit", "keep", {stage: id, keep: "mine"})}</div>`;
   return h;
+}
+
+// The foot of a stage screen: the one main action for the state, Back, and Skip, Stop or Reopen beside them.
+function wzStageFootHtml(d, state, result, p) {
+  const id = d.id;
+  const checks = (result && result.problems && result.problems.length ? result.problems : d.checks) || [];
+  const wrong = checks.some(c => c && c.level === "error");
+  let main = "", more = "";
+  if (state === "working") { more = wzBtn("Stop the coach", "stop"); main = `<span class="muted">Wait for the coach</span>`; }
+  else if (state === "approved" || state === "skipped") {
+    more = wzBtn("Reopen", "reopen", {stage: id});
+    const nx = p && wzNextOf(p, id);
+    main = nx ? wzBtn("Next: " + wzLabel(p, nx), "view", {view: nx}, true) : "";
+  } else {
+    if (state === "todo") main = wzBtn("Start this stage", "start", {}, true);
+    else if (wrong) main = wzBtn("Ask it to fix these", "fix", {}, true);
+    else if (d.capped) { main = wzBtn("Continue", "say", {text: "Continue."}, true); more = wzBtn("Approve this stage", "approve", {stage: id}); }
+    else main = wzBtn("Approve this stage", "approve", {stage: id}, state === "ready");
+    if (d.optional) more += wzBtn("Skip this stage", "skip", {stage: id});
+  }
+  return wzFootHtml(p, id, main, more);
 }
 function wzCheckLine(c) { return typeof c === "string" ? c : `${c.level}: ${[c.doc, c.where].filter(Boolean).join(" ")}: ${c.text}`; }
 function wzChecksHtml(checks, warnings) {
@@ -183,15 +272,56 @@ function wzChecksHtml(checks, warnings) {
   return all.length ? `<ul class="wzChecks">${all.map(c => `<li class="${c.level === "error" ? "warn" : "muted"}">${esc(wzCheckLine(c))}</li>`).join("")}</ul>` : "";
 }
 
+// A planning file by what it holds, not by its path.
+const WZ_DOC_NAME = {brief: "Brief", product: "What it does", architecture: "Technical plan", epics: "Build order (epics)",
+                     look: "Look", decisions: "Decisions", "open-matters": "Open questions"};
+const wzDocName = path => { const b = String(path || "").split("/").pop().replace(/\.md$/, ""); return WZ_DOC_NAME[b] || b.replace(/[-_]/g, " "); };
+// The template's blanks, such as "<name>", are taken out; a part left with only a blank says it is not written yet.
+const WZ_BLANK = /<[a-z][\w -]*>/gi;
+const wzUnfill = t => String(t || "").replace(WZ_BLANK, "").replace(/\s+/g, " ").trim();
+// A draft as headings, lists and text: the template's notes to the coach (HTML comments) are left out, and a part with
+// nothing written yet says so.
+function wzDocBody(text) {
+  const lines = String(text || "").replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/docs\/planning\/([\w-]+)\.md(?:#([^;,\n]+))?/g, (m, f, h) => wzDocName(f) + (h ? `, ${h.trim()}` : "")).split("\n");
+  let h = "", list = false, part = null, said = false;
+  const close = () => { if (list) { h += "</ul>"; list = false; } };
+  const endPart = () => { if (part !== null && !said) h += `<p class="muted wzNotYet">Not written yet.</p>`; };
+  for (const raw of lines) {
+    let l = raw.trim();
+    if (!l) { close(); continue; }
+    const head = l.match(/^(#{1,4})\s+(.*)$/);
+    if (head) {
+      close();
+      if (head[1].length === 1) { endPart(); part = null; continue; }      // the file's own title repeats the name above
+      endPart(); part = head[2]; said = false;
+      h += `<h4>${md(wzUnfill(head[2]))}</h4>`;
+      continue;
+    }
+    if (WZ_BLANK.test(raw)) {                        // a line with a blank keeps only what is written; a bare label goes
+      WZ_BLANK.lastIndex = 0;
+      const rest = wzUnfill(l);
+      if (!rest.replace(/^([-*]|\d+\.)?\s*[^:]*:?\s*$/, "").trim() && !/:\s*\S/.test(rest)) continue;
+      l = rest;
+    }
+    said = true;
+    const item = l.match(/^(?:[-*]|\d+\.)\s+(.*)$/);
+    if (item) { if (!list) { h += "<ul>"; list = true; } h += `<li>${md(item[1])}</li>`; }
+    else { close(); h += `<p>${md(l)}</p>`; }
+  }
+  close(); endPart();
+  return h || `<p class="muted">Nothing written yet.</p>`;
+}
 function wzDocsHtml(d) {
   const docs = d.docs || [];
-  if (!docs.length) return `<div class="empty">No draft yet.</div>`;
-  return docs.map(x => {
+  if (!docs.length) return `<div class="empty">No draft yet. The coach writes it here as you talk.</div>`;
+  const open = docs.some(x => wzSections(x).some(s => s.open));
+  return (open ? `<div class="muted wzOpenHint">Parts marked open still need an answer. They close as you answer the coach.</div>` : "") + docs.map(x => {
     const old = typeof x.approved === "string" ? x.approved : null;
     const changed = old !== null && old !== x.text;
-    return `<h3 class="mono">${esc(x.path)}</h3><div class="wzRow">`
-      + wzSections(x).map(s => `<span class="chip${s.open ? " s-queued" : ""}">${esc(s.name)}${s.open ? " (open)" : ""}</span>`).join("")
-      + `</div><div class="wzDoc">${wzText(x.text)}</div>`
+    return `<h3 class="wzDocName">${esc(wzDocName(x.path))}</h3><div class="wzRow">`
+      + wzSections(x).map(s => `<span class="chip${s.open ? " s-queued" : ""}">${esc(wzUnfill(s.name) || "Not written yet")}${s.open ? " (open)" : ""}</span>`).join("")
+      + `</div><div class="wzDoc">${wzDocBody(x.text)}</div>`
       + (changed ? `<details><summary>Changes against the approved copy</summary><pre class="wzDiff">`
         + wzDiff(old, x.text || "").map(([k, l]) => `<span class="${k === "+" ? "add" : k === "-" ? "del" : ""}">${k} ${esc(l)}</span>`).join("\n")
         + `</pre></details>` : "");
@@ -206,7 +336,8 @@ function wzLookHtml(d) {
   const where = st === "approved" ? "The look is locked." : st === "skipped" ? "This stage was skipped."
     : st === "todo" ? "Not started. The look board takes you through it one step at a time, starting with reference pictures."
       : g ? `Step ${g.n} of ${g.of}: ${g.label}` : "";
-  let h = `<section class="wzLookStage"><h2>Look</h2><p class="wzLookWhere" role="status">${esc(where)}</p>`
+  const p = WZ.plan || {stages: []};
+  let h = wzHeadHtml(p, d.id, "Sets the game's art style and rules, chosen from pictures on the look board.", where) + `<section class="wzLookStage">`
     + ((look.lines || []).length && !done && st !== "todo" ? `<div class="wzLook">${look.lines.map(x => `<div>${esc(x)}</div>`).join("")}</div>` : "")
     + `<div class="wzRow">`;
   if (st === "approved" || st === "skipped") h += wzBtn("Reopen", "reopen", {stage: d.id}) + (st === "approved" ? `<button type="button" class="b" data-lbopen>See the look board</button>` : "");
@@ -215,7 +346,7 @@ function wzLookHtml(d) {
   h += `</div>`;
   const docs = d.docs || [];
   if (docs.length) h += `<details class="wzLookDocs"><summary>Drafts the coach wrote (${docs.length})</summary>${wzDocsHtml(d)}</details>`;
-  return h + `</section>`;
+  return h + `</section><div class="wzFoot">${wzFootHtml(p, d.id, done && wzNextOf(p, d.id) ? wzBtn("Next: " + wzLabel(p, wzNextOf(p, d.id)), "view", {view: wzNextOf(p, d.id)}, true) : "")}</div>`;
 }
 function wzLookDraw(d, main) {
   if (WZ.built !== "lookstage") { WZ.built = "lookstage"; main._html = null; main.innerHTML = `<div id="wzLookBox"></div>`; }
@@ -223,12 +354,31 @@ function wzLookDraw(d, main) {
 }
 
 /* ---- Plan tab and launch ---- */
+// The whole wizard as numbered steps: done ones ticked, the one to do next marked, every one a button.
 function wzStripHtml(p, view) {
-  const item = (v, label, sub) => `<button type="button" class="b${view === v ? " primary" : ""}" data-wz="view" data-view="${esc(v)}"`
-    + `${view === v ? ' aria-current="step"' : ""}>${esc(label)}${sub ? ` <span class="muted">${esc(sub)}</span>` : ""}</button>`;
-  return `<div class="wzRow">` + item("plan", "Overview") + item("basics", "Basics")
-    + (p.stages || []).map(s => item(s.id, s.label || s.id, (s.extra && s.status === "todo" ? "optional" : WZ_STATE_WORD[s.status] || s.status) + (s.open ? `, ${s.open} open` : ""))).join("")
-    + item("launch", "Launch") + `</div>`;
+  const w = p.wizard || {}, o = wzOrder(p);
+  const stage = v => (p.stages || []).find(s => s.id === v);
+  const word = v => {
+    if (v === "basics") return w.depth ? "saved" : "to do";
+    if (v === "launch") return w.state && w.state !== "planning" ? w.state : "last step";
+    const s = stage(v);
+    return (s.extra && s.status === "todo" ? "optional" : WZ_STATE_WORD[s.status] || s.status) + (s.open ? `, ${s.open} open` : "");
+  };
+  const done = v => v === "basics" ? !!w.depth : v === "launch" ? !!w.state && w.state !== "planning" : wzDone(stage(v).status);
+  // Next: the first unfinished step after the one shown (from the overview, the first unfinished step of all).
+  const at = view === "plan" ? -1 : o.indexOf(view);
+  const next = w.depth && w.state === "planning" ? o.find((v, i) => i > at && !done(v)) || "" : "";
+  const items = o.map((v, i) => {
+    const label = wzLabel(p, v), says = `${label}: ${word(v)}`;
+    const inner = `<span class="lbNum">${i + 1}</span><span>${esc(label)}</span>` + (v === next ? `<span class="wzNextTag">next</span>` : "");
+    const cls = v === view ? "now" : done(v) ? "done" : v === next ? "next" : "";
+    return `<li class="${cls}">` + (v === view ? `<span class="lbStepNow" aria-current="step" aria-label="${esc(says)}">${inner}</span>`
+      : `<button type="button" class="lbStepGo" data-wz="view" data-view="${esc(v)}" aria-label="${esc(says)}">${inner}</button>`) + `</li>`;
+  }).join("");
+  return `<div class="wzStripRow"><ol class="lbProgress" aria-label="Wizard steps">${items}</ol>`
+    + `<button type="button" class="b wzOverBtn${view === "plan" ? " on" : ""}" data-wz="view" data-view="plan"${view === "plan" ? ' aria-current="page"' : ""}>Overview</button></div>`
+    + (next ? `<div class="wzStripNext">Next: ${esc(wzLabel(p, next))}</div>` : "")
+    + (w.depth ? "" : `<div class="muted wzStripNote">The stages appear once you choose how deep to plan.</div>`);
 }
 
 function wzStepsHtml(w) {
@@ -245,32 +395,63 @@ function wzStepsHtml(w) {
 
 const wzOpenMatters = p => (p.matters || []).filter(m => !m.state || m.state === "open");
 
+// Why Start building cannot be pressed yet, each with the button that goes to where it is put right.
+function wzLaunchMissing(p) {
+  const pre = p.preview || {}, cmds = pre.commands || {};
+  const due = wzOpenMatters(p).filter(m => ["design", "launch", "E1"].includes(m.due) && m.kind !== "decision");
+  const left = (p.stages || []).filter(wzLeft), out = [];
+  if (left.length) out.push({text: left.length === 1 ? `${wzLabel(p, left[0].id)} is not approved yet.`
+      : `${left.length} stages are not approved yet: ${left.map(s => wzLabel(p, s.id)).join(", ")}.`,
+    act: wzBtn("Go to " + wzLabel(p, left[0].id), "view", {view: left[0].id}, true)});
+  due.filter(m => m.blocking).forEach(m => out.push({text: `Blocks the launch: ${m.text}`,
+    act: wzBtn("Settle it", "matter", {id: m.id, action: "done"}, !out.length) + wzBtn("Go on with the assumption", "matter", {id: m.id, action: "assume"})}));
+  if (!Object.values(cmds).some(Boolean)) {
+    const where = (p.stages || []).find(s => s.id === "technical" || s.id === "quick");
+    out.push({text: "AOS does not know yet how to test and build it. " + (where ? `The ${wzLabel(p, where.id)} stage settles that.` : ""),
+      act: where ? wzBtn("Go to " + wzLabel(p, where.id), "view", {view: where.id}) : ""});
+  }
+  return out;
+}
+
 function wzLaunchHtml(p) {
   const w = p.wizard;
-  if (w.state !== "planning") return `<section><h2>Launch</h2>${wzStepsHtml(w)}</section>`;
+  if (w.state !== "planning") {
+    const L = w.launch || {}, step = WZ_STEPS.find(([k]) => k === L.step);
+    const now = L.error ? "A launch step failed. Try it again, or do it by hand and tell AOS it is done."
+      : w.state === "launching" ? `AOS is setting the project up${step ? ": " + step[1].toLowerCase() : ""}. This takes a few minutes; you can leave this page.`
+        : "The project is launched. Its epics are on the overview.";
+    return wzHeadHtml(p, "launch", "", now) + `<section>${wzStepsHtml(w)}</section>`;
+  }
   const e1 = (p.epics || []).find(e => e.id === "E1"), pre = p.preview || {}, cmds = pre.commands || {};
   const due = wzOpenMatters(p).filter(m => ["design", "launch", "E1"].includes(m.due) && m.kind !== "decision");
   const loose = due.filter(m => !m.blocking && m.kind !== "task");
-  const blocking = due.filter(m => m.blocking);
   const unfinished = (p.stages || []).filter(wzLeft);
   const commands = Object.entries(cmds).filter(([, v]) => v);
+  const missing = wzLaunchMissing(p);
   const why = unfinished.length ? `Finish or skip first: ${unfinished.map(s => s.label || s.id).join(", ")}`
-    : blocking.length ? "Matters below block the launch."
-    : !commands.length ? "The commands to approve are not known yet." : "";
+    : missing.length ? missing[0].text : "";
   const models = Object.entries(pre.models || {});
-  return `<section><h2>Launch</h2>
-    <h3>First epic</h3>${e1 ? `<div><b>${esc(e1.name)}</b><br>${esc(e1.outcome)}</div><div class="muted">Done when</div><ol>${(e1.done || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : `<div class="muted">No first epic yet.</div>`}
-    <h3>Commands AOS will run</h3>${commands.length ? commands.map(([k, v]) => `<div class="mono">${esc(k)}: ${esc(v)}</div>`).join("") : `<div class="muted">Not known yet.</div>`}
-    <h3>Due by launch</h3>${due.length ? due.map(m => wzMatterHtml(m)).join("") : `<div class="muted">Nothing.</div>`}
+  const tasks = wzOpenMatters(p).filter(m => m.kind === "task" && !due.includes(m));
+  const ready = !missing.length;
+  const now = ready ? "Everything is in place. Check the first epic and the commands, then start building."
+    : `Not ready yet: ${missing.length} thing${missing.length === 1 ? "" : "s"} to put right. Each has a button below.`;
+  return wzHeadHtml(p, "launch", "Launch hands the plan to the builders: AOS records the documents, sets the project up and plans the first epic.", now)
+    + `<section class="wzReady ${ready ? "ok" : "no"}">`
+    + (ready ? `<h3>Ready to build</h3><p>Pressing Start building lets AOS run the project's tests and builds the way the plan says.</p>`
+      : `<h3>Not ready, because</h3><ul class="wzMissing">${missing.map(m => `<li><span>${esc(m.text)}</span><span class="wzRow">${m.act}</span></li>`).join("")}</ul>`)
+    + `<div class="wzRow">${wzBtn("Start building", "launch", {action: "start"}, true, !!why)}</div></section>
+    <section><h3>First epic</h3>${e1 ? `<div><b>${esc(e1.name)}</b><br>${esc(e1.outcome)}</div><div class="muted">Done when</div><ol>${(e1.done || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : `<div class="muted">No first epic yet. The Epics stage writes it.</div>`}
+    ${due.length ? `<h3>Due by launch</h3>${due.map(m => wzMatterHtml(m)).join("")}` : ""}
     ${loose.length ? `<div class="wzRow">${wzBtn(loose.length === 1 ? "Go on with the one that does not block" : `Go on with all ${loose.length} that do not block`, "matter", {action: "assume_all"})}</div><div class="muted">Start building goes on with those you leave open, and records them as assumptions.</div>` : ""}
-    <h3>Setup tasks</h3>${wzOpenMatters(p).filter(m => m.kind === "task" && !due.includes(m)).map(m => wzMatterHtml(m)).join("") || `<div class="muted">None.</div>`}
+    </section>
+    <details class="lbMoreBox"><summary>Exact commands, setup tasks, this machine, cost and models</summary>
+    <h3>Commands AOS will run</h3>${commands.length ? commands.map(([k, v]) => `<div class="mono">${esc(k)}: ${esc(v)}</div>`).join("") : `<div class="muted">Not known yet.</div>`}
+    <h3>Setup tasks</h3>${tasks.map(m => wzMatterHtml(m)).join("") || `<div class="muted">None.</div>`}
     ${(pre.missing || []).length ? `<h3>Not on this machine yet</h3>${pre.missing.map(x => `<div class="warn">${esc(x)}</div>`).join("")}<div class="muted">You can start without these. Settings, Requirements, says how to add them.</div>` : ""}
     <h3>Cost and models</h3><div>Planning so far: ${esc(wzMoney(p.spend))}</div>
     ${models.map(([k, v]) => `<div class="mono">${esc(k)}: ${esc(v)}</div>`).join("") || `<div class="muted">Models not reported yet.</div>`}
     <div>${pre.auto_approve === true ? "Planned items start without your approval." : pre.auto_approve === false ? "Planned items wait for your approval." : "Planned items follow this project's approval setting."}</div>
-    <p>Pressing Start building approves the commands above.</p>
-    ${why ? `<div class="warn">${esc(why)}</div>` : ""}
-    <div>${wzBtn("Start building", "launch", {action: "start"}, true, !!why)}</div></section>`;
+    </details>`;
 }
 
 function wzMatterHtml(m) {
@@ -295,7 +476,13 @@ function wzOverviewHtml(p) {
   }).join("");
   const open = (p.matters || []).filter(m => m.kind !== "task");
   const tasks = (p.matters || []).filter(m => m.kind === "task");
-  return `<section><h2>${esc(head)} <span class="sub">${esc(w.depth || "")}</span></h2>
+  const nx = wzOverviewNext(p);
+  const now = st === "planning" ? (nx ? `Next: ${wzLabel(p, nx)}.` : "Choose a step above.")
+    : st === "launching" ? "AOS is setting the project up. The steps below show where it is."
+      : st === "building" ? "The project is being built. Start or stop epics below; what needs you shows in Needs you."
+        : "Planning is stopped. Every file stays; Carry on picks it up again.";
+  return wzHeadHtml(p, "plan", "Everything the plan holds so far: spend, documents, epics, and the list of assumptions, risks and tasks.", now)
+    + `<section><h2>${esc(head)} <span class="sub">${esc(w.depth || "")}</span></h2>
     ${st === "launching" || (w.launch && w.launch.step) ? wzStepsHtml(w) : ""}
     ${st === "complete" ? `<div>No more epics are planned. Every file stays.</div><div>${wzBtn("Carry on", "state", {action: "resume"}, true)}</div>` : ""}
     ${st === "abandoned" ? `<div>Planning is stopped. Every file stays.</div><div>${wzBtn("Carry on", "state", {action: "resume"}, true)}</div>` : ""}
@@ -312,6 +499,8 @@ function wzOverviewHtml(p) {
   <section><h2>Register</h2>${open.map(wzMatterHtml).join("") || `<div class="muted">No assumptions, risks or decisions yet.</div>`}</section>
   <section><h2>Checklist</h2>${tasks.map(wzMatterHtml).join("") || `<div class="muted">No setup tasks.</div>`}</section>`;
 }
+
+const wzOverviewNext = p => p.wizard.state === "planning" ? wzDefaultView(p) : "";
 
 /* ---- Needs you cards ---- */
 // The impact card: the changed requirements and the queued items as keep, edit and replace, then the work not stopped.
@@ -363,7 +552,7 @@ function wizardShown(e) {
 
 /* ---- Page glue ---- */
 const WZ = {repo: null, view: "", plan: null, stage: null, key: "", at: 0, loading: false, again: false, built: "", opts: null,
-            reopened: [], result: null, failedShown: "", goto: null, gotoAt: 0, files: [], startFiles: {}, start: {phase: "", check: null, drives: [], identity: true}};
+            reopened: [], result: null, failedShown: "", goto: null, prev: "", doing: "", firstNote: null, gotoAt: 0, files: [], startFiles: {}, start: {phase: "", check: null, drives: [], identity: true}};
 
 function wzDefaultView(p) {
   const w = p.wizard;
@@ -383,6 +572,8 @@ function wizardRender() {
   tab.style.display = w ? "" : "none";
   const machine = $("#machinePanel");
   if (machine) machine.style.display = w && curTab === "plan" ? "none" : "";      // the conversation needs the room
+  const bar = $("#repo") && $("#repo").closest(".toolbar");                         // the work tools and the folder path
+  if (bar) bar.style.display = w && curTab === "plan" ? "none" : "";
   if (!w) { if (curTab === "plan") document.querySelector('nav button[data-tab="work"]').click(); return; }
   if (WZ.repo !== repo) Object.assign(WZ, {repo, view: "", plan: null, stage: null, key: "", built: "", reopened: [], result: null, failedShown: ""});
   if (WZ.goto === repo) { WZ.goto = null; tab.click(); return; }
@@ -446,6 +637,7 @@ async function wzLoad() {
 }
 
 function wzShow(view) {
+  if (view !== WZ.view) WZ.prev = WZ.view;
   WZ.view = view; WZ.result = null; WZ.stage = null; WZ.built = "";
   wzLoad();
 }
@@ -458,7 +650,10 @@ function wzDraw() {
   const view = WZ.view;
   if (view === "basics") {
     // Built once: a redraw would throw away what is being typed.
-    if (WZ.built !== "basics") { WZ.built = "basics"; main._html = null; main.innerHTML = wzBasicsHtml(p.wizard, WZ.opts, WZ.reopened, p.depths); }
+    if (WZ.built !== "basics") {
+      WZ.built = "basics"; main._html = null; main.innerHTML = wzBasicsHtml(p.wizard, WZ.opts, WZ.reopened, p.depths, p);
+      $("#wzFirstNote").value = wzNote() || "";
+    }
     return;
   }
   if (wzIsStage(view)) {
@@ -467,33 +662,63 @@ function wzDraw() {
     if (d.board) return wzLookDraw(d, main);
     if (WZ.built !== view) {
       WZ.built = view; main._html = null;
-      main.innerHTML = `<div class="wzStage"><section><h2>Conversation</h2><div id="wzTurns"></div><div id="wzBar"></div>
-        <label class="wzField">Your message<textarea id="wzSay" rows="3" placeholder="Type your answer${PHONE.matches ? "" : ". Ctrl+Enter sends"}."></textarea></label>
-        <div class="wzRow"><button type="button" class="b primary" data-wz="send" id="wzSend">Send</button><label>Attach files <input type="file" id="wzAttach" multiple></label></div></section>
-        <section><h2>Draft</h2><div id="wzDocs"></div></section></div>`;
+      main.innerHTML = `<div id="wzHeadBox"></div><div id="wzAskBox"></div>
+        <section class="lbTell" aria-label="Tell the coach">${wzTellHtml("wzSay", "Tell the coach", `Answer it, or tell it anything: a change of direction, a detail it missed${PHONE.matches ? "" : ". Ctrl+Enter sends"}`, "Send", "send",
+          `<div class="wzAttachRow"><label class="wzAttach">Attach files<input type="file" id="wzAttach" multiple></label> <span class="muted" id="wzAttachNames"></span></div>`)}</section>
+        <div class="wzStage"><section><h2>Conversation</h2><div id="wzTurns"></div><div id="wzBar"></div></section>
+        <section><h2>Draft <span class="sub">what the coach has written so far</span></h2><div id="wzDocs"></div></section></div>
+        <div class="wzFoot" id="wzFoot"></div>`;
     }
     const state = wzStageState(d, !!(S.wizard && S.wizard.busy && S.wizard.stage === d.id));
-    setHTML("#wzTurns", wzTurnsHtml(d, state));
+    setHTML("#wzHeadBox", wzHeadHtml(p, view, WZ_PURPOSE[view] || "", wzStageNow(d, state, p)));
+    // The coach's open question is the page's real action, so it stands above the box and the conversation.
+    // Once the draft is complete, approving is the main action and the question stays in the conversation.
+    const ask = state === "ready" ? "" : wzAskHtml(d, state), last = (d.turns || [])[(d.turns || []).length - 1];
+    setHTML("#wzAskBox", ask ? `<section class="wzAskNow"><div class="lbWho">Coach asks</div>${last && last.text ? `<div class="wzAskSaid">${md(String(last.text).split("\n")[0].slice(0, 240))}</div>` : ""}${ask}</section>` : "");
+    setHTML("#wzTurns", wzTurnsHtml(d, state, !!ask));
     setHTML("#wzBar", wzStageBarHtml(d, state, WZ.result));
     setHTML("#wzDocs", wzDocsHtml(d));
+    setHTML("#wzFoot", wzStageFootHtml(d, state, WZ.result, p));
     $("#wzSend").disabled = state === "working" || state === "approved" || state === "skipped";
-    $("#wzSend").textContent = state === "failed" ? "Send again" : "Send";
+    $("#wzSend").textContent = state === "failed" ? "Send again" : state === "working" ? "Coach is working" : "Send";
     const back = state === "failed" && d.failed && d.failed.text;
     if (back && WZ.failedShown !== back && !$("#wzSay").value) { $("#wzSay").value = back; WZ.failedShown = back; }
     return;
   }
   if (WZ.built !== "plan") {
     WZ.built = "plan"; main._html = null; WZ.limitSeen = undefined;
-    // The change box and the limit box stay outside the redrawn part, so typing in them is never thrown away.
-    main.innerHTML = `<div id="wzBody"></div><section id="wzLimitBox"><label class="wzField">Spend limit<input id="wzLimit" type="number" min="0" max="1000000" step="0.01" placeholder="No limit"></label> ${wzBtn("Save", "limit", {})}<div class="muted">Optional. Planning stops here and asks you, for when you are on a tight budget.</div></section><section id="wzChangeBox"><h2>Change the plan</h2><textarea id="wzChange" rows="3" style="width:100%" aria-label="What should change?" placeholder="What should change?"></textarea><div>${wzBtn("Send the change", "change")}</div></section>`;
+    // The note, change and limit boxes stay outside the redrawn part, so typing in them is never thrown away.
+    main.innerHTML = `<div id="wzBodyHead"></div>
+      <section id="wzNoteBox" class="lbTell" aria-label="Tell the coach">${wzTellHtml("wzNote", "Tell the coach", "Something every later step should keep in mind", "Keep it", "note")}<div class="muted wzTellNote">Kept with the plan's decisions; the coach reads it in every later step.</div></section>
+      <section id="wzChangeBox" class="lbTell" aria-label="Change the plan">${wzTellHtml("wzChange", "Change the plan", "What should change?", "Send the change", "change")}</section>
+      <div id="wzBody"></div>
+      <section id="wzLimitBox"><label class="wzField">Spend limit<input id="wzLimit" type="number" min="0" max="1000000" step="0.01" placeholder="No limit"></label> ${wzBtn("Save", "limit", {})}<div class="muted">Optional. Planning stops here and asks you, for when you are on a tight budget.</div></section>
+      <div class="wzFoot" id="wzFoot"></div>`;
   }
-  setHTML("#wzBody", view === "launch" ? wzLaunchHtml(p) : wzOverviewHtml(p));
-  $("#wzChangeBox").style.display = wzCanChange(p, view) ? "" : "none";
+  const [head, body] = (view === "launch" ? wzLaunchHtml(p) : wzOverviewHtml(p)).split("<!--wzhead-->");
+  setHTML("#wzBodyHead", head);
+  setHTML("#wzBody", body);
+  const change = wzCanChange(p, view);
+  $("#wzChangeBox").style.display = change ? "" : "none";
+  $("#wzNoteBox").style.display = !change && p.wizard.state === "planning" ? "" : "none";
   $("#wzLimitBox").style.display = view === "launch" ? "none" : "";
+  const nx = view === "plan" ? wzOverviewNext(p) : "";
+  setHTML("#wzFoot", wzFootHtml(p, view, view === "launch" ? "" : nx ? wzBtn("Go to " + wzLabel(p, nx), "view", {view: nx}, true) : ""));
   if (WZ.limitSeen !== p.limit) {          // the box takes the saved figure only when that figure changes
     WZ.limitSeen = p.limit;
     $("#wzLimit").value = p.limit ? Number(p.limit).toFixed(2) : "";
   }
+}
+
+// The words for the coach typed on Basics, kept until the first message to a stage carries them.
+function wzNote(text) {
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem("aos.wzFirstNote") || "{}"); } catch (e) { all = {}; }
+  if (text === undefined) return all[repo] || "";
+  if (text) all[repo] = text; else delete all[repo];
+  localStorage.setItem("aos.wzFirstNote", JSON.stringify(all));
+  WZ.firstNote = all;
+  return text;
 }
 
 async function wzReadFiles(input) {
@@ -506,17 +731,19 @@ async function wzSend(text) {
   text = text || typed;
   const files = (WZ.startFiles[repo] || []).concat(await wzReadFiles(attach));
   if (!text && !files.length) return toast("Type a message first.");
-  await post("/api/plan/send", {stage, text: text || "See the attached files.", files});
+  const note = wzNote();               // what the owner told the coach on Basics goes with the first message
+  await post("/api/plan/send", {stage, text: (note ? `Before we start: ${note}\n\n` : "") + (text || "See the attached files."), files});
   delete WZ.startFiles[repo];
+  if (note) wzNote("");
   WZ.result = null;
   if (box && (text === typed)) box.value = "";
-  if (attach) attach.value = "";
+  if (attach) { attach.value = ""; if ($("#wzAttachNames")) $("#wzAttachNames").textContent = ""; }
   wzLoad();
 }
 
 async function wzApprove(stage, keep) {
   WZ.result = await post("/api/plan/approve", keep ? {stage, keep} : {stage});
-  if (WZ.result.ok) { toast("Approved."); WZ.view = ""; WZ.built = ""; WZ.result = null; }
+  if (WZ.result.ok) { WZ.view = ""; WZ.built = ""; WZ.result = null; }
   wzLoad();
 }
 
@@ -526,6 +753,7 @@ async function wzBasics() {
   const body = {path, depth: (document.querySelector('input[name="wzDepth"]:checked') || {}).value || "quick", kind,
                 means: v("wzMeans"), why: v("wzWhy"), topics: Object.fromEntries(WZ_TOPICS.map(([k]) => [k, v("wzTopic-" + k)]))};
   if (path === "game") { body.genre = v("wzGenre"); body.feeling = v("wzFeeling"); body.session = v("wzSession"); if (v("wzUnity")) body.unity = v("wzUnity"); }
+  if (v("wzFirstNote").trim()) wzNote(v("wzFirstNote").trim());
   const j = await post("/api/plan/basics", body);
   WZ.reopened = j.reopened || [];
   if (WZ.reopened.length) toast("Reopened: " + WZ.reopened.join(", "));
@@ -533,9 +761,30 @@ async function wzBasics() {
   wzLoad();
 }
 
+// What the page says while a button's request is on its way, so no step sits silent.
+const WZ_DOING = {basics: "Saving the basics...", send: "Sending to the coach...", say: "Sending to the coach...", start: "Starting the coach...",
+  fix: "Sending to the coach...", approve: "Approving: saving and committing the documents...", keep: "Saving...", stop: "Stopping the coach...",
+  skip: "Skipping...", reopen: "Reopening...", matter: "Saving...", launch: "Starting...", epic: "Working...", change: "Sending the change...",
+  note: "Keeping your note...", state: "Saving...", limit: "Saving...", raiselimit: "Saving..."};
+function wzDoing(text) {
+  WZ.doing = text;
+  if (typeof document !== "undefined" && document.querySelectorAll) document.querySelectorAll(".wzDoing").forEach(el => { el.textContent = text; });
+}
 async function wzClick(btn) {
+  const a = btn.dataset.wz;
+  if (!WZ_DOING[a]) return wzAct(btn);
+  wzDoing(WZ_DOING[a]);
+  try { return await wzAct(btn); } finally { wzDoing(""); }
+}
+async function wzAct(btn) {
   const a = btn.dataset.wz, d = btn.dataset;
   if (a === "view") return wzShow(d.view);
+  if (a === "firstnote") {
+    const text = $("#wzFirstNote").value.trim();
+    wzNote(text);
+    document.querySelectorAll(".wzTellNote").forEach(el => { el.textContent = text ? "Kept. It goes with your first message to the coach." : "It goes with your first message to the coach."; });
+    return toast(text ? "Kept for the coach." : "Cleared.");
+  }
   if (a === "open") { document.querySelector('nav button[data-tab="plan"]').click(); return d.view ? wzShow(d.view) : null; }
   if (a === "hide") { localStorage.setItem("aos.wzHidden", JSON.stringify([...wzHiddenList(), wzHideKey(d.key, d.ts)].slice(-200))); return renderNeeds(); }
   if (a === "drive") { $("#wzParent").value = d.path; return wzCheck(); }
@@ -551,7 +800,7 @@ async function wzClick(btn) {
   if (a === "approve" || a === "keep") return wzApprove(d.stage, d.keep);
   if (a === "stop") await post("/api/plan/stop", {});
   else if (a === "skip") {
-    const reason = prompt("Why skip this stage?");
+    const reason = prompt("Skip this stage? Its document is not written, and later stages go on without it. You can reopen it any time.\n\nWhy skip it?");
     if (reason === null) return;
     await post("/api/plan/skip", {stage: d.stage, reason});
   } else if (a === "reopen") await post("/api/plan/reopen", {stage: d.stage});
@@ -560,6 +809,12 @@ async function wzClick(btn) {
   else if (a === "epic") {
     const box = btn.closest(".need") && btn.closest(".need").querySelector(".wzLessons");
     await post("/api/plan/epic", box && box.value.trim() ? {id: d.id, action: d.action, lessons: box.value.trim()} : {id: d.id, action: d.action});
+  } else if (a === "note") {
+    const text = $("#wzNote").value.trim();
+    if (!text) return toast("Type what the coach should keep in mind.");
+    await post("/api/plan/matter", {action: "add", kind: "decision", text});
+    $("#wzNote").value = "";
+    toast("Kept with the plan's decisions.");
   } else if (a === "change") {
     const text = $("#wzChange").value.trim();
     if (!text) return toast("Say what should change.");
@@ -659,6 +914,7 @@ if (typeof document !== "undefined" && document.addEventListener) {
     if (btn) Promise.resolve(wzClick(btn)).catch(() => {});     // post() has already shown the error
   });
   document.addEventListener("change", e => {                      // web apps and games can have different depths ready
+    if (e.target.id === "wzAttach" && $("#wzAttachNames")) $("#wzAttachNames").textContent = [...e.target.files].map(f => f.name).join(", ");
     if (e.target.id === "wzKind" && $("#wzGameOnly")) $("#wzGameOnly").style.display = e.target.value === "game" ? "" : "none";
     if (e.target.id === "wzKind" && WZ.plan) $("#wzDepths").innerHTML = wzDepthsHtml(WZ.plan.depths,
       e.target.value === "game" ? "game" : "app", (document.querySelector('input[name="wzDepth"]:checked') || {}).value);

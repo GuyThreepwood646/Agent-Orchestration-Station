@@ -1657,7 +1657,8 @@ function renderNeeds() {
   // On a phone the button counts only what waits on you, as the sentence above it does.
   const nHold = PHONE.matches ? n.filter(e => !NEED_OPTIONAL.has(e.kind)).length : n.length;
   $("#needsBtn").textContent = nHold ? `Needs you (${nHold})` : "Needs you";
-  $("#needsBtn").classList.toggle("on", n.length > 0);
+  const nWait = n.filter(e => !NEED_OPTIONAL.has(e.kind)).length;      // optional suggestions alone do not light it
+  $("#needsBtn").classList.toggle("on", nWait > 0);
   if (wsOn) return;
   // Shown whenever something waits on you; hidden when nothing does (or you closed it until the next new entry).
   const panel = $("#needsPanel"), sig = n.map(e => e.key).join("|");
@@ -1667,7 +1668,7 @@ function renderNeeds() {
   const nFailed = n.filter(e => e.kind === "item_failed").length;
   $("#retryAllBtn").style.display = nFailed > 1 ? "" : "none";
   $("#retryAllBtn").textContent = `Retry all failed (${nFailed})`;
-  $("#needsBtn").classList.toggle("on", n.length > 0);
+  $("#needsBtn").classList.toggle("on", nWait > 0);
   document.title = (document.documentElement.dataset.rec ? "Recording - " : "") + (n.length ? `(${n.length}) ` : "") + "AOS";
   $("#alertBtn").style.display = !CAN_ALERT || ("Notification" in window && Notification.permission === "granted") ? "none" : "";
   // Alert once per new entry (not for what was already waiting when the page opened).
@@ -6088,7 +6089,7 @@ refresh(); setInterval(poll, 2000);
     if (el.dataset.tip) return el.dataset.tip;
     const t = el.getAttribute("title");
     if (t) return t;
-    if (el.matches("button, nav button")) {
+    if (el.matches("button, nav button") && !el.closest("#wzMain, #wzStrip")) {   // the wizard's own buttons say what they do
       const txt = el.textContent.replace(/\s*\(\d+\)\s*$/, "").trim();
       if (TIPS[txt]) return TIPS[txt];
     }

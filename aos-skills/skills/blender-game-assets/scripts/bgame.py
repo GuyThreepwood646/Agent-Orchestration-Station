@@ -115,7 +115,7 @@ def summary():
             "size_m": [round(v, 4) for v in (hi - lo)], "min": [round(v, 4) for v in lo],
             "bones": sum(len(a.data.bones) for a in arms),
             "sockets": sorted(o.name for o in bpy.data.objects if o.type == "EMPTY" and
-                              (o.name.startswith("Socket_") or o.name.startswith("Grip"))),
+                              (o.name.startswith("Socket_") or o.name.startswith("Grip") or "socket" in o.name.lower())),
             "actions": sorted(a.name for a in bpy.data.actions)}
 
 
@@ -802,7 +802,7 @@ def main(argv):
     s.add_argument("--force", action="store_true", help="also replace the UVs of image-textured meshes")
     s.set_defaults(fn=cmd_real_size_uv)
     s = sub.add_parser("sockets"); s.add_argument("inp"); s.add_argument("out")
-    s.add_argument("--add", nargs="+", required=True, help="NAME:BONE[:x,y,z]")
+    s.add_argument("--add", nargs="+", action="extend", required=True, help="NAME:BONE[:x,y,z]; repeat --add or list several")
     s.set_defaults(fn=cmd_sockets)
     s = sub.add_parser("grip"); s.add_argument("inp"); s.add_argument("out")
     s.add_argument("--point", required=True, help="x,y,z on the handle axis where the hand's centre goes")
