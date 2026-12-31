@@ -914,6 +914,10 @@ ids, epic an epic id like "E2" or "", summary one line. Kinds:
 - "direction": changes what the plan or an epic is for, its scope or the order of epics
 - "answer": answers your open planning questions; only when you have some
 - "none": a question, a status check, a control command (pause, retry, cancel) or anything else
+"feedback" may also hold "judgements": [{{"verdict": "rejected" or "praised", "subject": "dash", "quote": "..."}}].
+Set it only when the user judges how something in the game plays, moves or feels ("the jump is floaty", "keep that
+hit feel"), not for a bug report, a status question or a plan. "quote" must be copied exactly, character for
+character, from their latest message; "subject" is a short area name. This holds with any kind, "none" too.
 """
 
 TALK_STATE = """## Now ({now})
@@ -964,6 +968,8 @@ Actions AOS carries out by itself, without a click: {by_itself}.
 
 Reply with ONLY a JSON object, as before: {{"reply": "...", "actions": [...], "feedback": {{"kind": "fix, adjust,
 add, later, direction, answer or none", "items": [], "epic": "", "summary": ""}}}}
+"feedback" may hold "judgements" as before: only when they judge how the game plays, moves or feels, each
+quote copied exactly from their latest message.
 """
 
 OPTIMIZE_BRIEF = """You are AOS's optimization analyst. The user pressed "Draw inferences and suggest

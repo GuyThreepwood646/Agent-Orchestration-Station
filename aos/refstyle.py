@@ -1,9 +1,9 @@
 """Colours and style words read from the owner's reference pictures by VGAC (wizard step 2). The colours come from
 /api/palette-from-image, which uses no graphics card; the words from /api/projects/{pid}/style-from-image, a job on
-VGAC's card, which waits while that card has other work. VGAC needs a project to hold that job: the game's pinned
+VGAC's card, put in VGAC's own queue behind any other work. VGAC needs a project to hold that job: the game's pinned
 one, else one named PROJECT that every game shares and nothing pins. Each result is kept on the reference's row of
-the board: palette, swatches, style, job, edited (the owner's words are never written over) and note (what it waits
-for). One short call a tick at most per reference, so nothing blocks the wizard. Standard library only."""
+the board: palette, swatches, style, job, edited (the owner's words are never written over) and note (where it
+stands). One short call a tick at most per reference, so nothing blocks the wizard. Standard library only."""
 import base64
 import json
 import time
@@ -66,10 +66,6 @@ def _step(eng, ref):
         return False
     if ref.get("job"):
         return _collect(eng, ref)
-    why = _card_busy(eng)
-    if why:
-        _set(eng, ref, note=f"The style words wait: {why}.")
-        return False                                    # asked again at the next tick
     pid, note = _project(eng)
     try:
         got = eng._vgac_call("POST", f"/api/projects/{pid}/style-from-image",
@@ -98,17 +94,6 @@ def _collect(eng, ref):
         return _set(eng, ref, job="", note=f"VGAC could not write the style words ({job.get('error') or job['status']}"
                                            "); AOS tries again.")
     return False
-
-
-def _card_busy(eng):
-    """As pictures._busy asks it: nothing of AOS's drawing, and VGAC with no job of its own."""
-    if pictures._job.locked():
-        return "AOS is drawing a picture"
-    health = eng._vgac_call("GET", "/api/health") or {}
-    for lane in (health.get("queue") or {}).values():
-        if any(lane.get(k) for k in ("current_job_id", "queued", "lent_to", "in_use")):
-            return "VGAC is using the graphics card"
-    return ""
 
 
 def _project(eng):

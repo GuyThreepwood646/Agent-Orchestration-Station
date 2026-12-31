@@ -36,6 +36,8 @@ PARTS = {"palette": ("palette", "contrast_pairs"), "shapes": ("shapes",), "light
 FLAGS_MAX = 20
 REFERENCE = "reference"                # the subject of an owner's reference picture
 NOTE_MAX = 500
+SHORT = "AOS: your reply asked for too few pictures."      # starts the follow-up to the coach
+THREE = KEYS[:3]                        # the directions a Standard or Thorough plan is offered
 CAMERA = ("kind", "distance_m", "pitch_deg", "player_screen_share")
 
 
@@ -122,7 +124,7 @@ class LookMixin(VgacLockMixin):
         return out
 
     # ---------------------------------------------------------------- the coach's reply
-    def look_take(self, w, said):
+    def look_take(self, w, said, sent=""):
         """Fit what the coach's reply says about the look into the record (inside wizard_update)."""
         if not isinstance(said, dict) or not said:
             return
@@ -154,6 +156,9 @@ class LookMixin(VgacLockMixin):
                           stylerecord.check({**board["record"], **own["record"]}, final=False)[0]])
         wanted = said.get("pictures")
         wanted = [p for p in wanted if isinstance(p, dict)] if isinstance(wanted, list) else []
+        if sent.startswith(SHORT):                  # asked for the missing ones: never a second copy of the others
+            wanted = [p for p in wanted if str(p.get("subject")) not in
+                      ((board["directions"].get(str(p.get("direction"))) or {}).get("pics") or {})]
         if wanted and w.get("depth") == "quick":
             _say(board, "the Quick plan draws no pictures; the picture requests were dropped")
         else:
@@ -162,6 +167,110 @@ class LookMixin(VgacLockMixin):
             board["step"] = "choose"
         if w.get("depth") == "quick" and len(board["directions"]) == 1:
             board["chosen"] = next(iter(board["directions"]))
+
+    # ---------------------------------------------------------------- too few picture requests
+    @staticmethod
+    def _look_missing(w, board):
+        """[(direction, [subjects])] that have neither a picture nor a waiting request."""
+        if w.get("depth") == "quick" or not board["directions"]:
+            return []
+        waiting = {(str(p.get("direction")), str(p.get("subject"))) for p in board["pending"]}
+        out = []
+        for key in dict.fromkeys((*THREE, *board["directions"])):
+            have = (board["directions"].get(key) or {}).get("pics") or {}
+            lack = [s for s in FOUR if s not in have and (key, s) not in waiting]
+            if lack:
+                out.append((key, lack))
+        return out
+
+    @staticmethod
+    def _look_short_text(missing):
+        return (f"{SHORT} Every direction needs all four requests: {', '.join(FOUR)}. Missing: "
+                + ". ".join(f"direction {k}: {', '.join(s)}" for k, s in missing)
+                + ". Send the missing requests, and any of these directions you have not sent yet, and nothing else.")
+
+    def look_short(self, w, said, sent):
+        """After a coach turn (inside wizard_update): a reply that asks for too few pictures gets one follow-up,
+        sent by look_tick. If that falls short too, the stage screen offers the button."""
+        board = (w["stages"].get(STAGE) or {}).get("board")
+        if not board:
+            return
+        if not self._look_missing(w, board):
+            board.pop("short", None)
+        elif sent.startswith(SHORT) or board.get("short"):
+            board["short"] = {"send": False}
+        elif isinstance(said, dict) and (said.get("directions") or said.get("pictures")):
+            board["short"] = {"send": True}
+
+    def _look_ask_again(self):
+        w = self.wizard_record()
+        board = self.look_board(w)
+        if not (board.get("short") or {}).get("send") or self.planner_busy():
+            return
+        self._look_change(lambda b: b.update(short={"send": False}))
+        missing = self._look_missing(w, board)
+        if missing:
+            try:
+                self.planner_send(STAGE, self._look_short_text(missing))
+            except ValueError as e:                 # the button on the stage screen is left
+                self.log("planner", f"look: the missing pictures could not be asked for: {e}")
+
+    # ---------------------------------------------------------------- what is happening, for the stage screen
+    def look_progress(self, w):
+        """{lines, see: there is something on the board, busy: pictures are on their way, so it is not yet the
+        owner's turn, ask: the message that asks for missing pictures}."""
+        out = {"lines": [], "see": False, "busy": False, "ask": ""}
+        if (w["stages"].get(STAGE) or {}).get("status") != "open":
+            return out
+        board, lines = self.look_board(w), out["lines"]
+        rows = {r["id"]: r for r in pictures.rows(self, STAGE)}
+        slots = [s for d in board["directions"].values() for s in d["pics"].values()] + list(board["test"].values())
+        now = [rows[s["current"]] for s in slots if s["current"] in rows]
+        n = {k: sum(r["status"] == k for r in now) for k in ("done", "drawing", "pending", "failed")}
+        queued = [r for r in now if r["status"] == "drawing" and str(r.get("note")).startswith("Queued")]
+        n["drawing"] -= len(queued)
+        waiting = n["pending"] + len(queued) + len(board["pending"])
+        total = len(now) + len(board["pending"])
+        out["see"] = bool(board["directions"])
+        if n["drawing"] or waiting:
+            lines.append(f"{'Drawing ' if n['drawing'] else ''}{total} pictures: {n['done']} done, "
+                         + (f"{n['drawing']} drawing, " if n["drawing"] else "")
+                         + f"{waiting} waiting" + (f", {n['failed']} failed" if n["failed"] else "") + ".")
+            first = next((r for r in now if r["status"] == "pending"), None)
+            upload = first is not None and first.get("tool") == "upload"
+            out["busy"] = bool(n["drawing"] or queued) or not upload
+            if not n["drawing"]:                    # never a count of waiting pictures without the reason
+                if queued:
+                    lines.append(f"{min(queued, key=lambda r: r['id'])['note']}.")
+                elif upload:
+                    lines.append("Your turn: upload the waiting pictures on the board.")
+                elif first and first.get("note"):
+                    lines.append(f"Waiting for the picture tool: {first['note']}.")
+                else:
+                    lines.append("Not started yet.")
+        elif n["failed"]:
+            lines.append(f"{n['failed']} of {total} pictures failed. Your turn: try them again on the board.")
+        elif now:
+            lines.append(f"All {total} pictures are drawn. Your turn: " + (
+                f"go on with direction {board['chosen']} on the board." if board["chosen"]
+                else "pick a direction on the board."))
+        missing = self._look_missing(w, board)
+        if missing and (board.get("short") or {}).get("send"):
+            lines.append("The coach asked for too few pictures. AOS is asking it for the rest.")
+        elif missing and not self.planner_busy():
+            lines.append("No picture was asked for: " + "; ".join(
+                f"direction {k} ({'all four' if len(s) == len(FOUR) else ', '.join(s).replace('_', ' ')})"
+                for k, s in missing) + ".")
+            out["ask"] = self._look_short_text(missing)
+        bad = [k for k, d in board["directions"].items() if (m := d["record"].get("modelling"))
+               and isinstance(m, dict) and (m.get("edges") not in ("soft", "hard")
+                                            or m.get("shading") not in ("smooth", "flat"))]
+        if bad:
+            one = len(bad) == 1
+            names = bad[0] if one else ", ".join(bad[:-1]) + " and " + bad[-1]
+            lines.append(f"Direction{'' if one else 's'} {names} {'has' if one else 'have'} edge or shading settings "
+                         "AOS does not know; the coach will need to fix them before you can lock.")
+        return out
 
     def look_draw(self):
         """Send the coach's waiting picture requests to pictures.add, one at a time. A request leaves the board
@@ -275,6 +384,8 @@ class LookMixin(VgacLockMixin):
             return
         self.look_draw()
         refstyle.tick(self)
+        if not self._draining:
+            self._look_ask_again()
         if self._draining or self.paused and not w.get("art_only"):
             return
         limit = self.wizard_limit()

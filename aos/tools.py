@@ -15,6 +15,8 @@ import sys
 import threading
 import time
 
+from . import unity_results
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Process-wide, so every open repo shares them.
@@ -303,7 +305,13 @@ class Tools:
             if gpu is not None:
                 env["CUDA_VISIBLE_DEVICES"] = str(gpu)
             self.log("tools", f"{name}: {' '.join(cmd[1:])[:200]}")
+            results = unity_results.result_places(argv, run_cwd) if name == "unity" else {}
+            results = [results["project"]] if results else []      # Unity takes a relative path from the project
             for again in (True, False):
+                why = unity_results.drop_results(results)
+                if why:
+                    return -1, f"no fresh test results: {why}"
+                started = time.time()
                 p = subprocess.run(cmd, cwd=run_cwd if os.path.isdir(run_cwd) else cwd, capture_output=True, text=True,
                                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env,
                                    timeout=max(30, deadline - time.time()))
@@ -311,6 +319,10 @@ class Tools:
                 fault = unity_fault(p.returncode, full) if name == "unity" else ""
                 digest = self._digest(name, argv, full, run_cwd)
                 if not fault:
+                    why = unity_results.stale_results(results, started) if results and p.returncode == 0 else ""
+                    if why:
+                        saved = re.search(r"^Full log: .*$", digest, re.M)
+                        return -1, f"no fresh test results: {why}" + (f". {saved.group(0)}" if saved else "")
                     return p.returncode, digest
                 self.log("tools", f"unity: {fault} (exit {p.returncode})" + ("; running it once more" if again else ""))
             saved = re.search(r"^Full log: .*$", digest, re.M)

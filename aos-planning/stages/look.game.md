@@ -6,7 +6,7 @@ docs/planning/ux.md says what the player reads and presses outside the action. T
 
 1. **Words first**, one question at a time: three feeling words, one thing it must not look like, camera distance and angle, who makes the art and on what budget (VGAC, Blender scripts, or both), platform. Words come before pictures.
 2. **References**: 2 or 3 games or films; for each, what to take and what to ignore.
-3. **Three directions** a, b, c that differ in shape, colour and detail, not three versions of one idea. Send each with four picture requests: hero, prop, building, game_view (the game camera's view).
+3. **Three directions** a, b, c that differ in shape, colour and detail, not three versions of one idea. Send each with four picture requests: hero, prop, building, game_view (the game camera's view), so 12 in "pictures". Count them before you say how many you asked for; AOS asks again for any that are missing.
 4. to 7. The owner chooses or combines on the board, refines, asks for the style test (subjects hero, prop, building, game_view, creature, wide_scene, menu with real words) and locks. Answer what each message asks.
 
 At Quick depth (the project's Depth says quick): ask only for the words, then give one direction "a" with the nearest VGAC look and no picture requests.
@@ -20,7 +20,7 @@ Add "look" beside the usual keys; send only what is new or changed:
  "directions": {"a": {"title": "Lamp light", "vgac_look": "painted", "style_words": "one line", "palette": [{"hex": "#E8A33D", "name": "warm amber", "job": "reward"}], "shapes": {"player": "round, stout", "danger": "spiky, tall", "reward": "small, bright"}, "lighting": {"key": "warm low sun", "fill": "cool teal", "shadows": "soft"}, "modelling": {"edges": "soft", "edge_radius": [0.02, 0.14], "shading": "smooth", "texel_m": 1.0, "max_tris": {"prop": 3000}}}},
  "pictures": [{"direction": "a", "subject": "hero", "prompt": "..."}]}}
 
-"vgac_look" is painted, cel, retro64, lowpoly_flat, realistic_pbr or clay. Give 5 to 8 palette colours, each with a plain name and one job; danger's colour has no other job. "record" needs feel, avoid, camera, scale and ui before the lock. Each name in "contrast_pairs" is a word or words found in a palette colour's "job"; the lock refuses any other name. Keep the camera and player size the user gave, or ask before changing them. For the style test use "direction": "test".
+"vgac_look" is painted, cel, retro64, lowpoly_flat, realistic_pbr or clay. In "modelling", "edges" is exactly soft or hard and "shading" is exactly smooth or flat; any other word blocks the lock. Give 5 to 8 palette colours, each with a plain name and one job; danger's colour has no other job. "record" needs feel, avoid, camera, scale and ui before the lock. Each name in "contrast_pairs" is a word or words found in a palette colour's "job"; the lock refuses any other name. Keep the camera and player size the user gave, or ask before changing them. For the style test use "direction": "test".
 
 ## Picture prompt rules
 

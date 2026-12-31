@@ -98,6 +98,8 @@ Test run (Unity Test Framework CLI) [S12]:
 - A batch-mode instance generally cannot open a project that is already open in another Editor (Unverified in this research). Check the profile's gate section: projects often route tests through a live Editor when it is open and the CLI when it is closed. Some projects wrap this in their own "Unity CLI" command; use the exact command the profile gives.
 - GameCI's `unity-test-runner` wraps the same CLI for GitHub Actions and reads the Unity version from `ProjectSettings/ProjectVersion.txt` [S23].
 
+**Build proof (before judging).** An exit code of 0 and an open game do not show you are looking at the new build. First find a log line, version string or visible change that only this item's code produces, and quote it in the report header. If you find none, write "build not proven new" and lower the evidence level of what you saw to "Likely".
+
 ## 5. Unity: phone sizes, Device Simulator, safe area
 
 - **Set the Game view resolution from code:** `UnityEditor.PlayModeWindow.SetCustomRenderingResolution(width, height, "name")`, read it back with `GetRenderingResolution(out w, out h)`, and switch between Game view and Simulator with `SetViewType(PlayModeViewTypes...)` [S20]. The API arrived in the 2022.2 cycle [S20]; on older Editors use the project's own helper (profile, "sizes") or ask the operator to pick the size by hand. Run it through `execute_code` / `script-execute`, then read it back and put the actual numbers in the report header.

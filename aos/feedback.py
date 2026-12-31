@@ -10,6 +10,7 @@ import os
 import re
 import time
 
+from . import judgements
 from .modelwork import OWNER_KIND
 
 KINDS = ("fix", "adjust", "add", "later", "direction", "answer", "none")
@@ -29,13 +30,15 @@ ADD_KV = "add_plans"            # the plans that are additions: goal text -> the
 
 
 def parse(raw):
-    """The reply's "feedback" field as {kind, items, epic, summary}; kind none without a usable one."""
+    """The reply's "feedback" field as {kind, items, epic, summary, judgements}; kind none without a usable one.
+    judgements are still as the reply gave them: judgements.checked() tests each against the message."""
     raw = raw if isinstance(raw, dict) else {}
     kind = str(raw.get("kind") or "").strip().lower()
     items = raw.get("items") if isinstance(raw.get("items"), list) else []
     ids = [int(m.group(1)) for m in (re.fullmatch(r"\s*#?(\d{1,12})\s*", str(x)) for x in items) if m]
     return {"kind": kind if kind in KINDS else "none", "items": ids,
-            "epic": str(raw.get("epic") or "").strip()[:40], "summary": " ".join(str(raw.get("summary") or "").split())[:200]}
+            "epic": str(raw.get("epic") or "").strip()[:40], "summary": " ".join(str(raw.get("summary") or "").split())[:200],
+            "judgements": raw.get("judgements") if isinstance(raw.get("judgements"), list) else []}
 
 
 class FeedbackMixin:
@@ -90,7 +93,23 @@ class FeedbackMixin:
                      "status": "pending"}
                 kept.append(dict(a, label=self._action_label(a)))
         self.write_feedback_md()
+        self._keep_judgements(message, source, got)
         return got["kind"], kept, note, fb
+
+    def _keep_judgements(self, message, source, got):
+        """What the owner rejected or praised, in their words, with what they were answering: the item named, else
+        the last thing AOS said to them."""
+        entries = judgements.checked(message, got["judgements"])
+        if not entries:
+            return
+        iid = got["items"][0] if got["items"] else None
+        it = (self.store.get("work_items", iid) or {}) if iid else {}
+        context = (f"#{iid} {it['title']}" if it else
+                   next((m["text"] for m in reversed(self._orch_chat()) if m.get("who") == "orchestrator"), ""))
+        try:
+            judgements.record(self.repo, entries, context, source, iid if it else None)
+        except (OSError, ValueError) as e:              # the chat reply must not be lost with it
+            self.log("error", f"your judgement could not be kept: {e}")
 
     def feedback_landed(self, fb, text, more=False):
         row = self.store.get("feedback", fb) if fb else None

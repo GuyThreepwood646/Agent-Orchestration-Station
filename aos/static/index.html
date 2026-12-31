@@ -535,6 +535,9 @@
   #voiceBadge.off .dot { background: var(--muted); animation: none; }
   #voiceBadgeMsg { overflow-wrap: anywhere; }
   @keyframes vbPulse { 0%,100% { opacity: 0.35; } 50% { opacity: 1; } }
+  #playLight { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-weight: 600; }
+  #playLight::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--bad); animation: vbPulse 1.2s infinite; }
+  #playList .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 4px 0; }
   #statusBars > div { display: none; padding: 8px 24px; font-size: 13px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; gap: 12px; }
   #linkBar { color: var(--warn); }
   #errBar { color: var(--bad); white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
@@ -945,6 +948,17 @@
       <h2 class="fold" data-fold="screens" data-remember="1" title="Show or hide"><span class="arrow"></span> Current look <span class="info" tabindex="0" role="img" aria-label="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them." data-tip="The newest picture of each screen of the merged game or app. It is not every screenshot: each screen shows its latest, and keeps its last 10. Click one to see it full size with its earlier pictures below. They come from play and look checks, and from the pages set under Dev server in Settings, which AOS pictures after a batch lands. No model sees them."></span> <span id="screensCount" class="sub"></span></h2>
       <div id="screensBody"><div id="screensNext" class="muted"></div><div id="screens"></div></div>
     </section>
+    <section id="playPanel" style="display:none">
+      <h2 class="fold" data-fold="playtests" data-remember="1" title="Show or hide"><span class="arrow"></span> Voice playtests <span class="info" tabindex="0" role="img" aria-label="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder and never deletes it by itself. Make report turns the speech into text on this PC, takes a picture of the window just before each sentence if you recorded one, and lists your findings with the time and your exact words. They become open findings for the next plan." data-tip="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder and never deletes it by itself. Make report turns the speech into text on this PC, takes a picture of the window just before each sentence if you recorded one, and lists your findings with the time and your exact words. They become open findings for the next plan."></span> <span id="playCount" class="sub"></span></h2>
+      <div id="playBody">
+        <div class="sc" style="flex-wrap:wrap;gap:8px;align-items:center"><button class="b" id="playRec">Record while I play</button>
+          <label><input type="checkbox" id="playScreen" checked> Also record one game window</label>
+          <span id="playLight" hidden>Recording 0:00</span></div>
+        <div class="su">Speech becomes text on this PC. The transcript and the window pictures go to the model provider to write the report.</div>
+        <div id="playStt" class="muted"></div>
+        <div id="playList"></div>
+      </div>
+    </section>
 
     <section>
       <h2 class="fold" data-fold="items" title="Show or hide"><span class="arrow"></span> Work items <span class="info" tabindex="0" role="img" aria-label="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it." data-tip="Every task in this project and where it stands. Proposed tasks wait for your approval, queued ones wait for a free slot, then an agent does the work, a reviewer checks it and it is merged. Click a row to see all of it."></span> <span id="itemsCount" class="sub"></span></h2>
@@ -1232,6 +1246,10 @@
           </div>
         </div>
       </div>
+      <div class="grp" id="judgeBox" style="display:none">
+        <div class="gh"><h3>Your judgements</h3><p>What you rejected or praised in how the game plays, in your words. Sessions that build or judge that area are given them. Delete one that no longer holds.</p></div>
+        <div class="gb"><div id="jdList" class="list"></div></div>
+      </div>
       <div class="grp" id="contractsBox">
         <div class="gh"><h3>Contracts <span class="info" tabindex="0" role="img" aria-label="An API, shared types, a schema, a locked spec, design tokens, golden values, env variables. Kept in .aos/contracts.json; each has a doc in the records." data-tip="An API, shared types, a schema, a locked spec, design tokens, golden values, env variables. Kept in .aos/contracts.json; each has a doc in the records."></span></h3><p>Things other work depends on staying as they are, such as an API or a schema.</p></div>
         <div class="gb">
@@ -1486,6 +1504,7 @@
         <div class="gh"><h3>Set up</h3><p>The engine is a one-time download. It is quick with an NVIDIA graphics card and slow without one.</p></div>
         <div class="gb">
           <div class="sf"><span class="sk">1. Engine</span><div class="sc"><button class="b" id="vcInstall">Install (about 8 GB)</button><span id="vcEngine" class="su"></span></div></div>
+          <div class="sf"><span class="sk">Speech to text</span><div class="sc"><button class="b" id="sttInstall">Install (about 2 GB)</button><span id="sttEngine" class="su"></span></div></div>
           <div class="sf top"><label class="sk" for="vcName">2. Add a voice</label><div class="stack"><div class="sc"><input id="vcName" maxlength="40" placeholder="Name, e.g. My voice"><button class="b" id="vcRecord">Record</button><button class="b" id="vcUpload">Use a clip...</button><input type="file" id="vcFile" accept="audio/*" style="display:none"></div>
             <span id="vcRecState" class="su"></span>
             <div id="vcScript" class="inset" style="display:none">Read this in your normal speaking voice, somewhere quiet: "Hi, this is my voice for reading questions aloud. Item twelve is ready for review, and the tests pass. Should the new save format keep the old field names, or should we rename them? Take your time and let me know." Recording stops by itself after 20 seconds.</div>
@@ -1638,7 +1657,7 @@ function renderNeeds() {
   $("#retryAllBtn").style.display = nFailed > 1 ? "" : "none";
   $("#retryAllBtn").textContent = `Retry all failed (${nFailed})`;
   $("#needsBtn").classList.toggle("on", n.length > 0);
-  document.title = (n.length ? `(${n.length}) ` : "") + "AOS";
+  document.title = (document.documentElement.dataset.rec ? "Recording - " : "") + (n.length ? `(${n.length}) ` : "") + "AOS";
   $("#alertBtn").style.display = !CAN_ALERT || ("Notification" in window && Notification.permission === "granted") ? "none" : "";
   // Alert once per new entry (not for what was already waiting when the page opened).
   const fresh = n.filter(e => !seenNeeds.has(e.key));
@@ -2962,7 +2981,7 @@ function jiraProjectSave(c) {
             acceptance_field: $("#jiraAcc").value.trim(), comments: Math.max(0, Math.round(+$("#jiraComments").value || 0)),
             children: Math.max(0, Math.round(+$("#jiraChildren").value || 0)), budget_chars: Math.max(1000, Math.round(+$("#jiraBudget").value || 8000))};
 }
-document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => { tgRender(); rmRender(); vcRender(); jiraRender(); });
+document.querySelector('nav button[data-tab="settings"]').addEventListener("click", () => { tgRender(); rmRender(); vcRender(); sttRender(); jiraRender(); loadJudgements(); });
 // ---- Read aloud voices: install the engine, add voices from a recording or a clip, hear samples.
 let vcRec = null, vcShown = "";
 const vcUrls = {};
@@ -3105,6 +3124,118 @@ async function vcSample(vid, btn) {
   } catch (e) { $("#vcStatus").textContent = ""; toast("The sample failed: " + e.message); }
   btn.disabled = false;
 }
+// ---- Voice playtests: one recording of the microphone and, if ticked, one chosen window, sent in pieces as it
+// records. PC only: the phone page is plain http, where the browser gives no microphone.
+const PLAY_OK = window.isSecureContext && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) && !!window.MediaRecorder;
+let playRec = null, playKey = "", playAt = 0;
+async function sttRender() {
+  const st = await (await fetch("/api/playtests/engine")).json();
+  $("#sttInstall").style.display = st.installed ? "none" : "";
+  $("#sttInstall").disabled = st.installing;
+  $("#sttEngine").textContent = st.installing ? "Installing. This takes a few minutes; you can keep working." :
+    st.installed ? "Installed. Voice playtest reports turn speech into text on this PC." :
+    st.error ? "Install failed: " + st.error : "Not installed. Needed for voice playtest reports; runs on the CPU.";
+  clearTimeout(sttRender._h);
+  if (st.installing) sttRender._h = setTimeout(sttRender, 3000);
+}
+$("#sttInstall").onclick = async () => {
+  if (!confirm("Download and install speech to text for voice playtests? About 2 GB, into this AOS folder. It can take 5 to 15 minutes.")) return;
+  await post("/api/playtests/install"); sttRender();
+};
+const playLen = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const PLAY_STATE = {recording: "recording", recorded: "recorded", empty: "nothing recorded", transcribing: "turning speech into text",
+                    grouping: "writing the report", done: "report ready", failed: "report failed"};
+async function renderPlaytests(force) {
+  $("#playPanel").style.display = PLAY_OK && repo ? "" : "none";
+  if (!PLAY_OK || !repo) return;
+  if (!force && repo === renderPlaytests.repo && Date.now() - playAt < (playKey.includes("ing|") ? 3000 : 15000)) return;
+  playAt = Date.now(); renderPlaytests.repo = repo;
+  const r = await fetch(q("/api/playtests")).catch(() => null);
+  if (!r || !r.ok) return;
+  const d = await r.json(), list = d.playtests || [];
+  const key = JSON.stringify([list, d.stt]) + "|" + list.map(p => p.state + (p.running ? "ing" : "")).join("|") + "|";
+  if (key === playKey && !force) return;
+  playKey = key;
+  $("#playCount").textContent = list.length ? `${list.length} kept` : "";
+  $("#playStt").textContent = d.stt.installed ? "" : d.stt.installing ? "Speech to text is installing (Settings, Read aloud voice)."
+    : "Reports need speech to text: install it in Settings, Read aloud voice. Recording works without it.";
+  setHTML("#playList", list.map(p => {
+    const busy = p.running || p.state === "transcribing" || p.state === "grouping", mb = (p.bytes / 1048576).toFixed(1);
+    const can = d.stt.installed && !busy && !["recording", "empty"].includes(p.state);
+    return `<div class="row" data-play="${esc(p.id)}"><b>${esc(when(p.started))}</b><span class="muted">${p.screen ? "voice and window" : "voice only"}, ${mb} MB</span>
+      <span>${esc(PLAY_STATE[p.state] || p.state)}${p.state === "done" ? `: ${p.findings} finding${p.findings === 1 ? "" : "s"}` : ""}</span>
+      ${p.error ? `<span class="warn" style="overflow-wrap:anywhere">${esc(p.error)}</span>` : ""}
+      ${can ? `<button class="b shrink" data-pact="report">${p.report ? "Make report again" : "Make report"}</button>` : ""}
+      ${p.report ? `<button class="b shrink" data-pact="read">Read report</button>` : ""}
+      ${p.state !== "recording" && !busy ? `<button class="b shrink" data-pact="delete">Delete</button>` : ""}</div>`;
+  }).join("") || `<div class="empty">No voice playtests yet.</div>`);
+}
+$("#playList").addEventListener("click", async e => {
+  const b = e.target.closest("[data-pact]"), id = b && b.closest("[data-play]").dataset.play;
+  if (!b) return;
+  try {
+    if (b.dataset.pact === "report") { await post("/api/playtests/report", {id}); toast("Making the report. It can take a few minutes."); }
+    else if (b.dataset.pact === "read") {
+      const r = await fetch(q("/api/playtests/report?id=" + encodeURIComponent(id)));
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
+      openModal("Voice playtest " + id, j.text);
+    } else if (b.dataset.pact === "delete") {
+      if (!confirm("Delete this playtest: its recording, pictures and report? This cannot be undone.")) return;
+      const r = await fetch(q("/api/playtests?id=" + encodeURIComponent(id)), {method: "DELETE"});
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    }
+  } catch (err) { toast(err.message); }
+  renderPlaytests(true);
+});
+$("#playRec").onclick = async () => {
+  if (playRec) return playRec.stop();
+  let mic, win = null;
+  try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
+  catch { return toast("The browser was not allowed to use the microphone."); }
+  if ($("#playScreen").checked) {
+    try { win = await navigator.mediaDevices.getDisplayMedia({video: {displaySurface: "window", frameRate: 15}, audio: false, monitorTypeSurfaces: "exclude", selfBrowserSurface: "exclude"}); }
+    catch { mic.getTracks().forEach(t => t.stop()); return toast("No window was chosen, so nothing is recording."); }
+  }
+  const stream = new MediaStream([...(win ? win.getVideoTracks() : []), ...mic.getAudioTracks()]);
+  const type = [win ? "video/webm;codecs=vp8,opus" : "audio/webm;codecs=opus", win ? "video/webm" : "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  let id;
+  try { id = (await post("/api/playtests/start", {screen: !!win})).id; }
+  catch (err) { stream.getTracks().forEach(t => t.stop()); (win ? win.getTracks() : []).forEach(t => t.stop()); return toast("Could not start: " + err.message); }
+  const rec = new MediaRecorder(stream, type ? {mimeType: type, videoBitsPerSecond: 2500000} : {});
+  let seq = 0, sending = Promise.resolve(), failed = "";
+  rec.ondataavailable = ev => {
+    if (!ev.data.size || failed) return;
+    const n = seq++, blob = ev.data;
+    sending = sending.then(async () => {
+      for (let tryNo = 0; tryNo < 2 && !failed; tryNo++) {
+        const r = await fetch(q(`/api/playtests/piece?id=${encodeURIComponent(id)}&seq=${n}`), {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: blob}).catch(() => null);
+        if (r && r.ok) return;
+        if (r && r.status === 400) { failed = (await r.json().catch(() => ({}))).error || "refused"; break; }
+        if (tryNo) failed = "AOS did not answer";
+      }
+      if (failed && rec.state === "recording") { toast("Recording stopped: " + failed); rec.stop(); }
+    });
+  };
+  rec.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop()); mic.getTracks().forEach(t => t.stop()); (win ? win.getTracks() : []).forEach(t => t.stop());
+    clearInterval(rec._tick); playRec = null; delete document.documentElement.dataset.rec; document.title = document.title.replace(/^Recording - /, "");
+    $("#playRec").textContent = "Saving..."; $("#playRec").disabled = true; $("#playLight").hidden = true;
+    await sending;
+    try { await post("/api/playtests/stop", {id}); } catch (err) { toast(err.message); }
+    $("#playRec").textContent = "Record while I play"; $("#playRec").disabled = false; $("#playScreen").disabled = false;
+    if (!failed) toast("Playtest saved. Press Make report when you are ready.");
+    renderPlaytests(true);
+  };
+  if (win) win.getVideoTracks()[0].addEventListener("ended", () => rec.state === "recording" && rec.stop());
+  playRec = rec; stopSpeech();
+  rec.start(4000);
+  const t0 = Date.now();
+  $("#playRec").textContent = "Stop"; $("#playScreen").disabled = true; $("#playLight").hidden = false;
+  $("#playLight").textContent = "Recording 0:00"; document.documentElement.dataset.rec = "1"; document.title = "Recording - " + document.title;
+  rec._tick = setInterval(() => $("#playLight").textContent = "Recording " + playLen((Date.now() - t0) / 1000), 500);
+  renderPlaytests(true);
+};
+window.addEventListener("beforeunload", e => { if (playRec) { e.preventDefault(); e.returnValue = ""; } });
 // ---- Report tables: click a heading to sort, type under it to filter. State survives a refresh.
 const RT = {};
 const per1m = (cost, tok) => tok && cost != null && cost > 0 ? usd(cost / tok * 1e6) : "";
@@ -3810,6 +3941,7 @@ function renderWork(full, runningS) {
   if (full || runningS.length) renderSessions();
   renderEvents();
   renderScreens();
+  renderPlaytests();
   renderLocal();
   renderRemote();
   renderSurvey();
@@ -4010,7 +4142,26 @@ async function surveyAct(what) {
 }
 // Project documents (aos/projectdocs.py): the Settings list, its form, and the UI guide offer.
 const GIVE_WORDS = {whole: "whole", sections: "the sections an item names", path: "path only"};
+// The owner's judgements (aos/judgements.py): loaded when the repository changes and when Settings is opened.
+let jdRepo = null;
+async function loadJudgements() {
+  const asked = jdRepo = repoOverride || repo;
+  const r = await fetch(q("/api/judgements"));
+  if (!r.ok || asked !== jdRepo) return;
+  renderJudgements((await r.json()).judgements);
+}
+function renderJudgements(rows) {
+  $("#judgeBox").style.display = rows.length ? "" : "none";
+  setHTML("#jdList", rows.map(j => `<div class="row"><div style="flex:1 1 0;min-width:0"><b>${esc(j.verdict)}: ${esc(j.subject)}</b> "${esc(j.quote)}"<div class="muted">${esc(j.at.slice(0, 10))}${j.context ? ", answering: " + esc(j.context) : ""}</div></div><button class="b shrink" onclick="judgeDelete('${esc(j.id)}')">Delete</button></div>`).join(""));
+}
+async function judgeDelete(id) {
+  if (!confirm("Delete this judgement? Sessions will no longer be given it.")) return;
+  const r = await fetch(q("/api/judgements?id=" + encodeURIComponent(id)), {method: "DELETE"});
+  if (!r.ok) toast((await r.json().catch(() => ({}))).error || ("Error " + r.status));
+  loadJudgements();
+}
 function renderProjectDocs() {
+  if (jdRepo !== (repoOverride || repo)) loadJudgements();
   const v = S.project_docs || {items: [], game: [], kinds: {}, warnings: []};
   setHTML("#pdNote", esc(v.items.length ? `${v.items.length} document(s) that work is planned from and judged against.` : "None listed. Sessions then get only the paths the survey found.")
     + (v.warnings.length ? ` <span class="warn">${esc(v.warnings.join(" "))}</span>` : ""));

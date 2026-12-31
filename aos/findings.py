@@ -30,6 +30,7 @@ SECTION_CAP = 2500      # characters for the whole Open findings section in the 
 TEXT_CAP = 160          # characters of text per listed finding
 OWNER_SOURCE = "owner score"   # the source of the findings made from the owner's notes (goalrun.owner_findings)
 OWNER_TEXT_CAP = 300    # characters of text per listed finding of that source: the notes are never cut short
+VOICE_SOURCE = "owner playtest voice"   # the findings of a voice playtest's report (aos/playtalk.py); listed like the notes
 LANDING_KV = "landing_findings"   # {"seen": {check: [signature]}, "open": [{id, source, text, after, ts}], "n": int}
 LANDING_SOURCE = "landing check"  # findings of this source reach the plan only with goal_runs.web_gates
 LANDING_CAP = 5                   # findings one check raises at one landing; a line says how many more there were
@@ -333,7 +334,7 @@ class FindingsMixin:
         budget = SECTION_CAP - len(PLAN_SECTION.format(lines=""))
         lines = []
         for f in found:
-            cap = OWNER_TEXT_CAP if f.get("source") == OWNER_SOURCE else TEXT_CAP
+            cap = OWNER_TEXT_CAP if f.get("source") in (OWNER_SOURCE, VOICE_SOURCE) else TEXT_CAP
             line = f"- #{f['id']} {f['kind']}: {_one_line(f['text'])[:cap]}"
             more = f"- and {len(found) - len(lines) - 1} more in {path}"
             if len("\n".join(lines + [line, more])) > budget:

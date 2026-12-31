@@ -34,7 +34,7 @@ function lbPicture(where, subject, p, label) {
   if (p.status === "done") {
     body = `<button type="button" class="lbShot" data-lb="big" data-where="${esc(where)}" data-subject="${esc(subject)}" aria-label="Enlarge: ${esc(label)}"><img data-pic="${p.id}" alt="${esc(label)}"></button>`;
   } else {
-    const word = p.status === "failed" ? "Failed" : p.status === "drawing" ? "Drawing..." : "Waiting to be drawn";
+    const word = p.status === "failed" ? "Failed" : p.status === "drawing" ? (String(p.note).startsWith("Queued") ? "Queued" : "Drawing...") : "Waiting to be drawn";
     body = `<div class="lbEmpty${p.status === "failed" ? " bad" : ""}" role="status"><b>${word}</b>`
       + `<span>${esc(p.status === "failed" ? p.error : p.note)}</span><span class="lbRow">`
       + (p.status === "failed" ? lbBtn("Retry", "retry", {id: p.id}, true) : "")

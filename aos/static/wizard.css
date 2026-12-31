@@ -5,6 +5,7 @@
 .wzChoice input { width: auto; }
 .wzStage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .wzTurn { border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+.wzLook { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
 .wzTurn.you { padding-left: 16px; }
 .wzAsk { background: var(--sunk); border-radius: var(--r); padding: 8px 12px; margin-top: 6px; }
 #wzTurns, .wzDoc { max-height: 55vh; overflow: auto; overflow-wrap: anywhere; }

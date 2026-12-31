@@ -29,6 +29,7 @@ Evidence quality: the field list and repro-rate convention come from game QA pra
 | Field | Value |
 |---|---|
 | Build | <commit hash> on <branch>; dirty files: <none or list> |
+| Build proof | <quoted log line, version string or visible change only this item's code produces, or "build not proven new"> |
 | Engine | <engine + version>; driver: <tool names used> |
 | Sizes | <W x H list, Simulator device if any, as read back from the engine> |
 | State | <fresh / veteran: exact keys set>; account: <type, environment> |
@@ -80,7 +81,7 @@ Rules that keep findings useful:
 - A known gap from the project's deferred-work file is not a new finding; reference it under Related, or in the verdicts table if its status changed.
 
 ## 4. Evidence levels
-Use exactly one per finding, the highest you actually reached. Claiming a higher level than you reached is the most expensive mistake a report can make, because it sends an engineer to fix something nobody saw.
+Use exactly one per finding, the highest you actually reached. With "build not proven new" in the header, what you saw running is at most "Likely". Claiming a higher level than you reached is the most expensive mistake a report can make, because it sends an engineer to fix something nobody saw.
 
 | Level | What it means | Required proof |
 |---|---|---|

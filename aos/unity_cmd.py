@@ -58,6 +58,7 @@ except ImportError:
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
 OWN = {"-projectPath": 1, "-batchmode": 0, "-nographics": 0, "-logFile": 1, "-quit": 0}
 EARLY_EXIT = 3            # a --then run that Unity ended with code 0 before every method was ok
+NO_RESULTS = 4            # a test run with no fresh results file to believe (or the old one could not be removed)
 NO_QUIT_MIN = 30          # default hard limit for a --no-quit run
 THEN_LINE = re.compile(r"\[AOS-THEN\] (begin|ok|FAILED) (\d+)/(\d+) (\S+)")
 METHOD_NAME = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$")
@@ -494,8 +495,15 @@ def main(argv):
               flush=True)
     if not graphics:
         print("Unity has no graphics device in this lane (-nographics): rendering and pictures will fail.", flush=True)
+    results = list(unity_results.result_places(args, project).values())
+    why = unity_results.drop_results(results)
+    if why:
+        remove_runner(project)
+        print(f"no fresh test results: {why}")
+        return NO_RESULTS
     if share:
         share.before()
+    started = time.time()
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
@@ -527,7 +535,10 @@ def main(argv):
     if names and code == 0 and early_exit(out, names):
         print(early_exit(out, names))
         code = EARLY_EXIT
-    clean = code != 124 and saved != "(not saved)" and not CRASHED.search(out)
+    why = unity_results.stale_results(results, started) if results and code == 0 else ""
+    if why:
+        code = NO_RESULTS
+    clean = not why and code != 124 and saved != "(not saved)" and not CRASHED.search(out)
     save_state(state_path, sid, key, pre, fingerprint(project), code, saved, args, clean)
     kept = share.finish(code, saved, clean) if share else ""
     summary = then_summary(out, names, code) if names else ""
@@ -537,7 +548,7 @@ def main(argv):
     if summary:
         print("\n" + summary)
     print(f"\nFull log: {saved}\nEnd of output:\n{out[-4000:]}\n" + (kept + "\n" if kept else "")
-          + f"Unity exited with code {code}.")
+          + (f"no fresh test results: {why}" if why else f"Unity exited with code {code}."))
     return code
 
 

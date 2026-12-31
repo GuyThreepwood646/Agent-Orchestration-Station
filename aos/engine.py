@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 import psutil
 
-from . import abilities, advice, adviser, decided, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import abilities, advice, adviser, decided, devserver, drift, funsheet, git_ops, guard, hygiene, judgements, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DeadlockMixin
 from .unattended import UnattendedMixin
@@ -11749,6 +11749,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             tickets += (self.project_line() + self.replan_part(goal, followup) + self.add_part(goal, followup)
                         + self.epic_added_part(goal, followup)
                         + (providers.PLAN_AWAY if self.away else ""))
+            # With every plan, so what you have rejected since is not planned again.
+            owner = judgements.plan_section(self.repo)
+            tickets += f"\n\n{owner}" if owner else ""
 
             def make_text(resumed, seen, records=""):
                 # The chapter's conversation goes on from plan to plan. One that has planned before holds the

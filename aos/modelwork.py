@@ -11,7 +11,7 @@ import shutil
 import threading
 import uuid
 
-from . import assetreview, consistency, geom, git_ops, modelreview, rounds, shots, verdicts
+from . import assetreview, consistency, geom, git_ops, judgements, modelreview, rounds, shots, verdicts
 
 OWNER_KIND = "owner"                    # a send-back the owner asked for: same tier, no round used, nobody consulted
 MODEL_EXT = (".glb", ".gltf", ".fbx", ".obj")           # best first, when one model is saved in several
@@ -366,7 +366,20 @@ class ModelWorkMixin:
                 n["rounds"] = by_item[n["item"]]
 
     def _verdict_part(self, item):
-        """The owner's past verdicts for an art item's brief; "" when there is none, so no heading either."""
+        """The owner's past verdicts and judgements for an item's brief; "" when there is none, so no heading."""
+        return "\n\n".join(p for p in (self._art_verdicts(item), self._judgement_part(item)) if p)
+
+    def _judgement_part(self, item):
+        """What the owner rejected or praised about the game that this item names (aos/judgements.py)."""
+        if item.get("task_type") not in judgements.TYPES or not set(judgements.GAME_PACKS) & set(self.packs_active()):
+            return ""
+        try:
+            return judgements.section(self.repo, item.get("title"), item.get("description"))
+        except Exception as e:                                       # noqa: BLE001
+            self.log("error", f"#{item['id']}: your judgements are not in its brief: {e}")
+            return ""
+
+    def _art_verdicts(self, item):
         if item.get("task_type") not in ART_TYPES:          # vgac is a report type, and a builder
             return ""
         try:

@@ -117,15 +117,20 @@ function wzDiff(a, b) {
   return out;
 }
 
+// "You decide", "you decide." and the like are one option, whichever copy the planner wrote.
+const wzIsDecide = o => /^you decide\.?$/i.test(String(o || "").trim());
+
 function wzTurnsHtml(d, state) {
   const turns = d.turns || [];
   let h = turns.map((t, k) => {
     const you = t.who === "you", a = t.ask;
-    let body = `<div class="wzTurn${you ? " you" : ""}"><div class="muted">${esc(you ? "You" : t.who === "critic" ? "Critic" : "Coach")}</div>${wzText(t.text)}`;
+    let body = `<div class="wzTurn${you ? " you" : ""}"><div class="muted">${esc(you ? (t.text.startsWith("AOS:") ? "AOS" : "You") : t.who === "critic" ? "Critic" : "Coach")}</div>${wzText(t.text)}`;
     if (a && !you && k === turns.length - 1 && state !== "working" && !wzDone(state)) {
+      // The planner may offer "You decide" among its options; AOS adds one only when it did not.
+      const options = a.options || [];
       body += `<div class="wzAsk"><b>${esc(a.question)}</b>${a.why ? `<div class="muted">${esc(a.why)}</div>` : ""}<div class="wzRow">`
-        + (a.options || []).map((o, n) => wzBtn(n === a.recommend ? o + " (recommended)" : o, "say", {text: o}, n === a.recommend)).join("")
-        + wzBtn("You decide", "say", {text: "You decide."}) + `</div></div>`;
+        + options.map((o, n) => wzBtn(n === a.recommend ? o + " (recommended)" : o, "say", {text: o}, n === a.recommend)).join("")
+        + (options.some(wzIsDecide) ? "" : wzBtn("You decide", "say", {text: "You decide."})) + `</div></div>`;
     }
     return body + `</div>`;
   }).join("");
@@ -141,7 +146,14 @@ function wzStageBarHtml(d, state, result) {
   const wrong = checks.some(c => c && c.level === "error");
   const said = wzChecksHtml(checks, result && result.warnings)
     + (wrong && state !== "working" ? `<div class="muted">The stage cannot be approved while an error is left.</div><div>${wzBtn("Ask it to fix these", "fix", {}, true)}</div>` : "");
-  let h = `<div class="wzRow"><b role="status">${WZ_STATUS[state]}</b>${wrong ? `</div>${said}<div class="wzRow">` : ""}`;
+  // Under the coach's message: what is being drawn or waited for, and the way to the board.
+  const look = d.look || {};
+  let h = "";
+  if (d.board) h += ((look.lines || []).length ? `<div class="wzLook" role="status">${look.lines.map(x => `<div>${esc(x)}</div>`).join("")}</div>` : "")
+    + `<div class="wzRow"><button type="button" class="b${look.see ? " primary" : ""}" data-lbopen>${look.see ? "Go to the look board" : "Open the board"}</button>`
+    + (look.ask && state !== "working" ? wzBtn("Ask the coach for them", "say", {text: look.ask}) : "") + `</div>`;
+  // Not "Your turn" while pictures are still on their way.
+  h += `<div class="wzRow"><b role="status">${state === "turn" && look.busy ? "" : WZ_STATUS[state]}</b>${wrong ? `</div>${said}<div class="wzRow">` : ""}`;
   if (state === "working") h += wzBtn("Stop", "stop");
   else if (state === "approved" || state === "skipped") h += wzBtn("Reopen", "reopen", {stage: id});
   else {
@@ -161,7 +173,6 @@ function wzStageBarHtml(d, state, result) {
       + (p.text ? `<div class="muted">Kept: ${esc(p.text)}</div>` : "");
   }
   if (!wrong) h += said;
-  if (d.board) h += `<div class="wzRow"><button type="button" class="b" data-lbopen>Open the board</button></div>`;
   if (result && result.conflict) h += `<div class="warn">You edited this file and the plan has a newer draft. Which do you keep?</div>`
     + `<div class="wzRow">${wzBtn("Keep the draft", "keep", {stage: id, keep: "draft"}, true)}${wzBtn("Keep my edit", "keep", {stage: id, keep: "mine"})}</div>`;
   return h;

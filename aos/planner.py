@@ -574,7 +574,8 @@ class PlannerMixin:
             if capped:
                 st["capped"] = True
             if t["stage"] == "look" and self._look_on(w):
-                self.look_take(w, reply.get("look"))
+                self.look_take(w, reply.get("look"), t["text"])
+                self.look_short(w, reply.get("look"), t["text"])
             self.store.insert("plan_turns", stage=t["stage"], who="coach", text=reply["message"] or "(no message)",
                               tail=json.dumps(tail), session_id=t["sid"], ts=time.time())
         self.wizard_update(done)
@@ -822,6 +823,7 @@ class PlannerMixin:
         now, waiting = self._planner_now, self._planner_waiting()
         return {"id": stage, "status": st.get("status", "todo"), "optional": bool(row["optional"]), "turns": turns,
                 "board": stage == "look" and self._look_on(w),
+                "look": self.look_progress(w) if stage == "look" and self._look_on(w) else None,
                 "live": now["partial"] if now and now["stage"] == stage else None,
                 "docs": [{"path": d, "text": docs[d], "approved": approved.get(d),
                           "sections": planform.progress(docs[d])["sections"]}

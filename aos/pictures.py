@@ -1,6 +1,7 @@
 """Picture jobs: one interface over the tools that make concept pictures. A request is stored (kv "pictures")
 with its stage before anything is sent, so a restart between request and result loses nothing. Its status is
-pending, drawing, done or failed; a pending row's "note" says what it waits for. One job runs at a time.
+pending, drawing, done or failed; "note" says what it waits for. Every pending job goes into ComfyUI's own queue
+at once, in the order asked; "drawing" means it is there.
 
 Tools: "comfyui" (Z-Image draws, Qwen-Image-Edit edits, on a ComfyUI on this computer) and "upload" (no tool:
 the request waits until the owner drops in a picture). The setting "pictures" chooses the default.
@@ -22,7 +23,6 @@ from . import stylerecord
 
 KV = "pictures"
 DEFAULT_URL = "http://127.0.0.1:8189"
-LANES = {8188: "a", 8189: "b"}          # ComfyUI port: the VGAC queue of the card it runs on
 MIN_FREE_RAM_GB = 24                    # VGAC's own floor
 POLL_SECONDS = 0.5
 TIMEOUT_SECONDS = 900
@@ -30,7 +30,7 @@ REDRAWS = 1                             # times a job ComfyUI lost is sent again
 TEXT_MAX = 4000
 EDIT_REFS_MAX = 3                       # Qwen-Image-Edit takes image1 to image3
 
-_job = threading.Lock()                 # one picture job at a time in this AOS
+_job = threading.Lock()                 # one project's pass over its jobs at a time
 _threads = threading.Lock()
 # ComfyUI is on this computer: an HTTP proxy from the environment must not come between.
 _web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -332,19 +332,13 @@ def _json(url, **kw):
     return json.loads(_http(url, **kw))
 
 
-def _busy(eng, url):
-    """A reason not to send a job now, or "". VGAC not answering leaves ComfyUI's own queue to decide."""
-    q = _json(url + "/queue")
-    if q.get("queue_running") or q.get("queue_pending"):
-        return "ComfyUI has work queued"
+def _low_memory(eng):
+    """A reason not to send a job now, or "". The only wait: other work on the card is not one, since ComfyUI has
+    its own queue. VGAC not answering is no reason either."""
     try:
         h = eng._vgac_call("GET", "/api/health") or {}
     except (OSError, ValueError):
         return ""
-    lane = LANES.get(urllib.parse.urlparse(url).port)
-    for name, v in (h.get("queue") or {}).items():
-        if lane in (None, name) and any(v.get(k) for k in ("current_job_id", "queued", "lent_to", "in_use")):
-            return "VGAC is using this graphics card"
     free = (h.get("host") or {}).get("ram_free_gb")
     if free is not None and free < MIN_FREE_RAM_GB:
         return f"only {free} GB of memory is free"
@@ -390,7 +384,7 @@ def _stopping(eng):
 
 class ComfyUI:
     def step(self, eng, row):
-        """Take one request as far as it can go. False: it has to wait."""
+        """Move one request on: send a pending one, look once at a sent one. False: it has to wait."""
         url = row["url"] if row["status"] == "drawing" else _setting(eng)[1]
         if urllib.parse.urlparse(url).hostname not in ("127.0.0.1", "localhost", "::1"):
             _fail(eng, row["id"], f"the picture tool's address must be on this computer, not {url}")
@@ -398,7 +392,7 @@ class ComfyUI:
         try:
             if row["status"] == "drawing":
                 return self.collect(eng, row)
-            why = _busy(eng, url)
+            why = _low_memory(eng)
             if why:
                 _set(eng, row["id"], note=why)
                 return False
@@ -430,27 +424,35 @@ class ComfyUI:
         except OSError:                         # it may or may not have arrived
             _lost(eng, row)
             return False
-        return self.collect(eng, _set(eng, row["id"], pid=pid))
+        _set(eng, row["id"], pid=pid)
+        return True
 
     def collect(self, eng, row):
         url, pid = row["url"], row["pid"]
         if not pid:
             _lost(eng, row)
             return True
-        while not _stopping(eng):
-            # The queue first, then the history: a job moves from one to the other.
-            q = _json(url + "/queue")
-            queued = any(j[1] == pid for j in q.get("queue_running", []) + q.get("queue_pending", []))
-            done = _json(f"{url}/history/{pid}").get(pid)
-            if done:
-                return self.finish(eng, row, done)
-            if not queued:
-                _lost(eng, row)
-                return True
-            if time.time() - row["started"] > TIMEOUT_SECONDS:
-                _fail(eng, row["id"], "no result after 15 minutes; the job was left in ComfyUI")
-                return True
-            time.sleep(POLL_SECONDS)
+        # The queue first, then the history: a job moves from one to the other.
+        q = _json(url + "/queue")
+        running, pending = q.get("queue_running", []), q.get("queue_pending", [])
+        queued = any(j[1] == pid for j in running + pending)
+        done = _json(f"{url}/history/{pid}").get(pid)
+        if done:
+            return self.finish(eng, row, done)
+        if not queued:
+            _lost(eng, row)
+            return True
+        mine = next((j for j in pending if j[1] == pid), None)
+        note = ""
+        if mine:
+            ahead = len(running) + sum(j[0] < mine[0] for j in pending)
+            note = f"Queued on the picture tool: {ahead} job{'' if ahead == 1 else 's'} ahead"
+        # The time limit counts from when ComfyUI starts the job, not from when it was queued.
+        if note != row["note"] or mine and time.time() - row["started"] > 30:
+            row = _set(eng, row["id"], note=note, **({"started": time.time()} if mine else {}))
+        if time.time() - row["started"] > TIMEOUT_SECONDS:
+            _fail(eng, row["id"], "no result after 15 minutes; the job was left in ComfyUI")
+            return True
         return False
 
     def finish(self, eng, row, done):
@@ -479,23 +481,38 @@ PROVIDERS = {"comfyui": ComfyUI(), "upload": Upload()}
 
 
 # ------------------------------------------------------------------ the worker
-def _next(eng):
-    """The job to go on with: the one being drawn, else the oldest pending one a tool can draw."""
-    got = [r for r in rows(eng) if r["tool"] == "comfyui" and r["status"] in ("pending", "drawing")]
-    return next((r for r in got if r["status"] == "drawing"), got[0] if got else None)
+def _open(eng):
+    """The jobs a tool has still to finish, oldest first."""
+    return [r for r in rows(eng) if r["tool"] == "comfyui" and r["status"] in ("pending", "drawing")]
+
+
+def _pass(eng):
+    """Send every pending job, in order, then look once at each sent one. True: go round again soon."""
+    for row in _open(eng):
+        if _stopping(eng):
+            return False
+        if row["status"] == "pending" and not PROVIDERS[row["tool"]].step(eng, row):
+            break                               # it has to wait, and so do the ones behind it
+    for row in _open(eng):
+        if _stopping(eng):
+            return False
+        if row["status"] == "drawing":
+            PROVIDERS[row["tool"]].step(eng, row)
+    return any(r["status"] == "drawing" for r in _open(eng))
 
 
 def _work(eng):
     try:
         while not _stopping(eng):
-            row = _next(eng)
-            if not row or not _job.acquire(blocking=False):      # another project's job: the next tick tries
+            if not _job.acquire(blocking=False):      # another project's pass: the next tick tries
                 return
             try:
-                if not PROVIDERS[row["tool"]].step(eng, row):
-                    return
+                again = _pass(eng)
             finally:
                 _job.release()
+            if not again:
+                return
+            time.sleep(POLL_SECONDS)
     except Exception as e:                      # the next tick tries again
         eng.log("error", f"picture jobs: {type(e).__name__}: {e}")
 
@@ -503,7 +520,7 @@ def _work(eng):
 def tick(eng):
     """Start the worker when there is work and none runs. Called when a request is added and from the scheduler,
     which is how a job goes on after a restart or a wait."""
-    if not eng.cfg.trusted or _stopping(eng) or not _next(eng):
+    if not eng.cfg.trusted or _stopping(eng) or not _open(eng):
         return
     with _threads:
         t = eng.__dict__.get("_pictures_thread")

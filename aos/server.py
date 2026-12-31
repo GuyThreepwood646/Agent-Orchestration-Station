@@ -17,7 +17,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import canmeet, rounds
+from . import canmeet, judgements, playtalk, rounds
 from . import drift
 from . import optdata
 from . import modelreview, wizardapi
@@ -215,7 +215,10 @@ PHONE_CONNS = 64              # open connections; more are closed with no reply
 PAIR_BODY_MAX = 1000
 # Refused from the phone: these open a window on the PC. So is every /api/phone change but unpair.
 PC_ONLY = ("/api/browse", "/api/browse_file", "/api/providers/signin", "/api/requirements/open_vgac",
-           "/api/review3d/publish")         # it reads a file by path
+           "/api/review3d/publish",         # it reads a file by path
+           # Voice playtests record on the PC (the phone page is plain http, so it has no microphone).
+           "/api/playtests/start", "/api/playtests/piece", "/api/playtests/stop", "/api/playtests/report",
+           "/api/playtests/install")
 
 
 class Answered(Exception):
@@ -454,6 +457,15 @@ def make_handler(app, port, phone=None, address=""):
                     r = modelreview.handle(app.get(q.get("repo")).cfg.repo, "GET", path, q, None)
                     if r:
                         return self._send(*r)
+                if path == "/api/judgements":
+                    return self._send(200, {"judgements": judgements.listed(app.get(q.get("repo")).cfg.repo)})
+                if path == "/api/playtests/engine":
+                    return self._send(200, playtalk.stt_status())
+                if path == "/api/playtests":
+                    return self._send(200, {"playtests": playtalk.listed(app.get(q.get("repo"))),
+                                            "stt": playtalk.stt_status()})
+                if path == "/api/playtests/report":
+                    return self._send(200, {"text": playtalk.report_text(app.get(q.get("repo")), q.get("id", ""))})
                 if path == "/api/jira":
                     return self._send(200, jira_status(app, app.get(q["repo"]) if q.get("repo") else None))
                 if path == "/api/telegram":
@@ -594,6 +606,26 @@ def make_handler(app, port, phone=None, address=""):
                 traceback.print_exc()
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
+        def do_DELETE(self):
+            path, q = self._parse()
+            if phone and self._phone_answered(path):
+                return
+            why = self._refused(api=True)
+            if why:
+                return self._send(403, {"error": why})
+            try:
+                if path == "/api/playtests":           # the owner's Delete, confirmed on the page
+                    playtalk.delete(app.get(q.get("repo")), q.get("id", ""))
+                    return self._send(200, {"ok": True})
+                if path != "/api/judgements":
+                    return self._refuse(404, {"error": "not found"})
+                judgements.delete(app.get(q.get("repo")).cfg.repo, q.get("id", ""))
+                self._send(200, {"ok": True})
+            except (ValueError, KeyError) as e:
+                self._send(400, {"error": str(e)})
+            except Exception as e:
+                self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
         def do_POST(self):
             if phone and self._phone_answered(self._parse()[0]):
                 return
@@ -602,6 +634,12 @@ def make_handler(app, port, phone=None, address=""):
                 return self._send(403, {"error": why})
             p, q = self._parse()
             try:
+                if p == "/api/playtests/piece":
+                    # A piece of a voice playtest's recording: the raw body goes straight to the file, never as JSON.
+                    self.close_connection = True       # a refused piece leaves its body unread
+                    n = int(self.headers.get("Content-Length") or 0)
+                    return self._send(200, playtalk.append(app.get(q.get("repo")), q.get("id", ""),
+                                                           int(q.get("seq") or -1), self.rfile, n))
                 b = self._body()
                 r = wizardapi.app_post(app, p, b)
                 if r:
@@ -710,6 +748,8 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, {"all": bool(texts) and all(app.voice.cached(t, b.get("voice")) for t in texts)})
                 if p == "/api/voice/install":
                     return self._send(200, {"result": app.voice.install()})
+                if p == "/api/playtests/install":
+                    return self._send(200, {"result": playtalk.stt_install()})
                 if p == "/api/voice/add":
                     import base64
                     vid = app.voice.add_voice(b.get("name", ""), base64.b64decode(b.get("wav", ""), validate=True))
@@ -771,6 +811,12 @@ def make_handler(app, port, phone=None, address=""):
                     else:
                         r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev, catalog)
                     return self._send(200, dict(r or {}, ok=True))
+                if p == "/api/playtests/start":
+                    return self._send(200, {"id": playtalk.start(eng, bool(b.get("screen")))})
+                if p == "/api/playtests/stop":
+                    return self._send(200, playtalk.stop(eng, str(b.get("id", ""))))
+                if p == "/api/playtests/report":
+                    return self._send(200, {"result": playtalk.make_report(eng, str(b.get("id", "")))})
                 if p == "/api/plan":
                     eng.owner_plan(b["goal"])
                     return self._send(200, {"ok": True})
@@ -1016,7 +1062,7 @@ def make_handler(app, port, phone=None, address=""):
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
     if phone:                 # any other method needs the cookie too
-        for m in ("HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
+        for m in ("HEAD", "PUT", "PATCH", "OPTIONS"):
             setattr(Handler, "do_" + m, Handler._other_method)
     return Handler
 
