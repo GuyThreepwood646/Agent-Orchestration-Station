@@ -53,21 +53,41 @@ class FeedbackMixin:
                 status = (self.store.get("work_items", iid) or {}).get("status")
                 if status not in states:
                     return f"#{iid} is {status or 'not an item'}, not {said}"
-        elif kind == "add":
-            known = [e["id"] for e in self.wizard_epics()]
-            if known and got["epic"].upper() not in (k.upper() for k in known):
-                return f"{got['epic']} is not an epic of the plan" if got["epic"] else "it names no epic"
         return ""
+
+    def _add_epic(self, got):
+        """Where an addition lands when its reply names no epic of the plan, and a chat note saying so; ("", "")
+        when it names one. A plan button is never dropped for this: the running goal run takes it (as "Fun before
+        E4" is no epic of the plan but is the run new work joins), else it stays a plain plan."""
+        known = [e["id"] for e in self.wizard_epics()]
+        if not known or got["epic"].upper() in (k.upper() for k in known):
+            return "", ""
+        said = f"named {got['epic']}, which is not an epic of the plan" if got["epic"] else "named no epic"
+        run = self.goal_run()
+        if run and run.get("state") in ("running", "planning") and not run.get("single") and run.get("epic"):
+            return run["epic"], f"(The reply {said}, so AOS adds this plan to the running goal run, {run['epic']}.)"
+        return None, f"(The reply {said} and no goal run is going, so AOS keeps this as a plain plan.)"
 
     def feedback_take(self, message, source, raw, actions, chat_ts):
         """Record one owner message as the reply read it. (kind, the actions to offer, a chat note or "", the
         record's id)."""
         got = parse(raw)
         why = self._feedback_mismatch(got)
+        plain, filed = False, ""
+        if got["kind"] == "add":
+            epic, filed = self._add_epic(got)
+            if epic:
+                got["epic"] = epic[:120]
+            plain = epic is None
         allowed = () if why else _ALLOWED.get(got["kind"], ("plan", "retry", "answer"))
         dropped = [a for a in actions if a["type"] in _WORK and a["type"] not in allowed]
         labels = "; ".join(f"'{a['label'][:80]}'" for a in dropped)
-        note = f"(AOS dropped {labels}: this was read as {got['kind']}, but {why}.)" if dropped and why else ""
+        # The reply's own words were written before this check and may still point at the buttons dropped here.
+        note = (f"(AOS dropped {labels}, so there is no button for {'them' if len(dropped) > 1 else 'it'}, whatever "
+                f"the reply above says: this was read as {got['kind']}, but {why}. Ask again to get one.)"
+                if dropped and why else "")
+        if filed and any(a["type"] == "plan" for a in actions):
+            note = "\n\n".join(x for x in (note, filed) if x)
         reason = why or f"this was read as {got['kind']}"
         fb = self.store.insert(
             "feedback", ts=time.time(), chat_ts=chat_ts, source=source, message=message, kind=got["kind"],
@@ -83,7 +103,7 @@ class FeedbackMixin:
             if a["type"] in ("note", "later", "reorder", "change"):
                 a.update(items=got["items"], epic=got["epic"], text=str(a.get("text") or message).strip())
                 a["label"] = self._action_label(a)
-            elif a["type"] == "plan" and got["kind"] == "add":
+            elif a["type"] == "plan" and got["kind"] == "add" and not plain:
                 a.update(add=True, epic=got["epic"])
             kept.append(a)
         if got["kind"] == "fix" and not why:        # done work that is wrong goes back with the user's own words

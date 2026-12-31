@@ -465,7 +465,12 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, {"playtests": playtalk.listed(app.get(q.get("repo"))),
                                             "stt": playtalk.stt_status()})
                 if path == "/api/playtests/report":
-                    return self._send(200, {"text": playtalk.report_text(app.get(q.get("repo")), q.get("id", ""))})
+                    eng = app.get(q.get("repo"))
+                    return self._send(200, {"text": playtalk.report_text(eng, q.get("id", "")),
+                                            "findings": playtalk.report_findings(eng, q.get("id", ""))})
+                if path == "/api/playtests/clip":
+                    return self._send(200, playtalk.clip_bytes(app.get(q.get("repo")), q.get("id", ""), q.get("name", "")),
+                                      "video/mp4")
                 if path == "/api/jira":
                     return self._send(200, jira_status(app, app.get(q["repo"]) if q.get("repo") else None))
                 if path == "/api/telegram":
