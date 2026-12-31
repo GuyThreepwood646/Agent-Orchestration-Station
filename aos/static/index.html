@@ -960,7 +960,7 @@
       <div id="screensBody"><div id="screensNext" class="muted"></div><div id="screens"></div></div>
     </section>
     <section id="playPanel" style="display:none">
-      <h2 class="fold" data-fold="playtests" data-remember="1" title="Show or hide"><span class="arrow"></span> Voice playtests <span class="info" tabindex="0" role="img" aria-label="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder and never deletes it by itself. Make report turns the speech into text on this PC, takes a picture of the window just before each sentence if you recorded one, and lists your findings with the time and your exact words. They become open findings for the next plan." data-tip="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder and never deletes it by itself. Make report turns the speech into text on this PC, takes a picture of the window just before each sentence if you recorded one, and lists your findings with the time and your exact words. They become open findings for the next plan."></span> <span id="playCount" class="sub"></span></h2>
+      <h2 class="fold" data-fold="playtests" data-remember="1" title="Show or hide"><span class="arrow"></span> Voice playtests <span class="info" tabindex="0" role="img" aria-label="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder. Make report turns the speech into text on this PC and lists your findings with the time and your exact words; they become open findings for the next plan, and what you liked goes to your judgements. If you recorded a window, each finding gets a short clip from just before you spoke, and the full video is then deleted to save space: the clips, pictures and words stay." data-tip="Press Record while you play and say what you notice. Stop ends it. AOS keeps the recording in this project's .aos/playtests folder. Make report turns the speech into text on this PC and lists your findings with the time and your exact words; they become open findings for the next plan, and what you liked goes to your judgements. If you recorded a window, each finding gets a short clip from just before you spoke, and the full video is then deleted to save space: the clips, pictures and words stay."></span> <span id="playCount" class="sub"></span></h2>
       <div id="playtestsBody">
         <div class="sc" style="flex-wrap:wrap;gap:8px;align-items:center"><button class="b" id="playRec">Record while I play</button>
           <label><input type="checkbox" id="playScreen" checked> Also record one game window</label>
@@ -3173,7 +3173,7 @@ async function renderPlaytests(force) {
   setHTML("#playList", list.map(p => {
     const busy = p.running || p.state === "transcribing" || p.state === "grouping", mb = (p.bytes / 1048576).toFixed(1);
     const can = d.stt.installed && !busy && !["recording", "empty"].includes(p.state);
-    return `<div class="row" data-play="${esc(p.id)}"><b>${esc(when(p.started))}</b><span class="muted">${p.screen ? "voice and window" : "voice only"}, ${mb} MB</span>
+    return `<div class="row" data-play="${esc(p.id)}"><b>${esc(when(p.started))}</b><span class="muted">${p.screen ? "voice and window" : "voice only"}, ${p.video_deleted ? "clips kept, full video deleted" : mb + " MB"}</span>
       <span>${esc(PLAY_STATE[p.state] || p.state)}${p.state === "done" ? `: ${p.findings} finding${p.findings === 1 ? "" : "s"}` : ""}</span>
       ${p.error ? `<span class="warn" style="overflow-wrap:anywhere">${esc(p.error)}</span>` : ""}
       ${can ? `<button class="b shrink" data-pact="report">${p.report ? "Make report again" : "Make report"}</button>` : ""}
@@ -3190,8 +3190,13 @@ $("#playList").addEventListener("click", async e => {
       const r = await fetch(q("/api/playtests/report?id=" + encodeURIComponent(id)));
       const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
       openModal("Voice playtest " + id, j.text);
+      const clips = (j.findings || []).filter(f => f.clip);
+      if (clips.length) setHTML("#modalBody", clips.map((f, n) => `<div style="margin:0 0 14px"><b>${playLen(f.at)}</b> "${esc(f.words)}"
+        <video controls preload="metadata" style="display:block;width:100%;max-width:720px;margin-top:6px"
+          src="${q(`/api/playtests/clip?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.clip.split("/").pop())}`)}"></video></div>`).join("")
+        + `<pre style="white-space:pre-wrap">${esc(j.text)}</pre>`);
     } else if (b.dataset.pact === "delete") {
-      if (!confirm("Delete this playtest: its recording, pictures and report? This cannot be undone.")) return;
+      if (!confirm("Delete this playtest: its recording, clips, pictures and report? This cannot be undone.")) return;
       const r = await fetch(q("/api/playtests?id=" + encodeURIComponent(id)), {method: "DELETE"});
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     }
@@ -3204,7 +3209,7 @@ $("#playRec").onclick = async () => {
   try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
   catch { return toast("The browser was not allowed to use the microphone."); }
   if ($("#playScreen").checked) {
-    try { win = await navigator.mediaDevices.getDisplayMedia({video: {displaySurface: "window", frameRate: 15}, audio: false, monitorTypeSurfaces: "exclude", selfBrowserSurface: "exclude"}); }
+    try { win = await navigator.mediaDevices.getDisplayMedia({video: {displaySurface: "window", frameRate: {ideal: 15, max: 15}, height: {max: 720}}, audio: false, monitorTypeSurfaces: "exclude", selfBrowserSurface: "exclude"}); }
     catch { mic.getTracks().forEach(t => t.stop()); return toast("No window was chosen, so nothing is recording."); }
   }
   const stream = new MediaStream([...(win ? win.getVideoTracks() : []), ...mic.getAudioTracks()]);
@@ -3212,7 +3217,7 @@ $("#playRec").onclick = async () => {
   let id;
   try { id = (await post("/api/playtests/start", {screen: !!win})).id; }
   catch (err) { stream.getTracks().forEach(t => t.stop()); (win ? win.getTracks() : []).forEach(t => t.stop()); return toast("Could not start: " + err.message); }
-  const rec = new MediaRecorder(stream, type ? {mimeType: type, videoBitsPerSecond: 2500000} : {});
+  const rec = new MediaRecorder(stream, type ? {mimeType: type, videoBitsPerSecond: 600000, audioBitsPerSecond: 48000} : {});
   let seq = 0, sending = Promise.resolve(), failed = "";
   rec.ondataavailable = ev => {
     if (!ev.data.size || failed) return;

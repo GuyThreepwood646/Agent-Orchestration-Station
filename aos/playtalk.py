@@ -34,6 +34,11 @@ BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 RECORDING = "recording.webm"
 META = "meta.json"
 REPORT = "report.md"
+FINDINGS = "findings.json"            # the report's findings for the page: time, words, clip
+CLIP_NAME = re.compile(r"^c\d{3}\.mp4$")
+CLIP_LEAD = 8.0                       # seconds of play before the owner starts talking: what they react to
+CLIP_TAIL = 1.5                       # after they stop
+CLIP_MAX = 30.0
 ID = re.compile(r"^\d{8}-\d{6}(-[0-9a-f]{4})?$")
 CHUNK_MAX = 32 * 1024 * 1024          # one upload piece (the page sends one every few seconds)
 RECORDING_MAX = 8 * 1024 * 1024 * 1024
@@ -259,6 +264,15 @@ def report_text(eng, pid):
         return fh.read()
 
 
+def report_findings(eng, pid):
+    """The report's findings with their clips, for the page; [] for a report made before clips."""
+    try:
+        with open(os.path.join(_dir(eng, pid), FINDINGS), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return []
+
+
 # ---- the report
 def make_report(eng, pid):
     """Start the report job for a stopped playtest in the background."""
@@ -296,8 +310,19 @@ def run_report(eng, pid, transcribe=None, group=None):
     d = _dir(eng, pid)
     meta = _set(d, state="transcribing", error="")
     audio = os.path.join(d, RECORDING)
-    sents = [s for s in (transcribe or whisper)(audio, d) if str(s.get("text", "")).strip()]
-    frames = _frames(audio, d, sents) if meta.get("screen") and os.path.isfile(audio) else {}
+    have_video = meta.get("screen") and os.path.isfile(audio)
+    kept = os.path.join(d, "transcript.json")
+    if os.path.isfile(kept) and not os.path.isfile(audio):
+        # the full recording was deleted after the first report: the words, frames and clips it left are reused
+        with open(kept, encoding="utf-8") as fh:
+            sents = json.load(fh)["sentences"]
+    else:
+        sents = (transcribe or whisper)(audio, d)
+        if not os.path.isfile(kept):
+            with open(kept, "w", encoding="utf-8") as fh:
+                json.dump({"sentences": sents}, fh, indent=1)
+    sents = [s for s in sents if str(s.get("text", "")).strip()]
+    frames = _frames(audio, d, sents) if have_video else _kept(d, "frames", range(len(sents)), "s{:03d}.jpg")
     _set(d, state="grouping")
     check = f"playtest {pid}"
     earlier = earlier_owner_findings(eng, exclude=check)
@@ -318,13 +343,22 @@ def run_report(eng, pid, transcribe=None, group=None):
             liked.append({"at": float(sents[first]["start"]), "words": words, "subject": g["subject"]})
             continue
         found.append({"at": float(sents[first]["start"]), "words": words, "frame": frames.get(first, ""),
+                      "clip": _clip(audio, d, sents, g["sentences"]) if have_video
+                      else _kept(d, "clips", [first], "c{:03d}.mp4", first).get(first, ""),
                       "seen": g["seen"] if frames.get(first) else "", "repeats": repeats(words, earlier)})
     path = os.path.join(d, REPORT)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(render(pid, meta, sents, found, why, liked))
+    with open(os.path.join(d, FINDINGS), "w", encoding="utf-8") as fh:
+        json.dump([{k: f[k] for k in ("at", "words", "clip", "repeats")} for f in found], fh, indent=1)
     keep_praise(eng, pid, liked)
     raised = raise_findings(eng, check, found) if found else []
-    _set(d, state="done", findings=len(found), raised=len(raised), error=why)
+    gone = {}
+    if have_video and not why and os.path.isfile(kept) and all(f["clip"] for f in found):
+        # The owner's choice: only the clips are kept (every finding has one). The words stay in transcript.json for a report made again.
+        os.remove(audio)
+        gone = {"video_deleted": True}
+    _set(d, state="done", findings=len(found), raised=len(raised), error=why, **gone)
     if hasattr(eng, "log"):
         eng.log("playtest", f"voice playtest {pid}: {len(found)} finding(s) in {path}; {len(raised)} raised for planning")
     return path
@@ -346,6 +380,49 @@ def _frames(audio, d, sents):
         if r.returncode == 0 and os.path.isfile(os.path.join(d, "frames", name)):
             out[i] = f"frames/{name}"
     return out
+
+
+def _kept(d, sub, idx, pattern, offset=None):
+    """{sentence index: "sub/name"} for files an earlier report left, when there is no recording to cut again."""
+    out = {}
+    for i in idx:
+        k = i if offset is None else offset
+        name = pattern.format(k + 1)
+        if os.path.isfile(os.path.join(d, sub, name)):
+            out[k] = f"{sub}/{name}"
+    return out
+
+
+def _clip(audio, d, sents, idx):
+    """"clips/cNNN.mp4": the finding's moment at 720p, from CLIP_LEAD seconds before the owner starts talking
+    to just after the first run of sentences ends (at most CLIP_MAX seconds). "" if ffmpeg cannot make it."""
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return ""
+    first, end = idx[0], idx[0]
+    while end + 1 in idx:
+        end += 1
+    t0 = max(0.0, float(sents[first]["start"]) - CLIP_LEAD)
+    t1 = min(float(sents[end].get("end") or sents[end]["start"]) + CLIP_TAIL, t0 + CLIP_MAX)
+    name = f"c{first + 1:03d}.mp4"
+    os.makedirs(os.path.join(d, "clips"), exist_ok=True)
+    out = os.path.join(d, "clips", name)
+    r = subprocess.run([ff, "-v", "error", "-y", "-ss", f"{t0:.2f}", "-i", audio, "-t", f"{max(1.0, t1 - t0):.2f}",
+                        "-vf", "scale=-2:'min(720,ih)',fps=15", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out],
+                       capture_output=True, timeout=300, creationflags=NO_WINDOW | BELOW_NORMAL)
+    return f"clips/{name}" if r.returncode == 0 and os.path.isfile(out) else ""
+
+
+def clip_bytes(eng, pid, name):
+    """A clip's file, for the page's player."""
+    if not CLIP_NAME.match(str(name or "")):
+        raise ValueError("no such clip")
+    p = os.path.join(_dir(eng, pid), "clips", name)
+    if not os.path.isfile(p):
+        raise ValueError("no such clip")
+    with open(p, "rb") as fh:
+        return fh.read()
 
 
 def stamp(sec):
@@ -471,7 +548,9 @@ def render(pid, meta, sents, found, why, liked=()):
         lines.append(f"{n}. **{stamp(f['at'])}** \"{f['words']}\"")
         if f["seen"]:
             lines.append(f"   - Seen: {f['seen']}")
-        if f["frame"]:
+        if f.get("clip"):
+            lines.append(f"   - Clip: {f['clip']}")
+        elif f["frame"]:
             lines.append(f"   - Frame: {f['frame']}")
         if f["repeats"]:
             lines.append(f"   - possibly already reported ({f['repeats']}x)")

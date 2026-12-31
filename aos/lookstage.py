@@ -997,8 +997,14 @@ class LookMixin(VgacLockMixin):
         return {"ok": True, "picture": rid}
 
     def _look_act_style(self, w, board, b):
-        """Keep the owner's words for a reference picture; VGAC's never write over them."""
-        self._look_change(lambda board: refstyle.save_style(board, b.get("picture"), b.get("style")))
+        """Keep the owner's words for a reference picture; VGAC's never write over them. Take and ignore notes sent
+        with them are kept too, so saving the words never loses notes typed beside them."""
+        notes = {k: " ".join(str(b[k] or "").split())[:NOTE_MAX] for k in ("take", "ignore") if k in b}
+
+        def save(board):
+            refstyle.save_style(board, b.get("picture"), b.get("style"))
+            next(r for r in board["refs"] if r["id"] == b.get("picture")).update(notes)
+        self._look_change(save)
 
     def _look_act_palette(self, w, board, b):
         """Check an edited palette, and with "save" keep it. Nothing is drawn: the pictures are marked old."""

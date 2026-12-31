@@ -7,7 +7,7 @@
 
 const LB = {open: false, repo: "", data: null, error: "", timer: null, images: new Map(), take: {}, draft: {}, styles: {},
             checked: {}, edit: "", result: null, lockError: "", big: null, at: 0, width: 0, said: {}, scrollY: 0, loading: false, again: false,
-            picks: null, picksKey: "", told: "", asks: {}, more: {}, combining: false};
+            picks: null, picksKey: "", told: "", asks: {}, more: {}, combining: false, notes: {}, prop: {}};
 const LB_PARTS = [["palette", "Palette"], ["shapes", "Shapes"], ["lighting", "Light"], ["detail", "Detail"]];
 const LB_FOUR = ["hero", "prop", "building", "game_view"];
 const LB_SEVEN = [...LB_FOUR, "creature", "wide_scene", "menu"];
@@ -338,12 +338,13 @@ function lbRefsHtml(d) {
   const busy = LB.adding ? `<div class="lbNote" role="status">Adding pictures: ${LB.adding.at} of ${LB.adding.of}</div>` : "";
   return `<section>${busy}<div class="lbRefGrid">`
     + d.refs.map((r, i) => {
-      const notes = [r.take, r.ignore].filter(Boolean).length;
+      const draft = LB.notes[r.id] || {}, take = draft.take ?? r.take, ignore = draft.ignore ?? r.ignore;
+      const notes = [take, ignore].filter(Boolean).length;
       return `<figure class="lbRef"><div class="lbRefPic"><img data-pic="${r.id}" alt="Reference picture ${i + 1}">`
         + `<button type="button" class="lbRefOff" data-lb="unref" data-id="${r.id}" aria-label="Remove reference picture ${i + 1}" title="Remove"${open ? "" : " disabled"}>Remove</button></div>`
         + `<figcaption>${esc(r.name || `Picture ${i + 1}`)}</figcaption>`
-        + lbMore("ref-" + r.id, notes ? `Notes (${notes})` : "Add notes", `<label>Take<input data-note="take" data-ref="${r.id}" value="${esc(r.take)}" placeholder="what to copy from it"></label>`
-          + `<label>Ignore<input data-note="ignore" data-ref="${r.id}" value="${esc(r.ignore)}" placeholder="what not to copy"></label>`
+        + lbMore("ref-" + r.id, notes ? `Notes (${notes})` : "Add notes", `<label>Take<input data-note="take" data-ref="${r.id}" value="${esc(take)}" placeholder="what to copy from it"></label>`
+          + `<label>Ignore<input data-note="ignore" data-ref="${r.id}" value="${esc(ignore)}" placeholder="what not to copy"></label>`
           + `<span class="lbRow">${lbBtn("Save notes", "note", {id: r.id}, false, !open)}</span>`
           + lbReadHtml(r, open, Object.keys(d.directions).length > 0))
         + `</figure>`;
@@ -367,10 +368,11 @@ function lbRefineHtml(d) {
   const k = d.chosen, own = d.directions[k];
   if (!own || d.quick) return "";
   const open = d.status === "open", p = d.proposal;
+  if (p && LB.prop.of !== p.subject + "|" + p.problem) LB.prop = {};     // a new proposal: earlier edits were for another
   let h = `<section><div class="lbFourRow">${LB_FOUR.map(s => lbPicture(k, s, own.pictures[s], LB_SUBJECT[s])).join("")}</div>`;
   if (p) h += `<div class="lbProposal"><h3>One change to the ${esc((LB_SUBJECT[p.subject] || p.subject).toLowerCase())}</h3>`
-    + `<p><b>Problem:</b> ${esc(p.problem)}</p><label>Change<textarea id="lbChange" class="lbGrow" rows="1">${esc(p.change)}</textarea></label>`
-    + lbMore("prompt", "The exact words sent to the picture tool", `<label>Edit instruction<textarea id="lbPrompt" class="lbGrow" rows="4">${esc(p.prompt)}</textarea></label>`)
+    + `<p><b>Problem:</b> ${esc(p.problem)}</p><label>Change<textarea id="lbChange" class="lbGrow" rows="1">${esc(LB.prop.change ?? p.change)}</textarea></label>`
+    + lbMore("prompt", "The exact words sent to the picture tool", `<label>Edit instruction<textarea id="lbPrompt" class="lbGrow" rows="4">${esc(LB.prop.prompt ?? p.prompt)}</textarea></label>`)
     + ((p.flags || []).length ? `<div class="warn">${p.flags.map(esc).join("<br>")}</div>` : "")
     + `<div class="lbRow">${lbBtn("Accept and draw", "accept", {}, true, !open)}${lbBtn("Save my wording", "reword", {}, false, !open)}${lbBtn("Reject", "reject", {}, false, !open)}</div></div>`;
   else h += `<div class="lbProposal"><h3>No change waiting</h3><p class="muted">The critic has nothing to suggest right now. Happy with ${esc(lbName(k, own))}? Run the style test.</p><div class="lbRow">${lbBtn("Ask the critic again", "critique", {direction: k}, false, !open)}</div></div>`;
@@ -480,9 +482,22 @@ function lbLockHtml(d) {
 
 /* ---- drawing ---- */
 // A part that holds the field being typed in is left alone; the next draw takes it.
+// A field whose text the board keeps (notes, words, answers, the coach box, a proposal) is drawn anew and the
+// cursor put back where it was, so new pictures still appear while the owner types beside them.
+const LB_KEPT = ["data-note", "data-style", "data-ask"];
 function lbSet(id, html) {
   const el = $("#" + id), now = document.activeElement;
-  if (el.contains(now) && /^(INPUT|TEXTAREA)$/.test(now.tagName) && now.type !== "file") return;
+  if (el.contains(now) && /^(INPUT|TEXTAREA)$/.test(now.tagName) && now.type !== "file") {
+    const attr = LB_KEPT.find(a => now.hasAttribute(a));
+    const sel = attr ? `[${attr}="${now.getAttribute(attr)}"]` + (attr === "data-note" ? `[data-ref="${now.dataset.ref}"]` : "")
+      : ["lbSay", "lbChange", "lbPrompt"].includes(now.id) ? "#" + now.id : "";
+    if (!sel) return;
+    const [a, b] = [now.selectionStart, now.selectionEnd];
+    setHTML(el, html);
+    const back = el.querySelector(sel);
+    if (back) { back.focus(); try { back.setSelectionRange(a, b); } catch (e) { /* not a text field */ } }
+    return;
+  }
   setHTML(el, html);
 }
 
@@ -721,8 +736,11 @@ async function lbClick(e) {
   } else if (a === "choose") await lbAct({action: "choose", direction: v.direction});
   else if (a === "combine") { const j = await lbAct({action: "combine", take: LB.take}); if (!j.failed) LB.take = {}; }
   else if (a === "critique") await lbAct({action: "critique", direction: v.direction});
-  else if (a === "accept" || a === "reword") await lbAct({action: a, prompt: $("#lbPrompt").value, change: $("#lbChange").value});
-  else if (a === "reject" || a === "test") await lbAct({action: a});
+  else if (a === "accept" || a === "reword" || a === "reject") {
+    const p = d.proposal || {};
+    const j = await lbAct(a === "reject" ? {action: a} : {action: a, prompt: LB.prop.prompt ?? p.prompt, change: LB.prop.change ?? p.change});
+    if (!j.failed) LB.prop = {};
+  } else if (a === "test") await lbAct({action: a});
   else if (a === "back") await lbAct({action: "back", step: v.step});
   else if (a === "restore") await lbAct({action: "restore", direction: v.direction, subject: v.subject, picture: Number(v.id)});
   else if (a === "redraw") await lbAct({action: "redraw", direction: v.where, subject: v.subject});
@@ -733,12 +751,11 @@ async function lbClick(e) {
   } else if (a === "retry") await lbPost("/api/plan/pictures/retry", {id: Number(v.id)});
   else if (a === "savestyle") {
     const box = document.querySelector(`#lbRoot [data-style="${v.id}"]`);
-    const j = await lbAct({action: "style", picture: Number(v.id), style: box.value});
-    if (!j.failed) { delete LB.styles[v.id]; LB.said = {refs: "Words saved."}; }
+    const j = await lbAct({action: "style", picture: Number(v.id), style: box.value, ...lbNotesOf(v.id)});
+    if (!j.failed) { delete LB.styles[v.id]; delete LB.notes[v.id]; LB.said = {refs: "Words and notes saved."}; }
   } else if (a === "note" || a === "unref") {
-    const field = n => (document.querySelector(`#lbRoot [data-note="${n}"][data-ref="${v.id}"]`) || {}).value || "";
-    const j = await lbAct({action: "reference", picture: Number(v.id), take: field("take"), ignore: field("ignore"), remove: a === "unref"});
-    if (!j.failed) LB.said = {refs: a === "unref" ? "Removed." : "Notes saved."};
+    const j = await lbAct({action: "reference", picture: Number(v.id), ...lbNotesOf(v.id), remove: a === "unref"});
+    if (!j.failed) { delete LB.notes[v.id]; LB.said = {refs: a === "unref" ? "Removed." : "Notes saved."}; }
   } else if (a === "lock") {
     const j = await lbAct(v.keep ? {action: "lock", keep: v.keep} : {action: "lock"});
     LB.lockError = j.failed || "";
@@ -780,9 +797,29 @@ async function lbAddFiles(files) {
   return added;
 }
 
+// A reference picture's take and ignore notes as the owner has them now: what is typed, else what is saved.
+function lbNotesOf(id) {
+  const r = ((LB.data && LB.data.refs) || []).find(x => String(x.id) === String(id)) || {}, draft = LB.notes[id] || {};
+  return {take: draft.take ?? r.take ?? "", ignore: draft.ignore ?? r.ignore ?? ""};
+}
+
+// Notes save themselves when the owner leaves the field, so a redraw, Back or a step jump never loses them.
+async function lbNoteLeft(e) {
+  const t = e.target;
+  if (!t.dataset || !t.dataset.note || !LB.notes[t.dataset.ref]) return;
+  const id = t.dataset.ref, sent = {...LB.notes[id]};
+  const j = await lbAct({action: "reference", picture: Number(id), ...lbNotesOf(id)});
+  if (!j.failed && JSON.stringify(LB.notes[id]) === JSON.stringify(sent)) { delete LB.notes[id]; LB.said = {refs: "Notes saved."}; }
+}
+
 function lbTyped(e) {
   const t = e.target;
   if (t.dataset.style) LB.styles[t.dataset.style] = t.value;   // kept while the board is drawn anew
+  if (t.dataset.note) (LB.notes[t.dataset.ref] = LB.notes[t.dataset.ref] || {})[t.dataset.note] = t.value;
+  if ((t.id === "lbChange" || t.id === "lbPrompt") && LB.data && LB.data.proposal) {
+    LB.prop.of = LB.data.proposal.subject + "|" + LB.data.proposal.problem;
+    LB.prop[t.id === "lbChange" ? "change" : "prompt"] = t.value;
+  }
   if (t.id === "lbSay") LB.told = t.value;
   if (t.dataset.ask) LB.asks[t.dataset.ask] = t.value;
   if (t.classList.contains("lbGrow")) return lbGrow();
@@ -802,7 +839,8 @@ function lbTyped(e) {
 function lbOpen() {
   Object.assign(LB, {open: true, repo, data: null, error: "", take: {}, draft: {}, styles: {}, checked: {}, edit: "",
                      result: null, lockError: "", big: null, at: 0, width: 0, said: {}, scrollY: window.scrollY,
-                     picks: null, picksKey: "", told: "", asks: {}, here: "", more: {}, combining: false, adding: null});
+                     picks: null, picksKey: "", told: "", asks: {}, here: "", more: {}, combining: false, adding: null,
+                     notes: {}, prop: {}});
   LB.images.clear();
   let root = $("#lbRoot");
   if (!root) {
@@ -822,6 +860,7 @@ function lbOpen() {
     window.addEventListener("resize", () => { if (LB.open && LB.data) { lbSnap(); lbAt(); lbGrow(); } });
     for (const el of [root, big]) el.addEventListener("click", lbClick);
     root.addEventListener("change", lbChosen);
+    root.addEventListener("change", lbNoteLeft);
     root.addEventListener("input", lbTyped);
     // Pictures dropped anywhere on the References step are added, as many as are dropped.
     root.addEventListener("dragover", e => {
