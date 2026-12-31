@@ -276,6 +276,37 @@ def result_places(args, project):
     return {"project": os.path.abspath(os.path.join(project, name)), "cwd": os.path.abspath(name)}
 
 
+def drop_results(paths):
+    """Delete a run's old results file before Unity starts, so it cannot be read as this run's. Returns why it
+    could not, or ''."""
+    for p in paths:
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return f"the old results file could not be removed ({e})"
+    return ""
+
+
+def stale_results(paths, started):
+    """Why a run that exited 0 has no results to believe, or ''. One of paths must be a readable results file
+    written since started; a run with no tests counts (the player gate asks for tests itself)."""
+    why = "no results file was written"
+    for p in paths:
+        try:
+            if os.stat(p).st_mtime < started - 2:                # file times are coarser than the clock
+                why = "the results file is older than the run"
+                continue
+            ET.parse(p)
+            return ""
+        except FileNotFoundError:
+            continue
+        except (OSError, ET.ParseError, ValueError) as e:
+            why = f"the results file cannot be read ({e})"
+    return why
+
+
 def mark(path):
     try:
         st = os.stat(path)

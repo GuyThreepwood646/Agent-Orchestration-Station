@@ -7,6 +7,9 @@ Commands
   info IN                          Objects, triangles, size in metres, bones, sockets of a GLB/FBX/OBJ/.blend.
   clean IN OUT                     Import, apply transforms, scale to a real size, feet or base on the floor,
                                    facing -Y in Blender (Unity +Z), decimate to a triangle budget, export.
+  soften IN OUT [--kind prop]      Soft edges as docs/look/style.json says: bevels sized to each part, smooth
+                                   shading with sharp edges kept, within the triangle limit.
+  real-size-uv IN OUT              UVs at one texture unit per the record's texel_m.
   sockets IN OUT --add NAME:BONE[:x,y,z]   Empties parented to bones (hand and grip sockets), export.
   grip IN OUT --point x,y,z --axis x,y,z   A prop's Grip socket: on the handle axis where the hand closes.
   arms OUT                         First-person arms from a skin-modifier quad cage with subdivision: an
@@ -21,6 +24,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 
 import bpy
@@ -471,6 +475,302 @@ def cmd_pose_grip(a):
     report(command="pose-grip", out=a.out, action=act.name, grip_class=grip_class(a.radius), **summary())
 
 
+# ---------------------------------------------------------------- the look: soften and real-size UVs
+
+NO_DETAIL_LOOKS = ("lowpoly_flat", "retro64")
+BEVEL_SHARE = 0.08          # bevel radius as a share of a part's smallest dimension, before the record's clamp
+BEVEL_OVER = math.radians(30)   # edges turning more than this are bevelled
+SHARP_OVER = math.radians(60)   # edges still turning more than this after the bevel stay sharp
+
+
+def read_look(a):
+    """(modelling block, look id) from --style, else docs/look/style.json above the input or the current folder."""
+    path = a.style
+    for start in [] if path else [os.path.dirname(os.path.abspath(a.inp)), os.getcwd()]:
+        d = start
+        while not path:
+            f = os.path.join(d, "docs", "look", "style.json")
+            if os.path.isfile(f):
+                path = f
+            elif os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+    if not path:
+        raise SystemExit("no docs/look/style.json above the input or the current folder: pass --style")
+    with open(path, encoding="utf-8-sig") as f:
+        record = json.load(f)
+    if not isinstance(record.get("modelling"), dict):
+        raise SystemExit(f"{path} has no modelling block")
+    return record["modelling"], record.get("vgac_look")
+
+
+def unchanged(a, why):
+    """The look wants nothing done: OUT is the input, byte for byte when the format is the same."""
+    if os.path.splitext(a.inp)[1].lower() == os.path.splitext(a.out)[1].lower():
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        if os.path.abspath(a.inp) != os.path.abspath(a.out):
+            shutil.copyfile(a.inp, a.out)
+    else:
+        reset(); load(a.inp); save(a.out)
+    report(command=a.cmd, out=a.out, changed=False, skipped=why)
+
+
+def parts_of(bm):
+    """The loose parts of a mesh, as lists of vertices."""
+    seen, out = set(), []
+    for v in bm.verts:
+        if v in seen:
+            continue
+        seen.add(v); part, todo = [], [v]
+        while todo:
+            x = todo.pop(); part.append(x)
+            for e in x.link_edges:
+                y = e.other_vert(x)
+                if y not in seen:
+                    seen.add(y); todo.append(y)
+        out.append(part)
+    return out
+
+
+def thickness(part):
+    """A part's smallest dimension, measured along its own face normals too, so a tilted slat stays thin."""
+    axes = [Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))]
+    faces = sorted({f for v in part for f in v.link_faces}, key=lambda f: -f.calc_area())[:64]
+    axes += [f.normal for f in faces if f.normal.length > 0.5]
+    spans = []
+    for n in axes:
+        d = [v.co.dot(n) for v in part]
+        spans.append(max(d) - min(d))
+    return min(spans)
+
+
+def mesh_tris(bm):
+    return sum(len(f.verts) - 2 for f in bm.faces)
+
+
+def world_bmesh(o):
+    """The object's mesh in world metres, split seams welded."""
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    bm.transform(o.matrix_world)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0001)
+    bm.normal_update()
+    return bm
+
+
+def bevelled(objs, chosen, segments, lo, hi):
+    """One bmesh per object with the chosen (object, part) numbers bevelled, each by its own size."""
+    out = []
+    for i, o in enumerate(objs):
+        bm = world_bmesh(o)
+        work = []
+        for j, part in enumerate(parts_of(bm)):
+            if (i, j) not in chosen:
+                continue
+            d = thickness(part)
+            r = min(max(BEVEL_SHARE * d, lo), hi, 0.25 * d)
+            edges = list({e for v in part for e in v.link_edges
+                          if len(e.link_faces) == 2 and e.calc_face_angle(0) > BEVEL_OVER})
+            if r > 1e-5 and edges:
+                work.append((edges, r))
+        for edges, r in work:
+            bmesh.ops.bevel(bm, geom=edges, offset=r, offset_type="OFFSET", segments=segments, profile=0.5,
+                            affect="EDGES", clamp_overlap=True)
+        bm.normal_update()
+        out.append(bm)
+    return out
+
+
+def cmd_soften(a):
+    m, look_id = read_look(a)
+    if m.get("edges") != "soft" or look_id in NO_DETAIL_LOOKS:
+        return unchanged(a, f"edges are {m.get('edges')}, look is {look_id}: nothing to soften")
+    limits = m.get("max_tris") or {}
+    limit = a.tris or limits.get(a.kind)
+    if not limit:
+        raise SystemExit(f"no triangle limit for kind {a.kind!r}; the record has {sorted(limits)} (or pass --tris)")
+    lo, hi = m["edge_radius"]
+    reset()
+    load(a.inp)
+    objs = meshes()
+    for o in objs:
+        if o.data.users > 1:
+            o.data = o.data.copy()
+    before = tris(objs)
+    decimated = before > limit
+    if decimated:                               # leave half the limit for the bevels
+        for o in objs:
+            mod = o.modifiers.new("Decimate", "DECIMATE"); mod.ratio = limit * 0.5 / before
+            mod.use_collapse_triangulate = True
+            select_only([o]); bpy.ops.object.modifier_move_to_index(modifier=mod.name, index=0)
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+    order = []                                  # (size, object, part), largest first
+    for i, o in enumerate(objs):
+        bm = world_bmesh(o)
+        order += [(thickness(p), i, j) for j, p in enumerate(parts_of(bm))]
+        bm.free()
+    order = [(i, j) for _, i, j in sorted(order, reverse=True)]
+
+    def trial(count, segments):
+        bms = bevelled(objs, set(order[:count]), segments, lo, hi)
+        return bms, sum(mesh_tris(b) for b in bms)
+
+    count, segments = len(order), 2
+    bms, total = trial(count, segments)
+    if total > limit:
+        segments = 1
+        bms, total = trial(count, segments)
+    if total > limit:                           # bevel as many of the largest parts as fit
+        low, high = 0, count - 1
+        while low < high:
+            mid = (low + high + 1) // 2
+            if trial(mid, segments)[1] <= limit:
+                low = mid
+            else:
+                high = mid - 1
+        count = low
+        bms, total = trial(count, segments)
+    smooth = m.get("shading") == "smooth"
+    for o, bm in zip(objs, bms):
+        for f in bm.faces:
+            f.smooth = smooth
+        for e in bm.edges:
+            e.smooth = not (len(e.link_faces) != 2 or e.calc_face_angle(0) > SHARP_OVER)
+        bm.transform(o.matrix_world.inverted())
+        bm.to_mesh(o.data); bm.free()
+        select_only([o])
+        if o.data.has_custom_normals:           # imported normals no longer fit the new faces
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if hasattr(o.data, "use_auto_smooth"):  # before Blender 4.1 sharp edges count only with this on
+            o.data.use_auto_smooth = True; o.data.auto_smooth_angle = math.pi
+        if smooth and not o.data.shape_keys:    # keeps the large faces flat-looking beside the bevels
+            mod = o.modifiers.new("WeightedNormal", "WEIGHTED_NORMAL"); mod.keep_sharp = True
+            bpy.ops.object.modifier_move_to_index(modifier=mod.name, index=0)
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+    save(a.out)
+    report(command=a.cmd, out=a.out, changed=True, limit=limit, triangles_before=before, segments=segments,
+           parts=len(order), parts_bevelled=count, decimated=decimated, within_limit=tris(objs) <= limit,
+           **summary())
+
+
+def textured(o):
+    return any(n.type == "TEX_IMAGE" and n.image for s in o.material_slots if s.material and s.material.use_nodes
+               for n in s.material.node_tree.nodes)
+
+
+def islands_of(bm, uv):
+    """The faces of each UV island: neighbours that share both UV ends of an edge."""
+    def ends(face, edge):
+        return {l.vert: l[uv].uv for l in face.loops if l.vert in edge.verts}
+
+    seen, out = set(), []
+    for start in bm.faces:
+        if start in seen:
+            continue
+        seen.add(start); island, todo = [], [start]
+        while todo:
+            f = todo.pop(); island.append(f)
+            for e in f.edges:
+                for g in e.link_faces:
+                    if g not in seen:
+                        a, b = ends(f, e), ends(g, e)
+                        if all((a[v] - b[v]).length < 1e-5 for v in e.verts):
+                            seen.add(g); todo.append(g)
+        out.append(island)
+    return out
+
+
+def unwrap_real_size(o, texel):
+    """New UVs for one object at one unit per texel metres; returns the island count. Smart project chooses
+    the islands, an angle-based unwrap unrolls each one (a projection alone squashes the sides of a curve),
+    then each is sized by its area, stood upright and placed beside the others without rescaling."""
+    world = o.matrix_world.copy()
+    o.data.transform(world, shape_keys=True)       # unwrap in real metres, split seams welded
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0001)
+    bm.to_mesh(o.data); bm.free()
+    if not o.data.uv_layers:
+        o.data.uv_layers.new(name="UVMap")
+    o.data.uv_layers.active_index = 0
+    select_only([o])
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.reveal()
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.0)
+    bm = bmesh.from_edit_mesh(o.data)
+    uv = bm.loops.layers.uv.active
+    island = {f: i for i, faces in enumerate(islands_of(bm, uv)) for f in faces}
+    for e in bm.edges:
+        # a hard corner is always a cut: two faces can land edge to edge and read as one island
+        e.seam = len({island[f] for f in e.link_faces}) > 1 or e.calc_face_angle(0) > math.radians(66)
+    bmesh.update_edit_mesh(o.data)
+    bpy.ops.uv.unwrap(method="ANGLE_BASED", margin=0.001)
+    bm = bmesh.from_edit_mesh(o.data)
+    bm.normal_update()
+    uv = bm.loops.layers.uv.active
+    boxes = []
+    for faces in islands_of(bm, uv):
+        real = drawn = turn_sin = turn_cos = 0.0
+        for f in faces:
+            pts = [l[uv].uv for l in f.loops]
+            drawn += abs(sum(p.x * q.y - q.x * p.y for p, q in zip(pts, pts[1:] + pts[:1]))) / 2
+            real += f.calc_area()
+            n = f.normal                           # where u (level) and v (up) lie on this face
+            u = Vector((0, 0, 1)).cross(n) if abs(n.z) < 0.999 else Vector((1, 0, 0))
+            u.normalize()
+            v = n.cross(u).normalized()
+            for l in f.loops:
+                d = l.link_loop_next.vert.co - l.vert.co
+                want, got = Vector((d.dot(u), d.dot(v))), l.link_loop_next[uv].uv - l[uv].uv
+                turn_sin += got.x * want.y - got.y * want.x
+                turn_cos += got.dot(want)
+        k = math.sqrt(real / drawn) / texel if drawn > 0 else 0.0
+        turn = math.atan2(turn_sin, turn_cos)
+        c, sn = math.cos(turn) * k, math.sin(turn) * k
+        loops = [l for f in faces for l in f.loops]
+        for l in loops:
+            x, y = l[uv].uv
+            l[uv].uv = (c * x - sn * y, sn * x + c * y)
+        lo = [min(l[uv].uv[i] for l in loops) for i in (0, 1)]
+        size = [max(l[uv].uv[i] for l in loops) - lo[i] for i in (0, 1)]
+        boxes.append((size, lo, loops))
+    # rows of islands, tallest first, about as wide as they are high; UVs may pass 1 (the material tiles)
+    gap = 0.02
+    row = max([math.sqrt(sum((w + gap) * (h + gap) for (w, h), _, _ in boxes))] + [w for (w, _), _, _ in boxes])
+    x = y = high = 0.0
+    for (w, h), lo, loops in sorted(boxes, key=lambda b: -b[0][1]):
+        if x > 0 and x + w > row:
+            x, y, high = 0.0, y + high + gap, 0.0
+        for l in loops:
+            l[uv].uv = (l[uv].uv.x - lo[0] + x, l[uv].uv.y - lo[1] + y)
+        x, high = x + w + gap, max(high, h)
+    bmesh.update_edit_mesh(o.data)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    o.data.transform(world.inverted(), shape_keys=True)
+    return len(boxes)
+
+
+def cmd_real_size_uv(a):
+    m, look_id = read_look(a)
+    if look_id in NO_DETAIL_LOOKS:
+        return unchanged(a, f"look is {look_id}: its UVs are left alone")
+    texel = m["texel_m"]
+    reset()
+    load(a.inp)
+    done, kept, islands = [], [], 0
+    for o in meshes():
+        if textured(o) and not a.force:
+            kept.append(o.name)
+            continue
+        if o.data.users > 1:
+            o.data = o.data.copy()
+        islands += unwrap_real_size(o, texel)
+        done.append(o.name)
+    if not done:
+        return unchanged(a, "every mesh has an image texture, which new UVs would break (--force to do it)")
+    save(a.out)
+    report(command=a.cmd, out=a.out, changed=True, texel_m=texel, islands=islands, meshes_done=done, textured_kept=kept, **summary())
+
+
 def cmd_info(a):
     reset()
     load(a.inp)
@@ -492,6 +792,15 @@ def main(argv):
     s.add_argument("--merge", type=float, default=0.0001, help="weld vertices closer than this (m)")
     s.add_argument("--remesh", type=float, default=0, help="voxel size (m); drops UVs")
     s.set_defaults(fn=cmd_clean)
+    s = sub.add_parser("soften"); s.add_argument("inp"); s.add_argument("out")
+    s.add_argument("--style", default="", help="style.json (default: docs/look/style.json above the input)")
+    s.add_argument("--kind", default="prop", help="which of the record's max_tris applies")
+    s.add_argument("--tris", type=int, default=0, help="triangle limit instead of the record's")
+    s.set_defaults(fn=cmd_soften)
+    s = sub.add_parser("real-size-uv"); s.add_argument("inp"); s.add_argument("out")
+    s.add_argument("--style", default="", help="style.json (default: docs/look/style.json above the input)")
+    s.add_argument("--force", action="store_true", help="also replace the UVs of image-textured meshes")
+    s.set_defaults(fn=cmd_real_size_uv)
     s = sub.add_parser("sockets"); s.add_argument("inp"); s.add_argument("out")
     s.add_argument("--add", nargs="+", required=True, help="NAME:BONE[:x,y,z]")
     s.set_defaults(fn=cmd_sockets)

@@ -91,8 +91,8 @@ EXPECTED_CHANGES = {
     "reported": ("running",),
     # the session says ALREADY DONE (running)
     "no_changes": ("running",),
-    # a review sends the item back (running, review)
-    "sent_back": ("running", "review"),
+    # a review sends the item back (running, review); the asset check sends a reported vgac item back (reported)
+    "sent_back": ("running", "review", "reported"),
     # the next attempt replaces it (failed, no_changes, conflict, test_failed, needs_input, review); you retry a
     # reported item (reported)
     "retried": ("failed", "no_changes", "conflict", "test_failed", "needs_input", "review", "reported"),

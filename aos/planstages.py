@@ -162,7 +162,8 @@ def _cut(text, limit, where):
 def instructions(stage, path, depth, topics, variant=None):
     """The stage's instructions plus the blocks of the topics that are on. topics: {name: "yes"|"no"|"unsure"}.
     variant is accepted and ignored: a document always starts from its template."""
-    if stage not in STAGES or path not in PATHS or depth not in STAGES[stage]["depths"]:
+    short = stage == "look" and depth == "quick"          # art only: the Look stage's short form
+    if stage not in STAGES or path not in PATHS or depth not in STAGES[stage]["depths"] and not short:
         raise ValueError(f"no stage {stage!r} for {path!r} at depth {depth!r}")
     for name in (f"{stage}.{path}.md", f"{stage}.md"):
         text = _read("stages", name)

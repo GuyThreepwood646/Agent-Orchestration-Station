@@ -11,6 +11,8 @@ voice/voices/
 voice/samples/
 voice/cache/
 voice/training/
+# Speech to text for voice playtests: its downloaded models (its .venv is covered by .venv/ above)
+voice/stt/models/
 # Local security audit reports, not for the repo
 docs/security-audit-*.md
 .aos-app.json

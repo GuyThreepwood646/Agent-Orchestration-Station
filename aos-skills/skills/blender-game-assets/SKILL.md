@@ -11,6 +11,7 @@ Blender is the clean-up, rigging and socket step between a generated or modelled
 |---|---|
 | `references/first-person-arms.md` | First-person arms or hands, grip poses, held items, sockets, Unity attach and off-hand IK |
 | `references/characters-and-props.md` | A character or prop: concept references, VGAC, MPFB2 or CC0 bases, cleaning image-to-3D output |
+| `references/bob-kit-pieces.md` | A kit piece, crate, wall, door or collision shape, when Bob is installed (`bob version` runs) |
 | `scripts/bgame.py` | Always: the headless helper (`-h` lists the commands) |
 
 ## Rules under AOS
@@ -41,7 +42,7 @@ Without the references, Blender-only modelling produces tubes and eggs. Stop and
 | Human with real anatomy, or VGAC fails twice | MPFB2 base in Blender (`references/characters-and-props.md`) | All of it |
 | First-person arms | MPFB2 arms, or `bgame.py arms` (skin-modifier quad cage with subdivision) | All of it: `references/first-person-arms.md` |
 | Held item, organic or detailed | VGAC `prop_rigid` from a concept | `clean`, then `grip` |
-| Hard-surface or measured prop, kit piece, collision | Script it here (bmesh, bevel, arrays) | All of it |
+| Hard-surface or measured prop, kit piece, collision | Bob, if installed (`references/bob-kit-pieces.md`); else script it here (bmesh, bevel, arrays) | All of it, or `soften` and `real-size-uv` on Bob's GLB |
 | Mesh from TRELLIS, Hunyuan or elsewhere | | `clean` (scale, facing, floor, budget), then sockets |
 
 ## Workflow: the helper's commands (`scripts/bgame.py`, Blender 3.4 or newer, tested on 3.4.1 and 5.2.3)
@@ -58,6 +59,19 @@ bgame.py pose-grip ARMS.blend OUT.fbx --radius 0.03      # one more grip action
 - Axes: the model faces Blender -Y (the Front view sees its face). FBX (-Z forward, Y up, FBX_SCALE_ALL) and GLB then arrive facing Unity +Z at scale 1. Pivot at the feet or base.
 - `--remesh` welds a torn generated mesh but drops UVs and textures; use it on untextured shapes only, or rebake.
 - `clean` uses Decimate (collapse); textured VGAC output keeps its UVs.
+
+## Following the game's look: `soften` and `real-size-uv`
+
+Both read `modelling` in `docs/look/style.json` (found above IN or the current folder; else `--style`). Run them on hard-surface props and kit pieces after modelling or `clean`, and before rigging or sockets.
+
+```
+bgame.py soften IN OUT --kind prop      # --tris N overrides the record's max_tris
+bgame.py real-size-uv IN OUT            # one texture unit per texel_m, for tiling materials
+```
+
+- `soften` bevels each loose part by its own size (within `edge_radius`), shades as `shading` says and keeps sharp edges. To stay under the limit it uses fewer bevel segments, then leaves the smallest parts sharp; a mesh already over the limit is decimated first.
+- `soften` does nothing when `edges` is `hard` or the look is Low-poly or Retro 64. `real-size-uv` does nothing only for those two looks, which rely on palette or tiny textures; other hard-edged looks get it, since even texel density helps them too.
+- `real-size-uv` replaces the first UV set, so it skips image-textured meshes (VGAC output). Flat regions and gentle curves stay one island, each at real size; islands may pass 0 to 1, so the material must tile.
 
 ## Recipes in plain bpy
 

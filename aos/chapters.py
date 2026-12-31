@@ -315,7 +315,7 @@ class ChapterMixin(RulesMixin):
         events = "\n".join(f"- {time.strftime('%Y-%m-%d %H:%M', time.localtime(e['ts']))} {e['kind']}: "
                            f"{e['message'][:160]}" for e in reversed(ev)) or "(none)"
         text = STATE_TEMPLATE.format(now=time.strftime("%Y-%m-%d %H:%M"), chapter=chap, items=items,
-                                     needs=needs, events=events)
+                                     needs=needs, events=events) + self.feedback_brief()
         self.records.write_state(text)
         return text
 

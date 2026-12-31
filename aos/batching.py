@@ -193,6 +193,8 @@ class BatchMixin:
             note(f"\n=== {'probe run (not counted)' if state['probing'] else 'test run ' + str(state['runs'])}: "
                  f"base + {ids or 'nothing'} ===")
             timeout = self.cfg["test_timeout_minutes"] * 60
+            row = self.store.get("batches", bid) if bid else None
+            tag = self._batch_tag(bid, row["started"]) if row else None
             cmd, legacy = self._ws_install()
             run_env = None
             if self._ws_active("integration"):
@@ -224,9 +226,10 @@ class BatchMixin:
                     argv = split_command(c)
                     if (tool == "unity" and "-runTests" in argv and "-testFilter" not in argv
                             and int(t.get("shards", 1) or 1) > 1 and not local):      # shards copy HEAD
-                        code, out = self._unity_sharded(argv, wt, int(t["shards"]), say)
+                        code, out = self._unity_sharded(argv, wt, int(t["shards"]), say, tag=tag)
                     else:
-                        code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool)
+                        code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool,
+                                                   tag=tag)
                     say(out[-20000:])
                     if code == -1:                    # aos.tools: timed out, stayed busy, or had no room
                         state["fault"] = "timeout" if "timed out" in out else "busy"
@@ -247,7 +250,8 @@ class BatchMixin:
                     try:
                         p = subprocess.run(c, shell=True, cwd=wt, capture_output=True, text=True,
                                            encoding="utf-8", errors="replace", timeout=timeout,
-                                           creationflags=NO_WINDOW, env=run_env)
+                                           creationflags=NO_WINDOW,
+                                           env={**(run_env or os.environ), "AOS_SESSION_TAG": tag} if tag else run_env)
                     except subprocess.TimeoutExpired:
                         say(f"timed out after {timeout / 60:g} minutes")
                         state["fault"] = "timeout"

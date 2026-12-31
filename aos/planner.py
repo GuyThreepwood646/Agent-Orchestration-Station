@@ -96,6 +96,8 @@ class PlannerMixin:
 
     def _planner_open(self, w, row):
         """Refuse a change to a stage the project is not at."""
+        if w.get("art_only") and w["state"] == "complete":
+            return                                        # a locked look may be reopened
         late = row["id"] in (w.get("late") or ())          # a stage added by raising the depth after the launch
         want = "building" if row.get("after_launch") or late else "planning"
         if w["state"] != want:
@@ -366,7 +368,9 @@ class PlannerMixin:
             self._planner_failed(t, f"The turn failed (exit {code}): {why[:300]}", None if t["critic"] else conv)
             return
         with self._critical():
-            if t["critic"]:
+            if t.get("look"):
+                self.look_criticised(t, result)
+            elif t["critic"]:
                 self._planner_criticised(t, result)
             else:
                 self._planner_done(t, result, conv or t["conv"], out, capped)
@@ -376,17 +380,20 @@ class PlannerMixin:
         """Run the CLI once. Returns (exit code, output)."""
         sid, prov, home, pl = t["sid"], t["prov"], self.plan_home, self.cfg["planning"]
         critic = t["critic"]
-        first = self._planner_critic_first(t) if critic else self._planner_first(t)
-        kept = f"{'critic' if critic else 'stage'}-{t['stage']}.md"
+        look = t.get("look")                                 # the critic of one direction of the look
+        first = (self.look_critic_first(t) if look else self._planner_critic_first(t)) if critic \
+            else self._planner_first(t)
+        kept = f"{'critic' if critic else 'stage'}-{t['stage']}{'-' + look if look else ''}.md"
         _store(home, kept, first)                                # what the guard names after a summary
         found = "" if critic else self._planner_findings(t["stage"])
+        note = self.look_note(self.wizard_record()) if t["stage"] == "look" and not critic else ""
         if critic:
             text = first
         elif t["conv"]:
-            text = self._planner_errors(t) + found + t["text"]
+            text = self._planner_errors(t) + note + found + t["text"]
         else:
             last = [m for m in t["last"] if not (found and m["who"] == "critic")]
-            text = first + self._planner_so_far(last) + "\n\n## The user's message\n" + found + t["text"]
+            text = first + self._planner_so_far(last) + "\n\n## The user's message\n" + note + found + t["text"]
         _store(home, f"brief-{sid}.md", text)                    # for a CLI that reads its request from a file
         brief = os.path.join(home, f"brief-{sid}.md")
         web = bool(pl["web"]) and not critic
@@ -437,8 +444,12 @@ class PlannerMixin:
                  if d not in row["writes"] and _load(self.plan_home, d) is not None]
         inputs = os.path.join(self.plan_home, "inputs")
         notes = [f"inputs/{n}" for n in sorted(os.listdir(inputs))] if os.path.isdir(inputs) else []
+        writes = tuple(row["writes"])
+        if row["id"] == "look" and self._look_on(w):
+            writes = tuple(d for d in writes if d != planstages.ART_BIBLE)     # AOS builds it from the style record
         files = [f"Your working folder is {self.plan_home}. A path below is in it unless it is a full one.",
-                 "Write, by editing the draft that is there: " + (", ".join(row["writes"]) or "the document that changes")]
+                 "Write, by editing the draft that is there: " + (", ".join(writes) or (
+                     "no document; the look goes in your reply" if row["id"] == "look" else "the document that changes"))]
         if reads:
             files.append("Read first: " + ", ".join(reads))
         if raised:
@@ -536,7 +547,10 @@ class PlannerMixin:
         """The code checks' errors still open, for the start of a later turn."""
         if t["text"].startswith("Fix these:"):           # the screen's button lists them already
             return ""
-        found = self._planner_checks(self.wizard_record(), t["row"])
+        w = self.wizard_record()
+        found = self._planner_checks(w, t["row"])
+        if t["row"].get("id") == "look" and self._look_on(w):
+            found = [c for c in found if c["doc"] != planstages.ART_BIBLE]
         bad = [c for c in found if c["level"] == "error"]
         if not t["row"].get("after_launch"):                 # the stage that writes the document hears of long sections too, last
             bad += [c for c in found if c["level"] != "error" and c["where"] and "aim for" in c["text"]]
@@ -559,12 +573,17 @@ class PlannerMixin:
                 st["critic"]["told"] = True
             if capped:
                 st["capped"] = True
+            if t["stage"] == "look" and self._look_on(w):
+                self.look_take(w, reply.get("look"), t["text"])
+                self.look_short(w, reply.get("look"), t["text"])
             self.store.insert("plan_turns", stage=t["stage"], who="coach", text=reply["message"] or "(no message)",
                               tail=json.dumps(tail), session_id=t["sid"], ts=time.time())
         self.wizard_update(done)
         if not reply["ok"] and not capped:
             self.log("planner", f"{t['stage']}: the reply of s{t['sid']} had no readable block; shown as plain text")
         self._planner_register(t["stage"], reply)
+        if t["stage"] == "look":
+            self.look_draw()
 
     def _planner_criticised(self, t, result):
         """Show the critic's findings, with a question. The coach gets them with the user's answer."""
@@ -619,6 +638,9 @@ class PlannerMixin:
     def _planner_failed(self, t, reason, conv=None):
         """Drafts stay; the message goes back to the text box with the reason. A critic that ran by itself leaves a
         note instead."""
+        if t.get("look"):
+            self.look_critic_failed(t, reason)
+            return
         if t.get("auto"):
             self.wizard_update(lambda w: w["stages"][t["stage"]].update(
                 note=f"The critic did not read this: {reason} It tries again after your next message, or press Approve."))
@@ -708,6 +730,7 @@ class PlannerMixin:
 
     def _wizard_tick_planning(self, w):
         self.planner_tick()
+        self.look_tick()
         for m in self.matters():
             if m["check"] and m["state"] == "open" and planchecks.met(m["check"], self.repo):
                 self.matter_set(m["id"], "done")
@@ -773,6 +796,8 @@ class PlannerMixin:
             return []
         out = []
         for c in planform.check(docs, w["path"], w["depth"], row["id"], self._planner_approved()):
+            if w.get("art_only") and c["doc"] not in row["writes"]:
+                continue
             parts = planform.progress(docs.get(c["doc"]))["sections"]
             written = [s["name"] for s in parts if not s["open"]]
             if len(written) == len(parts) or c["where"] and any(
@@ -797,6 +822,8 @@ class PlannerMixin:
             checks.insert(0, _warn(f"Approved, but not committed yet: {st['approving']['why']}. AOS tries again by itself."))
         now, waiting = self._planner_now, self._planner_waiting()
         return {"id": stage, "status": st.get("status", "todo"), "optional": bool(row["optional"]), "turns": turns,
+                "board": stage == "look" and self._look_on(w),
+                "look": self.look_progress(w) if stage == "look" and self._look_on(w) else None,
                 "live": now["partial"] if now and now["stage"] == stage else None,
                 "docs": [{"path": d, "text": docs[d], "approved": approved.get(d),
                           "sections": planform.progress(docs[d])["sections"]}
@@ -824,11 +851,12 @@ class PlannerMixin:
     def _planner_approve(self, stage, keep):
         w = self.wizard_record()
         row = self._planner_row(w, stage)
-        if w["state"] not in ("planning", "building"):
+        if w["state"] not in ("planning", "building") and not (w.get("art_only") and w["state"] == "complete"):
             raise ValueError(f"the project is {w['state']}; nothing can be approved now")
         if (self._planner_waiting() or {}).get("stage") == stage:
             raise ValueError("a message for this stage is still waiting for its provider")
         known, home = self._planner_hashes(w), self.plan_home
+        more = self.look_lock(w) if stage == "look" and self.look_used(w) else {}      # builds into the home
         done, lost = os.path.join(home, "approved"), os.path.join(home, "replaced", time.strftime("%Y%m%d-%H%M%S"))
         texts = {d: _load(home, d) for d in row["writes"] or
                  (known if stage == "change" else self._planner_changed(w) if stage == "ready" else ())}
@@ -840,6 +868,8 @@ class PlannerMixin:
         final = {**texts, **({d: mine[d] for d in clash} if keep == "mine" else {})}
         found = planform.check({**self._planner_docs(), **final}, w["path"], w["depth"], stage, self._planner_approved())
         found += self.life_problems(stage, final)
+        if w.get("art_only"):                     # there is no game plan: only what the stage writes is checked
+            found = [c for c in found if c["doc"] in final]
         warnings = [c for c in found if c["level"] != "error"]
         if len(warnings) < len(found):
             return {"ok": False, "problems": [c for c in found if c["level"] == "error"], "warnings": warnings}
@@ -853,7 +883,7 @@ class PlannerMixin:
                 now = _load(self.repo, d)
                 if now not in (None, register[d], _load(done, d)):
                     _store(lost, d, now)
-            commit = self._planner_land(row, {**final, **register})
+            commit = self._planner_land(row, {**final, **register, **more})
         except BaseException as e:
             for i in accepted:                       # not approved after all: the findings can still be fixed
                 self.matter_set(i, "dropped")
@@ -878,6 +908,8 @@ class PlannerMixin:
             for k in PASSING:
                 st.pop(k, None)
             st.update(status="approved", hashes={**(st.get("hashes") or {}), **{d: _hash(t) for d, t in final.items()}})
+            if w.get("art_only"):
+                w["state"] = "complete"
         self.wizard_update(approved)
         self.life_approved(stage, final, before)
         self._planner_list([*final, *register])
@@ -918,13 +950,22 @@ class PlannerMixin:
             old = {}
             try:
                 for d, text in texts.items():
-                    if _load(repo, d) != text:
-                        path = os.path.join(repo, *d.split("/"))
+                    path = os.path.join(repo, *d.split("/"))
+                    now = _load(repo, d) if isinstance(text, str) else None
+                    if isinstance(text, bytes) and os.path.isfile(path):          # a picture
+                        with open(path, "rb") as f:
+                            now = f.read()
+                    if now != text:
                         old[path] = None
                         if os.path.exists(path):
                             with open(path, "rb") as f:
                                 old[path] = f.read()
-                        _store(repo, d, text)
+                        if isinstance(text, str):
+                            _store(repo, d, text)
+                        else:
+                            os.makedirs(os.path.dirname(path), exist_ok=True)
+                            with open(path, "wb") as f:
+                                f.write(text)
                 if local:
                     return ""
                 git_ops.git(repo, "add", "--", *texts)

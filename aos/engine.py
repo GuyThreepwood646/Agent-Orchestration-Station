@@ -32,16 +32,18 @@ from typing import NamedTuple
 
 import psutil
 
-from . import abilities, advice, adviser, decided, devserver, drift, funsheet, git_ops, guard, hygiene, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
+from . import abilities, advice, adviser, decided, devserver, drift, funsheet, git_ops, guard, hygiene, judgements, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DeadlockMixin
 from .unattended import UnattendedMixin
+from .feedback import ADD_LIMIT, FeedbackMixin
 from .findings import FindingsMixin
 from .openchecks import OpenChecksMixin
 from .goalrun import GoalRunMixin
+from .modelwork import OWNER_KIND, ModelWorkMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
-from . import assetreview, needsfirst
+from . import assetreview, gamefeel, geom, needsfirst, rounds, stylerecord
 from .canmeet import AWAY_CANNOT_MEET, CHANGED_SECTION, HOLD, MARKER, CanMeetMixin, conditions, texts, typed
 from .contracting import RESEND_CONTRACTS, ContractMixin
 from .projectdocs import ProjectDocsMixin
@@ -174,7 +176,7 @@ REVIEW_FAILED = ("The review failed", "Review failed:", "The reviewer gave no ve
 # Send-back kinds that count toward moving up a tier by default: a bigger model can fix these. A spec
 # or scope objection is about the item's definition, which a bigger model cannot repair.
 ESCALATE_ON = ["bug", "tests", "other"]
-NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "unity-editor", "design", "balance", "trivial"}
+NO_TEST_TYPES = {"docs", "creative-writing", "storyboard", "copy", "asset-3d", "vgac", "art-2d", "unity-editor", "design", "balance", "trivial"}
 
 
 # The Claude Code tools a lean session gets (lean_sessions): work sessions change files, the others only
@@ -1027,7 +1029,7 @@ KIT_CLAUSE = ("Playtest kit requirements: it compiles in Unity, not only in the 
               "and skip the remaining points after the first timeout.")
 
 # Task types that make or judge pictures by their nature, beyond those with graphics or look/browse commands.
-IMAGE_TYPES = frozenset({"asset-3d", "vgac", "storyboard", "ui", "visual-check", "feature-review"})
+IMAGE_TYPES = frozenset({"asset-3d", "vgac", "art-2d", "storyboard", "ui", "visual-check", "feature-review"})
 
 # Task types whose work shapes what a player meets get the game's design brief (DOC_SECTIONS); the rest its path.
 # A task type's own "design_brief": true or false overrides this.
@@ -1054,14 +1056,19 @@ DOC_HEADINGS = {
 # on gets everything.
 _LOOP = ("pillars", "core loop")
 _SHAPE = ("palette", "shapes", "materials", "lighting", "camera", "scale")
+_SHAPE_REFS = _SHAPE + ("references",)      # the 3D and picture types get the art bible's references too
 DOC_SECTIONS = {
     "design_brief": {"feature": _LOOP, "balance": _LOOP,
                      **dict.fromkeys(("ui", "unity-scene", "storyboard"), _LOOP + ("tone",)),
                      **dict.fromkeys(("copy", "creative-writing"), ("pillars", "tone", "first ten minutes")),
                      **dict.fromkeys(("asset-3d", "vgac"), ("pillars", "tone"))},
-    "art_bible": {"ui": ("palette", "shapes", "ui tokens"), "asset-3d": _SHAPE, "vgac": _SHAPE,
-                  "art-2d": ("palette", "shapes", "materials", "ui tokens")},
+    "art_bible": {"ui": ("palette", "shapes", "ui tokens"), "asset-3d": _SHAPE_REFS, "vgac": _SHAPE_REFS,
+                  "art-2d": ("palette", "shapes", "materials", "ui tokens", "references")},
 }
+# Task types whose briefs list the approved direction and concept pictures (see _direction_pictures_part), and
+# the most paths such a list holds.
+REFERENCE_PICTURE_TYPES = frozenset({"asset-3d", "vgac", "art-2d"})
+REFERENCE_PICTURE_LIMIT = 4
 DOC_LIMIT = 8000        # characters of one game document in a brief; above it, whole sections go from the end
 
 
@@ -1186,7 +1193,7 @@ from .batching import BatchMixin  # after the names it imports from this module 
 
 
 class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
-             ContractMixin, CanMeetMixin, needsfirst.NeedsFirstMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin):
+             ContractMixin, CanMeetMixin, needsfirst.NeedsFirstMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin, ModelWorkMixin, FeedbackMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
         git_ops.ensure_repo(repo)
@@ -1448,14 +1455,25 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         # A batch is a thread of the old process with a half-built integration branch and a test run in
         # flight. Resuming could merge twice, so it is aborted and its items go back to ready. A normal
         # hot reload never gets here: begin_drain waits for the batch to end first.
+        # Its test run's processes (a headless Unity, say) outlive the old process and would keep the integration
+        # folder locked for every later batch, so they are ended by the batch's tag (see _batch_tag).
         for b in self.store.query("SELECT * FROM batches WHERE status='running'"):
             self.store.update("batches", b["id"], status="aborted", ended=time.time())
+            gone = Hardware.kill_tagged(self._batch_tag(b["id"], b["started"]), b["started"] or 0)
+            if gone:
+                self.log("batch", f"batch {b['id']} aborted by the restart; ended what its test run left running: "
+                                  + ", ".join(f"{n} ({pid})" for pid, n in gone))
         with self.store.lock:
             self.store.db.execute("UPDATE work_items SET status='ready' WHERE status='merging'")
             self.store.db.commit()
         # A finish the old process began but did not complete: its session is over, its item still "running".
         self.orphan_tick(after=0)
         self._planner_recover()
+
+    def _batch_tag(self, bid, started):
+        """The tag a batch's test run carries in its environment (AOS_SESSION_TAG), so that recovery can end what
+        a restart left running. Built from the batch row, like _session_tag, so the next AOS process gets it too."""
+        return Hardware.session_tag(os.path.join(self.cfg.dir, "state.db"), f"batch{bid}", started)
 
     def _is_ours(self, s):
         """Whether s's pid is still the process this session started (see Hardware.is_same_process). A row
@@ -1928,7 +1946,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         self.write_brief_file(iid)
         return iid
 
-    def item_action(self, iid, action, text=None):
+    def item_action(self, iid, action, text=None, spot=None):
         item = self.store.get("work_items", iid)
         if not item:
             raise ValueError("no such item")
@@ -2034,6 +2052,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                                   review="Accepted by you.", notes="Accepted by you; waiting for a batch.")
         elif action == "send_back" and item["status"] == "review":
             findings = [l.strip() for l in (text or "").splitlines() if l.strip()] or ["1. Sent back by you."]
+            self.remember_send_back(item, text)
+            marked = self.keep_round(item, "\n".join(l.strip() for l in (text or "").splitlines() if l.strip()), spot)
+            findings += [marked] if marked else []
             return self._send_back(item, findings, "sent back by you")
         elif action in ("requeue", "start_clean"):
             # Retrying is new work, so it is a new item and will get a new session.
@@ -2580,7 +2601,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         prov = self.cfg["providers"].get(pname)
         if not prov:
             return f"unknown provider {pname}"
-        held = self.contract_hold(item) or self.canmeet_hold(item)
+        held = self.contract_hold(item) or self.replan_hold(item) or self.canmeet_hold(item)
         if held:
             return held
         miss = providers.cli_missing(prov)
@@ -3004,6 +3025,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                         "makes could never be checked in: point its Unity folder at the game's art folder in VGAC "
                         "(vgac.py project-unity), or remove the ignore rule")
             return ""
+        why = self.vgac_look_wait()              # the locked look makes the project: no item sets up its own
+        if why:
+            return why
         setup = int(self.store.kv_get("vgac:setup_item") or 0)
         if setup and setup != item["id"]:
             it = self.store.get("work_items", setup)
@@ -3070,16 +3094,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                                  f"platform {p.get('platform_target')}, Unity settings {json.dumps(p.get('unity_settings'))}")
         except (OSError, ValueError):
             cands.append("  (VGAC did not answer: run `vgac.py projects --unity <the folder above>`)")
-        art = []
-        assets = os.path.join(unity, "Assets")
-        for root, dirs, _ in os.walk(assets):
-            depth = os.path.relpath(root, assets).count(os.sep)
-            dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and not _VGAC_ASSET_DIR.search(d)
-                             and d not in ("VGAC", "VgacScripts", "VgacShaders", "Editor", "Plugins", "TextMesh Pro"))
-            if depth >= 2 or len(art) > 60:
-                dirs[:] = []
-            if os.path.basename(root).lower() in ("art", "models", "prefabs") or "art" in os.path.basename(root).lower():
-                art.append("  - Assets/" + os.path.relpath(root, assets).replace(os.sep, "/") + "/: " + (", ".join(dirs) or "(empty)"))
+        art = ["  - Assets/" + rel + "/: " + (", ".join(dirs) or "(empty)")
+               for _, rel, dirs in self._vgac_art_dirs(self.tools.unity_project() or "")][:60]
         return f"""## Set up this game's VGAC project first (AOS asked you: no other vgac item runs until you do)
 The game has no VGAC project pinned yet. Every vgac item after this one uses the project you choose, with
 its look and folders, so assets match and land in the same places.
@@ -3294,7 +3310,7 @@ its look and folders, so assets match and land in the same places.
                     shown = ", ".join(pend[:5]) + (f" and {len(pend) - 5} more" if len(pend) > 5 else "")
                     return (f"waiting for VGAC files from #{iid} to be committed to {self.cfg['base_branch']}: "
                             f"{shown}")
-                return ""
+                return self._asset_check_wait(iid)
             kids = self.store.query("SELECT id FROM work_items WHERE parent_id=? ORDER BY id DESC LIMIT 1", (iid,))
             iid = kids[0]["id"] if kids else None
         return ""
@@ -3454,6 +3470,99 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                          "checked in Unity with a picture under the evidence folder.")
         self.store.kv_set(f"vgac_followup:{item['id']}", str(iid))
         return iid
+
+    # ------------------------------------------------------------------ checking what VGAC built
+    def _vgac_models(self, item):
+        """{name: path} of the models any attempt at a vgac item exported that are still in the checkout."""
+        out = {}
+        for it in self._chain(self._root(item)["id"]):
+            # A model still waiting in _incoming gives way to the one the Editor has taken.
+            for p in sorted(it.get("vgac_files") or [], key=lambda p: "/_incoming/" not in p):
+                stem, ext = os.path.splitext(os.path.basename(p))
+                path = os.path.join(self.repo, p)
+                if ext.lower() in (".fbx", ".glb", ".gltf", ".obj") and os.path.isfile(path):
+                    out[stem] = path.replace("\\", "/")
+        return out
+
+    def _vgac_check(self, item, report):
+        """Once a vgac item built models, add a check item that runs the geometry gate, the review views and the
+        critic on them. Until it passes, nothing that depends on the vgac item starts (see _asset_check_wait)."""
+        key = f"asset_check:{item['id']}"
+        models = self._vgac_models(self.store.get("work_items", item["id"]))
+        if not models or self.store.kv_get(key):
+            return
+        if "visual-check" not in self.cfg["task_types"]:
+            self.store.kv_set(key, json.dumps({"check": 0, "ok": False}))
+            self.log("error", f"#{item['id']}: its VGAC models cannot be checked: there is no visual-check task "
+                              "type, so what depends on it waits")
+            return
+        kinds = {k: v.lower() for k, v in re.findall(
+            r"^\W*KIND[ \t]+(.+?):[ \t]*([a-z]+)", report or "", re.M | re.I)}
+        stated = re.search(r"\bkind\s*[:=]\s*([a-z]+)", item["description"] or "", re.I)
+        fallback = stated.group(1).lower() if stated else ""
+        lines = []
+        for name, path in sorted(models.items()):
+            kind = assetreview.kind_for(name, kinds) or fallback
+            # A kind not named, or one the geometry gate does not know (yet), is checked as an item, without the
+            # grip socket only a held item has.
+            how = kind if kind in geom.THRESHOLDS else "item --set require_grip_socket=0"
+            lines.append(f"- {name} (--type {how}): {path}")
+        desc = assetreview.CHECK_BRIEF.format(
+            iid=item["id"], title=item["title"], assets="\n".join(lines), look=LOOK_SCRIPT,
+            description=(item["description"] or "(none)")[:3000], report=(report or "(none)")[:4000])
+        check = self.create_item(f"Check the VGAC assets from #{item['id']}", desc, "visual-check",
+                                 priority=item["priority"],
+                                 pass_mark="Every model listed has its ASSET block with the printed GEOM and CRITIC "
+                                           "lines, and the review pictures are in the evidence folder.")
+        self.store.kv_set(f"asset_check_of:{check}", json.dumps({"item": item["id"], "models": sorted(models)}))
+        self.store.kv_set(key, json.dumps({"check": check, "ok": False}))
+
+    def _asset_check_wait(self, vgac_id):
+        state = json.loads(self.store.kv_get(f"asset_check:{vgac_id}") or "null")
+        if not state or state.get("ok"):
+            return ""
+        if not state.get("check"):
+            return f"waiting: the VGAC models from #{vgac_id} could not be checked (no visual-check task type)"
+        last = self._latest_attempt(state["check"])
+        return (f"waiting for the asset check #{(last or {}).get('id', state['check'])} of the VGAC models from "
+                f"#{vgac_id} to pass")
+
+    def _asset_check_verdict(self, check, report):
+        """A check item reported: pass opens the way; any failing model sends the vgac item back; anything else
+        (a command that could not run, no picture) holds it for the user, and nothing is rebuilt."""
+        of = json.loads(self.store.kv_get(f"asset_check_of:{self._root(check)['id']}") or "null")
+        if not of:
+            return
+        vgac = self.store.get("work_items", of["item"])
+        if not vgac or vgac["status"] != "reported":
+            return                                  # retried or cancelled meanwhile
+        failed, missing = assetreview.check_results(report, of["models"])
+        if not failed and not self._pictures(check):
+            missing = of["models"]
+        failed = self.owner_overrides_check(check, vgac, report, failed)
+        if failed:
+            findings = [f"{n}. {name}: {line}" for n, (name, line) in enumerate(failed, 1)]
+            extra = ("The assets VGAC put in the game's Assets folder are NOT approved: the check after your build "
+                     "failed, and nothing may use them yet. Rebuild or repair only the models below, keeping their "
+                     "asset ids (vgac.py redo), so the new files replace the old:\n" + "\n".join(findings))
+            if missing:
+                extra += "\nNo verdict yet, so leave them as they are: " + ", ".join(missing)
+            extra += f"\n\nYour last report:\n{(vgac['review'] or '')[:2000]}"
+            extra += assetreview.switch_note(self._method_history(vgac, failed_now=True))
+            why = "asset check failed: " + "; ".join(f"{name}: {line}" for name, line in failed)
+            self.store.update("work_items", vgac["id"], status="sent_back", review="\n".join(findings)[:4000],
+                              notes=f"Sent back: {why}"[:500])
+            self.log("review", f"#{vgac['id']} sent back: {why}"[:300])
+            self._next_attempt(vgac, why[:200], extra, None, kind="spec", findings="\n".join(findings))
+        elif missing:
+            why = ("No verdict for " + ", ".join(missing) + ": nothing that uses the VGAC assets starts. Fix what "
+                   "stopped the check (see its report), then retry it.")
+            self.store.update("work_items", check["id"], status="failed", notes=why[:500])
+            self.log("review", f"#{check['id']}: {why}"[:300])
+        else:
+            self.store.kv_set(f"asset_check:{vgac['id']}",
+                              json.dumps({"check": self._root(check)["id"], "ok": True}))
+            self.log("review", f"#{vgac['id']}: its VGAC models passed the asset check #{check['id']}")
 
     def vgac_unclaimed(self):
         """Uncommitted files where VGAC writes that no vgac item claimed (none while one is still running:
@@ -3927,6 +4036,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             shared.append(sheet.own(item["task_type"]))
         shared.append(self._design_brief_part(item["task_type"], tt))
         shared.append(self._art_bible_part(item["task_type"], tt))
+        shared.append(self._direction_pictures_part(item))
+        shared.append(self._verdict_part(item))
         docs_shared, docs_own = self.docs_parts(item, "report" if report else "build")
         shared.append(docs_shared)
         web = self._web_type(item["task_type"]) and prov.get("kind") != "text"
@@ -3953,6 +4064,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 shared.append(self._browse_brief())
             if not report and self._asset_item(item):
                 shared.append(assetreview.MAKER_RULES.format(look=LOOK_SCRIPT))
+            if not report and item["task_type"] in assetreview.PICTURE_TYPES:
+                shared.append(assetreview.EVIDENCE_RULES)
+            if not report and item["task_type"] == "ui":
+                shared.append(assetreview.MOCKUP_RULE)
+            if not report and item["task_type"] == "art-2d":
+                shared.append(assetreview.ART_2D_RULES)
             if item["task_type"] == "integration-check":
                 shared.append(assetreview.INTEGRATION_LOOK_NOTE)
             session += "\n" + self._scratch_where(item, scratch, report)
@@ -3961,6 +4078,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             shared.append(providers.tuning(prov, model, tier_cfg.get("effort") if tier_cfg.get("provider") == provider_name else None))
         if item["task_type"] == VGAC_TYPE:
             session += "\n" + self._vgac_brief(item)
+            session += ("\nAOS checks every model you build before anything uses it. In your report add a line per "
+                        "asset `KIND <name>: character|hands|item|prop|building|vehicle|plant`.")
+        elif item["task_type"] == "asset-3d" and not report:
+            session += ("\nIn your report add a line per asset "
+                        "`KIND <name>: character|hands|item|prop|building|vehicle|plant`.")
         # The project survey's conventions and guidance come after everything the sessions of a task type share.
         about = "" if report else self.survey_brief_text(item["task_type"])
         contract_text = "" if report else self.contracts_brief_text(item, "implementer")
@@ -4326,11 +4448,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
 
     def _session_skills(self, item, tt):
         """The type's skills, plus the 3D asset review skill for a visual or scene check of a 3D asset (a config
-        saved before that skill existed lacks it)."""
+        saved before that skill existed lacks it) and the game-feel skill for a game item about feel."""
         own = list(tt.get("skills") or [])
         if (item.get("task_type") in assetreview.REVIEW_SKILL_TYPES and assetreview.REVIEW_SKILL not in own
                 and self._asset_item(item) and assetreview.REVIEW_SKILL in skills.discover(self.repo)):
             own.append(assetreview.REVIEW_SKILL)
+        if (gamefeel.SKILL not in own and item.get("task_type") in gamefeel.TYPES
+                and set(gamefeel.PACKS) & set(self.packs_active())
+                and gamefeel.is_feel(item.get("title"), item.get("description"))
+                and gamefeel.SKILL in skills.discover(self.repo)):
+            own.append(gamefeel.SKILL)
         return own
 
     def _asset_item(self, item):
@@ -4361,6 +4488,35 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             held.append(f"METHOD: {banned} again, after {assetreview.SWITCH_AFTER} failed rounds with it; this round "
                         "had to switch method")
         return held
+
+    def _pictures(self, item, s=None):
+        """The names of the pictures this attempt has: kept as evidence, or still in its scratch folder."""
+        folders = [os.path.join(self.evidence_dir, f"item{item['id']}")]
+        if s and s["worktree"]:
+            folders.append(os.path.join(s["worktree"], git_ops.SCRATCH_DIR))
+        return [n for f in folders for _, _, files in os.walk(f) for n in files if n.lower().endswith(IMAGE_EXT)]
+
+    def _picture_hold(self, item, s, changed):
+        """Send an art item with no picture (or a replacement without before and after) straight back, before any
+        reviewer is started. True when it did."""
+        if item["task_type"] not in assetreview.PICTURE_TYPES:
+            return False
+        wt = s["worktree"]
+        names = self._pictures(item, s)
+        names += [os.path.basename(p) for p in changed if p.lower().endswith(IMAGE_EXT)
+                  and not (item["task_type"] == "asset-3d" and assetreview.TEXTURE_NAME.search(os.path.basename(p)))
+                  and os.path.isfile(os.path.join(wt, p))]
+        base = git_ops.git(wt, "merge-base", self.cfg["base_branch"], "HEAD", check=False).stdout.strip() \
+            if not self.local_mode else s["base_commit"]
+        replaced = [p for p in changed if base and p.lower().endswith(assetreview.ART_EXT)
+                    and git_ops.git(wt, "cat-file", "-e", f"{base}:{p}", check=False).returncode == 0]
+        why = assetreview.missing_pictures(names, replaced)
+        if not why:
+            return False
+        self.store.update("work_items", item["id"], review_kind="spec")
+        self._send_back(item, [f"1. {why}"], "no picture of the work" if not names else "no before and after picture",
+                        kind="spec")
+        return True
 
     def _kept_pictures(self, item):
         """Whether any attempt at item kept a picture as evidence."""
@@ -5020,6 +5176,53 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return ""
         return (f"## The game's art bible ({self.cfg['art_bible']})\nKeep to it: what it says decides anything the "
                 f"item leaves open.\n\n{self._doc_for('art_bible', name)}")
+
+    def _direction_pictures_part(self, item):
+        """The approved direction pictures (docs/look/style.json, approved.direction: a folder or one picture) and
+        then the item's own concept pictures (docs/look/concept/<asset>/, the asset named by the item's title), as
+        paths from the project root, at most REFERENCE_PICTURE_LIMIT of them. For the types in
+        REFERENCE_PICTURE_TYPES; "" when there is none, so no heading either."""
+        if item.get("task_type") not in REFERENCE_PICTURE_TYPES:
+            return ""
+        look = os.path.join(self.repo, "docs", "look")
+        record = {}
+        style = os.path.join(look, "style.json")
+        if os.path.isfile(style):
+            try:
+                record = stylerecord.load(style)
+            except stylerecord.StyleError:
+                record = {}
+        approved = record.get("approved") if isinstance(record.get("approved"), dict) else {}
+        direction = str(approved.get("direction") or "").strip()
+
+        def pictures(rel):
+            full = os.path.normpath(os.path.join(look, rel))
+            if not full.startswith(os.path.normpath(look) + os.sep):
+                return []
+            if os.path.isfile(full):
+                names = [full]
+            elif os.path.isdir(full):
+                names = [os.path.join(full, n) for n in sorted(os.listdir(full))]
+            else:
+                return []
+            return [os.path.relpath(p, self.repo).replace("\\", "/") for p in names
+                    if p.lower().endswith(IMAGE_EXT) and os.path.isfile(p)]
+
+        found = pictures(direction) if direction else []
+        # A line "concept: docs/look/concept/<name>/" in the item's description names its folder; the title is the fallback.
+        named = re.search(r"(?im)^\s*concept:\s*`?docs/look/(concept/[^\s`]+)`?\s*$", str(item.get("description") or ""))
+        folder = named.group(1).rstrip("/") if named else ""
+        if not folder:
+            slug = re.sub(r"[^a-z0-9]+", "-", str(item.get("title") or "").lower()).strip("-")
+            folder = f"concept/{slug}" if slug else ""
+        if folder:
+            found += pictures(folder)
+        paths = found[:REFERENCE_PICTURE_LIMIT]
+        if not paths:
+            return ""
+        return ("## Approved direction and concept pictures\nThe look the owner approved for this game. Keep to it where "
+                "the item leaves something open. Paths are from the project root; open them yourself.\n"
+                + "\n".join(f"- {p}" for p in paths))
 
     def art_rubric_path(self):
         """The art bible's rubric file, relative to the repository: the art bible's own path with
@@ -6074,6 +6277,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                           violations=violations, conversation_id=conv, summary=summary)
         self.log("session", f"s{sid} {status} (exit {code}), {len(changed)} file(s) changed"
                  + (f", {len(written)} written from text reply" if written else ""))
+        if code == 0:
+            self.publish_made_models(item, wt, changed, result)
         question = _question(result)
         blocked = [b for b in _refused_commands(out)
                    if b[0] not in (self.cfg["guard"].get("allow_commands") or [])]
@@ -6144,6 +6349,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif self._send_partial(item, result):
                 return
             elif followed or re.search(ALREADY_DONE_RE, summary):
+                if self._picture_hold(item, s, []):
+                    return
                 no_reviewer = self._no_reviewer_why()
                 if no_reviewer:
                     self._settle_already_done(item, summary, f"no review ({no_reviewer})")
@@ -6189,6 +6396,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._send_back(item, [f"1. Conflict markers (<<<<<<<, =======, >>>>>>>) are left in the change: {where}. "
                                    "Keep the right text in each place and delete the marker lines."],
                             "conflict markers in the change", kind="bug")
+            return
+        if self._picture_hold(item, s, all_changed):
             return
         # The checks before review (pre_review_checks) and the targeted test: a real failure goes straight back,
         # with no need to spend a review on it. A check that could not run is noted for the reviewer instead.
@@ -6450,6 +6659,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self._record_vgac_files(item, report if ok else "")
             except git_ops.GitError as e:
                 self.log("error", f"#{item['id']} could not list the VGAC files it wrote: {e}")
+            if ok:
+                self._vgac_check(item, report)
+                self.publish_vgac_models(item)
         self.store.update("sessions", s["id"], status="done" if code == 0 else "failed", ended=time.time(),
                           exit_code=code, conversation_id=conv, summary=report[-3000:], worktree=None)
         if ok and item["task_type"] == SURVEY_TYPE:
@@ -6471,6 +6683,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if ok:
             self._write_report(self.store.get("work_items", item["id"]))
         self.log("session", f"s{s['id']} {'reported' if ok else 'failed'} on #{item['id']}")
+        if ok:
+            self._asset_check_verdict(self.store.get("work_items", item["id"]), report)
         if not ok and item["task_type"] != VGAC_TYPE:          # a VGAC item may have spent money: yours to retry
             self._failed(item, f"it ended with no report (exit {code})", "attempt")
             return
@@ -6952,6 +7166,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             # What is the same for every review of a project comes first (the conventions, the documents to judge
             # against); then this item, its diff and the report as claims; the question is the last line.
             judge = self._judge_against(item["task_type"], self.cfg["task_types"].get(item["task_type"]) or {})
+            past = self._verdict_part(item)
+            if past:
+                judge += "\n\n" + past
             judge += "".join("\n\n" + part for part in self.docs_parts(item, "judge") if part)
             trial = quality_trial.active(self.store, item["task_type"], self.cfg["quality_trial"]["enabled"])
             if trial:
@@ -7449,7 +7666,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         max_r = int(rv.get("max_rounds_per_tier", 3))
         tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
         rnd = item["round"] or 1
-        again = why.startswith("redo after conflict") or kind == needsfirst.KIND      # the same attempt, on a newer base
+        again = why.startswith("redo after conflict") or kind in (needsfirst.KIND, OWNER_KIND)   # no round used
         plain = not (tier_override in TIERS or infra or again)
         moved = ""
         total, counted, kinds = self._escalation_state(item, tier, kind) if plain else (rnd, rnd, [])
@@ -7534,7 +7751,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return AttemptChoice(tier_override, 1, f"orchestrator: {why}", "")
         if infra:
             return AttemptChoice(tier, rnd, why, "")
-        if why.startswith("redo after conflict") or kind == needsfirst.KIND:
+        if why.startswith("redo after conflict") or kind in (needsfirst.KIND, OWNER_KIND):
             return AttemptChoice(tier, rnd, item["tier_reason"], "")
         if total < hard and counted < max_r:
             moved = ""
@@ -9536,12 +9753,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.log("item", f"retried {len(made)} item(s)")
         return made
 
-    def approve_all(self, only=None):
-        """Queue the proposed items; only: those a card showed, refused when the plan is another one by now."""
+    def approve_all(self, only=None, auto=False):
+        """Queue the proposed items; only: those a card showed, refused when the plan is another one by now.
+        auto: nobody clicked, so those held for the user's own yes stay."""
         ids = [i["id"] for i in self.store.query("SELECT id FROM work_items WHERE archived=0 AND status='proposed'"
                                                  if only is not None else "SELECT id FROM work_items WHERE status='proposed'")]
         if only is not None and set(ids) != set(only):
             raise ValueError("the plan has changed since you saw it; nothing was approved. Look at it again")
+        if auto:
+            ids = [i for i in ids if i not in self.held_items()]
         for iid in ids:
             self.store.update("work_items", iid, status="queued")
         self.log("item", f"approved {len(ids)} item(s)")
@@ -9743,9 +9963,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def orchestrator_questions(self):
         return json.loads(self.store.kv_get("orch_questions") or "null")
 
-    def answer_orchestrator(self, answers):
+    def answer_orchestrator(self, answers, said=False):
         """Plan again with the orchestrator's questions answered. In the chapter that asked them, its
-        conversation goes on with only the answers and what changed."""
+        conversation goes on with only the answers and what changed. said: the answers are already in the chat."""
         self._need_trust()
         q = self.orchestrator_questions()
         if not q:
@@ -9755,7 +9975,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.kv_set("orch_questions", "")
         qa = "\n".join(f"- {x}" for x in q["questions"])
         thread = json.loads(self.store.kv_get("orch_chat") or "[]")
-        thread += [{"who": "agent", "text": qa, "ts": q["ts"]}, {"who": "you", "text": answers.strip(), "ts": time.time()}]
+        asked = {"who": "agent", "text": qa, "ts": q["ts"]}
+        at = next((n for n in range(len(thread) - 1, -1, -1)
+                   if thread[n]["who"] == "you" and thread[n]["text"] == answers.strip()), None) if said else None
+        if at is None:
+            thread += [asked, {"who": "you", "text": answers.strip(), "ts": time.time()}]
+        else:
+            thread.insert(at, asked)
         self.store.kv_set("orch_chat", json.dumps(thread[-40:]))
         # A conversation that can be resumed gets only the answers and what changed (PLAN_FOLLOWUP); the
         # goal below, with the questions and answers, is the whole brief's goal when it cannot.
@@ -9768,7 +9994,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.kv_set("orch_questions", "")
 
     # ------------------------------------------------------------------ chat with the orchestrator
-    TALK_ACTIONS = ("plan", "cancel", "retry", "answer", "approve_all", "merge", "pause", "resume")
+    TALK_ACTIONS = ("plan", "cancel", "retry", "answer", "approve_all", "merge", "pause", "resume", "note", "later",
+                    "reorder", "change", "send_back")
 
     def _orch_chat(self):
         return json.loads(self.store.kv_get("orch_chat") or "[]")
@@ -9777,17 +10004,15 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.kv_set("orch_chat", json.dumps(thread[-60:]))
 
     def talk(self, text, source="dashboard"):
-        """A message to the orchestrator. While it has open questions, the message answers them (and it
-        plans the rest); otherwise it answers in the chapter's conversation, read-only, and may suggest
-        actions the user confirms. While it is planning or consulted, the message waits its turn."""
+        """A message to the orchestrator. It answers in the chapter's conversation, read-only, and may suggest
+        actions the user confirms. While it has open questions, a message its reply reads as their answer also
+        answers them (and it plans the rest); any other leaves them open. While it is planning or consulted, the
+        message waits its turn."""
         self._need_trust()
         text = (text or "").strip()
         if not text:
             raise ValueError("write a message first")
         home = self.orch_home()
-        if home.orchestrator_questions():
-            home.answer_orchestrator(text)
-            return "answered"
         with self._plan_lock:
             if self.talking:
                 raise ValueError("the orchestrator is still answering your last message")
@@ -9805,7 +10030,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self._save_orch_chat(self._orch_chat() + [{"who": "you", "text": text, "ts": time.time(), "source": source}])
             with self._critical():
                 self._need_open()
-                threading.Thread(target=self._talk, args=(text,), daemon=True).start()
+                threading.Thread(target=self._talk, args=(text, source), daemon=True).start()
         except BaseException:
             self.talking = False
             raise
@@ -9858,11 +10083,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         thread = self._orch_chat()
         now = time.strftime("%Y-%m-%d %H:%M")
         rated, rated_at = self.owner_chat_text((saved or {}).get("owner_at"))
+        asked = (self.orch_home().orchestrator_questions() or {}).get("questions")
+        asked = ("\n\nYour open planning questions (a message that answers them has feedback kind \"answer\"):\n"
+                 + "\n".join(f"{n}. {q}" for n, q in enumerate(asked, 1))) if asked else ""
         if not saved:
             items, needs, events, spend, snap = self._talk_context()
             history = "\n".join(self._chat_line(m) for m in thread[:-1][-16:]) or "(this is the first message)"
             text = providers.TALK_BRIEF.format() + "\n" + providers.TALK_STATE.format(
-                now=now, planning=self.planning, paused=self.paused, items=items, needs=needs, events=events,
+                now=now, planning=self.planning, paused=self.paused, items=items, needs=needs + asked, events=events,
                 spend=spend, history=history, message=message, goal_run=self.goal_run_line() or "none",
                 rated=rated, by_itself=self.chat_auto_line())
         else:
@@ -9882,18 +10110,18 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if offered:
                 extra += "\n### The buttons you offered last time, and what the user did\n" + "\n".join(offered) + "\n"
             text = providers.TALK_FOLLOWUP.format(now=now, planning=self.planning, paused=self.paused, items=items,
-                                                  needs=needs, events=events, spend=spend, between=extra,
+                                                  needs=needs + asked, events=events, spend=spend, between=extra,
                                                   message=message, goal_run=self.goal_run_line() or "none",
                                                   rated=rated, by_itself=self.chat_auto_line())
         snap["ts"] = thread[-1]["ts"] if thread else time.time()
         snap["owner_at"] = rated_at
         return text, snap
 
-    def _talk(self, message):
+    def _talk(self, message, source="dashboard"):
         """Answer one chat message in the chapter's conversation, after any plan or consult running now.
         A conversation that has chatted before gets only what changed and the new message. The reply
         shows in the chat as it is written."""
-        sid, msg, home = None, None, self
+        sid, msg, home, answers = None, None, self, False
         self.talk_partial = ""
 
         def shown(log):
@@ -9938,9 +10166,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 reply += (f"\n\n(I stopped at the cap of {max_turns} turns for one answer, so this may be "
                           "incomplete. Ask again to continue, or raise the cap in Settings.)")
             actions, more = self._talk_actions(data.get("actions"))
+            at = time.time()
+            kind, actions, note, fb = self.feedback_take(message, source, data.get("feedback"), actions, at)
+            if note:
+                reply += "\n\n" + note
+            answers = kind == "answer" and bool(home.orchestrator_questions())
+            if answers:                              # answering plans the rest: no second plan beside it
+                actions = [dict(a, id=n) for n, a in enumerate(a for a in actions if a["type"] != "plan")]
+            elif not (isinstance(data.get("feedback"), dict) and data["feedback"].get("kind")) \
+                    and home.orchestrator_questions():   # the reply did not say: you can, or the answers go nowhere
+                use = {"type": "use_answers", "text": message}
+                actions.append(dict(use, id=len(actions), status="pending", label=self._action_label(use)))
             home.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code, summary=reply[:2000])
-            msg = {"who": "orchestrator", "text": reply, "ts": time.time(), "sid": sid if home is self else None,
-                   "chat": tag}
+            msg = {"who": "orchestrator", "text": reply, "ts": at, "sid": sid if home is self else None,
+                   "chat": tag, "fb": fb}
             if actions:
                 msg["actions"] = actions
                 if more:
@@ -9956,8 +10195,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         finally:
             self._save_orch_chat(self._orch_chat() + [msg or {"who": "orchestrator", "text": "(no reply)",
                                                              "ts": time.time()}])
+            if answers:
+                self._answer_from_chat(home, message)
             self.talking = False
             self.talk_partial = ""
+
+    def _answer_from_chat(self, home, message):
+        """Pass a chat message read as the answers on to the open questions. They stay open if planning cannot
+        start now."""
+        q = home.orchestrator_questions()
+        try:
+            home.answer_orchestrator(message, said=True)
+        except Exception as e:
+            home.store.kv_set("orch_questions", json.dumps(q) if q else "")
+            self.log("error", f"answering the orchestrator's questions from the chat: {e}")
+            self._save_orch_chat(self._orch_chat() + [{"who": "orchestrator", "ts": time.time(),
+                                 "text": f"(Your answers were not taken: {e}. The questions are still open.)"}])
 
     TALK_ACTIONS_MAX = 20
 
@@ -9982,7 +10235,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         return {"plan": f"Plan: {str(a.get('goal', ''))}", "cancel": f"Cancel #{i}", "retry": f"Retry #{i}",
                 "answer": f"Answer #{i}: {str(a.get('text', ''))}", "approve_all": "Approve all proposed items",
                 "merge": "Merge and test the ready work", "pause": "Pause new sessions",
-                "resume": "Resume starting sessions"}[t]
+                "resume": "Resume starting sessions", "use_answers": "Use my message as the answers",
+                "note": f"Note on {', '.join(f'#{n}' for n in a.get('items') or [])}: {str(a.get('text', ''))}",
+                "later": f"Later ({a.get('epic') or 'release'}): {str(a.get('text', ''))}",
+                "reorder": f"Do in this order: {', '.join(f'#{n}' for n in a.get('items') or [])}",
+                "change": f"Change the plan: {str(a.get('text', ''))}",
+                "send_back": f"Send back {', '.join(f'#{n}' for n in a.get('items') or [])} with your words"}[t]
 
     def talk_action(self, ts, aid, do=True):
         """Carry out (or decline) an action the orchestrator suggested in its chat message at ts."""
@@ -10001,8 +10259,25 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if do:
             t, iid = a["type"], a.get("item")
             if t == "plan":
-                (self.plan if auto else self.owner_plan)(str(a.get("goal") or ""))
+                goal = str(a.get("goal") or "")
+                if a.get("add"):
+                    self.add_mark(goal, a)
+                try:
+                    (self.plan if auto else self.owner_plan)(goal)
+                except ValueError:
+                    self.orch_home().drop_add_mark(goal)
+                    raise
                 result = "planning started"
+            elif t == "note":
+                result = self.feedback_note(a)
+            elif t == "later":
+                result = self.feedback_later(a)
+            elif t == "reorder":
+                result = self.feedback_reorder(a)
+            elif t == "change":
+                result = self.feedback_change(a, auto)
+            elif t == "send_back":
+                result = self.feedback_send_back(a)
             elif t == "cancel":
                 self.item_action(int(iid), "cancel")
             elif t == "retry":
@@ -10017,12 +10292,22 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             elif t == "answer":
                 self.item_action(int(iid), "answer", str(a.get("text") or ""))
             elif t == "approve_all":
-                result = f"approved {len(self.approve_all())}"
+                result = f"approved {len(self.approve_all(auto=auto))}"
             elif t == "merge":
                 bid = self._auto_merge() if auto else self.run_batch_now()
                 result = f"batch {bid} started" if bid else "nothing ready to merge"
             elif t in ("pause", "resume"):
                 self.set_paused(t == "pause")
+            elif t == "use_answers":
+                home = self.orch_home()
+                if not home.orchestrator_questions():
+                    raise ValueError("the orchestrator has no open questions")
+                self._answer_from_chat(home, str(a.get("text") or ""))
+                if home.orchestrator_questions():
+                    raise ValueError("your answers were not taken; the questions are still open")
+                thread = self._orch_chat()              # answering wrote to the chat: mark the button in that copy
+                msg = next(m for m in thread if m.get("who") == "orchestrator" and abs(m.get("ts", 0) - float(ts)) < 1e-3)
+                a = next(x for x in msg["actions"] if x["id"] == int(aid))
         a["status"], a["result"] = ("done" if do else "declined"), result
         self._save_orch_chat(thread)
         self.log("orchestrator", f"chat suggestion {'carried out' if do else 'declined'}"
@@ -10106,7 +10391,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
     def _autopilot_one(self, n):
         k = n["kind"]
         if k == "proposed":
-            return f"queued {len(self.approve_all())} proposed item(s)"
+            ids = self.approve_all(auto=True)
+            return f"queued {len(ids)} proposed item(s)" if ids else ""
         if k == "batch_untracked":
             return self.settle_checkout("clear")
         if k == "batch_held" and n.get("dirty"):
@@ -11460,7 +11746,12 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             prov = self.cfg["providers"][pname]
             taken = {}
             tickets = self._gather_tickets(goal, followup)      # may wait on Jira (15 s at most): here, in the plan thread
-            tickets += self.project_line() + (providers.PLAN_AWAY if self.away else "")
+            tickets += (self.project_line() + self.replan_part(goal, followup) + self.add_part(goal, followup)
+                        + self.epic_added_part(goal, followup)
+                        + (providers.PLAN_AWAY if self.away else ""))
+            # With every plan, so what you have rejected since is not planned again.
+            owner = judgements.plan_section(self.repo)
+            tickets += f"\n\n{owner}" if owner else ""
 
             def make_text(resumed, seen, records=""):
                 # The chapter's conversation goes on from plan to plan. One that has planned before holds the
@@ -11579,7 +11870,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     "plan": [plan_id, plan_goal]}))
                 self.log("orchestrator", f"asks {len(qs)} question(s) before planning the rest")
             # A workspace plan makes each item in its member's engine; any other plan makes them all here.
+            data = self.replan_apply(data, sid, plan_id, plan_goal)
             items = data["work_items"]
+            add, edits = self.add_mark_of(goal, followup), data.get("_edits")
+            if add:                                     # an addition cancels nothing: that waits for the user
+                items = [dict(w, replaces=[]) if isinstance(w, dict) else w for w in items]
+            # A large addition, and what a change applied without the user would add, wait for their yes.
+            hold = bool(edits) or bool(add) and len(items) > ADD_LIMIT
             if ws:
                 placed, refusals = ws.read_plan(items)
                 if refusals:
@@ -11661,7 +11958,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                  "bare_claim": w.get("independent") is True and not reason,
                                  "independent_reason": reason})
                 inferred = eng._infer_plan_deps(plan, {p["id"]: stated[eng, p["id"]] for p in plan})
-                status = "queued" if eng.cfg["auto_approve_plans"] else "proposed"
+                status = "queued" if eng.cfg["auto_approve_plans"] and not hold else "proposed"
                 for p in plan:
                     iid, unknown = p["id"], unknowns[eng, p["id"]]
                     guessed = {}
@@ -11706,6 +12003,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if ws and hasattr(ws, "plan_warn"):       # problems of contracts between members, on the items
                 ws.plan_warn(data, [(role, iid) for _, role, iid in made])
             mine = [iid for e, _, iid in made if e is self]
+            if hold:
+                for eng in dict.fromkeys(engines):
+                    ids = [iid for e, _, iid in made if e is eng]
+                    if ids:
+                        eng.hold_items(ids)
+                if edits and mine:
+                    self.feedback_landed(edits.get("fb"), "new, waiting for your yes: "
+                                         + ", ".join(f"#{i}" for i in mine), more=True)
             self.store.update("sessions", sid, status="done", ended=time.time(), exit_code=code,
                               summary=f"Planned {len(made)} item(s): "
                                       + ", ".join(f"{r} #{i}".strip() for _, r, i in made))
@@ -11771,7 +12076,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         """For _orch_call (a repository's own plan): every problem of a parsed plan reply, the contract rules and the
         plan checks together, so one resend lists them all. [] when the plan is fine."""
         return (self.contracts_plan_check(data) + self._plan_general_problems(data or {})
-                + self._plan_queue_problem(data or {}))
+                + self._plan_queue_problem(data or {}) + self.replan_problems(data or {}))
 
     QUEUE_CHECK_MIN = 8         # a full wave is about 8 to 12 items; in a smaller plan one chain is normal
 
@@ -11961,14 +12266,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 self.batch_hold = (self._hold_set_at + 300, str(e))
                 self.log("batch", f"auto batch held for 5 minutes: {e}")
 
-    def _unity_sharded(self, argv, wt, n, note):
+    def _unity_sharded(self, argv, wt, n, note, tag=None):
         """Run one Unity test command as n shards in n copies of the integration worktree at once.
         Returns (exit code, summary)."""
         rel = self.tools.unity_project() or ""
         classes = shards.test_classes(os.path.join(wt, rel))
         if len(classes) < 2:
             return self.tools.run("unity", argv, wt, self.tools.spec("unity").get("timeout_minutes", 45) * 60,
-                                  self._fits_tool)
+                                  self._fits_tool, tag=tag)
         n = min(n, len(classes))
         durations = json.loads(self.store.kv_get("unity_test_durations") or "{}")
         shares, load = shards.plan(classes, n, durations)
@@ -12000,7 +12305,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except OSError:
                 pass
             results[k] = (self.tools.run("unity", rest + ["-testFilter", filt[k], "-testResults", xml],
-                                         copies[k], timeout, self._fits_tool), xml)
+                                         copies[k], timeout, self._fits_tool, tag=tag), xml)
         t0 = time.time()
         for k in range(n):
             th = threading.Thread(target=one, args=(k,), daemon=True)
@@ -12552,7 +12857,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             self.store.update("sessions", s["id"], log_path=None, worktree=None,
                               **({"branch": None} if drop_branch else {}))
             n_sess += 1
+        keys = {self._rounds_key(self._root(i)["id"]) for i in
+                self.store.query("SELECT * FROM work_items WHERE archived=0")}
         for iid in gone:
+            if iid not in keys:
+                shutil.rmtree(rounds.folder(self.repo, iid), ignore_errors=True)
             d = os.path.join(self.evidence_dir, f"item{iid}")
             if os.path.isdir(d):
                 shutil.rmtree(d, ignore_errors=True)
@@ -12770,6 +13079,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         locks.append({"path": f, "item": it["id"], "session": it["session_id"], "kind": "unclaimed edit"})
         needs = [dict(n) for n in self.needs_you()]
         self._count_shots(items, needs)
+        self._count_rounds(items, needs)
         return {
             "repo": self.repo,
             "config": self.cfg.data,
@@ -12812,7 +13122,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "learned_usage": self.learned_all(),
             "token_use": self.usage_summary(),
             "needs_you": needs,
-            "orch_chat": json.loads(self.store.kv_get("orch_chat") or "[]"),
+            "orch_chat": [dict(m, landing=self.feedback_line(m["fb"], any(
+                a.get("status") == "pending" for a in m.get("actions", [])))) if m.get("fb") else m
+                for m in json.loads(self.store.kv_get("orch_chat") or "[]")],
             "orch_talking": self.talking,
             "orch_partial": self.talk_partial if self.talking else "",
             "orch_busy": self.orch_busy,

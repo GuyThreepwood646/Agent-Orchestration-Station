@@ -96,14 +96,51 @@ ASSET_3D_PLAN_NOTES_V33 = ASSET_3D_PLAN_NOTES
 ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES + """
 Also real meshes with the blender-game-assets skill: first-person arms (finger bones, grip poses, hand
 sockets), MPFB2 human bases, Grip sockets on held items, and clean-up of generated meshes (scale, facing,
+triangle budget, sockets). The concept pictures they are checked against come from an art-2d item, not from
+here. The description has a line `concept: docs/look/concept/<name>/` naming the concept folder. Never a character or hand from primitives: without references it reports them missing."""
+# The version 34 text of the notes, kept so a saved copy of it is renewed by the 35 step.
+ASSET_3D_PLAN_NOTES_V34 = ASSET_3D_PLAN_NOTES_V33 + """
+Also real meshes with the blender-game-assets skill: first-person arms (finger bones, grip poses, hand
+sockets), MPFB2 human bases, Grip sockets on held items, and clean-up of generated meshes (scale, facing,
 triangle budget, sockets). And concept items: reference pictures with the comfyui-game-art skill (the
 session asks for ComfyUI and a GPU). Never a character or hand from primitives: without references it
 reports them missing."""
 ASSET_3D_ABOUT_V33 = ("Measured or edited 3D geometry as Blender scripts (kit pieces, blockouts, collision meshes, "
                       "mesh fixes, renders), checked by a headless Blender render")
+ASSET_3D_ABOUT_V34 = ("Headless Blender work: measured geometry (kit pieces, blockouts, collision), clean-up, rigging "
+                      "and sockets on generated meshes, first-person arms with grip poses, and concept reference "
+                      "pictures; checked by a headless Blender render")
 ASSET_3D_ABOUT = ("Headless Blender work: measured geometry (kit pieces, blockouts, collision), clean-up, rigging "
-                  "and sockets on generated meshes, first-person arms with grip poses, and concept reference "
-                  "pictures; checked by a headless Blender render")
+                  "and sockets on generated meshes, first-person arms with grip poses; checked by a headless "
+                  "Blender render")
+# Added to the asset-3d planner notes while task_types.asset-3d.method_by_shape is on (off until the Blender
+# trial). Nothing in AOS switches the method itself: the planner writes the fallback line into the item.
+METHOD_BY_SHAPE_NOTE = """Choose by shape (this overrides other notes here on vgac or asset-3d): measured or
+hard-edged shapes (a crate, a fence) are asset-3d, a Blender script; solid organic shapes (a tree, a rock) are vgac,
+or asset-3d if this plan has no vgac type. Piles, netting, cloth and paper (a rope pile) get one retry, then another
+method: the description of such an item has the line `fallback: if the one retry fails too, you may switch to <the
+other method>`."""
+# 2D art (task type art-2d): concept sheets, key art, icons and other pictures that are not a 3D model. Its items
+# have no mesh rules: a picture is required, and the art bible and the approved direction pictures are the judge.
+ART_2D_ABOUT = ("2D art that is not a 3D model: concept sheets, key art, icons and other pictures, each saved into "
+                "the project and checked against the art bible and the approved direction")
+ART_2D_PLAN_NOTES = """2D art: concept sheets, key art, icons and other pictures that are not a 3D model. Make each one as an
+art-2d item, never as asset-3d (an asset-3d item is a mesh and gets the geometry gate). The pass mark names the
+picture file it saves and what it shows. A concept sheet for a 3D asset is an art-2d item too, and the asset-3d
+item that builds the model after it depends on it. Its description has a line `concept: docs/look/concept/<name>/`
+naming the folder its pictures go in."""
+# Before task_types_version 36, the art notes did not ask for a kind: line, which the owner's past verdicts are
+# filtered by (aos/verdicts.py). The _V35 texts are renewed by the 36 step.
+KIND_NOTE = """
+Each item's description has a line `kind: <character|hands|item|prop|building|vehicle|plant>` for what it makes."""
+VGAC_PLAN_NOTES_V35 = VGAC_PLAN_NOTES
+VGAC_PLAN_NOTES = VGAC_PLAN_NOTES + KIND_NOTE
+ASSET_3D_PLAN_NOTES_V35 = ASSET_3D_PLAN_NOTES
+ASSET_3D_PLAN_NOTES = ASSET_3D_PLAN_NOTES + KIND_NOTE
+ART_2D_PLAN_NOTES_V35 = ART_2D_PLAN_NOTES
+ART_2D_PLAN_NOTES = ART_2D_PLAN_NOTES + """
+Each item's description has a line `kind: <character|hands|item|prop|building|vehicle|plant>` for what it
+pictures, or `kind: art-2d` for none of these (an icon, key art)."""
 # Before task_types_version 24, debugging and ui had no notes. Before task_types_version 28, debugging had only
 # the first sentence below: DEBUGGING_PLAN_NOTES_V27 is that text, and a stored copy of it is renewed by the 28 step.
 DEBUGGING_PLAN_NOTES_V27 = """when the cause is unknown, ask for a logged reason on every silent early return on the
@@ -530,6 +567,12 @@ A visual defect that two code fixes have missed gets one unity-editor item that 
 code and captures it again.
 Split gameplay work like screen work: the item that builds it, then a playtest item that depends on it.
 Every item that adds a player action or screen says which sounds it needs; an audio item makes them.
+Before the first item that builds a core action or a signature effect, when docs/feel/targets.md has no section
+for it, plan two items and make that build depend on the second: a research item "Find reference clips for
+<action>" (inputs: the games and links the owner named) whose report gives 3 to 5 clips, each with its link and
+time range; then a design item "Measure feel targets for <action>", depending on it, that claims
+docs/feel/targets.md, downloads only those seconds, measures them with ffmpeg and writes the section. Neither
+waits for the owner.
 Art that lands in a scene gets a scene-check item (in the scene, from the player camera, never sheets of
 single assets). Any change to numbers (prices, yields, damage, timers, costs) gets a balance item; where the
 rules run without the engine, it simulates price and pacing changes before they are built.
@@ -543,7 +586,7 @@ the item says so. The real ones come from the 3D art pack (game-3d: concept refe
 When that pack is off, plan the placeholder and say in the plan that the real models need game-3d turned on."""
 # Notes for the planner on 3D art (the game-3d pack's plan_notes): the route from concept to a wired model.
 GAME_3D_PLAN_NOTES = """Real 3D art is three items per asset or set of assets:
-1. Concept: an asset-3d item makes the references with the comfyui-game-art skill: for a character an A-pose
+1. Concept: an art-2d item makes the references (pictures, never asset-3d) with the comfyui-game-art skill: for a character an A-pose
    front, side and back turnaround and a hand sheet, for a held item its picture, and sheet.md (height in heads
    and metres, triangle budget, each handle radius). They go in docs/look/concept/<asset>/ (or the folder the art
    bible names); the build and its review both compare with them.
@@ -904,9 +947,12 @@ DEFAULTS = {
                                 about="Music and sound effects, saved into the project and wired to the event "
                                       "that plays them",
                                 plan_notes=AUDIO_PLAN_NOTES),
+        "art-2d":           _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", cpu=1, ram=2.0,
+                                about=ART_2D_ABOUT, plan_notes=ART_2D_PLAN_NOTES),
         "asset-3d":         _tt("cheap", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-6", cpu=2, ram=4,
                                 about=ASSET_3D_ABOUT,
-                                plan_notes=ASSET_3D_PLAN_NOTES, plan_needs=["tool:blender"]),
+                                plan_notes=ASSET_3D_PLAN_NOTES, plan_needs=["tool:blender"],
+                                method_by_shape=False),
         # VGAC (Video Game Asset Creator) runs on this PC and imports what it makes into the Unity project
         # its game project is linked to, not into a worktree: so a vgac item changes no files itself and
         # reports what was made, and wiring it into the game is a separate unity-scene item.
@@ -998,7 +1044,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 34,         # 34: real meshes for characters, hands and held items (asset-3d and vgac notes, asset-3d skills). 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 36,         # 36: art plan notes ask for a kind: line. 35: art-2d (2D concept sheets and pictures) is a task type; concept pictures are not asset-3d. 34: real meshes for characters, hands and held items (asset-3d and vgac notes, asset-3d skills). 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1051,8 +1097,11 @@ DEFAULTS = {
     # the vision model it calls, the long edge images are shrunk to first (pixels), and the command
     # that runs the model (empty: Claude Code, "claude -p"; a JSON list with {model}, prompt on stdin).
     # judge_model is for `look judge`, which weighs looks, not facts.
+    # consistency_check: each new 3D model is shown to judge_model beside the last approved ones, and a
+    # difference in style is a warning in the review tab (aos/consistency.py).
     # redirect_temp points each session's TEMP and TMP into its scratch folder, which is deleted after.
-    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True},
+    "vision": {"model": "claude-haiku-5-5", "judge_model": "claude-sonnet-5-5", "max_edge": 1280, "cmd": [], "redirect_temp": True,
+               "consistency_check": False},
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
@@ -1206,6 +1255,9 @@ DEFAULTS = {
     # off, that happens only while Work without me is on (away_epics) and otherwise waits for the user.
     "planning": {"web": True, "critic": True, "away_epics": True, "auto_epics": True, "max_spend_usd": 0, "max_turns": 40,
                  "turn_timeout_minutes": 20, "stages": {}},
+    # Concept pictures (aos/pictures.py). tool: "comfyui" draws them, "upload" waits for your own pictures.
+    # url: the ComfyUI on this computer that draws them.
+    "pictures": {"tool": "comfyui", "url": "http://127.0.0.1:8189"},
 }
 # The built-in providers a saved config has been offered. A saved "providers" replaces the built-in list
 # whole, so a provider added to AOS later is added on load unless its name is here: one the user took out
@@ -1223,6 +1275,8 @@ def planner_notes(tt):
     optimizer's suggestions. The two are kept apart, so an update can change the built-in text."""
     added = tt.get("added_notes")
     lines = [tt.get("plan_notes") or "", *(added if isinstance(added, list) else [])]
+    if tt.get("method_by_shape") is True:
+        lines.append(METHOD_BY_SHAPE_NOTE)
     return "\n".join(t for t in (str(x).strip() for x in lines) if t)
 
 
@@ -1277,7 +1331,7 @@ class StaleConfig(ValueError):
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
 GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote", "needs_advice")
-GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd",), "testing": ("policy_doc",), "review": ("enabled",),
+GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd", "consistency_check"), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
 GATED_TYPE_KEYS = ("mcp_servers", "tools", "allow_commands", "report_commands", "graphics", "grants", "web")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")           # the same as providers.EFFORTS
@@ -1600,7 +1654,7 @@ def _newer_claude_models(data):
 
 
 # Task types that make art, 3D assets or music: they keep Opus and Sonnet 5.6 (task_types_version 32).
-ART_TYPES = ("storyboard", "audio", "asset-3d", "vgac")
+ART_TYPES = ("storyboard", "audio", "asset-3d", "vgac", "art-2d")
 CLAUDE_MODELS_V31 = {v: k for k, v in CLAUDE_MODELS_V24.items()}
 
 
@@ -1660,6 +1714,31 @@ def _lanes_migration(data):
         for key in ("brief", "plan_notes"):
             if isinstance(tt.get(key), str):
                 tt[key] = lane_wording(tt[key])
+
+
+def _art_2d_migration(data):
+    """task_types_version 35: the art-2d type is added to a saved config, and the asset-3d notes and about line still
+    at their version 34 text get the new text (the owner's own stay)."""
+    tts = data.setdefault("task_types", {})
+    if "art-2d" not in tts:
+        tts["art-2d"] = copy.deepcopy(DEFAULTS["task_types"]["art-2d"])
+    a3 = tts.get("asset-3d")
+    if isinstance(a3, dict):
+        if a3.get("plan_notes") == ASSET_3D_PLAN_NOTES_V34:
+            a3["plan_notes"] = ASSET_3D_PLAN_NOTES
+        if a3.get("about") == ASSET_3D_ABOUT_V34:
+            a3["about"] = ASSET_3D_ABOUT
+
+
+def _kind_note_migration(data):
+    """task_types_version 36: the art types' notes still at their version 35 text ask for a kind: line."""
+    tts = data.get("task_types") or {}
+    for name, old, new in (("asset-3d", ASSET_3D_PLAN_NOTES_V35, ASSET_3D_PLAN_NOTES),
+                           ("vgac", VGAC_PLAN_NOTES_V35, VGAC_PLAN_NOTES),
+                           ("art-2d", ART_2D_PLAN_NOTES_V35, ART_2D_PLAN_NOTES)):
+        tt = tts.get(name)
+        if isinstance(tt, dict) and tt.get("plan_notes") == old:
+            tt["plan_notes"] = new
 
 
 def _real_mesh_migration(data, installed):
@@ -1886,6 +1965,10 @@ class Config:
                 _lanes_migration(self.data)
             if loaded_version < 34:         # real meshes: built-in notes renewed, Blender skills for asset-3d
                 _real_mesh_migration(self.data, installed)
+            if loaded_version < 35:         # art-2d added; concept pictures are art-2d items
+                _art_2d_migration(self.data)
+            if loaded_version < 36:         # art plan notes ask for a kind: line
+                _kind_note_migration(self.data)
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

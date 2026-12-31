@@ -22,6 +22,9 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # the environment: agent sessions inherit os.environ and must not see it.
 CONTROL_DIR = os.environ.pop("AOS_CONTROL_DIR", "") or None
 DRAIN_WAIT = 120           # seconds a reload waits for in-flight work to finish before it goes anyway
+# A batch's test run lives in a thread of this worker and cannot be handed over, and a Unity run takes far longer
+# than DRAIN_WAIT: a reload waits this long for running batches before it gives up on them.
+BATCH_WAIT = 45 * 60
 
 # AOS_SETTINGS lets tests (or a second setup) use their own list of open repos.
 SETTINGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".aos-app.json")
@@ -62,7 +65,7 @@ class App:
     def __init__(self):
         self.hw = Hardware()
         self.request_stop = None   # set by __main__: shuts the HTTP server down (called from a thread)
-        self.reload_state = ""     # "", "draining" or "restarting" (dev reload)
+        self.reload_state = ""     # "", "waiting" (for a batch), "draining" or "restarting" (dev reload)
         self._force = False
         self._reload_lock = threading.Lock()
         # Services the previous worker handed over (dev mode); the voice server is always stopped.
@@ -232,7 +235,7 @@ class App:
         with self.lock:
             if key not in self.engines:
                 self.engines[key] = Engine(path, hw=self.hw, peers=self._peers_of(key), services=self.services)
-                if getattr(self, "reload_state", ""):
+                if getattr(self, "reload_state", "") in ("draining", "restarting"):
                     self.engines[key].begin_drain()     # opened during a reload: it starts no work either
             eng = self.engines[key]
             eng.workspace = self._workspace_of(key)
@@ -313,7 +316,8 @@ class App:
     def begin_reload(self, force=False):
         """Restart this worker so the supervisor starts it again on the new code. Agent sessions keep
         running and the next worker takes them over. Nothing new starts while in-flight work finishes
-        (Engine.drained). Calling it again while a reload runs only adds force."""
+        (Engine.drained). A running batch is waited for first, while other work goes on (see _finish_reload).
+        Calling it again while a reload runs only adds force."""
         if not self.supervised:
             raise ValueError("AOS is not running under the dev supervisor")
         with self._reload_lock:
@@ -321,28 +325,41 @@ class App:
                 self._force = self._force or force
                 return
             with self.lock:
-                self.reload_state = "draining"
+                self.reload_state = "waiting"
                 self._force = force
-                engines = list(self.engines.values())
-        for eng in engines:
+        threading.Thread(target=self._finish_reload, daemon=True, name="dev-reload").start()
+
+    def _finish_reload(self, tick=0.5):
+        """Wait for running batches (other work goes on meanwhile), then drain: nothing new starts and in-flight
+        work gets DRAIN_WAIT to reach a safe point, or longer for a batch that began before the drain did; then
+        restart. Force skips the waiting. A batch cut off anyway is aborted by the next worker (Engine._recover)."""
+        start = time.time()
+
+        def engines():
+            with self.lock:
+                return list(self.engines.values())
+
+        def batching():
+            return time.time() < start + BATCH_WAIT and any(_batch_running(e) for e in engines())
+        if batching() and not self._force:
+            print("AOS dev: reload waits for the running batch to finish", file=sys.stderr, flush=True)
+        while not self._force and batching():
+            time.sleep(tick)
+        self.reload_state = "draining"
+        for eng in engines():
             try:
                 eng.begin_drain()
             except Exception as e:
                 print(f"AOS dev: could not drain {eng.repo}: {e}", file=sys.stderr, flush=True)
         print("AOS dev: reloading; letting running work reach a safe point", file=sys.stderr, flush=True)
-        threading.Thread(target=self._finish_reload, daemon=True, name="dev-reload").start()
-
-    def _finish_reload(self):
         deadline = time.time() + DRAIN_WAIT
         while not self._force:
-            with self.lock:
-                engines = list(self.engines.values())
-            if all(_drained(eng) for eng in engines):
+            if all(_drained(eng) for eng in engines()):
                 break
-            if time.time() > deadline:
+            if time.time() > deadline and not batching():
                 print("AOS dev: work did not finish in time; reloading anyway", file=sys.stderr, flush=True)
                 break
-            time.sleep(0.5)
+            time.sleep(tick)
         self.reload_state = "restarting"
         if self.request_stop:
             self.request_stop()
@@ -394,6 +411,13 @@ class App:
                 "recent": [p for p in self.settings["recent"] if _key(p) not in open_keys],
                 "hardware": self.hw.snapshot(), "services": self.services.status(),
                 "away": bool(self.settings.get("away"))}
+
+
+def _batch_running(eng):
+    try:
+        return eng.batch_lock.locked()
+    except Exception:
+        return False
 
 
 def _drained(eng):

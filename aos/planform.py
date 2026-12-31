@@ -71,6 +71,8 @@ def parse_reply(text):
     if not isinstance(data, dict):
         return out
     out.update(message=rest, ok=True, done=data.get("done") is True)
+    if isinstance(data.get("look"), dict):
+        out["look"] = data["look"]
 
     def word(v):
         return v.strip() if isinstance(v, str) else ""
@@ -111,6 +113,26 @@ def parse_findings(text):
     word = lambda v: " ".join(v.split()) if isinstance(v, str) else ""  # noqa: E731
     rows = [{k: word(f.get(k)) for k in ("doc", "where", "problem", "fix")} for f in found if isinstance(f, dict)]
     return dict(out, ok=True, findings=[f for f in rows if f["problem"]][:FINDINGS_MAX])
+
+
+def parse_critique(text):
+    """{"ok", "summary", "checks": {name: text}, "biggest": {"problem", "subject", "change", "prompt"} or None}
+    from the reply of the critic of one direction of the look."""
+    text = str(text or "").replace("\r\n", "\n")
+    blocks = list(_TAIL.finditer(text))
+    out = {"ok": False, "summary": text.strip()[:2000], "checks": {}, "biggest": None}
+    try:
+        data = json.loads(blocks[-1].group(1))["look"] if blocks else None
+    except (ValueError, KeyError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        return out
+    word = lambda v: " ".join(v.split())[:1500] if isinstance(v, str) else ""  # noqa: E731
+    checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
+    big = data.get("biggest") if isinstance(data.get("biggest"), dict) else {}
+    big = {k: word(big.get(k)) for k in ("problem", "subject", "change", "prompt")}
+    return {"ok": True, "summary": word(data.get("summary")), "checks": {k: word(v) for k, v in checks.items()},
+            "biggest": big if big["change"] and big["prompt"] else None}
 
 
 # ---------------------------------------------------------------- documents

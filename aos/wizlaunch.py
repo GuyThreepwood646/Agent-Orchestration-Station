@@ -174,7 +174,8 @@ class LaunchMixin:
         if w["state"] != "planning":
             raise ValueError(f"the project is already {w['state']}")
         left = [r["label"] for r in self.wizard_stage_rows(w)
-                if (w["stages"].get(r["id"]) or {}).get("status") not in ("approved", "skipped")]
+                if (w["stages"].get(r["id"]) or {}).get("status") not in ("approved", "skipped")
+                and not (r.get("extra") and (w["stages"].get(r["id"]) or {}).get("status", "todo") == "todo")]
         if left or not self.wizard_stage_rows(w):
             raise ValueError("approve these first: " + ", ".join(left or ["the plan"]))
         if self.planner_busy():
@@ -532,6 +533,18 @@ class LaunchMixin:
         self.wizard_update(lambda w: w.get("life", {}).update(halt=None, held=""))      # started: unattended work may go on
         self.log("wizard", f"{eid} {epic['name']} given to the planner")
 
+    def epic_added_part(self, goal, followup=None):
+        """For the plan prompt of an epic that already has added items, "" for any other plan."""
+        texts = {goal, (followup or {}).get("goal")}
+        epics = (self.wizard_record() or {}).get("epics") or {}
+        plans = {p for e in epics.values() if e.get("goal") in texts for p in e.get("added") or []}
+        rows = [r for r in self.store.query("SELECT id, title, plan_id FROM work_items WHERE archived=0 AND "
+                                            "status<>'cancelled' ORDER BY id") if r["plan_id"] in plans]
+        if not rows:
+            return ""
+        return ("\n\nThese items were already added to this epic. They count towards it: do not plan their work again.\n"
+                + "\n".join(f"- #{r['id']} {r['title']}" for r in rows))
+
     def _planning_waits(self):
         """Whether a plan is being made, or waits for something other than the wizard."""
         return bool(self.planning or self.readback_pending() or self.store.kv_get("plan_after_readback")
@@ -548,7 +561,7 @@ class LaunchMixin:
             made = self.store.query("SELECT plan_id FROM work_items WHERE plan_id<>'' AND created>=? AND "
                                     "substr(plan_goal,1,500)=? ORDER BY id LIMIT 1", (e["started"], _short(e["goal"])[:500]))
             if made:                                 # AOS stopped between making the items and noting the plan
-                self._epic_set(eid, state="building", plans=[made[0]["plan_id"]])
+                self._epic_set(eid, state="building", plans=[made[0]["plan_id"], *e.get("added", [])], added=[])
                 return True
             if self._epic_asked == eid:
                 last = self.store.query("SELECT status, summary FROM sessions WHERE role='orchestrator' AND started>=? "
@@ -672,19 +685,26 @@ class LaunchMixin:
                 "never treat one epic or one change as the whole goal."
                 + ("\nWork of other goals that was set aside and is still open:\n" + "\n".join(left[:6]) if left else ""))
 
-    def wizard_planned(self, goal, plan_id, made, followup=None, epic=""):
-        """goal_run_after_plan: note which plans belong to which epic."""
-        eid = self._epic_of(goal, followup, epic) if plan_id and made else ""
+    def wizard_planned(self, goal, plan_id, made, followup=None, epic="", add=False):
+        """goal_run_after_plan: note which plans belong to which epic. add: an addition, whose epic is the one
+        given; the epic's state stays, so a finished one is not opened again. Additions to an epic whose own plan
+        is still to come are kept beside its plans ("added") and join them with that plan."""
+        eid = (epic if add else self._epic_of(goal, followup, epic)) if plan_id and made else ""
         if not eid:
             return
 
         def note(w):
-            e = w["epics"][eid]
-            if plan_id not in e.setdefault("plans", []):
-                e["plans"].append(plan_id)
-            if e.get("state") in ("planning", "stuck", "waits", "done"):
+            e = w["epics"].setdefault(eid, {"state": "todo"})
+            key = "added" if add and e.get("state") in (None, "todo", "planning") else "plans"
+            if plan_id not in e.setdefault(key, []):
+                e[key].append(plan_id)
+            if not add:
+                e["plans"] += [p for p in e.pop("added", []) if p not in e["plans"]]
+            if not add and e.get("state") in ("planning", "stuck", "waits", "done"):
                 e["state"] = "building"            # done: your change to a finished epic opens it again
         self.wizard_update(note)
+        if plan_id not in (self.wizard_record()["epics"][eid].get("plans") or []):
+            return
         with self._check_lock:           # an epic planned again (a change held its items) has one goal check, over both plans
             recs, plans = self._checks(), set(self.wizard_record()["epics"][eid]["plans"]) - {plan_id}
             for key in [k for k, r in recs.items() if r.get("state") == "wait" and plans & set(r.get("plans") or [])][:1]:

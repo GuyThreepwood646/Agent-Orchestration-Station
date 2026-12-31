@@ -1,0 +1,853 @@
+"""The Look stage of a game (LookMixin): the board the wizard's steps work on, the coach's picture requests, the
+critic that reads each direction, the owner's choices and the lock. The stage's chat is an ordinary planning stage
+(aos/planner.py); the pictures are aos/pictures.py's jobs; the record is aos/stylerecord.py's.
+
+The board is the stage's entry "board" in the wizard record:
+  {step: words|choose|refine|test, record: {base style record}, named: [{name, take, ignore}],
+   directions: {key: {title, record, pics: {subject: {ids, current}}, critique}}, test: {subject: {ids, current}},
+   chosen, proposal, changes: {picture id: what changed}, rejected, pending: [picture requests], flags,
+   refs: [{id, take, ignore}] (the owner's reference pictures, kept in .aos/look/pictures until the lock),
+   first: {camera, player} as first recorded}
+A direction's "palette_at" is the newest picture's id when its colours last changed: up to it, pictures are old.
+The coach and the critic only advise: the owner's choose, test and lock calls are the only way forward.
+Standard library only."""
+import base64
+import json
+import os
+import re
+import threading
+import time
+import traceback
+
+from . import pictures, planform, planstages, refstyle, stylerecord
+from .vgaclock import VgacLockMixin
+
+STAGE = "look"
+KEYS = ("a", "b", "c", "d")             # three directions, and a fourth for a combination
+FOUR = ("hero", "prop", "building", "game_view")
+SEVEN = FOUR + ("creature", "wide_scene", "menu")
+# The same seed and size for a subject in every direction, so only the look differs.
+SEEDS = {"hero": 1101, "creature": 1102, "prop": 1103, "building": 1104, "wide_scene": 1105, "game_view": 1106,
+         "menu": 1107}
+SIZES = {s: [1344, 768] if s in ("game_view", "wide_scene", "menu") else [1024, 1024] for s in SEVEN}
+STEPS = ("words", "choose", "refine", "test")
+PARTS = {"palette": ("palette", "contrast_pairs"), "shapes": ("shapes",), "lighting": ("lighting",),
+         "detail": ("vgac_look", "style_words", "modelling")}
+FLAGS_MAX = 20
+REFERENCE = "reference"                # the subject of an owner's reference picture
+NOTE_MAX = 500
+SHORT = "AOS: your reply asked for too few pictures."      # starts the follow-up to the coach
+THREE = KEYS[:3]                        # the directions a Standard or Thorough plan is offered
+CAMERA = ("kind", "distance_m", "pitch_deg", "player_screen_share")
+
+
+def new_board():
+    return {"step": "words", "record": {}, "named": [], "directions": {}, "test": {}, "chosen": "", "proposal": None,
+            "changes": {}, "rejected": [], "pending": [], "flags": [], "refs": [], "first": {}}
+
+
+def edit_flags(prompt, size):
+    """What the edit rules find wrong: an edit that does not say what to keep loses most of the picture."""
+    flags = []
+    if "image 1" not in str(prompt).lower():
+        flags.append("an edit must call the picture \"image 1\"")
+    if not re.search(r"\bkeep\b", str(prompt), re.I):
+        flags.append("an edit must list what to keep, such as \"Keep the handle and base exactly the same as in image 1\"")
+    if not 700_000 <= size[0] * size[1] <= 1_500_000:
+        flags.append("edits run near 1 megapixel")
+    return flags
+
+
+def _say(board, *flags):
+    board["flags"] = (board["flags"] + [f for f in flags if f not in board["flags"]])[-FLAGS_MAX:]
+
+
+def _said(record):
+    """The camera and player size a record holds: {name: value}."""
+    camera = record.get("camera") if isinstance(record.get("camera"), dict) else {}
+    scale = record.get("scale") if isinstance(record.get("scale"), dict) else {}
+    out = {f"camera {k}": camera[k] for k in CAMERA if k in camera}
+    if "player" in scale:
+        out["player size"] = scale["player"]
+    return out
+
+
+def _colours(record):
+    palette = record.get("palette") if isinstance(record.get("palette"), list) else []
+    return [str(c.get("hex")).lower() for c in palette if isinstance(c, dict)]
+
+
+def _dir(board, key):
+    return board["directions"].setdefault(key, {"title": "", "record": {}, "pics": {}, "critique": None})
+
+
+class LookMixin(VgacLockMixin):
+    # ---------------------------------------------------------------- where the board is
+    def _look_on(self, w):
+        return bool(w) and w.get("path") == "game"
+
+    def look_board(self, w=None):
+        w = w or self.wizard_record() or {}
+        return ((w.get("stages") or {}).get(STAGE) or {}).get("board") or new_board()
+
+    def _look_change(self, fn):
+        def change(w):
+            st = w["stages"].setdefault(STAGE, {"status": "todo"})
+            board = st.get("board") or new_board()
+            out = fn(board)
+            st["board"] = board
+            return out
+        return self.wizard_update(change)
+
+    def look_used(self, w):
+        """Whether the Look stage of this project goes through the board, which its approval then locks."""
+        return self._look_on(w) and bool(w.get("art_only") or self.look_board(w)["directions"])
+
+    # ---------------------------------------------------------------- the record
+    def _look_version(self):
+        path = os.path.join(self.repo, *stylerecord.RECORD.split("/"))
+        try:
+            return int(stylerecord.load(path)["version"]) + 1
+        except (stylerecord.StyleError, KeyError, TypeError, ValueError):
+            return 1
+
+    def look_record(self, w, key):
+        """The style record of one direction: the shared words and references, and the direction's own parts."""
+        board = self.look_board(w)
+        base = board["record"]
+        own = (board["directions"].get(key) or {}).get("record") or {}
+        out = {"version": self._look_version(), **base, **own}
+        avoid = [*(base.get("avoid") or []), *(own.get("avoid") or [])]
+        if avoid:
+            out["avoid"] = list(dict.fromkeys(str(a) for a in avoid))
+        out.setdefault("name", w.get("name") or "The project")
+        return out
+
+    # ---------------------------------------------------------------- the coach's reply
+    def look_take(self, w, said, sent=""):
+        """Fit what the coach's reply says about the look into the record (inside wizard_update)."""
+        if not isinstance(said, dict) or not said:
+            return
+        st = w["stages"].setdefault(STAGE, {"status": "open"})
+        board = st.get("board") or new_board()
+        st["board"] = board
+        if isinstance(said.get("record"), dict):
+            board["record"].update({k: v for k, v in said["record"].items() if k != "version"})
+        first = board.setdefault("first", {})
+        for name, value in _said(board["record"]).items():
+            first.setdefault(name, value)
+        newest = max((r["id"] for r in pictures.rows(self)), default=0)
+        if isinstance(said.get("named"), list):
+            board["named"] = [{k: str(n.get(k) or "") for k in ("name", "take", "ignore")}
+                              for n in said["named"] if isinstance(n, dict) and n.get("name")]
+        given = said.get("directions")
+        for key, value in (given if isinstance(given, dict) else {}).items():
+            if key not in KEYS or not isinstance(value, dict):
+                _say(board, f"direction \"{key}\" was ignored: directions are {', '.join(KEYS)}")
+                continue
+            own = _dir(board, key)
+            own["title"] = str(value.get("title") or own["title"])[:80]
+            had = _colours(own["record"])
+            own["record"].update({k: v for k, v in value.items() if k not in ("title", "version")})
+            if had and _colours(own["record"]) != had:
+                own["palette_at"] = newest
+            board["flags"] = [f for f in board["flags"] if not f.startswith(f"direction {key}: ")]   # checked afresh
+            _say(board, *[f"direction {key}: {p}" for p in
+                          stylerecord.check({**board["record"], **own["record"]}, final=False)[0]])
+        wanted = said.get("pictures")
+        wanted = [p for p in wanted if isinstance(p, dict)] if isinstance(wanted, list) else []
+        if sent.startswith(SHORT):                  # asked for the missing ones: never a second copy of the others
+            wanted = [p for p in wanted if str(p.get("subject")) not in
+                      ((board["directions"].get(str(p.get("direction"))) or {}).get("pics") or {})]
+        if wanted and w.get("depth") == "quick":
+            _say(board, "the Quick plan draws no pictures; the picture requests were dropped")
+        else:
+            board["pending"] += wanted
+        if board["directions"] and board["step"] == "words":
+            board["step"] = "choose"
+        if w.get("depth") == "quick" and len(board["directions"]) == 1:
+            board["chosen"] = next(iter(board["directions"]))
+
+    # ---------------------------------------------------------------- too few picture requests
+    @staticmethod
+    def _look_missing(w, board):
+        """[(direction, [subjects])] that have neither a picture nor a waiting request."""
+        if w.get("depth") == "quick" or not board["directions"]:
+            return []
+        waiting = {(str(p.get("direction")), str(p.get("subject"))) for p in board["pending"]}
+        out = []
+        for key in dict.fromkeys((*THREE, *board["directions"])):
+            have = (board["directions"].get(key) or {}).get("pics") or {}
+            lack = [s for s in FOUR if s not in have and (key, s) not in waiting]
+            if lack:
+                out.append((key, lack))
+        return out
+
+    @staticmethod
+    def _look_short_text(missing):
+        return (f"{SHORT} Every direction needs all four requests: {', '.join(FOUR)}. Missing: "
+                + ". ".join(f"direction {k}: {', '.join(s)}" for k, s in missing)
+                + ". Send the missing requests, and any of these directions you have not sent yet, and nothing else.")
+
+    def look_short(self, w, said, sent):
+        """After a coach turn (inside wizard_update): a reply that asks for too few pictures gets one follow-up,
+        sent by look_tick. If that falls short too, the stage screen offers the button."""
+        board = (w["stages"].get(STAGE) or {}).get("board")
+        if not board:
+            return
+        if not self._look_missing(w, board):
+            board.pop("short", None)
+        elif sent.startswith(SHORT) or board.get("short"):
+            board["short"] = {"send": False}
+        elif isinstance(said, dict) and (said.get("directions") or said.get("pictures")):
+            board["short"] = {"send": True}
+
+    def _look_ask_again(self):
+        w = self.wizard_record()
+        board = self.look_board(w)
+        if not (board.get("short") or {}).get("send") or self.planner_busy():
+            return
+        self._look_change(lambda b: b.update(short={"send": False}))
+        missing = self._look_missing(w, board)
+        if missing:
+            try:
+                self.planner_send(STAGE, self._look_short_text(missing))
+            except ValueError as e:                 # the button on the stage screen is left
+                self.log("planner", f"look: the missing pictures could not be asked for: {e}")
+
+    # ---------------------------------------------------------------- what is happening, for the stage screen
+    def look_progress(self, w):
+        """{lines, see: there is something on the board, busy: pictures are on their way, so it is not yet the
+        owner's turn, ask: the message that asks for missing pictures}."""
+        out = {"lines": [], "see": False, "busy": False, "ask": ""}
+        if (w["stages"].get(STAGE) or {}).get("status") != "open":
+            return out
+        board, lines = self.look_board(w), out["lines"]
+        rows = {r["id"]: r for r in pictures.rows(self, STAGE)}
+        slots = [s for d in board["directions"].values() for s in d["pics"].values()] + list(board["test"].values())
+        now = [rows[s["current"]] for s in slots if s["current"] in rows]
+        n = {k: sum(r["status"] == k for r in now) for k in ("done", "drawing", "pending", "failed")}
+        queued = [r for r in now if r["status"] == "drawing" and str(r.get("note")).startswith("Queued")]
+        n["drawing"] -= len(queued)
+        waiting = n["pending"] + len(queued) + len(board["pending"])
+        total = len(now) + len(board["pending"])
+        out["see"] = bool(board["directions"])
+        if n["drawing"] or waiting:
+            lines.append(f"{'Drawing ' if n['drawing'] else ''}{total} pictures: {n['done']} done, "
+                         + (f"{n['drawing']} drawing, " if n["drawing"] else "")
+                         + f"{waiting} waiting" + (f", {n['failed']} failed" if n["failed"] else "") + ".")
+            first = next((r for r in now if r["status"] == "pending"), None)
+            upload = first is not None and first.get("tool") == "upload"
+            out["busy"] = bool(n["drawing"] or queued) or not upload
+            if not n["drawing"]:                    # never a count of waiting pictures without the reason
+                if queued:
+                    lines.append(f"{min(queued, key=lambda r: r['id'])['note']}.")
+                elif upload:
+                    lines.append("Your turn: upload the waiting pictures on the board.")
+                elif first and first.get("note"):
+                    lines.append(f"Waiting for the picture tool: {first['note']}.")
+                else:
+                    lines.append("Not started yet.")
+        elif n["failed"]:
+            lines.append(f"{n['failed']} of {total} pictures failed. Your turn: try them again on the board.")
+        elif now:
+            lines.append(f"All {total} pictures are drawn. Your turn: " + (
+                f"go on with direction {board['chosen']} on the board." if board["chosen"]
+                else "pick a direction on the board."))
+        missing = self._look_missing(w, board)
+        if missing and (board.get("short") or {}).get("send"):
+            lines.append("The coach asked for too few pictures. AOS is asking it for the rest.")
+        elif missing and not self.planner_busy():
+            lines.append("No picture was asked for: " + "; ".join(
+                f"direction {k} ({'all four' if len(s) == len(FOUR) else ', '.join(s).replace('_', ' ')})"
+                for k, s in missing) + ".")
+            out["ask"] = self._look_short_text(missing)
+        bad = [k for k, d in board["directions"].items() if (m := d["record"].get("modelling"))
+               and isinstance(m, dict) and (m.get("edges") not in ("soft", "hard")
+                                            or m.get("shading") not in ("smooth", "flat"))]
+        if bad:
+            one = len(bad) == 1
+            names = bad[0] if one else ", ".join(bad[:-1]) + " and " + bad[-1]
+            lines.append(f"Direction{'' if one else 's'} {names} {'has' if one else 'have'} edge or shading settings "
+                         "AOS does not know; the coach will need to fix them before you can lock.")
+        return out
+
+    def look_draw(self):
+        """Send the coach's waiting picture requests to pictures.add, one at a time. A request leaves the board
+        only once it is stored, so a restart in between loses none."""
+        with self.__dict__.setdefault("_look_drawing", threading.Lock()):
+            while True:
+                w = self.wizard_record()
+                pending = self.look_board(w)["pending"]
+                if not self._look_on(w) or not pending or not self.cfg.trusted:
+                    return
+                self._look_one(w, pending[0])
+
+    def _look_one(self, w, req):
+        board = self.look_board(w)
+        key, subject = str(req.get("direction") or ""), str(req.get("subject") or "")
+        prompt = str(req.get("prompt") or "").strip()
+        test = key == "test"
+        of = board["chosen"] if test else key
+        row, why = None, ""
+        if of not in board["directions"]:
+            why = "choose a direction before the test set" if test else f"there is no direction \"{key}\""
+        elif subject not in (SEVEN if test else FOUR):
+            why = f"\"{subject}\" is not one of the subjects {', '.join(SEVEN if test else FOUR)}"
+        else:
+            record = self.look_record(w, of)
+            try:
+                said = stylerecord.picture_prompt(record)
+            except (KeyError, TypeError):
+                said, why = {"prefix": "", "avoid": ""}, f"direction {of} has no style words, feel and palette yet"
+            flags = pictures.check(subject, prompt)
+            try:
+                row = pictures.add(self, STAGE, {"subject": subject, "prompt": prompt, "seed": SEEDS[subject],
+                                                 "size": SIZES[subject]}, said["prefix"], said["avoid"])
+                flags += [f for f in row["flags"] if f not in flags]
+                if why:
+                    flags.append(why)
+                why = ""
+            except ValueError as e:
+                why = str(e)
+
+        def done(board):
+            board["pending"].pop(0)
+            if not row:
+                _say(board, f"a picture request for {key} {subject} was dropped: {why}")
+                return
+            pics = board["test"] if test else board["directions"][of]["pics"]
+            slot = pics.setdefault(subject, {"ids": [], "current": 0})
+            slot["ids"].append(row["id"])
+            slot["current"] = row["id"]
+            _say(board, *[f"{key} {subject}: {f}" for f in flags])
+        self._look_change(done)
+
+    def look_note(self, w):
+        """What the coach is told of the board at each message."""
+        if not self._look_on(w):
+            return ""
+        board = self.look_board(w)
+        refs = self._look_refs_note(board)
+        if not board["directions"] and not board["record"]:
+            return refs
+        have = ", ".join(f"{k} ({d['title'] or 'no title'})" for k, d in board["directions"].items()) or "none yet"
+        out = [f"The board: step {board['step']}; directions: {have}; chosen: {board['chosen'] or 'none'}."]
+        if board["flags"]:
+            out += ["AOS flagged these; put them right when you next write a request:"] + \
+                   [f"- {f}" for f in board["flags"]]
+        return "\n".join(out) + "\n\n" + refs
+
+    def _look_refs_note(self, board):
+        """The owner's reference pictures, copied into the coach's folder so it can open them."""
+        out = []
+        for ref in board.get("refs") or []:
+            got = pictures.image(self, ref["id"])
+            if not got:
+                continue
+            rel = f"board/refs/{ref['id']}.{got[1].split('/')[1]}"
+            self._look_put(self.plan_home, rel, got[0])
+            out.append(f"- {rel}: take {ref['take'] or 'not said'}; ignore {ref['ignore'] or 'not said'}")
+            out += refstyle.lines(ref)
+        return "\n".join(["The owner's reference pictures; read them:", *out]) + "\n\n" if out else ""
+
+    # ---------------------------------------------------------------- the critic
+    def _look_done_pics(self, slots, subjects):
+        """{subject: picture id} when every subject's current picture is drawn, else None."""
+        out = {}
+        for subject in subjects:
+            row = pictures.get(self, (slots.get(subject) or {}).get("current"))
+            if not row or row["status"] != "done":
+                return None
+            out[subject] = row["id"]
+        return out
+
+    def _look_critic_due(self, w):
+        """(direction, {subject: picture id}) for the next direction the critic has not read as it is, or None."""
+        board = self.look_board(w)
+        if not self.cfg["planning"].get("critic", True) or w.get("depth") == "quick" or board["pending"]:
+            return None
+        keys = [board["chosen"]] if board["step"] == "refine" else list(board["directions"]) \
+            if board["step"] == "choose" else []
+        for key in keys:
+            own = board["directions"].get(key)
+            have = own and self._look_done_pics(own["pics"], FOUR)
+            if have and (own["critique"] or {}).get("pics") != have:
+                return key, have
+        return None
+
+    def look_tick(self):
+        """From the wizard's tick: draw what waits, then let the critic read the next finished direction."""
+        w = self.wizard_record()
+        if not self._look_on(w) or w["state"] != "planning" or not self.cfg.trusted \
+                or (w["stages"].get(STAGE) or {}).get("status") != "open":
+            return
+        self.look_draw()
+        refstyle.tick(self)
+        if not self._draining:
+            self._look_ask_again()
+        if self._draining or self.paused and not w.get("art_only"):
+            return
+        limit = self.wizard_limit()
+        due = self._look_critic_due(self.wizard_record())
+        if not due or limit > 0 and self.wizard_spend() >= limit:
+            return
+        if not self._planner_lock.acquire(blocking=False):
+            return
+        started = False
+        try:
+            started = self._look_critic_start(*due)
+        finally:
+            if not started:
+                self._planner_lock.release()
+
+    def _look_critic_start(self, key, have):
+        row = dict(planstages.STAGES[STAGE], id="look_critic", label="Look critic")
+        t = {"stage": STAGE, "row": dict(row, id=STAGE), "look": key, "pics": have, "critic": True, "auto": True,
+             "conv": None, "text": "", "turn": None}
+        try:
+            t["pname"], t["prov"], t["model"], t["effort"] = self._planner_model(row)
+            if self.auth_blocked(t["pname"]):
+                return False                    # the next tick tries again
+        except ValueError as e:
+            self.look_critic_failed(t, str(e))
+            return False
+        folder = os.path.join(self.plan_home, "board", key)
+        os.makedirs(folder, exist_ok=True)
+        t["files"] = {}
+        for subject, rid in have.items():
+            data, mime = pictures.image(self, rid)
+            path = os.path.join(folder, f"{subject}.{mime.split('/')[1]}")
+            with open(path, "wb") as f:
+                f.write(data)
+            t["files"][subject] = path
+        t["sid"] = self._planner_session(t)
+        self._planner_now = {"stage": STAGE, "sid": t["sid"], "partial": f"The critic is reading direction {key}.",
+                             "stop": False}
+        threading.Thread(target=self._look_critic_thread, args=(t,), daemon=True, name="look-critic").start()
+        return True
+
+    def _look_critic_thread(self, t):
+        try:
+            self._planner_run(t)
+        except Exception as e:                  # noqa: BLE001
+            self.log("error", "look critic: " + traceback.format_exc(limit=3))
+            if self.store.get("sessions", t["sid"])["status"] in ("starting", "running"):
+                self.store.update("sessions", t["sid"], status="failed", ended=time.time(), summary=str(e)[:2000])
+            if not (self._closed or self._handover):
+                self.look_critic_failed(t, str(e)[:300] or "it failed")
+        finally:
+            self._planner_now = None
+            self._planner_lock.release()
+
+    def look_critic_first(self, t):
+        """The whole request of a direction's critic, which has not seen the conversation."""
+        w = self.wizard_record()
+        with open(os.path.join(planstages.BUNDLE, "critic.look.md"), encoding="utf-8") as f:
+            text = f.read().strip()
+        record = self.look_record(w, t["look"])
+        return "\n\n".join([
+            text, planstages._cut(self._planner_basics(w), 2000, "basics.md"),
+            f"## Direction {t['look']}: its style record\n" + json.dumps(record, indent=1),
+            "## Its pictures, read all of them\n" + "\n".join(f"- {s}: {p}" for s, p in t["files"].items())])
+
+    def look_criticised(self, t, result):
+        said = planform.parse_critique(result)
+        key, biggest = t["look"], said["biggest"]
+        if biggest:
+            biggest["flags"] = edit_flags(biggest["prompt"], SIZES.get(biggest["subject"], [0, 0]))
+
+        def done(board):
+            own = _dir(board, key)
+            own["critique"] = {"pics": t["pics"], "ok": said["ok"], "summary": said["summary"],
+                               "checks": said["checks"], "biggest": biggest}
+            if board["chosen"] == key and board["step"] == "refine":
+                board["proposal"] = self._look_proposal(key, biggest)
+        self._look_change(done)
+        self.log("planner", f"look: the critic read direction {key}" if said["ok"]
+                 else f"look: the critic's reply on direction {key} had no readable block")
+
+    def look_critic_failed(self, t, reason):
+        def done(board):
+            _dir(board, t["look"])["critique"] = {"pics": t.get("pics"), "ok": False, "error": reason[:500],
+                                                 "summary": "", "checks": {}, "biggest": None}
+        self._look_change(done)
+        self.log("planner", f"look: no critic for direction {t['look']}: {reason}")
+
+    @staticmethod
+    def _look_proposal(key, biggest):
+        if not biggest or biggest["subject"] not in FOUR:
+            return None
+        return {"direction": key, **biggest}
+
+    # ---------------------------------------------------------------- what the owner does
+    def look_view(self):
+        """GET /api/plan/look."""
+        w = self.wizard_record()
+        if not self._look_on(w):
+            raise ValueError("this project has no Look board")
+        board = self.look_board(w)
+        rows = {r["id"]: r for r in pictures.rows(self, STAGE)}
+
+        def shown(slots, palette_at=0):
+            out = {}
+            for subject, slot in slots.items():
+                row = rows.get(slot["current"]) or {}
+                out[subject] = {"id": slot["current"], "status": row.get("status", ""), "flags": row.get("flags", []),
+                                "note": row.get("note", ""), "error": row.get("error", ""),
+                                "made_by": row.get("made_by"), "prompt": row.get("prompt", ""),
+                                "old_palette": bool(row) and row.get("tool") != "upload" and slot["current"] <= palette_at,
+                                "versions": [{"id": i, "change": board["changes"].get(str(i), "")}
+                                             for i in slot["ids"]]}
+            return out
+
+        def contrast(key):
+            try:
+                warned = stylerecord.check(self.look_record(w, key), final=False)[1]
+            except (KeyError, TypeError, AttributeError):
+                return []
+            return [x for x in warned if "too close in brightness" in x]
+
+        chosen_at = (board["directions"].get(board["chosen"]) or {}).get("palette_at", 0)
+        return {"quick": w.get("depth") == "quick", "busy": self.planner_busy(), "refs": board.get("refs") or [],
+                "camera_changes": self._look_camera_changes(board),
+                "step": board["step"], "status": (w["stages"].get(STAGE) or {}).get("status", "todo"),
+                "record": board["record"], "named": board["named"], "chosen": board["chosen"],
+                "proposal": board["proposal"], "flags": board["flags"], "waiting": len(board["pending"]),
+                "rejected": board["rejected"], "test": shown(board["test"], chosen_at),
+                "directions": {k: {"title": d["title"], "record": d["record"], "critique": d["critique"],
+                                   "pictures": shown(d["pics"], d.get("palette_at", 0)), "contrast": contrast(k),
+                                   "from": d.get("from")} for k, d in board["directions"].items()}}
+
+    @staticmethod
+    def _look_camera_changes(board):
+        """Where the camera or player size now differs from what was first recorded, per direction that differs."""
+        first, out = board.get("first") or {}, []
+        for key, own in [("", None), *board["directions"].items()]:
+            now = _said({**board["record"], **(own["record"] if own else {})})
+            for name, was in first.items():
+                if now.get(name) != was and not any(c["what"] == name and c["now"] == now.get(name) for c in out):
+                    out.append({"what": name, "was": was, "now": now.get(name), "direction": key})
+        return out
+
+    def look_action(self, b):
+        """POST /api/plan/look. action: choose, combine, accept, reword, reject, restore, back, test, critique,
+        reference, style, palette, redraw, lock."""
+        self._need_trust()
+        w = self.wizard_record()
+        if not self._look_on(w):
+            raise ValueError("this project has no Look board")
+        action = b.get("action")
+        if action == "lock":
+            return self.planner_approve(STAGE, b.get("keep") or "")
+        if (w["stages"].get(STAGE) or {}).get("status") != "open":
+            raise ValueError("the Look stage is not open; reopen it first")
+        fn = getattr(self, f"_look_act_{action}", None)
+        if not fn:
+            raise ValueError("action must be choose, combine, accept, reword, reject, restore, back, test, critique, "
+                             "reference, style, palette, redraw or lock")
+        return fn(w, self.look_board(w), b) or {"ok": True}
+
+    def _look_key(self, board, b):
+        key = str(b.get("direction") or "")
+        if key not in board["directions"]:
+            raise ValueError(f"there is no direction \"{key}\"")
+        return key
+
+    def _look_act_choose(self, w, board, b):
+        key = self._look_key(board, b)
+
+        def choose(board):
+            own = board["directions"][key]
+            board["chosen"] = key
+            board["step"] = "refine"
+            crit = own["critique"] or {}
+            now = {s: v["current"] for s, v in own["pics"].items()}
+            board["proposal"] = self._look_proposal(key, crit.get("biggest")) if crit.get("pics") == now else None
+        self._look_change(choose)
+
+    def _look_act_combine(self, w, board, b):
+        take = b.get("take")
+        if not isinstance(take, dict) or not take or any(
+                k not in PARTS or v not in board["directions"] or v == "d" for k, v in take.items()):
+            raise ValueError(f"take must name a direction for {', '.join(PARTS)}")
+        if self.planner_busy():
+            raise ValueError("the coach is still working; wait for it, or stop it")
+        first = board["directions"][next(iter(take.values()))]["record"]
+        record = dict(first)
+        for part, key in take.items():
+            for field in PARTS[part]:
+                have = board["directions"][key]["record"]
+                if field in have:
+                    record[field] = have[field]
+
+        def combine(board):
+            board["directions"]["d"] = {"title": "Combined", "record": record, "pics": {}, "critique": None,
+                                        "from": take}
+            board["step"] = "choose"
+            board["chosen"], board["proposal"] = "", None
+        self._look_change(combine)
+        parts = ", ".join(f"{p} from {k}" for p, k in take.items())
+        sid = self.planner_send(STAGE, f"Combine into direction d: {parts}. Rewrite its style_words so the parts agree, "
+                                       "return it as directions.d, and write four new picture requests for d. Draw from "
+                                       "words; never combine pictures.")
+        return {"ok": True, "sid": sid}
+
+    def _look_act_accept(self, w, board, b):
+        p = board["proposal"]
+        if not p:
+            raise ValueError("there is no change to accept")
+        prompt = str(b.get("prompt") or p["prompt"]).strip()
+        key, subject = p["direction"], p["subject"]
+        slot = board["directions"][key]["pics"][subject]
+        old = pictures.get(self, slot["current"])
+        if not old or old["status"] != "done":
+            raise ValueError("the picture to change is not drawn yet")
+        size = old.get("size") or SIZES[subject]
+        said = stylerecord.picture_prompt(self.look_record(w, key))
+        row = pictures.add(self, STAGE, {"subject": subject, "prompt": prompt, "op": "edit",
+                                         "refs": [f"picture:{old['id']}"], "seed": SEEDS[subject], "size": size},
+                           said["prefix"], said["avoid"])
+        flags = row["flags"] + edit_flags(prompt, size)
+
+        def accept(board):
+            s = board["directions"][key]["pics"][subject]
+            s["ids"].append(row["id"])
+            s["current"] = row["id"]
+            board["changes"][str(row["id"])] = str(b.get("change") or p["change"])[:500]
+            board["proposal"] = None
+            _say(board, *[f"{key} {subject} edit: {f}" for f in flags])
+        self._look_change(accept)
+        return {"ok": True, "picture": row["id"], "flags": flags}
+
+    def _look_act_reword(self, w, board, b):
+        p = board["proposal"]
+        prompt = str(b.get("prompt") or "").strip()
+        if not p or not prompt:
+            raise ValueError("there is no change to reword, or no new wording")
+
+        def reword(board):
+            board["proposal"].update(prompt=prompt, flags=edit_flags(prompt, SIZES[p["subject"]]),
+                                     change=str(b.get("change") or p["change"])[:500])
+        self._look_change(reword)
+
+    def _look_act_reject(self, w, board, b):
+        if not board["proposal"]:
+            raise ValueError("there is no change to reject")
+
+        def reject(board):
+            board["rejected"].append(board["proposal"]["change"])
+            board["proposal"] = None
+        self._look_change(reject)
+
+    def _look_act_restore(self, w, board, b):
+        key, subject = self._look_key(board, b), str(b.get("subject") or "")
+        slot = board["directions"][key]["pics"].get(subject)
+        if not slot or b.get("picture") not in slot["ids"]:
+            raise ValueError("that is not a version of this picture")
+
+        def restore(board):
+            board["directions"][key]["pics"][subject]["current"] = b["picture"]
+            board["proposal"] = None
+        self._look_change(restore)
+
+    def _look_act_back(self, w, board, b):
+        step = b.get("step")
+        if step not in STEPS or STEPS.index(step) > STEPS.index(board["step"]):
+            raise ValueError("go back to an earlier step: " + ", ".join(STEPS))
+        if step == "refine" and not board["chosen"]:
+            raise ValueError("choose a direction first")
+
+        def back(board):
+            board["step"] = step
+            board["proposal"] = None
+        self._look_change(back)
+
+    def _look_act_test(self, w, board, b):
+        key = board["chosen"]
+        if not key or w.get("depth") == "quick":
+            raise ValueError("choose a direction first" if not key else "the Quick plan has no test set")
+        if not self._look_done_pics(board["directions"][key]["pics"], FOUR):
+            raise ValueError("the chosen direction still has pictures that are not drawn")
+        if self.planner_busy():
+            raise ValueError("the coach is still working; wait for it, or stop it")
+
+        def start(board):
+            board["step"], board["test"], board["proposal"] = "test", {}, None
+        self._look_change(start)
+        done = [board["changes"][str(i)] for s in board["directions"][key]["pics"].values() for i in s["ids"]
+                if str(i) in board["changes"] and i <= s["current"]]
+        sid = self.planner_send(STAGE, f"Style test of direction {key}: write one picture request for each of "
+                                       f"{', '.join(SEVEN)}, with \"direction\": \"test\"." + (
+                                           f" First fold these accepted changes into directions.{key}: "
+                                           + "; ".join(done) if done else ""))
+        return {"ok": True, "sid": sid}
+
+    def _look_act_critique(self, w, board, b):
+        key = self._look_key(board, b)
+
+        def again(board):
+            board["directions"][key]["critique"] = None
+        self._look_change(again)
+
+    def _look_act_reference(self, w, board, b):
+        """Add a reference picture ("data", base64), change its notes, or take it off the board ("remove")."""
+        rid = b.get("picture")
+        notes = {k: " ".join(str(b.get(k) or "").split())[:NOTE_MAX] for k in ("take", "ignore")}
+        if rid:
+            if not any(r["id"] == rid for r in board.get("refs") or []):
+                raise ValueError("that is not a reference picture")
+        else:
+            try:
+                data = base64.b64decode(str(b.get("data") or "").split(",")[-1], validate=True)
+            except ValueError:
+                raise ValueError("the picture did not arrive whole; upload it again") from None
+            rid = pictures.upload(self, STAGE, REFERENCE, data)["id"]
+
+        def change(board):
+            refs = board.setdefault("refs", [])
+            old = next((r for r in refs if r["id"] == rid), None)
+            if b.get("remove"):
+                refs.remove(old)
+            elif old:
+                old.update(notes)
+            else:
+                name = " ".join(str(b.get("name") or "").split())[:NOTE_MAX]      # the uploaded file's own name
+                refs.append({"id": rid, **notes, **({"name": name} if name else {})})
+        self._look_change(change)
+        return {"ok": True, "picture": rid}
+
+    def _look_act_style(self, w, board, b):
+        """Keep the owner's words for a reference picture; VGAC's never write over them."""
+        self._look_change(lambda board: refstyle.save_style(board, b.get("picture"), b.get("style")))
+
+    def _look_act_palette(self, w, board, b):
+        """Check an edited palette, and with "save" keep it. Nothing is drawn: the pictures are marked old."""
+        key, palette = self._look_key(board, b), b.get("palette")
+        if not isinstance(palette, list) or not all(isinstance(c, dict) for c in palette):
+            raise ValueError("palette must be a list of colours, each with hex, name and job")
+        palette = [{k: str(c.get(k) or "").strip()[:80] for k in ("hex", "name", "job")} for c in palette]
+        bad, warn = stylerecord.check({**self.look_record(w, key), "palette": palette}, final=False)
+        bad = [x for x in bad if "alette" in x or "contrast_pairs" in x]
+        warn = [x for x in warn if "alette" in x or "too close in brightness" in x]
+        if not b.get("save"):
+            return {"ok": True, "saved": False, "problems": bad, "warnings": warn}
+        if bad:
+            raise ValueError(" ".join(bad))
+        newest = max((r["id"] for r in pictures.rows(self)), default=0)
+
+        def save(board):
+            own = board["directions"][key]
+            if _colours(own["record"]) != _colours({"palette": palette}):
+                own["palette_at"] = newest
+            own["record"]["palette"] = palette
+            board["flags"] = [f for f in board["flags"] if not f.startswith(f"direction {key}: ")]
+        self._look_change(save)
+        return {"ok": True, "saved": True, "problems": [], "warnings": warn}
+
+    def _look_act_redraw(self, w, board, b):
+        """Draw one picture again from its words, with the record as it is now. Earlier versions are kept."""
+        test = b.get("direction") == "test"
+        key = board["chosen"] if test else self._look_key(board, b)
+        subject = str(b.get("subject") or "")
+        slot = (board["test"] if test else (board["directions"].get(key) or {}).get("pics", {})).get(subject)
+        if not slot:
+            raise ValueError("there is no picture to draw again")
+        asked = ""
+        for rid in slot["ids"]:
+            row = pictures.get(self, rid)
+            if row and row["op"] == "draw" and row["asked"] and rid <= slot["current"]:
+                asked = row["asked"]
+        if not asked:
+            raise ValueError("this picture was not drawn from words; upload a new one instead")
+
+        def queue(board):
+            board["pending"].append({"direction": "test" if test else key, "subject": subject, "prompt": asked})
+            board["proposal"] = None
+        self._look_change(queue)
+        self.look_draw()
+
+    # ---------------------------------------------------------------- the lock
+    def _look_not_drawn(self, label, slots, subjects):
+        out = []
+        for subject in subjects:
+            row = pictures.get(self, (slots.get(subject) or {}).get("current"))
+            status = row["status"] if row else "not asked for"
+            if status != "done":
+                out.append(f"{label} {subject} ({status})")
+        return out
+
+    def look_lock(self, w):
+        """Build the final record and what follows from it in the planning home. Returns the other files to
+        commit with the stage's documents: {path: text or bytes}. ValueError says why it cannot lock."""
+        board, quick = self.look_board(w), w.get("depth") == "quick"
+        key = board["chosen"]
+        if not key:
+            raise ValueError("The look cannot be locked: choose a direction first.")
+        pics = {}
+        if not quick:
+            slots = board["directions"][key]["pics"]
+            missing = self._look_not_drawn(f"direction {key}", slots, FOUR) \
+                + self._look_not_drawn("test set", board["test"], SEVEN) \
+                + [f"{p.get('direction')} {p.get('subject')} (not sent yet)" for p in board["pending"]]
+            if missing:
+                raise ValueError("The look cannot be locked yet; these pictures are not drawn: "
+                                 + ", ".join(missing) + ".")
+        record = self.look_record(w, key)
+        lacks = [k for k in ("scale", "ui") if k not in record]
+        if lacks:
+            raise ValueError(f"The look cannot be locked: the record has no {' and no '.join(lacks)}; ask the coach.")
+        made = set()
+        if not quick:
+            for folder, slots, subjects in (("directions/" + key, board["directions"][key]["pics"], FOUR),
+                                            ("test", board["test"], SEVEN)):
+                for subject in subjects:
+                    row = pictures.get(self, slots[subject]["current"])
+                    data, mime = pictures.image(self, row["id"])
+                    ext = {"image/jpeg": "jpg"}.get(mime, mime.split("/")[1])
+                    pics[f"docs/look/{folder}/{subject}.{ext}"] = data
+                    by = row.get("made_by") or {}
+                    models = sorted({n.split("\\")[-1] for names in (by.get("models") or {}).values() for n in names})
+                    made.add(f"{by.get('tool', row['tool'])}" + (f" ({', '.join(models)})" if models else ""))
+        record["approved"] = {"at": time.strftime("%Y-%m-%d")}
+        if not quick:
+            record["approved"].update(direction=f"directions/{key}/", test_set="test/",
+                                      made_by="; ".join(sorted(made)))
+        own = []
+        for ref in board.get("refs") or []:
+            got = pictures.image(self, ref["id"])
+            if not got:
+                raise ValueError(f"The look cannot be locked: reference picture {ref['id']} is missing; remove it.")
+            data, mime = got
+            name = f"refs/{ref['id']}.{ {'image/jpeg': 'jpg'}.get(mime, mime.split('/')[1])}"
+            pics[f"docs/look/{name}"] = data
+            own.append({"file": name, **{k: ref[k] for k in ("take", "ignore") if ref[k]}})
+        if board["named"] or own:
+            record["refs"] = list(record.get("refs") or []) + [
+                {k: v for k, v in n.items() if v} for n in board["named"]] + own
+        home, rubric = self.plan_home, "docs/art-bible-rubric.txt"
+        mine = os.path.join(self.repo, *rubric.split("/"))
+        if os.path.isfile(mine):                # a hand-written rubric must be seen, so it is kept
+            self._look_put(home, rubric, open(mine, "rb").read())
+        try:
+            built = stylerecord.build(home, record)
+        except stylerecord.StyleError as e:
+            raise ValueError(str(e)) from None
+        self.vgac_look_check(record)
+        text = json.dumps(record, indent=2) + "\n"
+        self._look_put(home, stylerecord.RECORD, text.encode("utf-8"))
+        extras = {stylerecord.RECORD: text, **pics}
+        for rel in built["written"]:
+            if rel != planstages.ART_BIBLE:
+                with open(os.path.join(home, *rel.split("/")), encoding="utf-8") as f:
+                    extras[rel] = f.read()
+        for line in built["problems"]:
+            self.log("planner", f"look: {line}")
+        return extras
+
+    @staticmethod
+    def _look_put(root, rel, data):
+        path = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)

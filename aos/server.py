@@ -17,10 +17,10 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import canmeet
+from . import canmeet, judgements, playtalk, rounds
 from . import drift
 from . import optdata
-from . import wizardapi
+from . import modelreview, wizardapi
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -30,7 +30,14 @@ except ImportError:
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 # The only files served under /static/: a fixed set, never a path taken from the request.
-STATIC_FILES = {"wizard.js": "text/javascript; charset=utf-8", "wizard.css": "text/css; charset=utf-8"}
+_JS, _CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
+STATIC_FILES = {"wizard.js": _JS, "wizard.css": _CSS, "modelreview.js": _JS, "modelreview.css": _CSS, "modelstage.js": _JS,
+                "lookboard.js": _JS, "lookboard.css": _CSS}
+# three.js for the 3D review tab: GLTFLoader, OrbitControls and what they import (THIRD-PARTY-NOTICES.md).
+STATIC_FILES.update({f"vendor/three/{n}": _JS for n in (
+    "build/three.module.js", "build/three.core.js", "examples/jsm/controls/OrbitControls.js",
+    "examples/jsm/loaders/GLTFLoader.js", "examples/jsm/utils/BufferGeometryUtils.js",
+    "examples/jsm/utils/SkeletonUtils.js")})
 
 
 def load_token(control_dir):
@@ -202,12 +209,16 @@ def log_stamp(p):
 
 PHONE_READ_S = 30             # a phone request that stalls longer than this is dropped
 PHONE_REPLY_S = 600           # sending may take longer: a slow link, or a voice reply the phone has paused
-PHONE_BODY_S = 120            # for a whole request body, however slowly it comes
-PHONE_BODY_MAX = 100_000_000
+PHONE_BODY_S = 600            # for a whole request body, however slowly it comes: 10 minutes, as PHONE_REPLY_S
+PHONE_BODY_MAX = 1_000_000_000  # 1 GB, held in memory while it is read
 PHONE_CONNS = 64              # open connections; more are closed with no reply
 PAIR_BODY_MAX = 1000
 # Refused from the phone: these open a window on the PC. So is every /api/phone change but unpair.
-PC_ONLY = ("/api/browse", "/api/browse_file", "/api/providers/signin", "/api/requirements/open_vgac")
+PC_ONLY = ("/api/browse", "/api/browse_file", "/api/providers/signin", "/api/requirements/open_vgac",
+           "/api/review3d/publish",         # it reads a file by path
+           # Voice playtests record on the PC (the phone page is plain http, so it has no microphone).
+           "/api/playtests/start", "/api/playtests/piece", "/api/playtests/stop", "/api/playtests/report",
+           "/api/playtests/install")
 
 
 class Answered(Exception):
@@ -437,11 +448,24 @@ def make_handler(app, port, phone=None, address=""):
                 if name in STATIC_FILES and os.path.isfile(os.path.join(STATIC, name)):
                     with open(os.path.join(STATIC, name), "rb") as f:
                         return self._send(200, f.read(), STATIC_FILES[name])
-                if path == "/api/plan" or path.startswith(("/api/plan/", "/api/newproject/")):
+                if path in ("/api/plan", "/api/feedback") or path.startswith(("/api/plan/", "/api/newproject/")):
                     eng = None if path.startswith("/api/newproject/") else app.get(q.get("repo"))
                     r = wizardapi.handle(eng, "GET", path, q, None)
                     if r:
                         return self._send(*r)
+                if path == "/api/review3d" or path.startswith("/api/review3d/"):
+                    r = modelreview.handle(app.get(q.get("repo")).cfg.repo, "GET", path, q, None)
+                    if r:
+                        return self._send(*r)
+                if path == "/api/judgements":
+                    return self._send(200, {"judgements": judgements.listed(app.get(q.get("repo")).cfg.repo)})
+                if path == "/api/playtests/engine":
+                    return self._send(200, playtalk.stt_status())
+                if path == "/api/playtests":
+                    return self._send(200, {"playtests": playtalk.listed(app.get(q.get("repo"))),
+                                            "stt": playtalk.stt_status()})
+                if path == "/api/playtests/report":
+                    return self._send(200, {"text": playtalk.report_text(app.get(q.get("repo")), q.get("id", ""))})
                 if path == "/api/jira":
                     return self._send(200, jira_status(app, app.get(q["repo"]) if q.get("repo") else None))
                 if path == "/api/telegram":
@@ -511,6 +535,8 @@ def make_handler(app, port, phone=None, address=""):
                                       "text/plain; charset=utf-8")
                 if path == "/api/shots":                    # the pictures kept for an item, all attempts
                     return self._send(200, app.get(q.get("repo")).item_shots(int(q.get("item") or 0)))
+                if path == "/api/rounds":                   # the versions kept when you sent an art item back
+                    return self._send(200, app.get(q.get("repo")).item_rounds(int(q.get("item") or 0)))
                 if path == "/api/screens":                  # Current look: the newest picture of each screen
                     return self._send(200, app.get(q.get("repo")).screens_view())
                 if path == "/api/shot":                     # one of them: a small copy, or the file itself
@@ -519,6 +545,7 @@ def make_handler(app, port, phone=None, address=""):
                     got = (eng.screen_data(q.get("id", ""), thumb) if kind == "screen"
                            else eng.pasted_data(q.get("id", ""), thumb) if kind == "pasted"      # pasted into a chat
                            else eng.ref_pic_data(q.get("id", ""), thumb) if kind == "ref"        # named by a card
+                           else rounds.data(eng.repo, q.get("id", ""), thumb) if kind == "round"     # a kept version
                            else eng.shot_data(int(kind or 0), q.get("id", ""), thumb))
                     if not got:
                         return self._send(404, {"error": "This picture is no longer kept."})
@@ -579,6 +606,26 @@ def make_handler(app, port, phone=None, address=""):
                 traceback.print_exc()
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
+        def do_DELETE(self):
+            path, q = self._parse()
+            if phone and self._phone_answered(path):
+                return
+            why = self._refused(api=True)
+            if why:
+                return self._send(403, {"error": why})
+            try:
+                if path == "/api/playtests":           # the owner's Delete, confirmed on the page
+                    playtalk.delete(app.get(q.get("repo")), q.get("id", ""))
+                    return self._send(200, {"ok": True})
+                if path != "/api/judgements":
+                    return self._refuse(404, {"error": "not found"})
+                judgements.delete(app.get(q.get("repo")).cfg.repo, q.get("id", ""))
+                self._send(200, {"ok": True})
+            except (ValueError, KeyError) as e:
+                self._send(400, {"error": str(e)})
+            except Exception as e:
+                self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
         def do_POST(self):
             if phone and self._phone_answered(self._parse()[0]):
                 return
@@ -587,6 +634,12 @@ def make_handler(app, port, phone=None, address=""):
                 return self._send(403, {"error": why})
             p, q = self._parse()
             try:
+                if p == "/api/playtests/piece":
+                    # A piece of a voice playtest's recording: the raw body goes straight to the file, never as JSON.
+                    self.close_connection = True       # a refused piece leaves its body unread
+                    n = int(self.headers.get("Content-Length") or 0)
+                    return self._send(200, playtalk.append(app.get(q.get("repo")), q.get("id", ""),
+                                                           int(q.get("seq") or -1), self.rfile, n))
                 b = self._body()
                 r = wizardapi.app_post(app, p, b)
                 if r:
@@ -695,6 +748,8 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, {"all": bool(texts) and all(app.voice.cached(t, b.get("voice")) for t in texts)})
                 if p == "/api/voice/install":
                     return self._send(200, {"result": app.voice.install()})
+                if p == "/api/playtests/install":
+                    return self._send(200, {"result": playtalk.stt_install()})
                 if p == "/api/voice/add":
                     import base64
                     vid = app.voice.add_voice(b.get("name", ""), base64.b64decode(b.get("wav", ""), validate=True))
@@ -707,6 +762,13 @@ def make_handler(app, port, phone=None, address=""):
                 if p == "/api/away":
                     return self._send(200, {"away": app.set_away(b.get("on"))})
                 eng = app.get(q.get("repo"))
+                if p.startswith("/api/review3d/"):
+                    r = modelreview.handle(eng.cfg.repo, "POST", p, q, b)
+                    if r and p == "/api/review3d/verdict" and r[0] == 200:
+                        # A Fix or Rethink becomes work (aos/modelwork.py).
+                        r = (200, dict(r[1], work=eng.model_verdict(b.get("asset"), b.get("version"))))
+                    if r:
+                        return self._send(*r)
                 if p.startswith("/api/plan/"):
                     r = wizardapi.handle(eng, "POST", p, q, b)
                     if r:
@@ -749,6 +811,12 @@ def make_handler(app, port, phone=None, address=""):
                     else:
                         r = cfg.loadout_import(b.get("loadout"), b.get("name"), bool(b.get("overwrite")), rev, catalog)
                     return self._send(200, dict(r or {}, ok=True))
+                if p == "/api/playtests/start":
+                    return self._send(200, {"id": playtalk.start(eng, bool(b.get("screen")))})
+                if p == "/api/playtests/stop":
+                    return self._send(200, playtalk.stop(eng, str(b.get("id", ""))))
+                if p == "/api/playtests/report":
+                    return self._send(200, {"result": playtalk.make_report(eng, str(b.get("id", "")))})
                 if p == "/api/plan":
                     eng.owner_plan(b["goal"])
                     return self._send(200, {"ok": True})
@@ -767,7 +835,8 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, eng.canmeet_act(int(m.group(1)), b.get("what")))
                 m = re.match(r"^/api/items/(\d+)/(approve|cancel|requeue|start_clean|cleanup|accept|send_back|set_tier|rereview|edit|answer|allow_commands|deny_commands|commit_vgac)$", p)
                 if m:
-                    r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"))
+                    r = eng.item_action(int(m.group(1)), m.group(2), b.get("text"),
+                                        **({"spot": b["spot"]} if m.group(2) == "send_back" and b.get("spot") else {}))
                     return self._send(200, {"result": r} if m.group(2) == "commit_vgac" else {"id": r})
                 m = re.match(r"^/api/sessions/(\d+)/kill$", p)
                 if m:
@@ -993,7 +1062,7 @@ def make_handler(app, port, phone=None, address=""):
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
     if phone:                 # any other method needs the cookie too
-        for m in ("HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
+        for m in ("HEAD", "PUT", "PATCH", "OPTIONS"):
             setattr(Handler, "do_" + m, Handler._other_method)
     return Handler
 

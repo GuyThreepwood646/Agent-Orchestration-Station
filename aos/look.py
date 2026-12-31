@@ -11,7 +11,7 @@ separate, one-off call, and only a few lines of text come back:
     python -X utf8 <AOS>/aos/look.py contrast shot.png 120,340 140,352 [TEXT BACKGROUND ...]
     python -X utf8 <AOS>/aos/look.py judge shot.png [--rubric art.txt] [--ref target.png ...]
     python -X utf8 <AOS>/aos/look.py colors <files or folders> [--tokens tokens.json] [--max-rows 40]
-    python -X utf8 <AOS>/aos/look.py geom <mesh.glb|obj|fbx> --type character|hands|item [--item tool.glb] [--held RE]
+    python -X utf8 <AOS>/aos/look.py geom <mesh.glb|obj|fbx> --type character|hands|item|prop|building|vehicle|plant [--item tool.glb] [--held RE]
     python -X utf8 <AOS>/aos/look.py views <mesh> --type character|hands|item [--ref ref.png] [--prev best.png]
     python -X utf8 <AOS>/aos/look.py critic [pictures] [--views DIR] --type T --ref ref.png [--prev best.png] [--mesh F]
     python -X utf8 <AOS>/aos/look.py crop shot.png x,y,w,h --name hands
@@ -141,8 +141,8 @@ def visual_tokens(w, h):
     return -(-w // 28) * -(-h // 28)
 
 
-def _log(rec):
-    path = os.environ.get("AOS_LOOK_LOG")
+def _log(rec, env):
+    path = env.get("AOS_LOOK_LOG")
     if not path:
         return
     rec.update(ts=time.time(), sid=os.environ.get("AOS_SESSION_ID"))
@@ -154,17 +154,19 @@ def _log(rec):
         pass
 
 
-def _call_model(image, prompt, kind="ask", refs=(), intro=None, model=None):
+def _call_model(image, prompt, kind="ask", refs=(), intro=None, model=None, env=None):
     """Send one image (and any reference images) and a prompt to the vision model in a fresh one-off
     session. Returns its reply. intro: the lines that name the images, in place of the usual ones (the critic
-    names each image itself). model: this call's model, in place of the configured one."""
+    names each image itself). model: this call's model, in place of the configured one. env: AOS_LOOK_*
+    values for a caller inside AOS, which has no session environment."""
+    env = {**os.environ, **(env or {})}
     if model:
         pass
     elif kind in ("judge", "critic"):
-        model = os.environ.get("AOS_LOOK_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL
+        model = env.get("AOS_LOOK_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL
     else:
-        model = os.environ.get("AOS_LOOK_MODEL") or DEFAULT_MODEL
-    raw = os.environ.get("AOS_LOOK_CMD")
+        model = env.get("AOS_LOOK_MODEL") or DEFAULT_MODEL
+    raw = env.get("AOS_LOOK_CMD")
     try:
         tmpl = json.loads(raw) if raw else DEFAULT_CMD
     except ValueError:
@@ -200,7 +202,7 @@ def _call_model(image, prompt, kind="ask", refs=(), intro=None, model=None):
     _log({"model": model, "image": image, "seconds": round(time.time() - started, 1), "exit": p.returncode,
           "kind": kind, "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
           "cache_read": usage.get("cache_read_input_tokens"), "cache_write": usage.get("cache_creation_input_tokens"),
-          "cost_usd": cost})
+          "cost_usd": cost}, env)
     if p.returncode != 0 or not reply:
         raise LookError(f"The vision call exited with {p.returncode}: {(p.stderr or out)[-400:].strip()}")
     return reply
@@ -263,10 +265,10 @@ def _inside(path, folder):
         return False
 
 
-def sheet(images, name="sheet", cols=None, width=360, frames=False):
-    """Tile pictures into one PNG in the evidence folder. Returns (path, (w, h), tiles used, pictures given)."""
+def sheet(images, name="sheet", cols=None, width=360, frames=False, folder=None):
+    """Tile pictures into one PNG in the evidence folder (folder: there instead, for AOS's own calls). Returns (path, (w, h), tiles used, pictures given)."""
     Image, _, ImageDraw = _pil()
-    folder = _sheet_folder()
+    folder = folder or _sheet_folder()
     if not folder:
         raise LookError("sheet writes only to AOS_EVIDENCE or AOS_SCRATCH, and neither is set.")
     stem = name[:-4] if name.lower().endswith(".png") else name
@@ -448,8 +450,37 @@ floor: 5
 - contact: where it is held, the hand meets it, with no gap and no part through the hand
 - silhouette: the outline reads at play distance
 - finish: material and detail match the reference and the art bible""",
+    "prop": """pass: 7
+floor: 5
+- identity: a stranger would name the object from the picture alone
+- parts: each part (lid, handle, rim, leaves, panel) is attached where it should be, with no loose piece in the air
+- silhouette: the outline reads at play distance and matches the reference
+- surfaces: faces point outward; no part looks hollow, dark or turned inside out
+- finish: material, wear and detail match the reference and the art bible""",
+    "building": """pass: 7
+floor: 6
+- structure: walls, roof and floor read as one building; the roof sits on the walls with no gap
+- ground: the walls meet the ground or a base; nothing hangs in the air
+- proportion: storeys, doors and windows keep the proportions of the reference and the style sheet
+- detail: windows, doors and trim are placed on the walls, not floating or sunk in
+- finish: material and wear match the reference; no placeholder box look""",
+    "vehicle": """pass: 7
+floor: 6
+- identity: a stranger would name the vehicle from the picture alone
+- wheels: if it has wheels, every wheel touches the ground and sits in its arch; none is loose or missing
+- proportion: body, cab and wheels keep the proportions of the reference and the style sheet
+- silhouette: the outline reads at play distance, with the front and back told apart
+- finish: paint, glass and trim match the reference; no seam between body and wheels""",
+    "plant": """pass: 7
+floor: 5
+- identity: a stranger would name the plant from the picture alone
+- attachment: leaves and petals sit on a stem or branch; none hangs in the air
+- form: the trunk or stem tapers and branches; it is not a stack of identical parts
+- silhouette: the outline reads at play distance and matches the reference
+- finish: colour and leaf detail match the reference; no flat card or tube look""",
 }
 REF_REQUIRED = ("character", "hands")
+KINDS = ("character", "hands", "item", "prop", "building", "vehicle", "plant")  # = geom.THRESHOLDS (a test checks)
 
 
 def rubric_text(name_or_path=None, inline=None):
@@ -520,6 +551,47 @@ CHECKLISTS = {
     ],
     "item": [
         {"id": "silhouette", "q": "From the outline alone, could a stranger name this object? Answer: yes / no.",
+         "kind": "yesno", "good": ("yes",), "decision": "regenerate", "region": "silhouette"},
+    ],
+    "prop": [
+        {"id": "silhouette", "q": "From the outline alone, could a stranger name this object? Answer: yes / no.",
+         "kind": "yesno", "good": ("yes",), "decision": "regenerate", "region": "silhouette"},
+        {"id": "loose_parts", "q": "Is any part floating in the air, apart from the rest of the object? Answer: yes / "
+                                   "no / not visible.", "kind": "yesno", "good": ("no",), "decision": "repair",
+         "region": "parts"},
+        {"id": "inside_out", "q": "Do any surfaces look dark, hollow or turned inside out, as if seen from inside? "
+                                  "Answer: yes / no / not visible.", "kind": "yesno", "good": ("no",),
+         "decision": "repair", "region": "surfaces"},
+    ],
+    "building": [
+        {"id": "roof_joined", "q": "Is the roof joined to the walls with no gap or space between them? Answer: yes / no "
+                                   "/ not visible.", "kind": "yesno", "good": ("yes",), "decision": "repair",
+         "region": "roof"},
+        {"id": "ground", "q": "Do the walls meet the ground or a base, with nothing hanging in the air? Answer: yes / "
+                              "no / not visible.", "kind": "yesno", "good": ("yes",), "decision": "repair",
+         "region": "base"},
+        {"id": "storeys", "q": "How many storeys (floors) can you count on the front? A number, or 'not visible'.",
+         "kind": "count", "min": 1, "decision": "repair", "region": "walls"},
+        {"id": "silhouette", "q": "From the outline alone, could a stranger name this as a building? Answer: yes / no.",
+         "kind": "yesno", "good": ("yes",), "decision": "regenerate", "region": "silhouette"},
+    ],
+    "vehicle": [
+        {"id": "wheels_touch", "q": "If it has wheels, does every wheel touch the ground? Answer: yes / no / no wheels / "
+                                    "not visible.", "kind": "yesno", "good": ("yes", "no wheels"), "decision": "repair",
+         "region": "wheels"},
+        {"id": "wheel_count", "q": "How many wheels can you count? A number (0 if it has none, for a boat or a sled), or "
+                                   "'not visible'.", "kind": "count", "min": 0, "decision": "repair", "region": "wheels"},
+        {"id": "silhouette", "q": "From the outline alone, could a stranger name this vehicle? Answer: yes / no.",
+         "kind": "yesno", "good": ("yes",), "decision": "regenerate", "region": "silhouette"},
+    ],
+    "plant": [
+        {"id": "attached", "q": "Are the leaves or petals all attached to a stem or branch, with none hanging in the "
+                              "air? Answer: yes / no / not visible.", "kind": "yesno", "good": ("yes",),
+         "decision": "repair", "region": "leaves"},
+        {"id": "stem", "q": "Is the trunk or stem one continuous, tapering shape, or a row of parts joined at their "
+                            "ends? Answer: continuous / parts / not visible.", "kind": "choice",
+         "good": ("continuous",), "decision": "regenerate", "region": "stem"},
+        {"id": "silhouette", "q": "From the outline alone, could a stranger name this plant? Answer: yes / no.",
          "kind": "yesno", "good": ("yes",), "decision": "regenerate", "region": "silhouette"},
     ],
 }
@@ -642,7 +714,7 @@ def compare(current, other, kind, model=None):
 
 
 def critic(images, asset_type, refs=(), prev=None, expect="", crops=(), silhouette=None, held=False,
-           fingers=5, head_units=0.0, head_tol=1.0, geometry=None, model=None):
+           fingers=5, head_units=0.0, head_tol=1.0, geometry=None, model=None, textured=()):
     """The critic protocol: geometry first (a hard failure ends it), a blind look, defects and a counted checklist
     from a fresh call, then pairwise comparison with the reference and the previous best in both orders. Returns
     the structured result; the code, not the model, has the last word on the decision."""
@@ -666,6 +738,7 @@ def critic(images, asset_type, refs=(), prev=None, expect="", crops=(), silhouet
     full = [_full_copy(p, f"-c{i}") for i, p in enumerate(crops)]     # crops go at full resolution
     sil = shrink(silhouette, tag="-sil") if silhouette else None
     ref_copies = [shrink(r, tag=f"-ref{i}") for i, r in enumerate(refs, 1)]
+    tex_copies = [shrink(t, tag=f"-tex{i}") for i, t in enumerate(textured, 1)]
     blind = _call_model(main[0], BLIND_PROMPT, "critic", model=model)
     result["blind"] = " ".join(l.strip() for l in blind.splitlines() if l.strip())[:300]
     named = []
@@ -677,9 +750,14 @@ def critic(images, asset_type, refs=(), prev=None, expect="", crops=(), silhouet
         named.append(("silhouette", sil))
     for i, p in enumerate(ref_copies, 1):
         named.append((f"reference{i}", p))
+    for i, p in enumerate(tex_copies, 1):
+        named.append((f"texture{i}", p))
     items = list(CHECKLISTS.get(asset_type, [])) + (GRIP_CHECKLIST if held else [])
     questions = "\n".join(f"{it['id']}: {it['q']}" for it in items)
     images_text = "\n".join(f"- {n}: {p}" + (" (the target to compare with)" if n.startswith("reference") else "")
+                            + (" (the same asset with its textures on: judge texture faults here, such as stretched,"
+                               " seamed or smeared textures; judge the shape from the view pictures)"
+                               if n.startswith("texture") else "")
                             for n, p in named)
     intro = "Read each of these image files with the Read tool and look at them:\n" + images_text
     reply = _call_model(named[0][1], CRITIC_PROMPT.format(expect=expect or f"a game-ready {asset_type}",
@@ -879,6 +957,16 @@ def _tile(paths, out, cols=4, width=512, labels=None):
     return out
 
 
+def texture_views_from_manifest(folder):
+    """The textured views of a review set (made by Blender with the textures on), in view order; [] if there are none."""
+    try:
+        man = json.load(open(os.path.join(folder, "manifest.json"), encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise LookError(f"No review set in {folder}: {e}")
+    t = man.get("texture_views") or {}
+    return [t[k] for k in VIEW_NAMES if t.get(k)]
+
+
 def views_from_manifest(folder):
     """(views, crops, silhouette) from a review set folder made by `look views`."""
     try:
@@ -1052,7 +1140,7 @@ def main(argv=None):
     j.add_argument("--model", help="the judge model for this call (default: the configured judge model)")
     g = sub.add_parser("geom", help="geometry gate for a 3D asset file, no model")
     g.add_argument("mesh")
-    g.add_argument("--type", default="character", choices=("character", "hands", "item"))
+    g.add_argument("--type", default="character", choices=KINDS)
     g.add_argument("--item", help="a held item's file, placed at the hand socket by its grip socket")
     g.add_argument("--held", help="regex of the node or group names that are the held item, when posed in the file")
     g.add_argument("--style", help="a style sheet: JSON or 'name: value' lines (head_units, fingers, max_tris ...)")
@@ -1061,7 +1149,7 @@ def main(argv=None):
     g.add_argument("--json", action="store_true")
     v = sub.add_parser("views", help="render the standard review set of a mesh with headless Blender")
     v.add_argument("mesh")
-    v.add_argument("--type", default="character", choices=("character", "hands", "item"))
+    v.add_argument("--type", default="character", choices=KINDS)
     v.add_argument("--out", help="folder (default: <evidence>/<name>-review)")
     v.add_argument("--ref", action="append", default=[], help="reference picture for the side-by-side panel")
     v.add_argument("--prev", help="the previous best attempt's picture, for the panel")
@@ -1072,7 +1160,7 @@ def main(argv=None):
                                        "counted checklist, pairwise comparison")
     cr.add_argument("images", nargs="*", help="pictures of the asset (the first is the main one)")
     cr.add_argument("--views", help="a review set folder made by look views")
-    cr.add_argument("--type", required=True, choices=("character", "hands", "item"))
+    cr.add_argument("--type", required=True, choices=KINDS)
     cr.add_argument("--ref", action="append", default=[], help="the reference picture (required for character, hands)")
     cr.add_argument("--prev", help="the previous best attempt's picture")
     cr.add_argument("--crop", action="append", default=[], help="a hand or face crop, sent at full resolution")
@@ -1160,6 +1248,8 @@ def main(argv=None):
             for k, group in sorted((man.get("crops") or {}).items()):
                 for p in (group if isinstance(group, list) else [group]):
                     print(f"crop {k}: {p} (full resolution)")
+            for k, p in sorted((man.get("texture_views") or {}).items()):
+                print(f"texture view {k}: {p}")
             for k in ("silhouette", "sheet", "panel"):
                 if man.get(k):
                     print(f"{k}: {man[k]}")
@@ -1168,9 +1258,11 @@ def main(argv=None):
             return 0
         if a.cmd == "critic":
             images, crops, sil = list(a.images), list(a.crop), a.silhouette
+            textured = []
             if a.views:
                 v_imgs, v_crops, v_sil = views_from_manifest(a.views)
                 images, crops, sil = images + v_imgs, crops + v_crops, sil or v_sil
+                textured = texture_views_from_manifest(a.views)
             geometry = None
             if a.mesh:
                 geom = _geom()
@@ -1180,7 +1272,7 @@ def main(argv=None):
                     raise LookError(str(e))
                 print("\n".join(geom.format_result(geometry)))
             r = critic(images, a.type, a.ref, a.prev, a.expect, crops, sil, a.held, a.fingers, a.head_units,
-                       a.head_tolerance, geometry, a.model)
+                       a.head_tolerance, geometry, a.model, textured=textured)
             if a.json:
                 print(json.dumps(r, indent=1))
             print("\n".join(format_critic(r)))

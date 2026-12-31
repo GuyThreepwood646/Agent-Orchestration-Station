@@ -219,7 +219,7 @@ if ($python -and -not $CheckOnly) {
     }
     if (Test-Path $venvPy) {
         & $venvPy -m pip install -q --disable-pip-version-check -r (Join-Path $here 'requirements.txt')
-        if ($LASTEXITCODE -eq 0) { Write-Ok "packages installed (psutil, Pillow)" }
+        if ($LASTEXITCODE -eq 0) { Write-Ok "packages installed (psutil, Pillow, yt-dlp)" }
         else { Write-Missing "pip could not install the packages. See the lines above."; $problems += 'AOS packages' }
     } else { Write-Missing "Could not make .venv"; $problems += 'AOS .venv' }
 } elseif (Test-Path $venvPy) { Write-Ok ".venv exists" }

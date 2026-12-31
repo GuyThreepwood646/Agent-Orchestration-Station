@@ -1,0 +1,106 @@
+/* The Look board. Colours and spacing come from the dashboard's variables. It stands in place of the page. */
+body.lbOpen > *:not(#lbRoot):not(#lbBig):not(#toast) { display: none !important; }
+body:not(.lbOpen) > #lbRoot { display: none; }
+#lbRoot { max-width: 1600px; margin: 0 auto; padding: 0 16px 32px; overflow-wrap: anywhere; }
+#lbRoot section { margin: 16px 0; }
+#lbRoot label { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+#lbRoot label.b.lbFile { flex-direction: row; }
+.lbHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.lbHead h1 { font-size: 18px; margin: 0; }
+.lbRow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.lbNote { background: var(--sunk); border-radius: var(--r); padding: 8px 12px; margin: 8px 0; }
+.lbNote ul { margin: 4px 0; padding-left: 18px; }
+.lbGrid { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 0 12px; }
+.lbCol { display: grid; grid-template-rows: subgrid; grid-row: span var(--rows); gap: 8px; align-content: start;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px; min-width: 0; }
+.lbCol.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.lbCol h3 { margin: 0 0 4px; font-size: 15px; }
+.lbTitle p { margin: 4px 0; color: var(--ink2); font-size: 13px; }
+.lbMark { font-size: 12px; color: var(--accent); }
+.lbSwatches { display: flex; gap: 4px; margin: 6px 0; }
+.lbSwatches span { flex: 1; height: 20px; max-width: 40px; border-radius: 4px; border: 1px solid var(--line2); }
+.lbChips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+.lbChip { font: inherit; font-size: 13px; min-height: 30px; padding: 0 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line2); background: var(--panel); color: var(--ink); }
+.lbChip.on { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+.lbPic { margin: 0; min-width: 0; }
+.lbPic figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.lbShot { display: block; width: 100%; padding: 0; border: 0; background: var(--sunk); border-radius: var(--r); cursor: zoom-in; }
+.lbShot img { display: block; width: 100%; height: clamp(140px, 18vw, 260px); object-fit: contain; }
+.lbEmpty { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; text-align: center;
+  height: clamp(140px, 18vw, 260px); padding: 8px; overflow: auto; background: var(--sunk); border: 1px dashed var(--line2); border-radius: var(--r); font-size: 13px; }
+.lbEmpty.bad { border-color: var(--bad); color: var(--bad); }
+.lbEmpty .lbRow { justify-content: center; margin: 0; }
+.lbFile { position: relative; overflow: hidden; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; width: fit-content;
+  border: 1px solid var(--line2); border-radius: var(--r); background: var(--panel); color: var(--ink); font-size: 13px; min-height: 44px; padding: 0 12px; }
+#lbRoot .lbFile input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; height: 100%; padding: 0; }
+.lbFile:focus-within { outline: 2px solid var(--accent); }
+.lbOld { font-size: 12px; color: var(--warn); margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lbFlags { font-size: 12px; color: var(--warn); margin-top: 4px; }
+.lbCritic { font-size: 13px; border-top: 1px solid var(--line); padding-top: 8px; }
+.lbCritic h4 { margin: 0 0 4px; font-size: 13px; }
+.lbCritic p { margin: 0 0 6px; }
+.lbCritic dt { font-weight: 600; margin-top: 6px; }
+.lbCritic dd { margin: 0; color: var(--ink2); }
+.lbSwipe { display: none; }
+#lbCombineBox { position: sticky; bottom: 0; z-index: 2; }
+.lbCombine { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+  background: var(--panel); border: 1px solid var(--accent); border-radius: var(--r-card); padding: 8px 12px; box-shadow: var(--shadow-float); }
+.lbProposal { background: var(--sunk); border-radius: var(--r-card); padding: 12px; max-width: 80ch; }
+.lbProposal h3 { margin: 0; font-size: 15px; }
+.lbStrip h4 { margin: 12px 0 4px; font-size: 13px; }
+.lbStrip ol { display: flex; gap: 12px; overflow-x: auto; list-style: none; margin: 0; padding: 0 0 4px; }
+.lbStrip li { flex: 0 0 160px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; align-items: flex-start;
+  border: 1px solid var(--line); border-radius: var(--r); padding: 6px; }
+.lbStrip li.now { border-color: var(--accent); }
+.lbStrip .lbShot img { height: 110px; }
+.lbPal { display: flex; flex-direction: column; gap: 6px; max-width: 900px; }
+.lbColour { display: grid; grid-template-columns: 48px 100px minmax(0, 1fr) minmax(0, 2fr) auto; gap: 6px; align-items: center; }
+#lbRoot .lbColour input[type="color"] { padding: 2px; }
+.lbNear { grid-column: 1 / -1; font-size: 12px; }
+.lbNear:empty { display: none; }
+#lbRoot textarea.lbGrow { overflow: hidden; min-height: 36px; }
+.lbHexBox { font-family: var(--mono); }
+.lbSheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 8px; }
+.lbLock dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; max-width: 100ch; }
+.lbLock dt { font-weight: 600; }
+.lbLock dd { margin: 0; }
+.lbList { list-style: none; padding: 0; margin: 0; }
+.lbColourRow { display: grid; grid-template-columns: 22px minmax(0, 1fr) max-content minmax(0, 2fr); gap: 4px 12px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.lbColourRow .lbDot { margin: 0; }
+.lbColourRow .lbHex { font-family: var(--mono); }
+.lbDot { display: inline-block; width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--line2); margin-right: 8px; vertical-align: -2px; }
+.lbRefs { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
+.lbRef { margin: 0; width: min(280px, 100%); border: 1px solid var(--line); border-radius: var(--r); padding: 8px; }
+.lbRef img { display: block; width: 100%; height: 160px; object-fit: contain; background: var(--sunk); border-radius: var(--r); }
+.lbRead { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.lbRead textarea { display: block; width: 100%; box-sizing: border-box; }
+.lbSwatches { display: flex; flex-wrap: wrap; gap: 4px; }
+#lbRoot .lbSwatch { display: inline-flex; align-items: center; font-family: var(--mono); padding: 4px 8px; }
+.lbRead .lbNote:empty { display: none; }
+#lbBig { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; background: var(--bg); padding: 12px; gap: 8px; }
+#lbBig[hidden] { display: none; }
+.lbBigBar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.lbBigPic { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; touch-action: pan-y; }
+.lbBigPic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+@media (max-width: 760px) {
+  #lbRoot { padding: 0 12px 32px; }
+  .lbSwipe { display: flex; position: sticky; top: 0; z-index: 3; justify-content: space-between; align-items: center; gap: 8px;
+    background: var(--bg); padding: 8px 0; text-align: center; }
+  .lbSwipe[hidden] { display: none; }
+  .lbGrid { display: flex; gap: 0; overflow-x: auto; scroll-snap-type: x mandatory; align-items: flex-start; }
+  .lbCol { display: flex; flex-direction: column; flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; }
+  .lbShot img { height: auto; max-height: 70vh; }
+  .lbStrip .lbShot img { height: 110px; }
+  .lbEmpty { height: 200px; }
+  .lbChip { min-height: 44px; }
+  .lbFile { min-height: 44px; }
+  #lbRoot .lbSwatch { min-height: 44px; }
+  .lbColour { grid-template-columns: 48px minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  .lbColour [data-lb="uncolour"] { grid-column: 3; grid-row: 1; }
+  .lbColour [data-pal="name"] { grid-column: 1 / -1; }
+  .lbColour [data-pal="job"] { grid-column: 1 / -1; }
+  .lbLock dl { grid-template-columns: minmax(0, 1fr); }
+  .lbColourRow { grid-template-columns: 22px minmax(0, 1fr) max-content; }
+  .lbColourRow > span:last-child { grid-column: 2 / -1; }
+}
