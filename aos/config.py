@@ -163,6 +163,18 @@ must not need Unity to have run (no "the generator created X", no "the audit pri
 So a story that adds an editor generator is two items: a unity-scene item that writes the code and the
 generator, then a unity-editor item (depends_on it) that runs the generator and the audit and commits
 what they make. Never ask a unity-scene item to run Unity."""
+# Before task_types_version 37 the unity-scene notes did not say where new game logic goes.
+UNITY_SCENE_PLAN_NOTES_V36 = UNITY_SCENE_PLAN_NOTES
+# Route 1 (Phase D3): new game logic goes where `dotnet test` reaches it without Unity, so its checks need no Unity
+# seat and can run first, or on another machine. Only the types that write Unity game code carry it.
+UNITY_SCENE_PLAN_NOTES = UNITY_SCENE_PLAN_NOTES + """
+New game logic (rules, numbers, state that is not drawing or input) goes in an assembly with No Engine
+References, with `dotnet test` tests; its pass_mark names those tests. Existing code that uses Unity is not
+moved unless the item asks for that move."""
+UNITY_SCENE_BRIEF = """## Where game logic goes
+- New game logic (rules, numbers, state, anything that is not drawing, input or scene wiring) goes in an assembly whose .asmdef has No Engine References ("noEngineReferences": true), so it builds and tests without Unity.
+- Test it with `dotnet test`: plain NUnit tests in a test project beside it, no UnityEngine. A MonoBehaviour only passes input and Unity data in and shows the result.
+- Do not move existing code that uses Unity into such an assembly unless your item asks for that move. Name it in your report as a candidate instead."""
 UNITY_EDITOR_PLAN_NOTES = """anything that needs Unity itself to run: running editor generators and
 menus, creating prefabs, ScriptableObject assets, Animator controllers, Addressables entries and
 anything with Unity-made ids (NetworkObject hashes, guids), importing models, editor audits and EditMode
@@ -542,6 +554,8 @@ the route, or leave it to that item. One that adds
 a player action also says what the player sees, hears and feels at once (within about 100 ms): a visible
 reaction, and a sound or the named audio item. Unit tests
 alone do not pass it: a service that nothing in the game calls is not done.
+New game logic in feature, unity-scene and balance items goes in an assembly with No Engine References,
+tested with `dotnet test`; say so in the item, and do not plan moves of existing Unity code unless the owner asks.
 Only unity-editor and play-check items can run Unity: never put a run in another item's pass_mark, give it to one of those.
 Plan fun, not only features. Eight questions (the fun sheet) judge play: a near goal, busy hands, real choices,
 novelty before things go stale, payoff, mastery, rewards that change how you play, surprise.
@@ -687,14 +701,14 @@ DEFAULTS = {
              "budget_chars": 8000, "source": "api", "mcp_server": "atlassian",
              "mcp_tools": ["getAccessibleAtlassianResources", "getJiraIssue", "searchJiraIssuesUsingJql"],
              "mcp_model": "", "mcp_timeout_s": 120},
-    # Run the batch's test_command on another machine over SSH (aos/remote.py), such as a Linux laptop.
-    # host: user@host or an alias from ~/.ssh/config; the login must work with a key and no prompt.
-    # folder: where the projects go there (kept between runs, so installs survive). setup_command: run
-    # there before each test run, in the project folder (e.g. pip install -r requirements.txt).
-    # test_command: what runs there; empty = the same test_command. When the machine does not answer
-    # within connect_timeout_s, or anything before the tests fails, they run here instead.
-    "remote_tests": {"enabled": False, "host": "", "port": 22, "identity_file": "", "folder": "~/aos-remote",
-                     "setup_command": "", "test_command": "", "connect_timeout_s": 5},
+    # Other machines on this network that take seat-free jobs over SSH (Settings > Machines; aos/machines.py,
+    # aos/remote.py). One row per machine: name, address (a fixed IP), user, port, identity_file (the key), folder
+    # (kept between runs there), kinds (test, blender-render), slots (jobs at once), hours ("18:00-08:00", empty =
+    # any time), mac and broadcast (Wake-on-LAN; no mac = cannot be woken), setup_command and test_command (for
+    # test jobs there; empty test_command = the same), connect_timeout_s, wake_wait_s, and hardware (read by the
+    # Add machine check: cores, RAM, GPUs, disks, sleep support, benchmark). Unity never goes there. An older
+    # remote_tests setting becomes the first row.
+    "machines": [],
     "providers": {
         "claude": {
             # agent: the CLI edits files itself. text: the app applies FILE blocks from the reply.
@@ -985,6 +999,7 @@ DEFAULTS = {
         "unity-scene":      _tt("cheap", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5",
                                 about="Unity C# and text edits to scenes and assets that need no Unity run; "
                                       "compiled and checked later by the batch's headless Unity",
+                                brief=UNITY_SCENE_BRIEF,
                                 plan_notes=UNITY_SCENE_PLAN_NOTES, plan_needs=["unity_project"]),
         # Work that only Unity itself can do runs in a persistent copy of the project (a lane), so it
         # does not import the whole project from scratch for every item. tools.unity.lanes says how many
@@ -1044,7 +1059,7 @@ DEFAULTS = {
                                 plan_notes="after check items: depends on them and names their reports."),
     },
     # Bumped when default task types are added; older configs get the new types once.
-    "task_types_version": 36,         # 36: art plan notes ask for a kind: line. 35: art-2d (2D concept sheets and pictures) is a task type; concept pictures are not asset-3d. 34: real meshes for characters, hands and held items (asset-3d and vgac notes, asset-3d skills). 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
+    "task_types_version": 37,         # 37: unity-scene brief and notes put new game logic in engine-free assemblies with dotnet test. 36: art plan notes ask for a kind: line. 35: art-2d (2D concept sheets and pictures) is a task type; concept pictures are not asset-3d. 34: real meshes for characters, hands and held items (asset-3d and vgac notes, asset-3d skills). 33: several Unity lanes (tools.unity.lanes); lane types reserve cpu 1, ram 2 per session and lose max_running 1. 32: Opus and Sonnet back to 5.5 except the art types (ART_TYPES). 31: chapters.cost_limit went from 150000 to 300000. 30: the playtest fills in the fun sheet (aos/funsheet.py). 29: security-review report type; landing_checks and goal_runs.web_gates settings. 28: debugging has a brief (the cause first) and a plan note for Unity or app runs. 27: the scene check and playtest kit give fixed verdict lines. 26: lane briefs say to combine Unity runs with --then. 25: Opus and Sonnet 5.5 became 5.6. 24: bursts skip the settled picture; notes on props, VGAC, UI text, debugging
                                       # 22: play checks capture into the evidence folder
     # The game's one-page design brief (pillars, core loop, tone, first ten minutes, fun bar), relative to
     # the repository. While the game-unity pack is on, the planner and every session read it; when it is
@@ -1085,7 +1100,19 @@ DEFAULTS = {
                   # Unity lanes: copies of the project that unity-editor items and play checks run in at the
                   # same time, one item each (_lane-unity-editor, then _lane-unity-editor-2 ...). Each keeps
                   # its own Library: disk the size of one project copy, and one import the first time. 1 to 4.
-                  "lanes": 1},
+                  "lanes": 1,
+                  # Unity Editor instances AOS may have open on this computer at once: Unity Personal allows 3.
+                  # Unity lane items, the copies of a sharded batch check and batch Unity runs share it.
+                  "max_instances": 3,
+                  # The Unity Accelerator (cache server) as host:port, such as 127.0.0.1:10080. Empty = off. When
+                  # set, every Unity start AOS makes gets the cache-server arguments (aos/unity_runs.py).
+                  "accelerator": "",
+                  # The card Unity's graphics runs use (unity-editor items started with a graphics device):
+                  # gpu_index is what Unity's -force-device-index takes, the card's place in Direct3D's
+                  # adapter list, which is not nvidia-smi's order; gpu_uuid is the same card's nvidia-smi UUID,
+                  # so AOS can find its index again if the list changes. None/empty: Unity picks the card
+                  # driving the main monitor.
+                  "gpu_index": None, "gpu_uuid": ""},
         "blender": {"enabled": True, "exe": "", "exclusive": False, "where": "anywhere",
                     "cpu": 2, "ram_gb": 4.0, "vram_gb": 2.0, "timeout_minutes": 15},
         # Not a program checks call. browsers_path: where AOS's own Playwright keeps its browsers, passed as
@@ -1105,6 +1132,11 @@ DEFAULTS = {
     # Extra checks run once per batch after test_command, for example
     # "unity -runTests -testPlatform EditMode -testResults results.xml".
     "batch_checks": [],
+    # Marks on checks, by command (a batch check or test_command): "fast" checks run first, so a cheap failure
+    # (a dotnet test, a lint) stops the batch before any Unity run starts; the culprit search keeps the order.
+    # "seat_free" says the check needs no Unity seat and no local tool, so it could run on another machine;
+    # stored and shown only, nothing places it elsewhere yet.
+    "batch_check_marks": {},
     # Run after every landing, beside the Current look pictures (aos/screens.py). commands: each is run in the
     # merged tree and a non-zero exit is a finding with the last lines of its output. Empty: nothing runs, and
     # AOS names no scanner. They are commands, so the trust rule covers them (GATED), as batch_checks is.
@@ -1225,6 +1257,12 @@ DEFAULTS = {
         # How often an item whose work conflicts with other merged work is redone with its branch kept and the
         # current code merged into it (counted over the item's chain). Past it the item stays "conflict".
         "conflict_rounds": 2,
+        # A building item starts once each dependency left has passed review and waits for a batch, on those
+        # branches merged into its worktree, instead of waiting for them to merge (earlystart.py). It lands with
+        # them or after them; if one fails its batch, is sent back or replaced, the item starts again, with no
+        # round used. Run and check types always wait for the merge. On by default: dependency waits were the
+        # largest wait in the projects measured, and a restart costs only the dependent's own building time.
+        "start_on_ready": True,
     },
     # Plans from the orchestrator land as "proposed" until approved, unless this is on.
     "auto_approve_plans": False,
@@ -1256,8 +1294,13 @@ DEFAULTS = {
     "planning": {"web": True, "critic": True, "away_epics": True, "auto_epics": True, "max_spend_usd": 0, "max_turns": 40,
                  "turn_timeout_minutes": 20, "stages": {}},
     # Concept pictures (aos/pictures.py). tool: "comfyui" draws them, "upload" waits for your own pictures.
-    # url: the ComfyUI on this computer that draws them.
-    "pictures": {"tool": "comfyui", "url": "http://127.0.0.1:8189"},
+    # url: the ComfyUI on this computer that draws them. gpu: the UUID (from nvidia-smi) of the card ComfyUI was
+    # started on with --cuda-device; AOS does not start ComfyUI. Blender and other VRAM reservations then prefer
+    # another card, and Ollama never goes there. Empty: AOS does not know, and picks cards by free memory.
+    "pictures": {"tool": "comfyui", "url": "http://127.0.0.1:8189", "gpu": ""},
+    # The UUID of the card Ollama runs on. AOS starts `ollama serve` with CUDA_VISIBLE_DEVICES set to it, and
+    # Ollama sessions reserve VRAM only there. A UUID, not an index, because index order can change. Empty: no pin.
+    "ollama_gpu": "",
 }
 # The built-in providers a saved config has been offered. A saved "providers" replaces the built-in list
 # whole, so a provider added to AOS later is added on load unless its name is here: one the user took out
@@ -1321,6 +1364,32 @@ def _merge(base, over):
     return out
 
 
+CHECK_MARKS = ("fast", "seat_free")
+
+
+def clean_check_marks(marks):
+    """batch_check_marks as stored: command -> the known marks it has, in CHECK_MARKS order; others dropped."""
+    out = {}
+    for cmd, m in (marks.items() if isinstance(marks, dict) else ()):
+        if isinstance(cmd, str) and cmd.strip() and isinstance(m, list):
+            kept = [k for k in CHECK_MARKS if k in m]
+            if kept:
+                out[cmd.strip()] = kept
+    return out
+
+
+def batch_check_order(cfg):
+    """The batch's checks in the order they run: the test command and batch_checks, those marked fast first,
+    each group in its own order. One list for the whole batch and the culprit search alike."""
+    checks = [c.strip() for c in [cfg["test_command"], *cfg["batch_checks"]] if (c or "").strip()]
+    try:
+        marks = cfg["batch_check_marks"] or {}
+    except KeyError:
+        marks = {}
+    fast = [c for c in checks if "fast" in (marks.get(c) or [])]
+    return fast + [c for c in checks if c not in fast]
+
+
 class StaleConfig(ValueError):
     """The settings were changed (by another tab, the optimizer or AOS itself) after the page that is
     saving them loaded them; saving would quietly undo that change, such as a task type added since."""
@@ -1329,7 +1398,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "remote_tests", "batch_checks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "machines", "batch_checks", "batch_check_marks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote", "needs_advice")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd", "consistency_check"), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
@@ -1469,18 +1538,15 @@ def tidy(data):
         dv["screens"] = tidy_routes(dv.get("screens"))
         if dv["command"] and isinstance(ws, dict):
             ws["ports"]["enabled"] = True             # the server gets its own port from the worktree's ports
-    rt = data.get("remote_tests")
-    if isinstance(rt, dict):
-        base = DEFAULTS["remote_tests"]
-        for k in ("host", "identity_file", "folder", "setup_command", "test_command"):
-            rt[k] = rt[k].strip() if isinstance(rt.get(k), str) else base[k]
-        # A host is one word that is not an ssh option, so it can never add options to the ssh command line.
-        if rt["host"].startswith("-") or any(c.isspace() for c in rt["host"]):
-            rt["host"] = ""
-        rt["folder"] = rt["folder"] or base["folder"]
-        rt["enabled"] = bool(rt.get("enabled", False))
-        rt["port"] = _number(rt.get("port"), 22, 1, 65535, int)
-        rt["connect_timeout_s"] = _number(rt.get("connect_timeout_s"), base["connect_timeout_s"], 1, 120, int)
+    rt = data.pop("remote_tests", None)                # the older single test machine: the first machines row
+    if rt is not None and not data.get("machines"):
+        from . import machines as _machines
+        row = _machines.from_remote_tests(rt)
+        if row:
+            data["machines"] = [row]
+    if "machines" in data:
+        from . import machines as _machines
+        data["machines"] = _machines.tidy(data.get("machines"))
     na = data.get("needs_advice")
     if isinstance(na, dict):
         na["enabled"] = na.get("enabled") is True
@@ -1525,6 +1591,8 @@ def tidy(data):
         gr["routes_gate"] = bool(gr.get("routes_gate", base["routes_gate"]))
         gr["web_gates"] = bool(gr.get("web_gates", base["web_gates"]))
         gr["build_gate"] = "end" if gr.get("build_gate") == "end" else "off"
+    if "batch_check_marks" in data:
+        data["batch_check_marks"] = clean_check_marks(data.get("batch_check_marks"))
     lc = data.get("landing_checks")
     if isinstance(lc, dict):
         cmds = lc.get("commands")
@@ -1591,6 +1659,14 @@ def tidy(data):
     un = (data.get("tools") or {}).get("unity")
     if isinstance(un, dict) and "lanes" in un:
         un["lanes"] = _number(un["lanes"], 1, 1, 4, int)
+    if isinstance(un, dict) and "max_instances" in un:
+        un["max_instances"] = _number(un["max_instances"], 3, 1, 16, int)
+    if isinstance(un, dict) and "accelerator" in un:
+        un["accelerator"] = str(un["accelerator"] or "").strip()
+    if isinstance(un, dict) and "gpu_index" in un:
+        idx = un["gpu_index"]
+        un["gpu_index"] = idx if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < 16 else None
+        un["gpu_uuid"] = str(un.get("gpu_uuid") or "").strip() if un["gpu_index"] is not None else ""
     tts = data.get("task_types")
     for name, tt in (tts.items() if isinstance(tts, dict) else []):
         if not isinstance(tt, dict):
@@ -1969,6 +2045,13 @@ class Config:
                 _art_2d_migration(self.data)
             if loaded_version < 36:         # art plan notes ask for a kind: line
                 _kind_note_migration(self.data)
+            if loaded_version < 37:         # unity-scene: new game logic engine-free, with dotnet test
+                tt = self.data["task_types"].get("unity-scene")
+                if isinstance(tt, dict):
+                    if not tt.get("brief"):
+                        tt["brief"] = UNITY_SCENE_BRIEF
+                    if tt.get("plan_notes") == UNITY_SCENE_PLAN_NOTES_V36:
+                        tt["plan_notes"] = UNITY_SCENE_PLAN_NOTES
             self.data["task_types_version"] = DEFAULTS["task_types_version"]
         self.data["task_types"] = normalize_task_types(self.data["task_types"])
         tidy(self.data)

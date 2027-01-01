@@ -465,7 +465,34 @@ def blender_exe():
 BLENDER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_review.py")
 
 
+def _render_elsewhere(args, timeout):
+    """A review render (args: render <mesh> <folder> ...) on a machine that takes blender-render (AOS_MACHINES, set
+    by AOS from its trusted settings; aos/remote.py). True when it ran there; False: render here."""
+    rows = os.environ.get("AOS_MACHINES")
+    if not rows or len(args) < 3 or args[0] != "render":
+        return False
+    import sys
+    try:
+        try:
+            from aos import remote
+        except ImportError:
+            sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from aos import remote
+        rows = json.loads(rows)
+        store = None
+        if os.environ.get("AOS_JOBS_DB"):
+            from aos.store import Store
+            store = Store(os.environ["AOS_JOBS_DB"])
+        return remote.run_render(rows, BLENDER_SCRIPT, args[1], args[2], args[3:], timeout,
+                                 lambda m: print(f"[aos] {m}", file=sys.stderr), store=store)
+    except Exception as e:                       # never worse than today: any trouble renders here
+        print(f"[aos] render machine not used ({e}); rendering here", file=sys.stderr)
+        return False
+
+
 def run_blender(args, timeout=600, exe=None):
+    if _render_elsewhere(args, timeout):
+        return ""
     exe = exe or blender_exe()
     if not exe:
         raise GeomError("Blender was not found: set tools.blender.exe in Settings (or AOS_BLENDER).")

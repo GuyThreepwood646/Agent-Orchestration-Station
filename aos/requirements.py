@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 
-from . import packs, tools
+from . import packs, tools, unity_runs
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_AGE = 60                  # seconds an answer is kept
@@ -110,6 +110,11 @@ def _resolve(req, cfg):
             f["wanted"] = _unity_wanted(cfg)
     elif kind == "module":
         f["python"] = sys.executable
+    elif kind == "accelerator":
+        f["endpoint"] = str(setting(cfg, "tools.unity.accelerator") or "").strip()
+        rel = tools.find_unity_project(cfg.repo) if not setting(cfg, "tools.unity.project_path") \
+            else setting(cfg, "tools.unity.project_path")
+        f["project"] = os.path.join(cfg.repo, rel) if rel is not None else ""
     return f
 
 
@@ -162,6 +167,14 @@ def check(f, cfg):
             return _missing(f"this project needs Unity {wanted}; the editor found ({exe}) is another version. "
                             "Install that version, or choose the editors folder or Unity.exe")
         return _found(exe, wanted if name == "unity" else "")
+    if kind == "accelerator":
+        said = unity_runs.project_setting(f["project"]) if f["project"] else ""
+        if not f["endpoint"]:
+            return _missing("off: no Accelerator address is set (tools.unity.accelerator)." + (" " + said if said else ""))
+        why = unity_runs.reachable(f["endpoint"])
+        if why:
+            return _missing(why + "." + (" " + said if said else ""))
+        return _found(f["endpoint"], reason=said)
     return _missing(f"unknown way to find it: {kind}")
 
 

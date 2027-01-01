@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from . import git_ops, planform, planstages, projectdocs, requirements, tools
+from . import git_ops, planform, planstages, projectdocs, requirements, tools, unity_runs
 from .deadlock import DEP_DONE
 from .hardware import NO_WINDOW
 from .status import IN_FLIGHT, PROGRESSING
@@ -326,6 +326,7 @@ class LaunchMixin:
             exe = self._unity_editor(version)[0]
             cmd = [exe, "-batchmode", "-nographics", "-quit", "-projectPath" if half else "-createProject", project,
                    "-logFile", log]
+            cmd = unity_runs.add_accel(cmd, spec.get("accelerator") or "")
             self.log("tools", "unity: " + " ".join(cmd[1:]))
             with tools.reservation("unity", spec.get("cpu", 4), spec.get("ram_gb", 8), self.repo):
                 p = subprocess.run(cmd, cwd=self.repo, capture_output=True, creationflags=NO_WINDOW,

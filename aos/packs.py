@@ -23,6 +23,7 @@ SOFTWARE = "software"
 #                        {"kind": "browsers"}  a Chromium build under tools.playwright.browsers_path
 #                        {"kind": "service", "url_key": "vgac.url", "path": "/api/health"}  a URL that answers
 #                        {"kind": "tool", "tool": "unity"}  an existing tool of Settings, by its exe
+#                        {"kind": "accelerator"}  tools.unity.accelerator answers, and what the project's settings say
 #   link, command, after the download page, text to copy, and the step after installing
 #   holds                task types (and checks) that wait without it; optional: work goes on without it
 #   install              "playwright" for AOS's own extras: an Install button that asks for the folder first
@@ -159,6 +160,16 @@ PACKS = {
                  holds=["unity-editor", "batch checks that start with unity"],
                  locate=[{"key": "tools.unity.editors_dir", "label": "Editors folder", "kind": "folder"},
                          {"key": "tools.unity.exe", "label": "Unity.exe", "kind": "file"}]),
+            _req("unity-accelerator", "Unity Accelerator",
+                 "A cache of imported assets that Unity lanes, test shards and batch checks share, so each copy of "
+                 "the project does not import everything again. Optional: AOS works without it.",
+                 {"kind": "accelerator"},
+                 link="https://docs.unity.com/en-us/engine/current/manual/assets-and-media/importing-caching-assets/unity-accelerator",
+                 after="Install and start the Accelerator, put its address (host:port, port 10080 by default) here, "
+                       "then press Check again. Turn on Cache Import Results in the project's Editor settings too: "
+                       "from Unity 6.5 a new project has it off.",
+                 optional=True,
+                 locate=[{"key": "tools.unity.accelerator", "label": "Accelerator address", "kind": "text"}]),
         ],
     },
     "game-3d": {

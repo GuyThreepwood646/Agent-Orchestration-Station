@@ -21,6 +21,7 @@ from . import canmeet, judgements, playtalk, rounds
 from . import drift
 from . import optdata
 from . import modelreview, wizardapi
+from .lookstage import ART_STYLES
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -33,6 +34,7 @@ STATIC = os.path.join(os.path.dirname(__file__), "static")
 _JS, _CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
 STATIC_FILES = {"wizard.js": _JS, "wizard.css": _CSS, "modelreview.js": _JS, "modelreview.css": _CSS, "modelstage.js": _JS,
                 "lookboard.js": _JS, "lookboard.css": _CSS}
+STATIC_FILES.update({f"stylepics/{s['id']}.webp": "image/webp" for s in ART_STYLES})     # the art style examples
 # three.js for the 3D review tab: GLTFLoader, OrbitControls and what they import (THIRD-PARTY-NOTICES.md).
 STATIC_FILES.update({f"vendor/three/{n}": _JS for n in (
     "build/three.module.js", "build/three.core.js", "examples/jsm/controls/OrbitControls.js",
@@ -697,7 +699,12 @@ def make_handler(app, port, phone=None, address=""):
                 m = re.match(r"^/api/services/(\w+)/(start|stop)$", p)
                 if m:
                     svc = app.services
-                    result = svc.start(m.group(1)) if m.group(2) == "start" else svc.stop(m.group(1))
+                    if m.group(2) == "start":
+                        # The open project's ollama_gpu setting pins Ollama to its card.
+                        eng = app.get(q["repo"]) if q.get("repo") else None
+                        result = svc.start(m.group(1), gpu=eng.cfg["ollama_gpu"] if eng else "")
+                    else:
+                        result = svc.stop(m.group(1))
                     app.models.cache.pop(m.group(1), None)      # list its models afresh
                     return self._send(200, {"result": result})
                 if p == "/api/jira":
@@ -785,13 +792,19 @@ def make_handler(app, port, phone=None, address=""):
                         return self._send(200, {"ok": False})
                     fn()
                     return self._send(200, {"ok": True})
-                if p == "/api/remote/check":
-                    # The form's values, cleaned like a save would clean them, so a check can come before saving.
-                    from . import config, remote
-                    d = config._merge(config.DEFAULTS, {"remote_tests": b if isinstance(b, dict) else {}})
-                    config.tidy(d)
-                    ok, msg = remote.check(d["remote_tests"])
-                    return self._send(200, {"ok": ok, "message": msg})
+                if p in ("/api/machines/check", "/api/remote/check"):
+                    # Settings > Machines > Add machine (and Check again): the form's row, cleaned like a save
+                    # would clean it, so a check can come before saving. Every step with its fix, and the
+                    # hardware record the page stores with the machine.
+                    from . import remote
+                    return self._send(200, remote.check(b if isinstance(b, dict) else {}))
+                if p == "/api/machines/wake":
+                    from . import machines
+                    rows = machines.tidy([b if isinstance(b, dict) else {}])
+                    if not rows or not machines.wakeable(rows[0]):
+                        return self._send(200, {"ok": False, "message": "cannot be woken: no MAC address set"})
+                    sent = machines.wake(rows[0])
+                    return self._send(200, {"ok": sent, "message": "wake packet sent" if sent else "could not send"})
                 if p == "/api/screens":
                     eng.screens_act(b.get("act"), b.get("name", ""))
                     return self._send(200, {"ok": True})

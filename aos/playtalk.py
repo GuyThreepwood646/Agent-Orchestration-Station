@@ -617,6 +617,8 @@ def ask_model(eng, text, cwd):
         shutil.rmtree(tmp, ignore_errors=True)
     with open(log_path, encoding="utf-8", errors="replace") as fh:
         out = fh.read()
+    if eng._guard_missed(sid, pname, out):
+        raise RuntimeError(eng.auth_blocked(pname))
     eng._record_usage(sid, out)
     reply, _ = providers.parse_output(out.partition("\n\n")[2])
     ok = code == 0 and (reply or "").strip() and not providers.api_error(out)

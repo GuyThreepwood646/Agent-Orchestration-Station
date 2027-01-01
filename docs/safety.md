@@ -163,11 +163,16 @@ written back. Setup and what the planner gets are in [Jira tickets](configuratio
 
 Every session runs `aos/guard.py` as a hook, so it keeps to its role whichever CLI runs it:
 
-- Claude Code: passed with `--settings` (PreToolUse, PreCompact, and SessionStart after compaction).
+- Claude Code: passed with `--settings` (PreToolUse, PreCompact and SessionStart).
 - Antigravity: a plugin written to `<worktree>/.agents/plugins/aos-guard` (PreToolUse, and
   PreInvocation to restate the role once per turn). It is git-ignored and never committed.
 - Ollama runs no tools; its file blocks pass the same protected-path check.
 - ChatGPT (Codex) is the exception: no guard hook, only Codex's own sandbox (see [Providers](configuration.md#providers)).
+
+AOS does not take for granted that Claude Code runs these hooks. Bare mode (which Anthropic says will become the
+default for `claude -p`) and `disableAllHooks` run none. A session whose SessionStart hook has not run is stopped
+when it uses a tool or has run for two minutes, and failed if it ends that way. No attempt is counted, nothing more
+starts on that provider, and Needs you offers Try again or Keep waiting.
 
 The guard refuses git commands that are the coordinator's job (commit, push, reset, checkout, stash,
 rebase, merge, branch -D ...), writes outside the session's worktree, writes to protected paths

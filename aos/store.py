@@ -158,6 +158,14 @@ CREATE TABLE IF NOT EXISTS feedback (
   message TEXT NOT NULL, kind TEXT NOT NULL, items TEXT NOT NULL DEFAULT '[]', epic TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL DEFAULT '', dropped TEXT NOT NULL DEFAULT '', landed TEXT NOT NULL DEFAULT ''
 );
+-- One row per job sent to another machine (aos/remote.py, aos/machines.py). kind: test or blender-render. state:
+-- running, then done, failed, timeout or failed_start; gave_up when AOS stopped waiting and ran it here (a result
+-- that comes after that is dropped, and note says so). deadline: when AOS gives up waiting.
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, item_id INTEGER, batch_id INTEGER,
+  commit_sha TEXT NOT NULL DEFAULT '', machine TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, created REAL NOT NULL,
+  started REAL, ended REAL, deadline REAL, exit_code INTEGER, note TEXT NOT NULL DEFAULT ''
+);
 """
 
 # Lookups the dashboard and scheduler run on every poll; without these each one scans the whole table.
@@ -171,6 +179,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_item_status_item ON item_status(item_id)",
     "CREATE INDEX IF NOT EXISTS idx_request_changes_root ON request_changes(root_id)",
     "CREATE INDEX IF NOT EXISTS idx_item_waits_item ON item_waits(item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state)",
 ]
 
 JSON_FIELDS = {"files", "depends_on", "touched", "violations", "items", "merged", "failed", "vgac_files", "task_types", "depends_on_external", "corrects", "open_point", "limits", "settled_by"}
@@ -428,9 +437,10 @@ class Store:
         with self.lock:
             return [self._row(r) for r in self.db.execute(sql, args).fetchall()]
 
-    def note_wait(self, item_id, code, detail):
+    def note_wait(self, item_id, code, detail, ts=None):
         """Record why a queued item waits, as a code (see item_waits). A row is written only when the code differs
-        from the last one recorded; that one is read from the table the first time an item is seen, then kept here."""
+        from the last one recorded; that one is read from the table the first time an item is seen, then kept here.
+        ts: when the wait began, if not now (a restart's lost time is recorded from the old attempt's start)."""
         with self.lock:
             last = self._wait_codes.get(item_id)
             if last is None:
@@ -439,7 +449,7 @@ class Store:
                 last = r[0] if r else ""
             if last != code:
                 self.db.execute("INSERT INTO item_waits (item_id, ts, reason_code, detail) VALUES (?,?,?,?)",
-                                (item_id, time.time(), code, detail))
+                                (item_id, time.time() if ts is None else ts, code, detail))
                 self.db.commit()
             self._wait_codes[item_id] = code
 
@@ -462,3 +472,40 @@ class Store:
         with self.lock:
             self.db.execute("DELETE FROM kv WHERE k=?", (k,))
             self.db.commit()
+
+    # ------------------------------------------------------------------ jobs on other machines (aos/remote.py)
+    def job_start(self, kind, machine, commit="", deadline=None, item_id=None, batch_id=None):
+        now = time.time()
+        with self.lock:
+            cur = self.db.execute("INSERT INTO jobs (kind, item_id, batch_id, commit_sha, machine, state, created, "
+                                  "started, deadline) VALUES (?,?,?,?,?,'running',?,?,?)",
+                                  (kind, item_id, batch_id, commit or "", machine, now, now, deadline))
+            self.db.commit()
+            return cur.lastrowid
+
+    def job_finish(self, jid, state, exit_code=None, note=""):
+        """Record a job's result. False when AOS had already given up on it: the result is dropped (and noted)."""
+        with self.lock:
+            n = self.db.execute("UPDATE jobs SET state=?, exit_code=?, note=?, ended=? WHERE id=? AND state='running'",
+                                (state, exit_code if isinstance(exit_code, int) else None, (note or "")[:500],
+                                 time.time(), jid)).rowcount
+            if not n:
+                self.db.execute("UPDATE jobs SET note=substr(note || ' | late result dropped: ' || ?, 1, 1000) "
+                                "WHERE id=?", (f"{state} {exit_code}", jid))
+            self.db.commit()
+            return n == 1
+
+    def job_give_up(self, jid, why):
+        with self.lock:
+            n = self.db.execute("UPDATE jobs SET state='gave_up', note=?, ended=? WHERE id=? AND state='running'",
+                                (why[:500], time.time(), jid)).rowcount
+            self.db.commit()
+            return n == 1
+
+    def jobs_running(self, now=None):
+        """machine name -> jobs running there now (rows past their deadline do not count: AOS stopped waiting)."""
+        now = now or time.time()
+        with self.lock:
+            rows = self.db.execute("SELECT machine, COUNT(*) FROM jobs WHERE state='running' AND "
+                                   "(deadline IS NULL OR deadline > ?) GROUP BY machine", (now,)).fetchall()
+        return {r[0]: r[1] for r in rows}

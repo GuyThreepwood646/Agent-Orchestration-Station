@@ -39,36 +39,62 @@ HELD = ("refs", "styles")               # the steps before any picture is drawn
 ART_STYLES = (
     {"id": "painted", "name": "Painted", "vgac": "painted",
      "about": "Hand-painted textures and soft brush light. Warm, storybook, rich in colour.",
-     "words": "hand-painted stylised 3D, visible brush texture, soft painterly light"},
+     "words": "painterly game graphics that look like a living oil painting, thick visible brush strokes and dabs of "
+              "paint on every surface, soft lost edges, glowing painterly light"},
     {"id": "cel", "name": "Cel shaded", "vgac": "cel",
      "about": "Flat bands of colour with dark outlines, like a cartoon that moves.",
-     "words": "cel-shaded 3D, flat colour bands, crisp dark outlines"},
+     "words": "cel-shaded anime game graphics, every surface two or three perfectly flat tones split by hard sharp edges, "
+              "thick clean black ink outlines, vivid colour"},
     {"id": "lowpoly_flat", "name": "Low poly", "vgac": "lowpoly_flat",
      "about": "Few large faces and flat colours, no texture. Clean and quick to read.",
-     "words": "low-poly 3D, large flat facets, flat colours, no texture"},
+     "words": "low-poly 3D game graphics, few large flat triangle facets, one solid colour per facet, crisp clean light"},
     {"id": "retro64", "name": "Retro 3D", "vgac": "retro64",
      "about": "Chunky late-1990s console 3D with small, blurry textures.",
-     "words": "retro late-1990s console 3D, chunky low-poly shapes, small low-resolution textures"},
+     "words": "late-1990s 64-bit console 3D game graphics, rounded low-polygon characters with faceted round heads, "
+              "smooth vertex-lit shading, soft blurry low-resolution textures, short draw distance with pale fog"},
     {"id": "realistic_pbr", "name": "Realistic", "vgac": "realistic_pbr",
      "about": "Real-world materials and light. The most work to keep consistent.",
-     "words": "realistic 3D, physically based materials, natural light"},
+     "words": "modern photorealistic 3D game graphics, physically based materials, natural sunlight, atmospheric haze"},
     {"id": "clay", "name": "Clay", "vgac": "clay",
      "about": "Soft rounded forms with a matte handmade surface, like stop-motion.",
-     "words": "claymation look, soft rounded forms, matte handmade clay surface"},
+     "words": "claymation game graphics, hand-sculpted plasticine with deep thumbprints and tool cuts, bold saturated "
+              "colours, bright even game lighting, everything in sharp focus"},
     {"id": "pixel", "name": "Pixel art", "vgac": "retro64", "added": True,
      "about": "Square pixels, a small fixed palette and crisp edges. For 2D or sprite-like games.",
-     "words": "pixel art, crisp square pixels, small fixed palette, no anti-aliasing"},
+     "words": "16-bit pixel art game graphics, large crisp square pixels on one grid, small fixed palette, sprites and "
+              "tiles"},
     {"id": "voxel", "name": "Voxel", "vgac": "lowpoly_flat", "added": True,
      "about": "Everything built from small cubes. Blocky, toy-like, easy to build and change.",
-     "words": "voxel art, everything built from small cubes, flat colours"},
+     "words": "voxel game graphics, everything built from small visible cubes, flat colours"},
     {"id": "ink", "name": "Hand-drawn ink", "vgac": "cel", "added": True,
      "about": "Line art with ink and a watercolour wash, like a sketchbook come to life.",
-     "words": "hand-drawn ink line art, watercolour wash, sketchbook paper feel"},
+     "words": "hand-drawn game graphics, black ink pen line art with cross-hatching and loose watercolour washes, the "
+              "artwork bleeding off all four edges of the screen"},
     {"id": "silhouette", "name": "Silhouette", "vgac": "cel", "added": True,
      "about": "Dark shapes against bright, simple backgrounds. Moody, few colours, strong outlines.",
-     "words": "silhouette style, dark solid shapes against a bright simple backdrop, very few colours"},
+     "words": "silhouette game graphics, solid black shapes with crisp outlines and a thin golden rim light against "
+              "a huge glowing sunset sky, pale mist behind the things that matter"},
 )
 STYLE = {s["id"]: s for s in ART_STYLES}
+# The pictures a direction's playable character appears in; its one description ("character") goes into each.
+WITH_CHARACTER = ("hero", "building", "game_view", "creature", "wide_scene", "menu")
+# What makes each picture of a direction look like it comes from the game, said in front of the coach's words. A
+# picture model draws what is named, so these say what is there and never what to leave out.
+FRAMING = {
+    "hero": "In-game screenshot of the playable character during play: full body, seen by the third-person game camera "
+            "from behind and a little to one side, standing on the ground of a level with scenery all around.",
+    "prop": "In-game screenshot of one object as it appears in play: it rests on the ground in its place in a level, "
+            "lit by the level's light with a soft pickup glow, seen from the game camera, level scenery around it.",
+    "building": "In-game screenshot of a level piece the player walks up to: a path leads to it through the level, and "
+                "the small playable character stands at its entrance to show its scale.",
+    "game_view": "Gameplay screenshot from the game camera: the playable character on a path with an enemy ahead and "
+                 "pickups to collect, a simple game interface with health icons in the top left corner and a coin "
+                 "icon in the top right corner.",
+    "creature": "In-game screenshot of a creature met during play, facing the playable character in its level.",
+    "wide_scene": "In-game view across a whole level the player will travel, with the way through it and its landmarks "
+                  "in the distance.",
+    "menu": "Title menu screen of a video game, laid over a view of its game world.",
+}
 # The guided steps as the board names them, each with the board steps it covers (the page's LB_GUIDE).
 GUIDE = (("References", ("refs",)), ("Art style", ("styles",)), ("Directions", ("words", "choose")),
          ("Refine", ("refine",)), ("Style test", ("test",)), ("Open questions", ("questions",)), ("Lock", ("lock",)))
@@ -150,6 +176,36 @@ def _styles_text(ids):
                      for i in ids)
 
 
+def _lines(text):
+    """A note as typed, its line breaks kept, its spacing tidied."""
+    return "\n".join(" ".join(x.split()) for x in str(text or "").splitlines()).strip()[:NOTE_MAX]
+
+
+def _basis(board):
+    """What directions are drawn from: the owner's art styles and reference pictures with their own words."""
+    return {"styles": sorted((board.get("styles") or {}).get("picked") or []),
+            "refs": sorted([r["id"], r.get("take", ""), r.get("ignore", ""), r.get("style", "") if r.get("edited") else ""]
+                           for r in board.get("refs") or [])}
+
+
+def _stale(board):
+    """Whether the directions were drawn before the references or styles changed."""
+    return bool(board["directions"]) and board.get("basis", _basis(board)) != _basis(board)
+
+
+def _retire(board):
+    """Take the directions and the style test off the board before a redraw. Their pictures become the earlier
+    versions of whatever is drawn in their place."""
+    earlier = board.setdefault("earlier", {})
+    for key, slots in [*((k, d["pics"]) for k, d in board["directions"].items()), ("test", board["test"])]:
+        for subject, slot in slots.items():
+            earlier.setdefault(key, {})[subject] = slot["ids"]
+    board["cut"] = max((i for slots in earlier.values() for ids in slots.values() for i in ids), default=0)
+    board["flags"] = [f for f in board["flags"] if not f.startswith("direction ")]
+    board["directions"], board["test"] = {}, {}
+    board.pop("short", None)
+
+
 def _dir(board, key):
     return board["directions"].setdefault(key, {"title": "", "record": {}, "pics": {}, "critique": None})
 
@@ -167,6 +223,8 @@ class LookMixin(VgacLockMixin):
         def change(w):
             st = w["stages"].setdefault(STAGE, {"status": "todo"})
             board = st.get("board") or new_board()
+            if board["directions"]:                       # a board from before this was recorded
+                board.setdefault("basis", _basis(board))
             out = fn(board)
             st["board"] = board
             return out
@@ -229,6 +287,8 @@ class LookMixin(VgacLockMixin):
             board["flags"] = [f for f in board["flags"] if not f.startswith(f"direction {key}: ")]   # checked afresh
             _say(board, *[f"direction {key}: {p}" for p in
                           stylerecord.check({**board["record"], **own["record"]}, final=False)[0]])
+        if board["directions"]:
+            board.setdefault("basis", _basis(board))
         offered = said.get("styles")
         if isinstance(offered, list) and (board.get("styles") or {}).get("for_me"):
             ids = [str(x) for x in offered if str(x) in STYLE][:STYLES_MAX]
@@ -243,6 +303,7 @@ class LookMixin(VgacLockMixin):
             _say(board, "the Quick plan draws no pictures; the picture requests were dropped")
         else:
             board["pending"] += wanted
+            board["pending"].sort(key=lambda p: p.get("subject") != "hero")     # each direction's hero shows first
         if board["directions"] and board["step"] == "words":
             _go(board, "choose")
         if w.get("depth") == "quick" and len(board["directions"]) == 1:
@@ -312,6 +373,11 @@ class LookMixin(VgacLockMixin):
         if status != "open":
             return out
         lines = out["lines"]
+        if _stale(board):
+            out["see"] = True
+            lines.append("Your turn: the references or art styles changed, so the directions are out of date. "
+                         "Redraw them on the board.")
+            return out
         rows = {r["id"]: r for r in pictures.rows(self, STAGE)}
         slots = [s for d in board["directions"].values() for s in d["pics"].values()] + list(board["test"].values())
         now = [rows[s["current"]] for s in slots if s["current"] in rows]
@@ -393,6 +459,10 @@ class LookMixin(VgacLockMixin):
             style = _style_of(board, of)
             if style and style["words"].lower() not in said["prefix"].lower():
                 said["prefix"] = style["words"] + (", " + said["prefix"] if said["prefix"] else "")
+            said["prefix"] = " ".join(x for x in (said["prefix"], FRAMING[subject]) if x)
+            character = " ".join(str(record.get("character") or "").split()).rstrip(". ")
+            if character and subject in WITH_CHARACTER:
+                said["prefix"] += f" The playable character, the same in every picture: {character}."
             flags = pictures.check(subject, prompt)
             try:
                 row = pictures.add(self, STAGE, {"subject": subject, "prompt": prompt, "seed": SEEDS[subject],
@@ -410,7 +480,8 @@ class LookMixin(VgacLockMixin):
                 _say(board, f"a picture request for {key} {subject} was dropped: {why}")
                 return
             pics = board["test"] if test else board["directions"][of]["pics"]
-            slot = pics.setdefault(subject, {"ids": [], "current": 0})
+            before = (board.get("earlier") or {}).get(key, {}).get(subject, [])
+            slot = pics.setdefault(subject, {"ids": list(before), "current": 0})
             slot["ids"].append(row["id"])
             slot["current"] = row["id"]
             _say(board, *[f"{key} {subject}: {f}" for f in flags])
@@ -455,7 +526,9 @@ class LookMixin(VgacLockMixin):
             self._look_put(self.plan_home, rel, got[0])
             out.append(f"- {rel}: take {ref['take'] or 'not said'}; ignore {ref['ignore'] or 'not said'}")
             out += refstyle.lines(ref)
-        return "\n".join(["The owner's reference pictures; read them:", *out]) + "\n\n" if out else ""
+        if out:
+            return "\n".join(["The owner's reference pictures, all they have now; read them:", *out]) + "\n\n"
+        return "The owner has no reference pictures now; use no earlier ones.\n\n" if board.get("earlier") else ""
 
     # ---------------------------------------------------------------- the critic
     def _look_done_pics(self, slots, subjects):
@@ -602,9 +675,10 @@ class LookMixin(VgacLockMixin):
                 row = rows.get(slot["current"]) or {}
                 out[subject] = {"id": slot["current"], "status": row.get("status", ""), "flags": row.get("flags", []),
                                 "note": row.get("note", ""), "error": row.get("error", ""),
-                                "made_by": row.get("made_by"), "prompt": row.get("prompt", ""),
+                                "made_by": row.get("made_by"), "tool": row.get("tool", ""), "prompt": row.get("prompt", ""),
                                 "old_palette": bool(row) and row.get("tool") != "upload" and slot["current"] <= palette_at,
-                                "versions": [{"id": i, "change": board["changes"].get(str(i), "")}
+                                "versions": [{"id": i, "change": board["changes"].get(str(i))
+                                              or ("Before the redraw" if i <= board.get("cut", 0) else "")}
                                              for i in slot["ids"]]}
             return out
 
@@ -616,9 +690,9 @@ class LookMixin(VgacLockMixin):
             return [x for x in warned if "too close in brightness" in x]
 
         chosen_at = (board["directions"].get(board["chosen"]) or {}).get("palette_at", 0)
-        return {**self._look_guide(board, rows),
+        return {**self._look_guide(board),
                 "quick": w.get("depth") == "quick", "busy": self.planner_busy(), "refs": board.get("refs") or [],
-                "camera_changes": self._look_camera_changes(board),
+                "camera_changes": self._look_camera_changes(board), "stale": _stale(board),
                 "step": board["step"], "status": (w["stages"].get(STAGE) or {}).get("status", "todo"),
                 "record": board["record"], "named": board["named"], "chosen": board["chosen"],
                 "proposal": board["proposal"], "flags": board["flags"], "waiting": len(board["pending"]),
@@ -628,17 +702,9 @@ class LookMixin(VgacLockMixin):
                                    "pictures": shown(d["pics"], d.get("palette_at", 0)), "contrast": contrast(k),
                                    "from": d.get("from")} for k, d in board["directions"].items()}}
 
-    def _look_guide(self, board, rows):
-        """What the guided steps need: the art styles to pick from, each with a picture of it drawn here before if
-        there is one, the owner's choice, the furthest step reached, and the coach's last message."""
-        examples = {}
-        for d in board["directions"].values():
-            slot = (d["pics"].get("hero") or {})
-            if (rows.get(slot.get("current")) or {}).get("status") != "done":
-                continue
-            own = d.get("art_style") or next((s["id"] for s in ART_STYLES
-                                              if s["vgac"] == d["record"].get("vgac_look") and not s.get("added")), "")
-            examples.setdefault(own, slot["current"])
+    def _look_guide(self, board):
+        """What the guided steps need: the art styles to pick from, the owner's choice, the furthest step reached, and
+        the coach's last message."""
         last = self.store.query("SELECT text, tail, ts FROM plan_turns WHERE stage=? AND who='coach' "
                                 "ORDER BY id DESC LIMIT 1", (STAGE,))
         coach = None
@@ -649,8 +715,8 @@ class LookMixin(VgacLockMixin):
                 ask = None
             coach = {"text": str(last[0]["text"])[:3000], "ask": ask if isinstance(ask, dict) else None,
                      "fresh": (last[0]["ts"] or 0) >= (board.get("since") or float("inf"))}
-        return {"catalogue": [dict({k: s[k] for k in ("id", "name", "about", "vgac")}, added=bool(s.get("added")),
-                                   example=examples.get(s["id"], 0)) for s in ART_STYLES],
+        return {"catalogue": [dict({k: s[k] for k in ("id", "name", "about", "vgac")}, added=bool(s.get("added")))
+                              for s in ART_STYLES],
                 "styles": board.get("styles") or {"picked": []}, "reached": STEPS[_reached(board)],
                 "coach": coach, "untold": bool(board.get("untold"))}
 
@@ -823,7 +889,7 @@ class LookMixin(VgacLockMixin):
         if b.get("keep"):
             if not board["directions"]:
                 raise ValueError("there are no directions yet; pick the styles to draw them in")
-            self._look_change(lambda board: _go(board, "choose"))
+            self._look_change(lambda board: (_go(board, "choose"), board.update(basis=_basis(board))))
             return {"ok": True, "step": "choose", "said": "Kept the directions you have."}
         if self.planner_busy():
             raise ValueError("the coach is still working; wait for it, or stop it")
@@ -852,7 +918,9 @@ class LookMixin(VgacLockMixin):
                 + " If you still need answers to your words questions, ask them first, one at a time.")
 
         def choose(board):
+            _retire(board)
             board["styles"] = {"picked": pick}
+            board["basis"] = _basis(board)
             board["pending"], board["proposal"], board["chosen"] = [], None, ""
             board["reached"] = "words"
             _go(board, "words")
@@ -955,7 +1023,7 @@ class LookMixin(VgacLockMixin):
             board["test"], board["proposal"] = {}, None
         self._look_change(start)
         done = [board["changes"][str(i)] for s in board["directions"][key]["pics"].values() for i in s["ids"]
-                if str(i) in board["changes"] and i <= s["current"]]
+                if str(i) in board["changes"] and board.get("cut", 0) < i <= s["current"]]
         sid = self.planner_send(STAGE, f"Style test of direction {key}: write one picture request for each of "
                                        f"{', '.join(SEVEN)}, with \"direction\": \"test\"." + (
                                            f" First fold these accepted changes into directions.{key}: "
@@ -972,7 +1040,7 @@ class LookMixin(VgacLockMixin):
     def _look_act_reference(self, w, board, b):
         """Add a reference picture ("data", base64), change its notes, or take it off the board ("remove")."""
         rid = b.get("picture")
-        notes = {k: " ".join(str(b.get(k) or "").split())[:NOTE_MAX] for k in ("take", "ignore")}
+        notes = {k: _lines(b.get(k)) for k in ("take", "ignore")}
         if rid:
             if not any(r["id"] == rid for r in board.get("refs") or []):
                 raise ValueError("that is not a reference picture")
@@ -999,7 +1067,7 @@ class LookMixin(VgacLockMixin):
     def _look_act_style(self, w, board, b):
         """Keep the owner's words for a reference picture; VGAC's never write over them. Take and ignore notes sent
         with them are kept too, so saving the words never loses notes typed beside them."""
-        notes = {k: " ".join(str(b[k] or "").split())[:NOTE_MAX] for k in ("take", "ignore") if k in b}
+        notes = {k: _lines(b[k]) for k in ("take", "ignore") if k in b}
 
         def save(board):
             refstyle.save_style(board, b.get("picture"), b.get("style"))
@@ -1067,6 +1135,9 @@ class LookMixin(VgacLockMixin):
         commit with the stage's documents: {path: text or bytes}. ValueError says why it cannot lock."""
         board, quick = self.look_board(w), w.get("depth") == "quick"
         key = board["chosen"]
+        if _stale(board):
+            raise ValueError("The look cannot be locked: the references or art styles changed after the directions "
+                             "were drawn. Redraw them, or keep them, on the board.")
         if not key:
             raise ValueError("The look cannot be locked: choose a direction first.")
         pics = {}

@@ -539,7 +539,16 @@ class Services:
                              "installed": bool(_which(prov["service"]["start"][0]))}
         return out
 
-    def start(self, name):
+    @staticmethod
+    def start_env(name, gpu=""):
+        """The environment a service starts with. gpu: the card UUID Ollama is pinned to (the ollama_gpu
+        setting); it alone is then visible to `ollama serve`, so its models load only there."""
+        env = dict(os.environ)
+        if name == "ollama" and str(gpu or "").strip():
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu).strip()
+        return env
+
+    def start(self, name, gpu=""):
         spec = self._spec(name)
         if not spec:
             raise ValueError(f"{name} has no service to start")
@@ -549,7 +558,8 @@ class Services:
         if not exe:
             raise ValueError(f"'{spec['start'][0]}' is not installed or not on PATH")
         self.procs[name] = subprocess.Popen([exe, *spec["start"][1:]], stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                                            stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                                            env=self.start_env(name, gpu))
         for _ in range(20):
             time.sleep(0.5)
             if self.running(name, max_age=0):

@@ -7,7 +7,7 @@
 
 const LB = {open: false, repo: "", data: null, error: "", timer: null, images: new Map(), take: {}, draft: {}, styles: {},
             checked: {}, edit: "", result: null, lockError: "", big: null, at: 0, width: 0, said: {}, scrollY: 0, loading: false, again: false,
-            picks: null, picksKey: "", told: "", asks: {}, more: {}, combining: false, notes: {}, prop: {}};
+            picks: null, picksKey: "", sending: "", told: "", asks: {}, more: {}, combining: false, notes: {}, prop: {}};
 const LB_PARTS = [["palette", "Palette"], ["shapes", "Shapes"], ["lighting", "Light"], ["detail", "Detail"]];
 const LB_FOUR = ["hero", "prop", "building", "game_view"];
 const LB_SEVEN = [...LB_FOUR, "creature", "wide_scene", "menu"];
@@ -54,6 +54,63 @@ const lbColours = k => {
 const lbHex = h => /^#[0-9a-f]{6}$/i.test(h || "") ? h : "#000000";
 const lbDoneFour = k => LB_FOUR.every(s => ((LB.data.directions[k] || {pictures: {}}).pictures[s] || {}).status === "done");
 
+// Directions drawn before the references or styles changed, or before the styles now selected.
+function lbStale(d) {
+  if (!Object.keys(d.directions).length || d.status === "approved") return false;
+  const saved = (d.styles || {}).picked || [];
+  return !!d.stale || (!!LB.picks && LB.picks.slice().sort().join() !== saved.slice().sort().join());
+}
+const lbRedraw = d => {
+  const none = !(LB.picks || []).length;
+  return none ? lbBtn("Pick a style to redraw", "back", {step: "styles"}, true, lbHere(d) === "styles")
+    : lbBtn("Redraw with these changes", "pick", {}, true, !lbCanAct(d) || d.busy || !!LB.sending);
+};
+
+/* ---- the working state ---- */
+const LB_SENDING = {pick: "Sending your styles to the coach", forme: "Asking the coach to pick styles",
+  say: "Sending your words to the coach", answer: "Sending your answer to the coach", combine: "Asking the coach to combine them",
+  test: "Asking the coach for the style test", accept: "Sending the change to the picture tool",
+  redraw: "Sending to the picture tool", redrawall: "Sending to the picture tool", retry: "Sending to the picture tool",
+  lock: "Locking the look"};
+
+// A picture AOS's picture tool has still to make (one the owner uploads is not).
+const lbComing = p => p.tool !== "upload" && (p.status === "pending" || p.status === "drawing");
+// The picture on the card now, else the next in the queue: {name, running}.
+function lbNext(d) {
+  const all = [...Object.entries(d.directions).flatMap(([k, x]) => Object.entries(x.pictures).map(([s, p]) => ({p, of: `take ${k.toUpperCase()}`, s}))),
+    ...Object.entries(d.test || {}).map(([s, p]) => ({p, of: "the style test", s}))].filter(x => lbComing(x.p)).sort((a, b) => a.p.id - b.p.id);
+  const now = all.find(x => x.p.status === "drawing" && !String(x.p.note).startsWith("Queued"));
+  const at = now || all[0];
+  return at ? {name: `${at.of}: the ${(LB_SUBJECT[at.s] || at.s).toLowerCase()}`, running: !!now} : null;
+}
+// How far the current pictures are: {done, of, coming, failed, why}.
+function lbCount(d) {
+  const pics = lbStale(d) ? [] : [...Object.values(d.directions).flatMap(x => Object.values(x.pictures)), ...Object.values(d.test || {})]
+    .filter(p => p.tool !== "upload");
+  const held = d.step === "refs" || d.step === "styles" || lbStale(d) ? 0 : d.waiting;
+  const going = pics.filter(lbComing);
+  return {done: pics.filter(p => p.status === "done").length, of: pics.length + held, coming: going.length + held,
+    failed: pics.filter(p => p.status === "failed").length,
+    why: going.map(p => p.note).find(n => String(n).startsWith("Queued"))
+      || (going.length && going.every(p => p.status === "pending") ? going[0].note : "")};
+}
+
+// What is being sent, written or drawn, above the step's content.
+function lbWorkHtml(d) {
+  if (d.status === "approved") return "";
+  const {done, of, coming, failed, why} = lbCount(d);
+  const drawing = coming > 0, next = drawing ? lbNext(d) : null;
+  if (!LB.sending && !d.busy && !drawing) return "";
+  const title = LB.sending || (drawing ? (next ? `${next.running ? "Drawing" : "Waiting to draw"} ${next.name}, ` : "Drawing your pictures: ") + `${done} of ${of} done`
+    : Object.keys(d.directions).length ? "The coach or the critic is working"
+      : lbHere(d) === "directions" ? "The coach is writing the directions. Pictures follow." : "The coach is working");
+  const more = [drawing && LB.sending ? `${done} of ${of} pictures done.` : "", drawing && d.busy ? "The coach is also working." : "",
+    drawing && why ? why + "." : "", drawing && failed ? `${failed} failed.` : "",
+    "This can take a few minutes. Wait here or keep going; the board updates by itself."].filter(Boolean).join(" ");
+  return `<div class="lbWork" role="status"><span class="lbSpin" aria-hidden="true"></span><div><b>${esc(title)}</b>`
+    + `<span>${esc(more)}</span>${drawing ? `<progress max="${of}" value="${done}"></progress>` : ""}</div></div>`;
+}
+
 /* ---- pictures ---- */
 function lbPicture(where, subject, p, label) {
   if (!p) return `<figure class="lbPic"><div class="lbEmpty">Not asked for</div><figcaption>${esc(label)}</figcaption></figure>`;
@@ -90,10 +147,11 @@ function lbHydrate() {
 
 /* ---- the parts of the page ---- */
 function lbNoticesHtml(d) {
-  const out = [];
+  const out = [lbWorkHtml(d)];
   if (!d.catalogue) out.push(`<div class="lbNote warn" role="alert">AOS is still running its earlier Look board. Restart AOS to use these steps; until then some buttons are refused.</div>`);
-  if (d.busy) out.push(`<div class="lbNote" role="status">The coach or the critic is working. The board updates by itself.</div>`);
-  if (d.waiting) out.push(`<div class="lbNote">${d.waiting} picture request(s) from the coach are still to be sent.</div>`);
+  if (lbStale(d) && !LB.sending) out.push(`<div class="lbNote warn lbStaleNote" role="alert"><div><b>These directions are out of date</b>`
+    + `<span>The references or art styles changed after they were drawn. Redraw to get directions from what you have now; the old pictures are kept as earlier versions.</span></div>`
+    + lbBtn("Keep these anyway", "keep", {}, false, !lbCanAct(d)) + `</div>`);
   if (d.camera_changes.length) out.push(`<div class="lbNote warn"><b>Camera or player size changed since your first answer</b><ul>`
     + d.camera_changes.map(c => `<li>${esc(c.what.replace(/_/g, " "))}: was ${esc(c.was)}, now ${esc(c.now === undefined || c.now === null ? "not set" : c.now)}${c.direction ? ` (direction ${esc(c.direction.toUpperCase())})` : ""}</li>`).join("")
     + `</ul></div>`);
@@ -129,6 +187,7 @@ function lbProgressHtml(d) {
 function lbComplete(d, id) {
   const reached = Math.max(LB_ORDER.indexOf(d.reached || d.step), LB_ORDER.indexOf(d.step));
   const test = Object.values(d.test || {});
+  if (lbStale(d) && ["directions", "refine", "test", "lock"].includes(id)) return false;
   return {refs: reached > 0, styles: ((d.styles || {}).picked || []).length > 0 || Object.keys(d.directions).length > 0,
           directions: !!d.chosen, refine: test.length > 0, test: test.length === LB_SEVEN.length && test.every(p => p.status === "done"),
           questions: !lbOpenAsks(d).length, lock: d.status === "approved"}[id];
@@ -138,6 +197,7 @@ function lbComplete(d, id) {
 function lbNow(d) {
   const here = lbHere(d), n = Object.keys(d.directions).length;
   if (d.status === "approved") return "The look is locked. Reopen the Look stage to change it.";
+  if (lbStale(d) && here !== "refs") return "";          // the out-of-date notice below says it
   if (here === "refs") return d.refs.length ? "Say what to take from each picture and what to ignore, then go on to the art style."
     : "Got screenshots or art you love? Drop them in. No pictures is fine too: skip ahead.";
   if (here === "styles") {
@@ -169,7 +229,7 @@ function lbStepHeadHtml(d) {
   return `<div class="lbStepHead"><div class="lbStepTop">`
     + (prev && d.status !== "approved" ? lbBtn("Back to " + prev.label.toLowerCase(), "back", {step: prev.steps[prev.steps.length - 1]}) : "")
     + `<span class="lbCount">Step ${guide.indexOf(g) + 1} of ${guide.length}</span></div><h2>${esc(g.label)}</h2>`
-    + `<p class="lbPurpose">${esc(g.purpose)}</p><p class="lbNow">${esc(lbNow(d))}</p></div>`;
+    + `<p class="lbPurpose">${esc(g.purpose)}</p>` + (lbNow(d) ? `<p class="lbNow">${esc(lbNow(d))}</p>` : "") + `</div>`;
 }
 
 // One main action, and Back, at the foot of every step.
@@ -179,6 +239,7 @@ function lbFootHtml(d) {
   const back = prev ? lbBtn("Back to " + prev.label.toLowerCase(), "back", {step: prev.steps[prev.steps.length - 1]}, false, locked) : "";
   let main = "", more = "";
   if (here === "refs") main = lbBtn(d.refs.length ? "Next: art style" : "Skip to art style", "refs", {}, true, !open);
+  else if (lbStale(d)) { main = lbRedraw(d); if (here === "styles") more = lbBtn("Pick for me", "forme", {}, false, !open || d.busy); }
   else if (here === "styles") {
     const picks = LB.picks || [], saved = (d.styles || {}).picked || [];
     const same = picks.length && picks.slice().sort().join() === saved.slice().sort().join();
@@ -189,7 +250,9 @@ function lbFootHtml(d) {
   } else if (here === "directions") {
     const k = d.chosen;
     main = k ? lbBtn(d.quick ? "Next: open questions" : `Go on with ${k.toUpperCase()}`, "back", {step: d.quick ? "questions" : "refine"}, true, !open)
-      : `<span class="muted">Choose one above to go on</span>`;
+      : lbCount(d).coming ? lbBtn(`Drawing: ${lbCount(d).done} of ${lbCount(d).of} done`, "none", {}, true, true)
+        : d.busy && !lbKeys().length ? lbBtn("The coach is writing", "none", {}, true, true)
+          : `<span class="muted">Choose one above to go on</span>`;
     if (!d.quick && lbKeys().filter(x => x !== "d").length > 1) more = lbBtn(LB.combining ? "Done combining" : "Combine two directions", "combining", {}, false, !open);
   } else if (here === "refine") {
     const ran = Object.keys(d.test).length > 0, ready = open && !d.busy && d.chosen && lbDoneFour(d.chosen);
@@ -198,6 +261,7 @@ function lbFootHtml(d) {
   } else if (here === "test") main = lbBtn("Next: open questions", "back", {step: "questions"}, true, !open);
   else if (here === "questions") { main = lbBtn("Save and go to lock", "answers", {next: 1}, true, !open); more = lbBtn("Save", "answers", {}, false, !open); }
   if (here === "lock") main = d.status === "approved" ? "" : lbBtn("Lock the look", "lock", {}, true, lbMissing(d).length > 0 || d.busy || !open);
+  if (LB.sending) main = lbBtn(LB.sending, "none", {}, true, true);
   return lbSaidHtml("foot") + `<div class="lbFoot"><span class="lbRow">${more}</span><span class="lbRow">${back}${main}</span></div>`;
 }
 
@@ -221,7 +285,7 @@ function lbTellHtml(d) {
     + `</section>`;
 }
 
-// The art styles to pick from: VGAC's looks and a few more, each with a picture drawn here before when there is one.
+// The art styles to pick from: VGAC's looks and a few more, each with an example picture.
 function lbStylesHtml(d) {
   const s = d.styles || {}, open = lbCanAct(d), picks = LB.picks || [];
   const hint = (s.proposed || []).length && s.for_me ? `<div class="lbNote" role="status">The coach suggests ${esc(lbList(s.proposed.map(lbStyleName)))}.`
@@ -229,7 +293,7 @@ function lbStylesHtml(d) {
   return hint + `<div class="lbStyles" role="group" aria-label="Art styles">` + (d.catalogue || []).map(c => {
     const on = picks.includes(c.id);
     return `<button type="button" class="lbStyle${on ? " on" : ""}" data-lb="stylepick" data-id="${esc(c.id)}" aria-pressed="${on}"${open ? "" : " disabled"}>`
-      + (c.example ? `<span class="lbStyleShot"><img data-pic="${c.example}" alt=""><span>Drawn earlier in this project</span></span>` : "")
+      + `<span class="lbStyleShot"><img src="/static/stylepics/${esc(c.id)}.webp" alt=""></span>`
       + `<span class="lbStyleName"><span class="lbTick" aria-hidden="true"></span>${esc(c.name)}</span><span class="lbStyleAbout">${esc(c.about)}</span>`
       + (c.added ? `<span class="lbStyleVgac">3D models start from the ${esc(lbStyleName(c.vgac).toLowerCase())} style</span>` : "")
       + `</button>`;
@@ -263,7 +327,10 @@ function lbAsksHtml(d) {
   const need = LB_ASKS.filter(a => !a[4]), empty = need.filter(([k, f]) => !value(k, f)).length;
   const field = ([k, f, label, eg, optional]) => {
     const v = value(k, f);
-    return `<label class="${v || optional ? "" : "open"}"><span>${esc(label)}</span><input data-ask="${k}.${f}" value="${esc(v)}" placeholder="${esc("For example " + eg)}"${open ? "" : " disabled"}>`
+    const attrs = `data-ask="${k}.${f}" placeholder="${esc("For example " + eg)}"${open ? "" : " disabled"}`;
+    const box = optional && f !== "kind" ? `<input ${attrs} value="${esc(v)}">`
+      : `<textarea class="lbGrow" rows="1" ${attrs}>${esc(v)}</textarea>`;
+    return `<label class="${v || optional ? "" : "open"}"><span>${esc(label)}</span>${box}`
       + `${v || optional ? "" : `<span class="muted">Not answered yet</span>`}</label>`;
   };
   return `<p class="lbTally">${empty ? `${empty} of ${need.length} still to answer` : "All answered. Nice."}</p>`
@@ -295,20 +362,22 @@ function lbNotesHtml(k, own) {
 }
 
 function lbColumnHtml(k, own) {
-  const d = LB.data, open = d.status === "open", rec = own.record, chosen = d.chosen === k;
-  const chips = !LB.combining || k === "d" || lbKeys().filter(x => x !== "d").length < 2 ? "" :
+  const d = LB.data, stale = lbStale(d), open = d.status === "open" && !stale, rec = own.record;
+  const chosen = d.chosen === k && !stale;
+  const held = !d.quick && !chosen && LB_FOUR.some(s => own.pictures[s] ? lbComing(own.pictures[s]) : d.waiting > 0);
+  const chips = stale || !LB.combining || k === "d" || lbKeys().filter(x => x !== "d").length < 2 ? "" :
     `<div class="lbChips" role="group" aria-label="Take from ${esc(k.toUpperCase())}"><span class="muted lbChipsLabel">Take from ${esc(k.toUpperCase())}:</span>`
     + LB_PARTS.map(([p, l]) => `<button type="button" class="lbChip${LB.take[p] === k ? " on" : ""}" data-lb="take" data-part="${p}" data-direction="${k}" aria-pressed="${LB.take[p] === k}"${open ? "" : " disabled"}>${l}</button>`).join("")
     + `</div>`;
   const from = own.from ? `<div class="muted">Combined: ${Object.entries(own.from).map(([p, x]) => `${esc(p)} from ${esc(x.toUpperCase())}`).join(", ")}</div>` : "";
-  const head = `<div class="lbTitle"><h3>${esc(lbName(k, own))}${chosen ? ` <span class="lbMark">Chosen</span>` : ""}</h3>`
-    + from + `<p class="lbClamp">${esc(rec.style_words || "")}</p>`
+  const head = `<div class="lbTitle"><h3>${esc(lbName(k, own))}${chosen ? ` <span class="lbMark">Chosen</span>` : ""}${stale ? ` <span class="lbOutMark">Out of date</span>` : ""}</h3>`
+    + from + `<p>${esc(rec.style_words || "")}</p>`
     + `<div class="lbSwatches">${lbColours(k).map(c => `<span style="background:${lbHex(c.hex)}" title="${esc(`${c.name || ""} ${c.hex}: ${c.job || ""}`)}"></span>`).join("")}</div>`
     + (own.contrast.length ? `<div class="warn">${own.contrast.length} colour pair(s) too close in brightness.</div>` : "")
-    + `<div class="lbChoose">${lbBtn(chosen ? "Chosen" : `Choose ${k.toUpperCase()}`, "choose", {direction: k}, false, chosen || !open)}</div>${chips}</div>`;
+    + `<div class="lbChoose">${lbBtn(chosen ? "Chosen" : `Choose ${k.toUpperCase()}` + (held ? " when drawn" : ""), "choose", {direction: k}, false, chosen || !open || held)}</div>${chips}</div>`;
   const pics = d.quick ? "" : lbPicture(k, "hero", own.pictures.hero, LB_SUBJECT.hero)
     + lbMore("pics-" + k, "Prop, building and game view", `<div class="lbThree">${LB_FOUR.slice(1).map(s => lbPicture(k, s, own.pictures[s], LB_SUBJECT[s])).join("")}</div>`);
-  return `<article class="lbCol${chosen ? " chosen" : ""}" data-col="${k}">${head}${pics}${lbNotesHtml(k, own)}</article>`;
+  return `<article class="lbCol${chosen ? " chosen" : ""}${stale ? " stale" : ""}" data-col="${k}">${head}${pics}${lbNotesHtml(k, own)}</article>`;
 }
 
 function lbGridHtml(d) {
@@ -323,7 +392,7 @@ function lbGridHtml(d) {
 
 function lbCombineHtml(d) {
   const picked = Object.entries(LB.take);
-  if (!picked.length) return "";
+  if (!picked.length || lbStale(d)) return "";
   return `<div class="lbCombine"><span>Combine: ${picked.map(([p, k]) => `${esc(LB_PARTS.find(x => x[0] === p)[1].toLowerCase())} from ${esc(k.toUpperCase())}`).join(", ")}</span>`
     + `<span class="lbRow">${lbBtn("Make direction D", "combine", {}, true, d.busy || d.status !== "open")}${lbBtn("Clear", "untake")}</span></div>`;
 }
@@ -343,8 +412,8 @@ function lbRefsHtml(d) {
       return `<figure class="lbRef"><div class="lbRefPic"><img data-pic="${r.id}" alt="Reference picture ${i + 1}">`
         + `<button type="button" class="lbRefOff" data-lb="unref" data-id="${r.id}" aria-label="Remove reference picture ${i + 1}" title="Remove"${open ? "" : " disabled"}>Remove</button></div>`
         + `<figcaption>${esc(r.name || `Picture ${i + 1}`)}</figcaption>`
-        + lbMore("ref-" + r.id, notes ? `Notes (${notes})` : "Add notes", `<label>Take<input data-note="take" data-ref="${r.id}" value="${esc(take)}" placeholder="what to copy from it"></label>`
-          + `<label>Ignore<input data-note="ignore" data-ref="${r.id}" value="${esc(ignore)}" placeholder="what not to copy"></label>`
+        + lbMore("ref-" + r.id, notes ? `Notes (${notes})` : "Add notes", `<label>Take<textarea class="lbGrow" rows="1" data-note="take" data-ref="${r.id}" placeholder="what to copy from it">${esc(take)}</textarea></label>`
+          + `<label>Ignore<textarea class="lbGrow" rows="1" data-note="ignore" data-ref="${r.id}" placeholder="what not to copy">${esc(ignore)}</textarea></label>`
           + `<span class="lbRow">${lbBtn("Save notes", "note", {id: r.id}, false, !open)}</span>`
           + lbReadHtml(r, open, Object.keys(d.directions).length > 0))
         + `</figure>`;
@@ -502,10 +571,10 @@ function lbSet(id, html) {
 }
 
 // A field as tall as its text, so a whole proposal reads before it is accepted.
-function lbGrow() {
+function lbGrow() {          // a field inside a closed fold has no height; it is sized when the fold opens
   document.querySelectorAll("#lbRoot textarea.lbGrow").forEach(t => {
     t.style.height = "auto";
-    t.style.height = t.scrollHeight + t.offsetHeight - t.clientHeight + "px";
+    if (t.scrollHeight) t.style.height = t.scrollHeight + t.offsetHeight - t.clientHeight + "px";
   });
 }
 
@@ -526,7 +595,9 @@ function lbDraw() {
   }
   const here = lbHere(d);
   if (here !== LB.here) { LB.here = here; window.scrollTo(0, 0); }
-  LB_PARTS_ALL.forEach(id => { $("#" + id).hidden = !["lbProgressBox", "lbTell", "lbStepBox", "lbTop", "lbFootBox"].includes(id) && !LB_BOXES[here].includes(id); });
+  // Out of date: nothing built on the old directions is shown as if it were current.
+  const old = lbStale(d) ? ["lbRefine", "lbPalette", "lbTest", "lbLockBox"] : [];
+  LB_PARTS_ALL.forEach(id => { $("#" + id).hidden = old.includes(id) || !["lbProgressBox", "lbTell", "lbStepBox", "lbTop", "lbFootBox"].includes(id) && !LB_BOXES[here].includes(id); });
   const grid = $("#lbGrid"), left = grid ? grid.scrollLeft : 0;
   lbSet("lbProgressBox", lbProgressHtml(d));
   lbSet("lbTell", lbTellHtml(d));
@@ -719,15 +790,18 @@ async function lbClick(e) {
     if (!j.failed) { delete LB.draft[k]; delete LB.checked[k]; LB.said = {palette: "Colours saved. Older pictures are marked."}; }
     return;
   }
+  if (LB.sending && LB_SENDING[a]) return;
   b.disabled = true;                               // no second press while it is on its way
   delete LB.said.foot;
+  if (LB_SENDING[a]) { LB.sending = LB_SENDING[a]; lbDraw(); }
   if (a === "refs") await lbAct({action: "refs"});
   else if (a === "pick" || a === "forme" || a === "keep") {
     const j = await lbAct(a === "pick" ? {action: "styles", pick: LB.picks} : a === "forme" ? {action: "styles", for_me: true} : {action: "styles", keep: true});
     if (!j.failed && j.said) LB.said = {tell: j.said};
+    if (!j.failed && a === "keep") LB.picks = null;              // back to the styles the directions have
   } else if (a === "say" || a === "answer") {
     const text = a === "say" ? $("#lbSay").value.trim() : v.text;
-    if (!text) { LB.said = {tell: "Type what should change first."}; b.disabled = false; return lbDraw(); }
+    if (!text) { LB.said = {tell: "Type what should change first."}; LB.sending = ""; b.disabled = false; return lbDraw(); }
     const j = await lbAct({action: "say", text, answer: a === "answer"});
     if (!j.failed) { if (a === "say") LB.told = ""; LB.said = {tell: j.said}; }
   } else if (a === "answers") {
@@ -763,6 +837,7 @@ async function lbClick(e) {
     lbDraw();
   }
   b.disabled = false;
+  if (LB.sending) { await lbLoad(); LB.sending = ""; lbDraw(); }
 }
 
 async function lbChosen(e) {
@@ -839,7 +914,7 @@ function lbTyped(e) {
 function lbOpen() {
   Object.assign(LB, {open: true, repo, data: null, error: "", take: {}, draft: {}, styles: {}, checked: {}, edit: "",
                      result: null, lockError: "", big: null, at: 0, width: 0, said: {}, scrollY: window.scrollY,
-                     picks: null, picksKey: "", told: "", asks: {}, here: "", more: {}, combining: false, adding: null,
+                     picks: null, picksKey: "", sending: "", told: "", asks: {}, here: "", more: {}, combining: false, adding: null,
                      notes: {}, prop: {}});
   LB.images.clear();
   let root = $("#lbRoot");
@@ -875,7 +950,7 @@ function lbOpen() {
       e.preventDefault();
       lbAddFiles(e.dataTransfer.files);
     });
-    root.addEventListener("toggle", e => { if (e.target.dataset && e.target.dataset.more) LB.more[e.target.dataset.more] = e.target.open; }, true);
+    root.addEventListener("toggle", e => { if (e.target.dataset && e.target.dataset.more) { LB.more[e.target.dataset.more] = e.target.open; lbGrow(); } }, true);
     let from = null;                               // a swipe on the large picture goes to the next one
     big.addEventListener("touchstart", e => { from = e.touches[0].clientX; }, {passive: true});
     big.addEventListener("touchend", e => {

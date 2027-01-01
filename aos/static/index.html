@@ -1007,7 +1007,7 @@
       <div id="optOut"></div></section>
     <section><h2>Spend and tokens per hour <span class="info" tabindex="0" role="img" aria-label="What the agents would cost at public API prices, hour by hour, and how much text they handled. On a subscription you are not charged this, so read it as relative cost. The colors match the legend above each chart. Each session&#x27;s tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge. Click a column heading to sort; type in the box under it to filter (text, or a number with &gt;, &lt;, &gt;=, &lt;= or =). Per 1M tokens is the list price divided by all tokens (input, cache and output)." data-tip="What the agents would cost at public API prices, hour by hour, and how much text they handled. On a subscription you are not charged this, so read it as relative cost. The colors match the legend above each chart. Each session&#x27;s tokens and list price are spread over the hours it ran. Prices are API list prices: on a subscription they show relative cost, not a charge. Click a column heading to sort; type in the box under it to filter (text, or a number with &gt;, &lt;, &gt;=, &lt;= or =). Per 1M tokens is the list price divided by all tokens (input, cache and output)."></span>
         <span class="actions">
-          <select id="metHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+          <select id="metHours" style="width:auto" title="Time range"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="87600">All time</option></select>
           <button class="b shrink" id="repRefresh">Refresh</button></span></h2>
       <div class="muted intro">Prices are API list prices: on a subscription they show relative cost, not a charge.</div>
       <div id="metTiles" class="tiles"></div>
@@ -1069,6 +1069,7 @@
       <button data-go="testing">Testing</button>
       <button data-go="worktrees">Worktrees</button>
       <button data-go="tools">Tools <span class="ns" id="nsTools"></span></button>
+      <button data-go="machines">Machines <span class="ns" id="nsMachines"></span></button>
       <button data-go="git">Git and clean-up</button>
       <div class="nh">Every project</div>
       <button data-go="phone">Phone <span class="ns" id="nsPhone"></span></button>
@@ -1178,6 +1179,8 @@
           <div class="sf"><label class="sk" for="spareFolders" title="Ready worktree folders made in the background while work is queued or running, so a new session seldom waits for a full copy of the project. They count within Max sessions">Spare folders</label><div class="sc"><input id="spareFolders" class="n" type="number" min="0" max="64"><span class="su">0 turns it off</span></div></div>
           <div class="sf"><label class="sk" for="revSlots" title="Reviews run in their own slots, so they never hold back implementer sessions">Review slots</label><div class="sc"><input id="revSlots" class="n" type="number" min="1" max="20"></div></div>
           <div class="sf top"><span class="sk" title="Sessions of one provider at once, across all repos">Per provider</span><div id="provCaps"></div></div>
+          <div class="sf"><label class="sk" for="ollamaGpu" title="The graphics card Ollama runs on. AOS starts Ollama (Machine panel) with only this card visible, and local model sessions set memory aside only there. Restart Ollama after a change">Ollama card</label><div class="sc"><select id="ollamaGpu"></select></div></div>
+          <div class="sf"><label class="sk" for="comfyGpu" title="The graphics card ComfyUI was started on. AOS does not start ComfyUI. Other work that needs graphics memory then prefers the other card, and Ollama never goes here">ComfyUI card</label><div class="sc"><select id="comfyGpu"></select><span class="su" id="comfyGpuCmd"></span></div></div>
         </div>
       </div>
       <div class="grp">
@@ -1186,6 +1189,7 @@
           <label class="sw"><input type="checkbox" id="bAuto"> Start batches automatically</label>
           <div class="sf"><label class="sk" for="bMin">Batch when</label><div class="sc"><input id="bMin" class="n" type="number"><span class="su">items are ready</span></div></div>
           <div class="sf"><label class="sk" for="bWait">Or after</label><div class="sc"><input id="bWait" class="n" type="number"><span class="su">minutes</span></div></div>
+          <label class="sw" title="A building item starts once the work it depends on has passed review, on top of that work, instead of waiting for it to merge. It lands in the same batch or a later one. If that work fails its batch or is sent back, the item starts again, with no round used. Playtests, scene checks, Unity runs and other run or check items always wait for the merge."><input type="checkbox" id="bEarly"> Start dependent work once what it needs has passed review</label>
         </div>
       </div>
       <div class="grp">
@@ -1291,7 +1295,7 @@
         <div class="gh"><h3>Checks</h3><p>What must pass before work lands. With no test command, work merges untested.</p></div>
         <div class="gb">
           <div class="sf"><label class="sk" for="testCmd" title="Run once per batch, on the merged work">Test command</label><div class="sc"><input id="testCmd" class="mono" placeholder="e.g. python -m pytest -q   (empty = merge without testing)"></div></div>
-          <div class="sf top"><label class="sk" for="batchChecks" title="Extra checks run once per batch after the test command, one per line">Batch checks</label><div class="sc"><textarea id="batchChecks" rows="2" class="mono" placeholder="One per line, e.g.&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea></div></div>
+          <div class="sf top"><label class="sk" for="batchChecks" title="Extra checks run once per batch after the test command, one per line. Start a line with [fast] to run it first, so a cheap failure stops the batch before any Unity run; [seat-free] marks a check that needs no Unity and no local tool (for other machines later). Both: [fast, seat-free]">Batch checks</label><div class="sc"><textarea id="batchChecks" rows="2" class="mono" placeholder="One per line, e.g.&#10;[fast, seat-free] dotnet test Logic.Tests&#10;unity -runTests -testPlatform EditMode -testResults editmode.xml"></textarea><div class="su">[fast] runs first: a failure stops the batch before any Unity run. [seat-free]: needs no Unity and no local tool.</div></div></div>
           <div class="sf top"><label class="sk" for="preReviewChecks" title="Checks run in each item's worktree before its targeted test, one per line">Checks before review</label><div class="sc"><textarea id="preReviewChecks" rows="2" class="mono" placeholder="One per line, e.g.&#10;npm run build"></textarea></div></div>
         </div>
       </div>
@@ -1309,18 +1313,7 @@
         </div>
       </div>
       <div class="grp">
-        <div class="gh"><h3>Test machine <span class="info" tabindex="0" role="img" aria-label="AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here." data-tip="AOS pushes the tested commit there and runs the tests in a folder it keeps, so installs survive between runs. If the machine does not answer, or its setup fails, the tests run here as before. Unity and Blender checks always run here."></span></h3><p>Run the test command on another computer over SSH, so this one stays free for agents.</p></div>
-        <div class="gb">
-          <label class="sw"><input type="checkbox" id="rtOn"> Use a test machine</label>
-          <div class="gb" data-when="#rtOn">
-            <div class="sf"><label class="sk" for="rtHost" title="user@host, or a Host name from your .ssh\config. The login must work with a key and no password prompt: run ssh with it once yourself first, so its host key is known.">Host</label><div class="sc"><input id="rtHost" class="mono" placeholder="e.g. you@laptop, or a Host from .ssh\config"><label class="su" for="rtPort">port</label><input id="rtPort" class="n" type="number" min="1" max="65535"></div></div>
-            <div class="sf"><label class="sk" for="rtKey" title="The private key to log in with. Empty: ssh's own default keys.">Key file</label><div class="sc"><input id="rtKey" class="mono" placeholder="empty = ssh's default, e.g. C:\Users\you\.ssh\id_ed25519"></div></div>
-            <div class="sf"><label class="sk" for="rtFolder" title="Where projects go on that machine, kept between runs. ~ is the home folder there.">Folder</label><div class="sc"><input id="rtFolder" class="mono" placeholder="~/aos-remote"></div></div>
-            <div class="sf"><label class="sk" for="rtSetup" title="Run there, in the project folder, before each test run, through bash. For example the install: python3 -m pip install -q -r requirements.txt, or npm ci. A failure sends the tests back here.">Setup there</label><div class="sc"><input id="rtSetup" class="mono" placeholder="e.g. npm ci   (empty = none)"></div></div>
-            <div class="sf"><label class="sk" for="rtCmd" title="The test command to run there, when it differs from this machine's (for example python3 instead of python). Empty: the test command above.">Test command there</label><div class="sc"><input id="rtCmd" class="mono" placeholder="empty = the same test command"></div></div>
-            <div class="sf"><span class="sk"></span><div class="sc"><button id="rtCheck" class="b" type="button">Check connection</button><span id="rtResult" class="su"></span></div></div>
-          </div>
-        </div>
+        <div class="gh"><h3>Test machine</h3><p>Tests can run on other computers on this network: see Settings &gt; Machines.</p></div>
       </div>
     </section>
 
@@ -1373,6 +1366,10 @@
           <div class="sf"><label class="sk" for="unityWhere">Run Unity in</label><div class="sc"><select id="unityWhere" class="m"><option value="batch">Batch only</option><option value="anywhere">Batch and item checks</option></select></div></div>
           <div class="sf"><label class="sk" for="unityShards" title="A batch check with -runTests runs split across this many copies of the project at once. Each copy keeps its own Library (one full import the first time).">Test shards</label><div class="sc"><input id="unityShards" class="n" type="number" min="1" max="16"><span class="su">copies testing at once</span></div></div>
           <div class="sf"><label class="sk" for="unityLanes" title="Copies of the project that unity-editor items and play checks run in at the same time, one item each. Each copy keeps its own Library: disk the size of one project copy, and one import the first time (copied from the first lane when it can).">Unity lanes</label><div class="sc"><input id="unityLanes" class="n" type="number" min="1" max="4"><span class="su">items using Unity at once</span></div></div>
+          <div class="sf"><label class="sk" for="unityMax" title="Unity Editor instances AOS may have open on this computer at once. Unity Personal allows 3. Unity lane items, the copies of a sharded batch check and batch Unity runs share it: a lane item waits, and a sharded check runs fewer copies, rather than go over it.">Unity instances</label><div class="sc"><input id="unityMax" class="n" type="number" min="1" max="16"><span class="su">at most, on this computer</span></div></div>
+          <div class="warn" id="unityBudgetWarn" hidden></div>
+          <div class="sf"><label class="sk" for="unityAccel" title="The Unity Accelerator (cache server) as host:port, such as 127.0.0.1:10080. Empty = off. When set, every Unity start AOS makes uses it, and a run that quits waits for its uploads.">Unity Accelerator</label><div class="sc"><input id="unityAccel" class="mono" placeholder="host:port (empty = off)"></div></div>
+          <div class="sf"><label class="sk" for="unityGpu" title="The graphics card Unity uses when a Unity item runs with graphics on. AOS passes Unity the card's Direct3D device index (-force-device-index). Headless checks have no graphics and are not affected">Unity graphics card</label><div class="sc"><select id="unityGpu"></select></div></div>
           <label class="sw" title="Copy the main checkout's Library into the integration worktree once, to skip a full import (can be many GB)"><input type="checkbox" id="unitySeed"> Copy Library once</label>
           <details class="adv"><summary>Paths</summary><div class="gb">
             <div class="sf"><label class="sk" for="unityExe">Unity.exe</label><div class="sc"><input id="unityExe" class="mono" placeholder="empty = the editor matching the project"><button class="b" data-browse="unityExe" data-kind="file">Browse</button></div></div>
@@ -1399,6 +1396,35 @@
         <div class="gb"><div class="sf"><label class="sk" for="blenderExe">blender.exe</label><div class="sc"><input id="blenderExe" class="mono" placeholder="empty = found by AOS"><button class="b" data-browse="blenderExe" data-kind="file">Browse</button></div></div></div>
       </div>
       <div class="su note" id="toolsNote" data-section="unity blender"></div>
+    </section>
+
+    <section class="setpage" data-set="machines">
+      <h2>Machines</h2>
+      <p class="lead muted">Other computers on this network that take jobs over SSH, so this one stays free for agents. Nothing is installed on them: AOS uses their own git, bash and tools. A job goes to a free machine that takes its kind and is within its hours; otherwise it runs here, and the batch log says why. Unity always runs here.</p>
+      <div class="grp">
+        <div class="gh"><h3>Machines</h3><p>Test jobs run the batch's test command. Blender render jobs make the 3D review's pictures.</p></div>
+        <div class="gb">
+          <div id="mcList"></div>
+          <div class="sf"><span class="sk"></span><div class="sc"><button id="mcAdd" class="b" type="button">Add machine</button></div></div>
+          <div id="mcForm" hidden>
+            <div class="sf"><label class="sk" for="mcName">Name</label><div class="sc"><input id="mcName" placeholder="e.g. Harold"><label class="sw"><input type="checkbox" id="mcOn" checked> On</label></div></div>
+            <div class="sf"><label class="sk" for="mcAddr" title="The machine's fixed IP address. Give it a DHCP reservation on the router so the address never changes.">IP address</label><div class="sc"><input id="mcAddr" class="mono" placeholder="e.g. 192.168.1.40"><label class="su" for="mcPort">port</label><input id="mcPort" class="n" type="number" min="1" max="65535" value="22"></div></div>
+            <div class="sf"><span class="sk"></span><div class="sc"><span id="mcAddrWarn" class="su warn"></span></div></div>
+            <div class="sf"><label class="sk" for="mcUser" title="The account AOS signs in as there.">User</label><div class="sc"><input id="mcUser" class="mono" placeholder="e.g. aos"></div></div>
+            <div class="sf"><label class="sk" for="mcKey" title="The private key to sign in with. Empty: ssh's own default keys. The sign-in must work with no password prompt.">Key file</label><div class="sc"><input id="mcKey" class="mono" placeholder="empty = ssh's default, e.g. C:\Users\you\.ssh\id_ed25519"></div></div>
+            <div class="sf"><label class="sk" for="mcFolder" title="Where AOS works there, kept between runs so installs survive. ~ is the home folder there.">Work folder</label><div class="sc"><input id="mcFolder" class="mono" placeholder="~/aos-remote"></div></div>
+            <div class="sf"><span class="sk">Takes</span><div class="sc"><label class="sw"><input type="checkbox" id="mcKTest" checked> Tests</label><label class="sw"><input type="checkbox" id="mcKBlender"> Blender renders</label></div></div>
+            <div class="sf"><label class="sk" for="mcSlots" title="How many jobs it runs at the same time.">Jobs at once</label><div class="sc"><input id="mcSlots" class="n" type="number" min="1" max="64" value="1"></div></div>
+            <div class="sf"><label class="sk" for="mcHours" title="Only takes jobs between these times, such as 18:00-08:00 (it may run past midnight). Empty: any time.">Hours</label><div class="sc"><input id="mcHours" class="mono" placeholder="empty = any time, e.g. 18:00-08:00"></div></div>
+            <div class="sf"><label class="sk" for="mcMac" title="For Wake-on-LAN: when the machine does not answer, AOS sends a wake packet from this PC and waits once before running the job here. Empty: it cannot be woken.">MAC address</label><div class="sc"><input id="mcMac" class="mono" placeholder="empty = cannot be woken, e.g. aa:bb:cc:dd:ee:ff"></div></div>
+            <div class="sf"><label class="sk" for="mcBcast" title="Where the wake packet goes. Empty: 255.255.255.255.">Broadcast address</label><div class="sc"><input id="mcBcast" class="mono" placeholder="empty = 255.255.255.255, e.g. 192.168.1.255"></div></div>
+            <div class="sf"><label class="sk" for="mcSetup" title="For tests: run there, in the project folder, before each test run, through bash. A failure sends the tests back here.">Setup there</label><div class="sc"><input id="mcSetup" class="mono" placeholder="e.g. npm ci   (empty = none)"></div></div>
+            <div class="sf"><label class="sk" for="mcCmd" title="For tests: the test command there, when it differs from this PC's (python3 instead of python). Empty: the same test command.">Test command there</label><div class="sc"><input id="mcCmd" class="mono" placeholder="empty = the same test command"></div></div>
+            <div class="sf"><span class="sk"></span><div class="sc"><button id="mcCheck" class="b" type="button">Check</button><button id="mcSave" class="b primary" type="button">Keep this machine</button><button id="mcCancel" class="b" type="button">Cancel</button></div></div>
+            <div id="mcResult"></div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="setpage" data-set="git">
@@ -1553,6 +1579,17 @@
 
 <script>
 const $ = s => document.querySelector(s);
+// A batch check line in Settings: "[fast, seat-free] command". The marks are stored apart, in batch_check_marks.
+function checkLine(cmd, marks) {
+  const m = (marks || []).map(k => k.replace("_", "-"));
+  return m.length ? `[${m.join(", ")}] ${cmd}` : cmd;
+}
+function parseCheckLine(line) {
+  const t = line.trim(), m = t.match(/^\[([a-z ,_-]*)\]\s*(.*)$/i);
+  if (!m) return {cmd: t, marks: []};
+  const said = m[1].split(",").map(x => x.trim().toLowerCase().replace("-", "_"));
+  return {cmd: m[2].trim(), marks: ["fast", "seat_free"].filter(k => said.includes(k))};
+}
 const PHONE = matchMedia("(max-width: 760px)");   // the same width as the phone rules in the styles
 if (PHONE.matches) $("#goal").placeholder = "Message the orchestrator, or describe a goal to plan. Enter sends.";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1620,12 +1657,12 @@ function needTime(e) { return e.first_seen || e.ts || 0; }
 // so on a phone the offers fold under the ones that hold something up.
 const NEED_HEAD = {
   command_blocked: "Allow a command?", item_question: "An agent has a question", orchestrator_questions: "The orchestrator has questions",
-  proposed: "New plan to approve", review_stuck: "Review is stuck: you decide", item_failed: "Work failed", blocked_dependency: "Work is stuck behind another item",
+  proposed: "New plan to approve", review_stuck: "Review is stuck: you decide", item_failed: "Work failed", blocked_dependency: "Work is stuck behind another item", dropped_dependency: "Work waits on a cancelled item",
   local_held: "Changes are on hold", remote_push: "Push to the remote?", remote_failed: "Push failed", remote_sync_hold: "Sync is on hold",
   cannot_meet: "Work that cannot be finished as planned", contract_approve: "Contract change to approve", trust: "Trust this project's settings?", protect_blocked: "Merge blocked: protected files",
   vgac_commit: "Asset files to commit", vgac_unclaimed: "Asset files nobody claimed", vgac_held: "Asset work is on hold", plan_failed: "Planning failed",
   batch_held: "Merging is on hold", batch_untracked: "Merging is on hold", checkout_off_base: "The project is on another branch",
-  signed_out: "Signed out: work waits", usage_limit: "Usage limit reached", readback: "Check the new orchestrator",
+  signed_out: "Signed out: work waits", usage_limit: "Usage limit reached", guard_missing: "A session ran without the guard", readback: "Check the new orchestrator",
   chapter_ask: "Start a fresh orchestrator?", chapter_mode: "When should a fresh orchestrator start?", goal_run: "Goal run stopped",
   goal_unmet: "The goal is not met yet", goal_aside: "An earlier goal was set aside", goal_offer: "Your goal has work left", idle_stopped: "Nothing left to do",
   records_proposal: "Rule change to approve", records_batch: "Rule changes to approve", survey_settings: "Settings to approve",
@@ -1950,6 +1987,10 @@ function needCardHtml(e) {
         + `<button class="b${e.dead ? "" : " primary"}" onclick="editItem(${+e.item})">Edit</button> `
         + `<button class="b" onclick="act(${+e.item},'cancel')">Cancel</button>`;
     }
+    if (e.kind === "dropped_dependency") {
+      // Both buttons are the card's options (aos/advice.py): needAdvice wires them.
+      btns = `<button class="b">Plan the follow-up</button> <button class="b">Drop the dependency</button>`;
+    }
     if (e.kind === "batch_held" && !e.dirty) btns = `<button class="b primary" onclick="post('/api/batch').then(() => toast('Batch started.'))">Run a batch now</button> <button class="b" onclick="post('/api/batch/dismiss')">Not now</button>`;
     if (e.kind === "packs") {
       body = `<div style="margin-top:6px">${e.packs.map(p => `<label style="display:block;margin:3px 0"><input type="checkbox" class="packCard" value="${esc(p.name)}" style="width:auto" ${p.on || p.always ? "checked" : ""} ${p.always ? "disabled" : ""}> <b>${esc(p.label)}</b> <span class="muted">${esc(p.about)}</span></label>`).join("")}</div>`;
@@ -2071,6 +2112,11 @@ function needCardHtml(e) {
       const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
       btns = (e.login ? `<button class="b primary" onclick="signIn(${p})">Sign in</button> ` : "")
         + `<button class="b" onclick="signInCheck(${p})">I've signed in</button>`;
+    }
+    if (e.kind === "guard_missing") {
+      const p = esc(JSON.stringify(e.provider)).replace(/"/g, "&quot;");
+      btns = `<button class="b primary" onclick="post('/api/providers/resume', {provider: ${p}})">Try again</button> `
+        + `<button class="b" onclick="post('/api/providers/resume', {provider: ${p}, keep: true})">Keep waiting</button>`;
     }
     if (e.kind === "usage_limit") {
       body = `<div class="muted" style="margin-top:4px">It said: <span class="mono">${esc(e.said || "")}</span></div>`;
@@ -2818,7 +2864,6 @@ async function talkAction(btn, ts, id, doIt) {
   } catch (e) { row.querySelectorAll("button").forEach(b => b.disabled = false); }
 }
 $("#orchChatBtn").onclick = () => openChat("orch");
-$("#rtCheck").onclick = checkRemote;
 $("#orchSend").onclick = async () => {
   const box = $("#goal"), t = box.value.trim();
   if (!t) return toast("Write a message first.");
@@ -3612,6 +3657,12 @@ function measuresHtml(m) {
     pr ? `<div style="margin-bottom:6px">${Object.entries(pr.how).map(([k, v]) => `${esc(k)}: <b>${v}</b>`).join(", ")} of ${pr.starts} starts${pr.reuse_failed ? `; ${pr.reuse_failed} failed to reuse` : ""}</div>` +
       table(steps.map(k => [names[k], 1]), [`<tr>${steps.map(k => td(pr.median_s[k] == null ? '<span class="muted">not run</span>' : pr.median_s[k] + " s (" + pr.steps_run[k] + ")", "num")).join("")}</tr>`])
       : none("No starts with preparation figures in this time range."));
+  const dy = m.days || {rows: [], reasons: [], totals: {}};
+  h += sec("measDays", "Where the time goes", "Per day, for this project: hours items waited in the queue by the reason recorded (each stretch runs from one reason to the next for the same item, split at midnight), the hours spent preparing worktrees (from taking an item to starting its process), batch hours (from a batch's start to its end) and Unity run hours (each Unity start AOS made: lanes, batch checks and shards; recorded from this version on). Hours add up across items, so a day can hold more than 24." +
+    (dy.rows.length ? " Totals: " + dy.reasons.map(r => `${esc(r)} ${hrs1(dy.totals[r])}`).concat([`preparing ${hrs1(dy.totals.prep)}`, `batches ${hrs1(dy.totals.batch)}`, `Unity ${hrs1(dy.totals.unity)}`], dy.totals.early ? [`started before prerequisites merged ${hrs1(dy.totals.early)} (saved; restarts lost are under prerequisite_restart)`] : []).join(", ") + "." : ""),
+    dy.rows.length ? table([["Day"], ...dy.reasons.map(r => [esc(r) + " wait", 1]), ["Preparing", 1], ["Batches", 1], ["Unity", 1]],
+      dy.rows.map(r => `<tr>${td(esc(r.day))}${dy.reasons.map(k => td(r.waits[k] ? hrs1(r.waits[k]) : "", "num")).join("")}${td(r.prep ? hrs1(r.prep) : "", "num")}${td(r.batch ? hrs1(r.batch) : "", "num")}${td(r.unity ? hrs1(r.unity) : "", "num")}</tr>`))
+      : none("No waits, preparation, batches or Unity runs in this time range."));
   h += sec("measWaits", "Queued hours by reason", "Why work waited before it started. Hours items waited in the queue, by the reason recorded for each stretch, and task type.",
     m.waits.length ? table([["Reason"], ["Task type"], ["Hours", 1]], m.waits.map(r => `<tr>${td(esc(r.reason))}${td(esc(r.task_type))}${td(hrs1(r.hours), "num")}</tr>`))
       : none("No queue waits recorded in this time range."));
@@ -3647,6 +3698,14 @@ async function loadMeasures() {
   const m = await (await fetch(q("/api/measures") + "&hours=" + $("#metHours").value)).json();
   setHTML("#measBody", measuresHtml(m));
 }
+// Settings check: Unity lanes alone above the Unity instance budget (tools.unity.max_instances).
+function unityBudgetWarn() {
+  const lanes = +$("#unityLanes").value || 1, cap = +$("#unityMax").value || 3, w = $("#unityBudgetWarn");
+  w.hidden = lanes <= cap;
+  w.textContent = lanes > cap ? `${lanes} Unity lanes but at most ${cap} Unity instances: only ${cap} lane items can run at once, and the others wait (reason unity_budget). Unity Personal allows 3 instances on one computer.` : "";
+}
+$("#unityLanes").addEventListener("input", unityBudgetWarn);
+$("#unityMax").addEventListener("input", unityBudgetWarn);
 // The Machine panel's plan limit line: one short lookup at most once a minute.
 let limitAt = 0;
 async function loadLimits() {
@@ -3682,18 +3741,81 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.displa
 // A request refused that way is held and sent again until the new process takes it (up to 3 minutes),
 // and the page does not reload itself while one is held (devCheck), so nothing typed is lost.
 let holding = 0;
-function remoteForm() {
-  return {enabled: $("#rtOn").checked, host: $("#rtHost").value.trim(), port: +$("#rtPort").value || 22,
-          identity_file: $("#rtKey").value.trim(), folder: $("#rtFolder").value.trim() || "~/aos-remote",
-          setup_command: $("#rtSetup").value.trim(), test_command: $("#rtCmd").value.trim()};
+// Settings > Machines (aos/machines.py). mcRows is the list as edited here; Save writes it with the rest.
+let mcRows = [], mcEdit = -1, mcHw = null;
+const mcIp = v => /^\d{1,3}(\.\d{1,3}){3}$/.test(v) || (v.includes(":") && /^[\[\]0-9a-fA-F:%.]+$/.test(v));
+function mcFormRow() {
+  return {name: $("#mcName").value.trim(), enabled: $("#mcOn").checked, address: $("#mcAddr").value.trim(),
+          port: +$("#mcPort").value || 22, user: $("#mcUser").value.trim(), identity_file: $("#mcKey").value.trim(),
+          folder: $("#mcFolder").value.trim() || "~/aos-remote",
+          kinds: [$("#mcKTest").checked && "test", $("#mcKBlender").checked && "blender-render"].filter(Boolean),
+          slots: Math.max(1, +$("#mcSlots").value || 1), hours: $("#mcHours").value.trim(), mac: $("#mcMac").value.trim(),
+          broadcast: $("#mcBcast").value.trim(), setup_command: $("#mcSetup").value.trim(), test_command: $("#mcCmd").value.trim()};
 }
-async function checkRemote() {
-  $("#rtResult").textContent = "Checking...";
-  try {
-    const j = await post("/api/remote/check", remoteForm());
-    $("#rtResult").textContent = (j.ok ? "" : "Not working: ") + (j.message || "");
-  } catch (e) { $("#rtResult").textContent = "Not working: " + e.message; }
+function mcHwText(h) {
+  if (!h || !h.checked) return "Hardware not read yet: Check again.";
+  const parts = [h.cores && h.cores + " threads", h.ram_gb && h.ram_gb + " GB RAM", (h.gpus || []).join(", "),
+                 (h.disks || []).join(", "), h.speed_vs_here && "benchmark " + h.speed_vs_here + "x this PC",
+                 (h.sleep || []).includes("mem") ? "can sleep" : ""].filter(Boolean);
+  return parts.join(" | ");
 }
+function mcRender() {
+  $("#mcList").innerHTML = mcRows.length ? mcRows.map((m, i) => `<div class="sf"><span class="sk">${esc(m.name)}</span><div class="sc" style="flex-wrap:wrap">
+    <span class="mono">${esc((m.user ? m.user + "@" : "") + m.address)}</span>
+    <span class="su">${esc((m.kinds || []).map(k => k === "test" ? "tests" : "Blender renders").join(", ") || "no jobs")}, ${m.slots || 1} at once${m.hours ? ", " + esc(m.hours) : ""}${m.enabled === false ? ", off" : ""}</span>
+    <span class="su ${m.mac ? "" : "warn"}">${m.mac ? "can be woken" : "cannot be woken"}</span>
+    <span class="su">${esc(mcHwText(m.hardware))}</span>
+    <button class="b" type="button" data-mc-edit="${i}">Edit</button><button class="b" type="button" data-mc-check="${i}">Check again</button>${m.mac ? `<button class="b" type="button" data-mc-wake="${i}">Wake</button>` : ""}<button class="b" type="button" data-mc-del="${i}">Remove</button></div></div>`).join("")
+    : `<p class="muted">No machines yet: every job runs on this PC.</p>`;
+  navState("#nsMachines", mcRows.filter(m => m.enabled !== false).length ? String(mcRows.filter(m => m.enabled !== false).length) : "", "");
+}
+function mcOpen(i) {
+  mcEdit = i; mcHw = i >= 0 ? (mcRows[i].hardware || null) : null;
+  const m = i >= 0 ? mcRows[i] : {enabled: true, port: 22, folder: "~/aos-remote", kinds: ["test"], slots: 1};
+  $("#mcName").value = m.name || ""; $("#mcOn").checked = m.enabled !== false; $("#mcAddr").value = m.address || "";
+  $("#mcPort").value = m.port || 22; $("#mcUser").value = m.user || ""; $("#mcKey").value = m.identity_file || "";
+  $("#mcFolder").value = m.folder || "~/aos-remote"; $("#mcKTest").checked = (m.kinds || []).includes("test");
+  $("#mcKBlender").checked = (m.kinds || []).includes("blender-render"); $("#mcSlots").value = m.slots || 1;
+  $("#mcHours").value = m.hours || ""; $("#mcMac").value = m.mac || ""; $("#mcBcast").value = m.broadcast || "";
+  $("#mcSetup").value = m.setup_command || ""; $("#mcCmd").value = m.test_command || "";
+  $("#mcResult").innerHTML = ""; mcAddrWarn(); $("#mcForm").hidden = false; $("#mcName").focus();
+}
+function mcAddrWarn() {
+  const v = $("#mcAddr").value.trim();
+  $("#mcAddrWarn").textContent = v && !mcIp(v) ? "This is a host name, not an IP address. On this network a short name once reached the wrong PC: use the machine's fixed IP address." : "";
+}
+async function mcCheckRow(row, out) {
+  out.innerHTML = `<p class="muted">Checking ${esc(row.name || row.address)}...</p>`;
+  let j;
+  try { j = await post("/api/machines/check", row); } catch (e) { out.innerHTML = `<p class="bad">Not working: ${esc(e.message)}</p>`; return null; }
+  out.innerHTML = (j.steps || []).map(s => `<div class="sf"><span class="sk ${s.ok ? "ok" : "bad"}">${s.ok ? "OK" : "Missing"}: ${esc(s.name)}</span><div class="sc" style="flex-wrap:wrap"><span class="su">${esc(s.detail || "")}</span>${s.fix ? `<code class="mono">${esc(s.fix)}</code>` : ""}</div></div>`).join("")
+    + `<p class="${j.ok ? "ok" : "bad"}">${j.ok ? "Ready for jobs." : "Not ready: fix the missing pieces above, then Check again."}</p>`;
+  return j;
+}
+$("#mcAdd").onclick = () => mcOpen(-1);
+$("#mcCancel").onclick = () => { $("#mcForm").hidden = true; mcEdit = -1; };
+$("#mcAddr").oninput = mcAddrWarn;
+$("#mcCheck").onclick = async () => { const j = await mcCheckRow(mcFormRow(), $("#mcResult")); if (j && j.hardware && j.hardware.checked) mcHw = j.hardware; };
+$("#mcSave").onclick = () => {
+  const row = {...mcFormRow(), hardware: mcHw || {}};
+  if (!row.address) return toast("Give the machine's IP address.");
+  row.name = row.name || row.address;
+  if (mcRows.some((m, i) => i !== mcEdit && m.name.toLowerCase() === row.name.toLowerCase())) return toast("Another machine has that name.");
+  if (mcEdit >= 0) mcRows[mcEdit] = {...mcRows[mcEdit], ...row}; else mcRows.push(row);
+  $("#mcForm").hidden = true; mcEdit = -1; mcRender(); setDirty(true);
+};
+$("#mcList").onclick = async e => {
+  const t = e.target, d = t.dataset;
+  if (d.mcEdit) mcOpen(+d.mcEdit);
+  else if (d.mcDel) { if (confirm(`Remove ${mcRows[+d.mcDel].name}? Its jobs run here after you save.`)) { mcRows.splice(+d.mcDel, 1); mcRender(); setDirty(true); } }
+  else if (d.mcWake) { const j = await post("/api/machines/wake", mcRows[+d.mcWake]); toast(j.message || ""); }
+  else if (d.mcCheck) {
+    const i = +d.mcCheck, box = document.createElement("div");
+    t.closest(".sf").after(box);
+    const j = await mcCheckRow(mcRows[i], box);
+    if (j && j.hardware && j.hardware.checked) { mcRows[i].hardware = j.hardware; setDirty(true); }
+  }
+};
 async function post(url, body) {
   if (!url.startsWith("/api/repos") && !url.startsWith("/api/telegram") && !url.startsWith("/api/phone") && !url.startsWith("/api/voice") && url !== "/api/browse" && url !== "/api/browse_file") url = q(url);
   const t0 = Date.now();
@@ -3816,6 +3938,33 @@ function renderServices() {
     return `<div class="row" style="gap:10px"><span class="shrink">${esc(label)}: ${state}</span><span class="shrink">${btn}</span><span class="muted" style="font-size:12px">${st.running ? "" : "Work set to use a local model waits until you start it."}</span></div>`;
   }).join(""));
 }
+// The card pickers: each card by its name, memory and UUID (the settings keep the UUID, since index order can change).
+function gpuPickers(c) {
+  const gpus = ((S && S.hardware) || (A && A.hardware) || {}).gpus || [];
+  const opts = cur => `<option value="">Any card (not pinned)</option>` + gpus.map(g =>
+    `<option value="${esc(g.uuid)}">${esc(g.name)}, ${g.vram_total_gb.toFixed(0)} GB, ${esc(g.uuid)}</option>`).join("")
+    + (cur && !gpus.some(g => g.uuid === cur) ? `<option value="${esc(cur)}">Not found now: ${esc(cur)}</option>` : "");
+  const og = c.ollama_gpu || "", cg = (c.pictures || {}).gpu || "";
+  $("#ollamaGpu").innerHTML = opts(og); $("#ollamaGpu").value = og;
+  $("#comfyGpu").innerHTML = opts(cg); $("#comfyGpu").value = cg;
+  const cmd = () => { const v = $("#comfyGpu").value;
+    $("#comfyGpuCmd").textContent = v ? `Start ComfyUI with --cuda-device ${v}` : ""; };
+  $("#comfyGpu").onchange = cmd; cmd();
+}
+// Unity's card: shown by name, saved as the device index Unity takes with the card's UUID beside it.
+function unityGpuPicker(u) {
+  const gpus = (((S && S.hardware) || (A && A.hardware) || {}).gpus || []).filter(g => g.device_index != null);
+  const cur = Number.isInteger(u.gpu_index) ? `${u.gpu_index}|${u.gpu_uuid || ""}` : "";
+  const known = gpus.find(g => g.uuid && g.uuid === u.gpu_uuid);
+  $("#unityGpu").innerHTML = `<option value="">Unity decides (the card with the main monitor)</option>` + gpus.map(g =>
+    `<option value="${g.device_index}|${esc(g.uuid)}">${esc(g.name)}, ${g.vram_total_gb.toFixed(0)} GB (device ${g.device_index}, ${esc(g.uuid)})</option>`).join("")
+    + (cur && !known ? `<option value="${esc(cur)}">Device ${esc(u.gpu_index)} (not found now)</option>` : "");
+  $("#unityGpu").value = known ? `${known.device_index}|${known.uuid}` : cur;
+}
+function unityGpuValue() {
+  const [i, uuid] = ($("#unityGpu").value || "").split("|");
+  return i === undefined || i === "" ? {gpu_index: null, gpu_uuid: ""} : {gpu_index: +i, gpu_uuid: uuid || ""};
+}
 async function svc(name, action) {
   toast(action === "start" ? `Starting ${name}...` : `Stopping ${name}...`);
   const j = await post(`/api/services/${name}/${action}`);
@@ -3922,9 +4071,9 @@ function render(force) {
   renderPauseBanner();
   renderTrialBar();
   $("#approveAllBtn").style.display = S.items.some(i => i.status === "proposed") ? "" : "none";
-  $("#batchBtn").title = S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
+  $("#batchBtn").title = S.batch_wait ? "The batch is waiting for a Unity instance: " + S.batch_wait : S.batch_hold ? "Automatic batches are waiting: " + S.batch_hold : "";
   $("#batchBtn").disabled = S.batch_running;
-  $("#batchBtn").textContent = S.batch_running ? (S.screens && S.screens.busy && !S.batches.some(b => b.status === "running") ? "Taking pictures..." : "Batch running...") : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
+  $("#batchBtn").textContent = S.batch_running ? (S.screens && S.screens.busy && !S.batches.some(b => b.status === "running") ? "Taking pictures..." : S.batch_wait ? "Batch waiting for Unity..." : "Batch running...") : `Merge and test ready work (${S.items.filter(i => i.status === "ready").length})`;
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
   renderNeeds();
@@ -4395,6 +4544,7 @@ function loadCfgForms() {
   setDirty(false); loadoutsView();
   $("#maxSess").value = c.limits.max_sessions;
   $("#spareFolders").value = c.limits.spare_folders ?? 2;
+  gpuPickers(c);
   $("#provCaps").innerHTML = Object.entries(c.providers).map(([p, v]) =>
     `<label>${esc(p)} <input data-cap="${esc(p)}" type="number" min="1" max="32" value="${esc(v.max_concurrent || 1)}"></label>`).join("");
   $("#revProv").innerHTML = provs.map(p => `<option value="${esc(p)}" ${p === c.review.provider ? "selected" : ""}>${esc(p)}</option>`).join("");
@@ -4411,6 +4561,10 @@ function loadCfgForms() {
   $("#unityWhere").value = (tl.unity || {}).where || "batch"; $("#unitySeed").checked = !!(tl.unity || {}).seed_library;
   $("#unityShards").value = (tl.unity || {}).shards || 1;
   $("#unityLanes").value = (tl.unity || {}).lanes || 1;
+  $("#unityMax").value = (tl.unity || {}).max_instances || 3;
+  $("#unityAccel").value = (tl.unity || {}).accelerator || "";
+  unityGpuPicker(tl.unity || {});
+  unityBudgetWarn();
   $("#hkClear").value = (c.housekeeping || {}).clear_after_days ?? 7;
   $("#allowCmds").value = ((c.guard || {}).allow_commands || []).join(", ");
   $("#hkDelete").value = (c.housekeeping || {}).delete_after_days ?? 120;
@@ -4419,7 +4573,7 @@ function loadCfgForms() {
   $("#unityEditors").value = (tl.unity || {}).editors_dir || "";
   $("#pwPath").value = (tl.playwright || {}).browsers_path || "";
   $("#vgacUrl").value = vc.url || "http://127.0.0.1:8765"; $("#vgacExe").value = vc.exe || "";
-  $("#batchChecks").value = (c.batch_checks || []).join("\n");
+  $("#batchChecks").value = (c.batch_checks || []).map(x => checkLine(x, (c.batch_check_marks || {})[x])).join("\n");
   $("#preReviewChecks").value = (c.pre_review_checks || []).join("\n");
   $("#toolsNote").textContent = Object.entries(ts).map(([n, t]) => `${n}: ${t.exe ? t.exe : "not found"}`
     + (n === "unity" ? (t.project === null || t.project === undefined ? " (no Unity project in this repo)" : `, project ${t.project || "(repo root)"}`) : "")).join(" | ")
@@ -4444,13 +4598,10 @@ function loadCfgForms() {
   $("#dsCmd").value = dv.command || ""; $("#dsUrl").value = dv.url || "http://127.0.0.1:{port}/";
   $("#dsTimeout").value = dv.start_timeout_s || 60; $("#dsTypes").value = (dv.for_types || ["ui", "visual-check", "feature-review"]).join(", ");
   $("#dsBatch").checked = !!dv.for_batch; $("#dsScreens").value = (dv.screens || []).join(", ");
-  const rt = c.remote_tests || {};
-  $("#rtOn").checked = !!rt.enabled; $("#rtHost").value = rt.host || ""; $("#rtPort").value = rt.port || 22;
-  $("#rtKey").value = rt.identity_file || ""; $("#rtFolder").value = rt.folder || "~/aos-remote";
-  $("#rtSetup").value = rt.setup_command || ""; $("#rtCmd").value = rt.test_command || "";
+  mcRows = structuredClone(c.machines || []); $("#mcForm").hidden = true; mcEdit = -1; mcRender();
   const wprob = (S.worktree_setup || {}).problems || [];
     $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
-  $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto;
+  $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto; $("#bEarly").checked = c.batch.start_on_ready !== false;
   $("#autoApprove").checked = c.auto_approve_plans; $("#enforceLocks").checked = c.enforce_file_locks;
   $("#localMode").checked = !!c.local_mode;
   const rm = c.remote || {};
@@ -5514,7 +5665,7 @@ function renderChapterBar() {
 function reqRow(r) {
   const n = esc(r.name);
   let h = `<details class="req" ${r.found || r.optional ? "" : "open"}><summary><b>${esc(r.label)}</b> <span class="su">${esc(r.pack)} pack${r.optional ? ", optional" : ""}</span><span class="st"><i class="lamp ${r.found ? "ok" : ""}"></i>${r.found ? "found" + (r.version ? " " + esc(r.version) : "") : "missing"}</span></summary><div>`;
-  h += r.found ? (r.path ? `<div class="mono">${esc(r.path)}</div>` : "") : `<div class="warn">${esc(r.reason)}</div>`;
+  h += r.found ? (r.path ? `<div class="mono">${esc(r.path)}</div>` : "") + (r.reason ? `<div class="muted">${esc(r.reason)}</div>` : "") : `<div class="warn">${esc(r.reason)}</div>`;
   h += `<div class="muted">${esc(r.why)}${(r.used_by || []).length ? ` Used by ${esc(r.used_by.join("; "))}.` : ""}</div>`;
   if (!r.found) {
     if (r.link) h += `<div>Get it: <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.link)}</a></div>`;
@@ -5765,6 +5916,8 @@ $("#saveSimple").onclick = async () => {
                spec_rounds: Math.max(1, +$("#revSpecRounds").value || 2)};
   c.limits = {...c.limits, max_sessions: Math.max(0, +$("#maxSess").value || 0),
               spare_folders: Math.max(0, Math.min(64, Math.round(+$("#spareFolders").value || 0)))};
+  c.ollama_gpu = $("#ollamaGpu").value;
+  c.pictures = {...(c.pictures || {}), gpu: $("#comfyGpu").value};
   c.providers = structuredClone(c.providers);
   document.querySelectorAll("#provCaps input[data-cap]").forEach(i => { if (c.providers[i.dataset.cap]) c.providers[i.dataset.cap].max_concurrent = Math.max(1, +i.value || 1); });
   if (packsTouched) c.packs = [...document.querySelectorAll(".packSet")].filter(b => b.checked).map(b => b.value);
@@ -5776,11 +5929,20 @@ $("#saveSimple").onclick = async () => {
   c.tools.unity = {...(c.tools.unity || {}), exe: $("#unityExe").value.trim(), editors_dir: $("#unityEditors").value.trim(), project_path: $("#unityProj").value.trim(),
                    where: $("#unityWhere").value, seed_library: $("#unitySeed").checked,
                    shards: Math.max(1, +$("#unityShards").value || 1),
-                   lanes: Math.min(4, Math.max(1, +$("#unityLanes").value || 1))};
+                   lanes: Math.min(4, Math.max(1, +$("#unityLanes").value || 1)),
+                   max_instances: Math.min(16, Math.max(1, +$("#unityMax").value || 3)),
+                   accelerator: $("#unityAccel").value.trim(),
+                   ...unityGpuValue()};
   c.tools.blender = {...(c.tools.blender || {}), exe: $("#blenderExe").value.trim()};
   c.guard = Object.assign({}, c.guard || {}, {allow_commands: $("#allowCmds").value.split(",").map(x => x.trim()).filter(Boolean)});
   c.housekeeping = {clear_after_days: Math.max(0, +$("#hkClear").value || 0), delete_files_after_days: Math.max(0, +$("#hkDeleteFiles").value || 0), delete_after_days: Math.max(0, +$("#hkDelete").value || 0)};
-  c.batch_checks = $("#batchChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
+  {
+    const tc = $("#testCmd").value.trim(), keep = (c.batch_check_marks || {})[tc];
+    const rows = $("#batchChecks").value.split("\n").map(parseCheckLine).filter(r => r.cmd);
+    c.batch_checks = rows.map(r => r.cmd);
+    c.batch_check_marks = Object.fromEntries([...(tc && keep ? [[tc, keep]] : []),
+      ...rows.filter(r => r.marks.length).map(r => [r.cmd, r.marks])]);
+  }
   c.pre_review_checks = $("#preReviewChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
   c.worktree_setup = {...(c.worktree_setup || {}),
     copy_files: $("#wsCopy").value.split("\n").map(x => x.trim()).filter(Boolean),
@@ -5795,9 +5957,9 @@ $("#saveSimple").onclick = async () => {
     start_timeout_s: Math.max(1, +$("#dsTimeout").value || 60), for_types: $("#dsTypes").value.split(",").map(x => x.trim()).filter(Boolean),
     for_batch: $("#dsBatch").checked, screens: $("#dsScreens").value.split(",").map(x => x.trim()).filter(Boolean)};
   if (c.dev_server.command) c.worktree_setup.ports = {...c.worktree_setup.ports, enabled: true};
-  c.remote_tests = {...(c.remote_tests || {}), ...remoteForm()};
+  c.machines = structuredClone(mcRows); delete c.remote_tests;
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
-  c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked};
+  c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked, start_on_ready: $("#bEarly").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;
   c.local_mode = $("#localMode").checked;
   c.remote = {...(c.remote || {}), name: $("#remName").value.trim() || "origin", push: $("#remPush").value, sync: $("#remSync").value};

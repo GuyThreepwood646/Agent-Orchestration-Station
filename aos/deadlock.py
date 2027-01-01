@@ -349,7 +349,58 @@ class DeadlockMixin:
                      + f". Its last note: {(dead['notes'] or '')[:300]}")
         return "\n".join(lines)
 
-    def apply_blocked_dependency(self, item, action, reason, data):
+    # ------------------------------------------------------------------ a cancelled dependency with no replacement
+    # A replaced or split item hands its dependents to the new items at once (_apply_replaces, _repoint_deps). One
+    # cancelled with nothing in its place gets a card at once, one per cancelled item, without waiting for the
+    # watchdog: Plan the follow-up asks the orchestrator, Drop the dependency lets the waiting items start without it.
+    def _dropped_needs(self, stuck, roots, asked):
+        """One "dropped_dependency" card per cancelled item of this repository that queued items wait on, until the
+        orchestrator has been asked about it: what it could not settle then shows as blocked_dependency cards."""
+        by_dead = {}
+        for x in stuck:
+            r = roots[x]
+            if isinstance(r, int) and r not in self.consulting and r not in asked:
+                by_dead.setdefault(r, []).append(x)
+        out = []
+        for dead, xs in sorted(by_dead.items(), reverse=True):
+            it = self.store.get("work_items", dead)
+            if not it or it["status"] != "cancelled":
+                continue
+            xs = sorted(xs)
+            names = ", ".join(f"#{x}" for x in xs[:8]) + (f" and {len(xs) - 8} more" if len(xs) > 8 else "")
+            out.append({"who": "work that waits on a cancelled item", "key": f"dd{dead}-{','.join(map(str, xs))}",
+                        "kind": "dropped_dependency", "item": dead, "dead": dead, "waiting": xs, "ts": it["updated"],
+                        "text": f"#{dead} {it['title']} was cancelled and nothing replaces it, so {names} cannot "
+                                "start. Plan the follow-up asks the orchestrator for the work they need in its place; "
+                                "Drop the dependency lets them start without it."})
+        return out
+
+    def dropped_dep_plan(self, dead):
+        """Plan the follow-up: ask the orchestrator what the items waiting on this cancelled one need instead."""
+        if dead in self.consulting:
+            return f"the orchestrator is already on #{dead}"
+        item = self.store.get("work_items", dead)
+        if not item or item["status"] != "cancelled":
+            raise ValueError(f"#{dead} is no longer a cancelled item")
+        st = self._deadlock_state()
+        if dead not in st["asked"]:
+            st["asked"].append(dead)
+            self._deadlock_save(st)
+        self._consult(item, "blocked_dependency", "The owner asked you to plan the follow-up: the work the waiting "
+                      "items need in place of the cancelled one.\n" + self.deadlock_detail(dead))
+        return f"asked the orchestrator to plan the follow-up to #{dead}"
+
+    def dropped_dep_drop(self, dead):
+        """Drop the dependency: the items that wait on this cancelled one no longer do."""
+        item = self.store.get("work_items", dead)
+        if not item or item["status"] != "cancelled":
+            raise ValueError(f"#{dead} is no longer a cancelled item")
+        with self.deciding(dead):
+            if not self.apply_blocked_dependency(item, "drop_dependency", "You dropped it.", {}, by="you"):
+                raise ValueError(f"nothing waits on #{dead} any more")
+        return f"dropped #{dead} from the items that waited on it"
+
+    def apply_blocked_dependency(self, item, action, reason, data, by="the orchestrator"):
         """The orchestrator's answer for a dead dependency: retry it, drop the dependency from the items that
         wait on it, or drop those items. True when it was done, False when the answer was not usable."""
         dead = item["id"]
@@ -385,7 +436,7 @@ class DeadlockMixin:
                     upd["depends_on_external"] = kept
                 if upd:
                     eng.store.update("work_items", x, **upd)
-                    eng.log("item", f"#{x} no longer waits for #{dead}: the orchestrator dropped the dependency. "
+                    eng.log("item", f"#{x} no longer waits for #{dead}: {by} dropped the dependency. "
                                     f"{reason[:150]}")
                 eng.keep_left_open(x, dead)
             return True
@@ -407,8 +458,12 @@ class DeadlockMixin:
             return []
         mins = float((self.cfg["autonomy"] or {}).get("deadlock_minutes", 10) or 0)
         st = self._deadlock_state()
-        out = []
+        out, dropped = self._dropped_needs(stuck, roots, st["asked"]), set()
+        for c in out:
+            dropped.update(c["waiting"])
         for x, why in sorted(stuck.items(), reverse=True):
+            if x in dropped:
+                continue                    # its cancelled dependency has a card of its own, below
             r = roots[x]
             owner, dead = self._dead_owner(r)
             if r is not None and owner and (dead in owner.consulting or (

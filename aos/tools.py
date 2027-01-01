@@ -5,6 +5,7 @@ starts with a tool name; the app swaps in the installed program and its headless
 tool's lock (Unity: one at a time, machine-wide) and reserves its CPU, RAM and VRAM while it runs, so
 the scheduler does not start sessions into a machine that a Unity import is already filling.
 """
+import contextlib
 import glob
 import json
 import os
@@ -15,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import unity_results
+from . import unity_results, unity_runs
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -26,6 +27,12 @@ _ACTIVE = {}                  # run id -> reservation dict
 _ACTIVE_GUARD = threading.Lock()
 _NEXT = [0]
 _STATUS = {}                  # repo -> (settings key, time, status() result)
+# Unity Personal's instance budget (tools.unity.max_instances): the budget check and the reservation of a Unity
+# run are one step under this lock, so two runs cannot both take the last instance. _UNITY_WAITING holds the
+# runs waiting for one (token -> why), in every open repo: a lane item does not start while one waits.
+_UNITY_GATE = threading.Lock()
+_UNITY_WAITING = {}
+GATE_POLL_S = 5
 STATUS_MAX_AGE = 60           # seconds
 # Entries under "tools" that are settings, not programs a check can start.
 NOT_PROGRAMS = {"playwright"}
@@ -107,6 +114,17 @@ class reservation:
             _ACTIVE.pop(self.rid, None)
 
 
+def unity_waiting():
+    """Batch Unity runs waiting for a Unity Editor instance now, in every open repo."""
+    return len(_UNITY_WAITING)
+
+
+def unity_running():
+    """Unity runs AOS's batch checks and shard runs have going now, in every open repo (each is one Editor)."""
+    with _ACTIVE_GUARD:
+        return sum(1 for a in _ACTIVE.values() if a.get("model") == "unity")
+
+
 def _unity_version(project):
     try:
         text = open(os.path.join(project, "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8").read()
@@ -167,6 +185,38 @@ class Tools:
     def __init__(self, cfg, log):
         self.cfg = cfg
         self.log = log
+        # Set by the engine: () -> "" when a Unity run may start under tools.unity.max_instances, else why not.
+        self.unity_gate = None
+        self.waiting = {}          # token -> why, this repo's Unity runs waiting for an instance (batch status)
+
+    def _gate_wait(self, token, why, say):
+        """Note a Unity run waiting for an instance: in the batch log when the reason changes, and in the status."""
+        if self.waiting.get(token) != why and say:
+            say(f"waiting for a Unity instance: {why}")
+        self.waiting[token] = _UNITY_WAITING[token] = why
+
+    def _gate_done(self, token):
+        self.waiting.pop(token, None)
+        _UNITY_WAITING.pop(token, None)
+
+    def wait_unity_room(self, timeout_s, say=None):
+        """Wait until a Unity run may start under the instance budget, at most timeout_s. "" when it may, else
+        why not (the caller gives up as on a busy tool). Reserves nothing: each run is checked again as it starts."""
+        if not self.unity_gate:
+            return ""
+        token, deadline = object(), time.time() + timeout_s
+        try:
+            while True:
+                with _UNITY_GATE:
+                    why = self.unity_gate()
+                if not why:
+                    return ""
+                self._gate_wait(token, why, say)
+                if time.time() > deadline:
+                    return why
+                time.sleep(GATE_POLL_S)
+        finally:
+            self._gate_done(token)
 
     def spec(self, name):
         return (self.cfg["tools"] or {}).get(name)
@@ -226,7 +276,7 @@ class Tools:
             head = ["-batchmode", "-nographics", "-projectPath", project, "-logFile", "-"]
             if "-runTests" not in rest and "-quit" not in rest:
                 rest = rest + ["-quit"]     # -runTests quits by itself; everything else must be told to
-            return [exe, *head, *rest], project
+            return unity_runs.add_accel([exe, *head, *rest], t.get("accelerator") or ""), project
         if name == "blender":
             # Without --python-exit-code, a failing -P script still exits 0 and the check would pass.
             return [exe, "-b", "--python-exit-code", "1", *rest], cwd
@@ -270,9 +320,13 @@ class Tools:
         parts.append("End of output:\n" + full[-3000:])
         return "\n\n".join(p for p in parts if p)
 
-    def run(self, name, argv, cwd, timeout_s, fits, tag=None):
+    def run(self, name, argv, cwd, timeout_s, fits, tag=None, say=None, budget=False):
         """Run a tool call under its lock and reservation. Returns (exit code, output tail). A tag goes into the
-        run's environment as AOS_SESSION_TAG, so a run its caller lost (an app restart) can be found and ended."""
+        run's environment as AOS_SESSION_TAG, so a run its caller lost (an app restart) can be found and ended.
+        budget: a batch's Unity run, which also waits for a Unity Editor instance (unity_gate), at most timeout_s,
+        saying why through say; past that it returns -1 "no room to run unity: ...", which a batch treats as a
+        busy tool. Not for an item's own checks: its lane item already counts as an instance, so it would wait
+        on itself."""
         t = self.spec(name)
         cmd, run_cwd = self.build(name, argv, cwd)
         # Exclusive means one run at a time per project folder (Unity locks its folder), so copies
@@ -282,23 +336,31 @@ class Tools:
         deadline = time.time() + timeout_s
         if lock and not lock.acquire(timeout=timeout_s):
             return -1, f"{name} stayed busy with another check for {timeout_s // 60} minutes"
-        rid = None
+        rid, token, gated = None, object(), budget and name == "unity" and self.unity_gate
         try:
             while True:                      # wait for room on the machine, like a session would
                 ok, gpu, why = fits(dict(need))
                 if ok:
-                    break
+                    with _UNITY_GATE if gated else contextlib.nullcontext():
+                        why = self.unity_gate() if gated else ""
+                        if not why:          # the budget check and the reservation as one step
+                            with _ACTIVE_GUARD:
+                                _NEXT[0] += 1
+                                rid = _NEXT[0]
+                                _ACTIVE[rid] = {"id": f"tool{rid}", "role": "tool", "provider": "tool", "model": name,
+                                                "res_cpu": need["cpu"], "res_ram": need["ram"], "res_vram": need["vram"],
+                                                "gpu_index": gpu, "status": "running", "started": time.time(),
+                                                "cwd": run_cwd}
+                            break
+                    self._gate_wait(token, why, say)
                 if time.time() > deadline:
                     return -1, f"no room to run {name}: {why}"
-                time.sleep(5)
+                time.sleep(GATE_POLL_S)
+            if token in self.waiting:        # waited for a Unity instance: the run gets its whole time limit
+                self._gate_done(token)
+                deadline = time.time() + timeout_s
             if name == "unity":
                 self.seed_library(run_cwd)
-            with _ACTIVE_GUARD:
-                _NEXT[0] += 1
-                rid = _NEXT[0]
-                _ACTIVE[rid] = {"id": f"tool{rid}", "role": "tool", "provider": "tool", "model": name,
-                                "res_cpu": need["cpu"], "res_ram": need["ram"], "res_vram": need["vram"],
-                                "gpu_index": gpu, "status": "running", "started": time.time(), "cwd": run_cwd}
             env = dict(os.environ)
             if tag:
                 env["AOS_SESSION_TAG"] = tag
@@ -316,6 +378,9 @@ class Tools:
                                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env,
                                    timeout=max(30, deadline - time.time()))
                 full = p.stdout + p.stderr
+                if name == "unity":
+                    unity_runs.record(os.path.join(self.cfg.dir, "logs"), started, time.time(),
+                                      "batch" if tag else "check", p.returncode)
                 fault = unity_fault(p.returncode, full) if name == "unity" else ""
                 digest = self._digest(name, argv, full, run_cwd)
                 if not fault:
@@ -330,6 +395,7 @@ class Tools:
         except subprocess.TimeoutExpired:
             return -1, f"{name} timed out"
         finally:
+            self._gate_done(token)
             if rid is not None:
                 with _ACTIVE_GUARD:
                     _ACTIVE.pop(rid, None)

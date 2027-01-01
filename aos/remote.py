@@ -1,6 +1,18 @@
-"""Batch tests on another machine over SSH (Settings: remote_tests), such as a Linux laptop.
+"""Jobs on other machines over SSH (Settings > Machines; aos/machines.py holds the machine list and placement).
 
-The batch's test_command runs there instead of here: the tested commit is pushed over SSH to a bare
+Two job kinds run here: `test`, the batch's test_command, and `blender-render`, the 3D review's Blender renders
+(run_render, called from aos/geom.py). Each job gets a row in the jobs table (store.jobs; aos/machines.py's
+MemoryJobs when there is no database) with its machine, state, times and deadline. A result that arrives after
+AOS gave up on the machine and ran the job here is dropped and logged.
+
+A test job: placement picks a free machine that takes tests and is within its hours, else the tests run here. Its
+time limit is this PC's, scaled by the machine's benchmark. A machine that does not answer is woken when it has a
+MAC address (one bounded wait), else, or when the wait ends, the tests run here. A test that fails there runs again
+on another machine or here before any item is blamed. Every job runs under systemd-inhibit when the machine has
+it, so it stays awake while it works (its screen may still turn off). A job returns the files its kind names
+(machines.RETURNS) over the same SSH connection, base64 after its output.
+
+The test job itself: the tested commit is pushed over SSH to a bare
 repository on that machine, checked out into a folder that is kept between runs (so installs and
 caches survive), the optional setup command runs, then the tests. Only the test's own exit code
 decides the batch. When the machine cannot be reached, or anything before the tests fails (push,
@@ -14,12 +26,20 @@ The other machine needs: an SSH server, a key-based login that works without a p
 (BatchMode), git and bash. flock and timeout (util-linux and coreutils, on every Linux) are used
 when present.
 """
+import base64
 import hashlib
+import io
+import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tarfile
+import threading
+import time
+
+from . import machines
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 READY = "AOS-REMOTE-READY"         # printed on the other machine right before the tests start
@@ -28,6 +48,9 @@ LOCKED = 97
 TIMED_OUT = 124                    # timeout(1)'s exit code
 UNREACHABLE = 255                  # ssh's own exit code for a connection failure
 MARGIN = 180                       # seconds on top of the test timeout for connecting, pushing and setup
+GRACE = 600                        # a job AOS gave up on may still answer this much later (its result is dropped)
+RESULTS_BEGIN, RESULTS_END = "AOS-RESULTS-BEGIN", "AOS-RESULTS-END"
+RESULTS_CAP = 64 * 1024 * 1024     # most bytes of returned files (base64) per job
 
 
 def _part(cfg, key):
@@ -38,12 +61,17 @@ def _part(cfg, key):
         return None
 
 
+def test_machines(cfg):
+    """The machines that are on and take tests."""
+    return [m for m in (_part(cfg, "machines") or []) if m.get("enabled") and "test" in (m.get("kinds") or [])
+            and (m.get("address") or "").strip()]
+
+
 def wanted(cfg, cmd):
-    """True when this batch check should run on the other machine."""
+    """True when this batch check should go to another machine (placement still may run it here)."""
     if _part(cfg, "local_mode"):
         return False                   # Local Mode never pushes: the batch's tests run on this PC
-    r = _part(cfg, "remote_tests") or {}
-    if not (r.get("enabled") and (r.get("host") or "").strip()):
+    if not test_machines(cfg):
         return False
     if not (cmd or "").strip() or cmd.strip() != (_part(cfg, "test_command") or "").strip():
         return False
@@ -135,16 +163,79 @@ def run_script(r, name, cmd, timeout_s):
         "set +e",
         # 9>&-: the lock stays with this script. A helper the tests leave running (dotnet's compiler server,
         # a gradle daemon) must not inherit it, or every later run would wait for that helper to exit.
+        f"touch ../{name}.stamp",     # outside the checkout: only files the tests write after this come back
         f"if command -v timeout >/dev/null 2>&1; then timeout -k 30 {int(timeout_s)} bash -lc {shlex.quote(cmd)} 9>&-; "
         f"else bash -lc {shlex.quote(cmd)} 9>&-; fi",
+        "rc=$?",
+        returns_script("test", f"../{name}.stamp"),
+        "exit $rc",
     ]
     return "\n".join(lines)
 
 
-def _call(argv, timeout, env=None, cwd=None):
+def returns_script(kind, stamp=""):
+    """Shell lines that print the files this job kind returns (machines.RETURNS), as a base64 tar.gz between two
+    markers, after the job's own output. With a stamp, only files newer than it (ignored folders survive runs)."""
+    pats = " ".join(machines.RETURNS[kind])           # fixed patterns from the code, never from settings
+    newer = f' && [ "$f" -nt {stamp} ]' if stamp else ""
+    return (f"shopt -s globstar nullglob; aos_files=(); for f in {pats}; do [ -f \"$f\" ]{newer} && aos_files+=(\"$f\"); "
+            f"done; if [ ${{#aos_files[@]}} -gt 0 ] && command -v base64 >/dev/null 2>&1; then echo; echo {RESULTS_BEGIN}; "
+            f"tar -czf - -- \"${{aos_files[@]}}\" | base64 -w0 | head -c {RESULTS_CAP}; echo; echo {RESULTS_END}; fi")
+
+
+def inhibit(script):
+    """The remote command for a job script: under systemd-inhibit when the machine has it and allows it, so it
+    stays awake only while the job runs (sleep:idle; the screen may turn off)."""
+    q = shlex.quote(script)
+    return ("if command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=sleep:idle --who=AOS "
+            "--why='AOS check' true >/dev/null 2>&1; then exec systemd-inhibit --what=sleep:idle --who=AOS "
+            f"--why='AOS job' bash -c {q}; else exec bash -c {q}; fi")
+
+
+def split_results(out):
+    """(output without the returned files, the tar.gz bytes or None)."""
+    i = out.find(RESULTS_BEGIN)
+    if i < 0:
+        return out, None
+    j = out.find(RESULTS_END, i)
+    blob = out[i + len(RESULTS_BEGIN):j if j >= 0 else len(out)]
+    rest = out[:i].rstrip("\r\n") + ("\n" + out[j + len(RESULTS_END):].strip() if j >= 0 else "")
+    try:
+        return rest, base64.b64decode("".join(blob.split()), validate=False)
+    except (ValueError, TypeError):
+        return rest, None
+
+
+def unpack(blob, dest, strip=""):
+    """Extract a returned tar.gz into dest: regular files only, never outside dest. [paths written]."""
+    done = []
+    if not blob:
+        return done
+    root = os.path.abspath(dest)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
+            for mem in tf.getmembers():
+                name = mem.name.replace("\\", "/")
+                if strip and name.startswith(strip):
+                    name = name[len(strip):]
+                if not mem.isfile() or not name or name.startswith("/") or ".." in name.split("/"):
+                    continue
+                path = os.path.abspath(os.path.join(root, name))
+                if not path.startswith(root + os.sep):
+                    continue
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with tf.extractfile(mem) as src, open(path, "wb") as f:
+                    shutil.copyfileobj(src, f)
+                done.append(path)
+    except (tarfile.TarError, OSError, EOFError):
+        pass
+    return done
+
+
+def _call(argv, timeout, env=None, cwd=None, input=None):
     try:
         p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, creationflags=NO_WINDOW, env=env)
+                           timeout=timeout, creationflags=NO_WINDOW, env=env, input=input)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired:
         return None, "timed out"
@@ -152,34 +243,96 @@ def _call(argv, timeout, env=None, cwd=None):
         return UNREACHABLE, str(e)
 
 
-def check(r):
-    """(ok, message) for Settings: can AOS log in and find git and bash there."""
-    if not (r.get("host") or "").strip():
-        return False, "no host set"
-    code, out = _call(ssh_argv(r, "command -v git >/dev/null && command -v bash >/dev/null && echo ok "
-                                  "&& uname -sr && nproc && (command -v flock >/dev/null || echo 'no flock: runs are not queued')"),
-                      int(r.get("connect_timeout_s") or 5) + 15)
-    out = out.strip()
-    if code == 0 and out.startswith("ok"):
-        return True, "connected: " + " | ".join(out.splitlines()[1:])
-    if code is None:
-        return False, "no answer"
-    if code == UNREACHABLE:
-        return False, out[-400:] or "could not connect"
-    return False, "connected, but git or bash is missing there"
 
 
-def run(cfg, repo, wt, cmd, timeout_s, note):
-    """Run cmd (the batch's test_command) on the other machine at wt's HEAD.
+def check(m):
+    """The Add machine check for Settings (machines.check): every step, with the fix for each missing piece."""
+    return machines.check(m, call=_call)
+
+
+def _jobs(store):
+    return store if store is not None and hasattr(store, "job_start") else machines.MEMORY
+
+
+def _down(code):
+    return code is None or code == UNREACHABLE
+
+
+def _reach(m, r, script, note, wait):
+    """Run a short first script there; wake a machine that does not answer (when it can be woken) and try once
+    more. (exit code, output)."""
+    code, out = _call(ssh_argv(r, script), wait)
+    if _down(code) and machines.wake_and_wait(m, note):
+        code, out = _call(ssh_argv(r, script), wait)
+    return code, out
+
+
+def _supervise(jobs, jid, argv, limit, note, label, parse, input=None):
+    """Run one job's ssh call in a thread and wait until its deadline. The thread records the result; a result
+    that comes after AOS gave up (job_give_up) is refused by the job record and dropped. (accepted, parsed)."""
+    box = {}
+
+    def work():
+        code, out = _call(argv, limit + GRACE, input=input)
+        parsed = parse(code, out)
+        box["parsed"] = parsed
+        box["accepted"] = jobs.job_finish(jid, parsed["state"], parsed.get("code"), parsed.get("why", ""))
+        if not box["accepted"]:
+            try:
+                note(f"a late result from {label} was dropped (AOS had already run the job here)")
+            except (ValueError, OSError):        # the batch log may be closed by now
+                pass
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(limit)
+    if t.is_alive():
+        if jobs.job_give_up(jid, f"no result within {int(limit)} s"):
+            note(f"{label} gave no result within {int(limit)} s: AOS gave up on it and runs the job here")
+            return False, None
+        t.join()                                  # it finished just now
+    return box.get("accepted", False), box.get("parsed")
+
+
+def run(cfg, repo, wt, cmd, timeout_s, note, store=None, batch_id=None, results_dir=None):
+    """Run cmd (the batch's test_command) on a machine at wt's HEAD (placement: machines.place).
     Returns (exit_code, output) when the tests ran there, ("timeout", output) when they hit the time limit,
-    or None when they did not run there: the caller runs them here (note() has said why)."""
-    r = cfg["remote_tests"]
-    host = r["host"].strip()
+    or None when they did not run there: the caller runs them here (note() has said why). A failure there runs
+    once more on another free machine, or returns None so it runs here, before any item is blamed."""
+    jobs = _jobs(store)
+    rows = test_machines(cfg)
+    tried, failed = [], None
+    while True:
+        m = machines.place(rows, "test", jobs.jobs_running(), exclude=tried)
+        if not m:
+            if not tried:
+                busy = "all busy or outside their hours" if rows else "none set"
+                note(f"no machine free for tests ({busy}); running the tests here")
+            elif failed:
+                note(f"no other machine free: running the tests here before blaming any item")
+            return None
+        tried.append(m["name"])
+        res = _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir)
+        if res is None:
+            return None
+        code, out = res
+        if code == 0 or code == "timeout" or failed:
+            if failed and code == 0:
+                note(f"the tests passed on {m['name']} after failing on {failed} (that machine, not the code)")
+            return res
+        failed = m["name"]
+        note(f"the tests failed on {m['name']} (exit {code}):\n{out.strip()[-3000:]}\n"
+             "running them once more, on another machine or here, before blaming any item")
+
+
+def _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir):
+    r = machines.spec(m)
+    host = f"{m['name']} ({r['host']})"
     name = project_name(repo)
     cmd = (r.get("test_command") or "").strip() or cmd
     wait = int(r.get("connect_timeout_s") or 5) + 20
 
-    code, out = _call(ssh_argv(r, prepare_script(r, name)), wait)
+    code, out = _reach(m, r, prepare_script(r, name), note, wait)
     if code != 0:
         note(f"test machine {host} not used ({'no answer' if code is None else out.strip()[-300:] or f'exit {code}'}); "
              "running the tests here")
@@ -192,18 +345,147 @@ def run(cfg, repo, wt, cmd, timeout_s, note):
         note(f"pushing to the test machine {host} failed ({out.strip()[-300:]}); running the tests here")
         return None
 
-    note(f"running on {host}: {cmd}")
-    code, out = _call(ssh_argv(r, "bash -c " + shlex.quote(run_script(r, name, cmd, timeout_s))), timeout_s + MARGIN)
-    before, sep, after = out.partition(READY)
-    if not sep:
-        why = ("its setup command failed" if code == SETUP_FAILED else
-               "another batch held it" if code == LOCKED else
-               "no answer" if code is None else f"exit {code}")
-        note(f"the test machine {host} could not start the tests ({why}):\n{before.strip()[-3000:]}\nrunning the tests here")
+    limit = machines.scaled_timeout(m, timeout_s)
+    note(f"running on {host}: {cmd}" + (f" (time limit {limit / 60:g} min, scaled by its benchmark)"
+                                        if limit != timeout_s else ""))
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True,
+                          creationflags=NO_WINDOW).stdout.strip()
+    jid = jobs.job_start("test", m["name"], head, time.time() + limit + MARGIN, batch_id=batch_id)
+
+    def parse(code, out):
+        before, sep, after = out.partition(READY)
+        after, blob = split_results(after.lstrip("\r\n"))
+        if not sep:
+            why = ("its setup command failed" if code == SETUP_FAILED else
+                   "another batch held it" if code == LOCKED else
+                   "no answer" if code is None else f"exit {code}")
+            return {"state": "failed_start", "why": why, "before": before, "code": code}
+        state = "timeout" if code is None or code == TIMED_OUT else "done" if code == 0 else "failed"
+        return {"state": state, "code": code, "before": before, "after": after, "blob": blob}
+
+    ok, p = _supervise(jobs, jid, ssh_argv(r, inhibit(run_script(r, name, cmd, limit))), limit + MARGIN, note,
+                       host, parse)
+    if not ok or p is None:
         return None
-    if before.strip():
-        note(before.strip()[-2000:])
-    after = after.lstrip("\r\n")
-    if code is None or code == TIMED_OUT:
-        return "timeout", after
-    return code, after
+    if p["state"] == "failed_start":
+        note(f"the test machine {host} could not start the tests ({p['why']}):\n{p['before'].strip()[-3000:]}\n"
+             "running the tests here")
+        return None
+    if p["before"].strip():
+        note(p["before"].strip()[-2000:])
+    if p["blob"] and results_dir:
+        got = unpack(p["blob"], os.path.join(results_dir, f"job-{jid}"))
+        if got:
+            note(f"{len(got)} result file(s) from {m['name']} in {os.path.join(results_dir, f'job-{jid}')}")
+    if p["state"] == "timeout":
+        return "timeout", p["after"]
+    return p["code"], p["after"]
+
+
+# ------------------------------------------------------------------------------------------- Blender renders
+def _mesh_files(mesh):
+    """The mesh and the files beside it that it names (a .gltf's buffers and images, an .obj's .mtl and its
+    textures): [(path here, name there)]. Secrets are never sent."""
+    mesh = os.path.abspath(mesh)
+    folder = os.path.dirname(mesh)
+    out = [(mesh, os.path.basename(mesh))]
+    names = []
+    ext = os.path.splitext(mesh)[1].lower()
+    try:
+        if ext == ".gltf":
+            data = json.load(open(mesh, encoding="utf-8"))
+            names = [x.get("uri", "") for key in ("buffers", "images") for x in data.get(key, []) if isinstance(x, dict)]
+        elif ext == ".obj":
+            for line in open(mesh, encoding="utf-8", errors="replace"):
+                if line.startswith("mtllib "):
+                    mtl = line.split(None, 1)[1].strip()
+                    names.append(mtl)
+                    for l2 in open(os.path.join(folder, mtl), encoding="utf-8", errors="replace"):
+                        if l2.strip().lower().startswith("map_"):
+                            names.append(l2.split()[-1])
+    except (OSError, ValueError):
+        pass
+    for n in names:
+        if not n or n.startswith("data:") or "://" in n:
+            continue
+        p = os.path.abspath(os.path.join(folder, n))
+        if p.startswith(folder + os.sep) and os.path.isfile(p) and not machines.secretish(p):
+            out.append((p, os.path.relpath(p, folder).replace("\\", "/")))
+    return out
+
+
+def _bundle(files):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for path, arc in files:
+            tf.add(path, arcname=arc, recursive=False)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _relocate(value, folder):
+    """Paths in a returned manifest.json ("out/front.png") made into paths here."""
+    if isinstance(value, dict):
+        return {k: _relocate(v, folder) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_relocate(v, folder) for v in value]
+    if isinstance(value, str) and value.startswith("out/"):
+        return os.path.join(folder, value[4:].replace("/", os.sep))
+    return value
+
+
+def run_render(rows, script, mesh, folder, args, timeout, note, store=None):
+    """The 3D review's Blender render on a machine that takes blender-render: the mesh and the review script go
+    along, the pictures and manifest.json come back into folder. True when it ran there; False when the caller
+    renders here (note() has said why)."""
+    jobs = _jobs(store)
+    rows = [m for m in rows or [] if m.get("enabled", True) and "blender-render" in (m.get("kinds") or [])]
+    m = machines.place(rows, "blender-render", jobs.jobs_running())
+    if not m:
+        return False
+    if machines.secretish(mesh):
+        return False
+    r = machines.spec(m)
+    host = f"{m['name']} ({r['host']})"
+    base = (r.get("folder") or "~/aos-remote").strip().rstrip("/") + "/renders"
+    code, out = _reach(m, r, f"mkdir -p {_folder_sh(base)} && echo ok", note, int(r["connect_timeout_s"]) + 20)
+    if code != 0:
+        note(f"render machine {host} not used ({'no answer' if code is None else out.strip()[-300:]}); rendering here")
+        return False
+    files = _mesh_files(mesh)
+    payload = _bundle([(script, "blender_review.py")] + [(p, "in/" + a) for p, a in files])
+    limit = machines.scaled_timeout(m, timeout)
+    jid = jobs.job_start("blender-render", m["name"], "", time.time() + limit + MARGIN)
+    d = f"{_folder_sh(base)}/job-{jid}-$$"
+    words = " ".join(shlex.quote(str(a)) for a in args)
+    lines = [
+        "set -e", f"d={d}", 'mkdir -p "$d"', 'cd "$d"', "base64 -d | tar -xzf -", f"echo {READY}", "set +e",
+        f"$(command -v timeout >/dev/null 2>&1 && echo timeout -k 30 {int(limit)}) blender -b --factory-startup --python-exit-code 1 -P blender_review.py -- "
+        f"render in/{shlex.quote(files[0][1])} out {words}",
+        "rc=$?", returns_script("blender-render"), 'cd / && rm -rf "$d"', "exit $rc",
+    ]
+
+    def parse(code, out):
+        before, sep, after = out.partition(READY)
+        after, blob = split_results(after)
+        state = ("failed_start" if not sep else "timeout" if code is None or code == TIMED_OUT
+                 else "done" if code == 0 else "failed")
+        return {"state": state, "code": code, "out": (before + after).strip(), "blob": blob}
+
+    note(f"rendering on {host}: {os.path.basename(mesh)}")
+    ok, p = _supervise(jobs, jid, ssh_argv(r, inhibit("\n".join(lines))), limit + MARGIN, note, host, parse,
+                       input=payload)
+    if not ok or p is None:
+        return False
+    if p["state"] != "done":
+        note(f"the render on {host} did not finish ({p['state']}, exit {p['code']}): {p['out'][-600:]}; rendering here")
+        return False
+    got = unpack(p["blob"], folder, strip="out/")
+    man = os.path.abspath(os.path.join(folder, "manifest.json"))
+    if man not in got:
+        note(f"the render on {host} returned no manifest.json; rendering here")
+        return False
+    with open(man, encoding="utf-8") as f:
+        data = _relocate(json.load(f), os.path.abspath(folder))
+    with open(man, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    return True

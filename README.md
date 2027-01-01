@@ -304,7 +304,7 @@ repositories and work you would trust on your own machine. [Safety](docs/safety.
 | [Game development](docs/game-dev.md) | The Unity and 3D art packs: the look command, VGAC 3D assets, the Unity lane, headless Unity and Blender |
 | [Workspaces](docs/workspaces.md) | Several repositories as one product: members and roles, MAP.md, cross-member dependencies and contracts, change sets, landing, pushing a set together and Local Mode |
 | [Phone and voice](docs/phone-and-voice.md) | Telegram setup and commands, the dashboard on your phone over NordVPN Meshnet, read aloud, dictation and cloned voices |
-| [A test machine](docs/test-machine.md) | Running batch tests on another computer over SSH, and setting up a Linux laptop for it |
+| [Other machines](docs/test-machine.md) | Sending tests and Blender renders to other computers over SSH, waking them, and setting up a Linux machine for it |
 | [Reports and cost](docs/reports.md) | Every Reports table, token counting and the optimizer |
 | [Contributing](docs/contributing.md) | Dev mode and the terms for contributions |
 

@@ -19,7 +19,8 @@ Back to the [README](../README.md).
    reason; without one it stays on the default (skill section 5). You can change an item's tier while
    it is proposed or queued.
 3. **Schedule.** Every 2 seconds the scheduler starts queued items when:
-   - their dependencies (or a later attempt at them) are merged,
+   - their dependencies (or a later attempt at them) are merged, or, for an item that builds, have passed
+     review and wait for a batch (see [Starting on reviewed work](#starting-on-reviewed-work)),
    - none of their claimed files is held by another running, in-review or unmerged item,
    - the provider is under its concurrency limit, and its local service (Ollama) is running,
    - the CPU cores, RAM and VRAM the task type reserves are free (live readings plus reservations,
@@ -133,7 +134,8 @@ Back to the [README](../README.md).
    escalation record and the item notes say why ("moved up: 3 send-backs (3 bug)", "kept on tier:
    spec, orchestrator consulted").
 8. **Batch merge and test.** When enough items are accepted, the app merges them on an integration
-   branch and runs your test command **once**. With no test command or batch checks there is nothing to
+   branch and runs your test command **once**, then the batch checks; checks marked fast run first, so a cheap
+   failure stops the run before a slow Unity check starts. With no test command or batch checks there is nothing to
    share, so each accepted item merges at once; a batch also starts at once when a queued item waits on
    an accepted one. If it passes, the base branch fast-forwards. If it
    fails, the batch is split in halves to find the culprits; an item that conflicts keeps its branch: when its next
@@ -166,10 +168,13 @@ Back to the [README](../README.md).
      the same way it is the machine's fault, like a timeout. The guard refuses commands that stop programs by name.
    - An item is run a second time before it is blamed. If it passes, it merges with the rest and the batch
      log says the first run was not repeatable.
-   - A timeout, a tool that stayed busy or had no room, and a test machine's timeout are the machine's
+   - A timeout, a tool that stayed busy or had no room, and a timeout on another machine are the machine's
      fault, not a failing test: if the second run ends that way too, the batch is held in the same way.
      Only an item that times out twice on a base that passes is blamed for it.
    - Each failing item is sent the output of its own failing run.
+   - An item started on a prerequisite that has not merged ([Starting on reviewed work](#starting-on-reviewed-work))
+     lands only with it or after it: the batch merges and tests the prerequisite first, never tests or lands the
+     dependent without it, and when the prerequisite conflicts or is blamed the dependent goes back to ready, unblamed.
 
    A batch whose base branch moved while it ran, or that finds untracked files in the way of its merge,
    waits no 10 minutes: the next one tests on the new base, or starts once the files are gone.
@@ -184,6 +189,30 @@ The plan prompt's routing rules are built into AOS: editing the model-router ski
 and the `skill_dir` setting no longer has an effect. The training document is `training_doc`; if that is
 empty, the records' `RULES.md` (`<repo>\.aos\records\RULES.md`, where `.aos\TRAINING.md` moves when
 records start), else `<repo>\.aos\TRAINING.md` (start from the skill's `templates/training.md`).
+
+## Starting on reviewed work
+
+An item waits for the items it depends on. With `batch.start_on_ready` on (the default), an item that builds
+need not wait for them to merge: once every dependency it still waits for has passed review and waits for a
+batch, it starts. Its worktree is the base branch with those items' branches merged in, in dependency order,
+so it sees their changes, and its review sees only its own. If their branches do not merge cleanly onto the base
+together, it waits for their merge as before, and its waiting reason says so.
+
+- **Landing.** A batch never lands the dependent before the work it started on. They land in the same batch,
+  the prerequisites first, or the dependent waits for a later batch. A batch that leaves out a prerequisite
+  (it is too full, or it is the repair of a failing base) leaves out the dependent too.
+- **When the prerequisite changes.** If a prerequisite it started on is sent back, fails its batch, is
+  replaced or cancelled, the dependent is set aside: its session is stopped, or its finished attempt is taken
+  back, and a new attempt is queued that starts on the new state of the code. It stays on its tier and uses no
+  round, because the failure was not its own.
+- **Which items start early.** Run and check items always wait for the merge, because they run or judge the
+  game as it is on the base branch: the report types (playtests, scene checks, integration checks, visual checks,
+  reviews, research), the Unity lane types, and any type that needs a tool or a service to run. A task type's
+  own `"early_start": true` or `false` decides over this rule. Local Mode and workspace change sets never start
+  early.
+- **What it costs and saves.** Where the time goes in [Reports](reports.md) shows both: the hours dependents
+  ran before their prerequisites merged (the saving), and, as the waiting reason `prerequisite_restart`, the
+  building time lost when a dependent had to start again (the cost).
 
 ## The record of a request
 
@@ -240,7 +269,7 @@ What is off in Local Mode:
 - **Stash.** AOS never stashes your changes, so a batch does not set them aside and VGAC files are not
   stashed either.
 - **VGAC autocommit.** Imported assets are left uncommitted and listed for you.
-- **Remote tests.** Nothing is pushed to an SSH test machine; tests run on this PC.
+- **Other machines.** Nothing is pushed to or run on another machine; tests and renders run on this PC.
 - **Pushing.** Nothing is pushed.
 
 What it costs:
