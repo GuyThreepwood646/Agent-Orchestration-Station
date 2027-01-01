@@ -5,7 +5,17 @@
 
 const MR = {repo: "", list: null, asset: "", detail: null, mode: "now", stage: null, loading: false,
             shown: "", sel: null, pin: null, pinning: false, paint: "", preset: "studio", toggles: {}, busy: false};
-const MR_WORD = {to_review: "To review", approve: "Approved", fix: "Fix asked", rethink: "Rethink asked"};
+const MR_WORD = {to_review: "To review", approve: "Approved", fix: "Fix sent", rethink: "Rethink sent"};
+const MR_VERDICTS = [["approve", "Approve", "Keep this version as it is. Nothing new is made"],
+                     ["fix", "Fix", "The maker repairs this model, following your note and pin"],
+                     ["rethink", "Rethink", "The maker starts over with a different method"]];
+// Where the work item a Fix or Rethink became stands, in the owner's words.
+const MR_STAGE = {proposed: "proposed: it waits for you to start it", queued: "queued: it starts when its turn comes",
+  running: "being worked on", starting: "starting", needs_input: "waiting for your answer",
+  waiting_vgac: "waiting for the asset generator", review: "done, waiting for review", ready: "done, waiting to merge",
+  merging: "merging", merged: "done. The new version appears here when it is published",
+  sent_back: "sent back for another try", failed: "failed. See the Work tab", conflict: "stuck on a merge conflict",
+  test_failed: "failed its tests", no_changes: "ended with no changes", cancelled: "cancelled"};
 
 const mrBtn = (label, act, data = "", on = false, cls = "") =>
   `<button type="button" class="b${on ? " primary" : ""}${cls}" data-mr="${act}" data-v="${esc(data)}" aria-pressed="${on}">${esc(label)}</button>`;
@@ -24,9 +34,13 @@ function mrSkeleton() {
       <div class="mrBar" id="mrColours"></div>
     </section>
     <section class="mrSide">
-      <label class="mrField">Note<textarea id="mrText" rows="3" placeholder="What is wrong, or what to keep"></textarea></label>
+      <h3>Your verdict</h3>
+      <div id="mrNext" role="status"></div>
+      <label class="mrField">Note for the maker<textarea id="mrText" rows="3" placeholder="What is wrong, or what to keep"></textarea></label>
       <div id="mrPin"></div>
-      <div class="mrBar">${["Approve", "Fix", "Rethink"].map(w => mrBtn(w, "verdict", w.toLowerCase()).replace(' aria-pressed="false"', "")).join("")}</div>
+      <div class="mrBar mrVerdicts">${MR_VERDICTS.map(([k, l, tip]) =>
+        `<button type="button" class="b mrV ${k}" data-mr="verdict" data-v="${k}" aria-pressed="false" title="${esc(tip)}">${l}</button>`).join("")}</div>
+      <ul class="mrHelp">${MR_VERDICTS.map(([k, l, tip]) => `<li><b class="${k}">${l}</b> ${esc(tip)}</li>`).join("")}</ul>
       <h3>Pinned comments</h3><div id="mrComments"></div>
       <h3>Critic</h3><div id="mrCritic"></div>
     </section></div>`;
@@ -43,12 +57,17 @@ function mrDraw() {
   const d = MR.detail, v = mrVersion(), style = MR.list.style || {};
   if (!d || !v) { setHTML("#mrHead", `<div class="muted">Choose a model.</div>`); return; }
   const said = v.verdict;
-  // Approve reads as chosen only once it has been said of this version.
-  const yes = $('#mrRoot [data-mr="verdict"][data-v="approve"]'), chosen = !!said && said.word === "approve";
-  yes.classList.toggle("primary", chosen);
-  yes.setAttribute("aria-pressed", chosen);
+  // A verdict button reads as chosen once it has been said of this version.
+  document.querySelectorAll('#mrRoot [data-mr="verdict"]').forEach(b => {
+    const on = !!said && said.word === b.dataset.v;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on);
+    b.disabled = MR.busy;
+    b.textContent = MR.busy === b.dataset.v ? "Sending..." : MR_VERDICTS.find(x => x[0] === b.dataset.v)[1];
+  });
+  setHTML("#mrNext", mrNext(v));
   setHTML("#mrHead", `<h2>${esc(d.asset)} <span class="sub">version ${d.version} of ${d.versions.length}</span></h2>
-    <div class="muted">${MR_WORD[d.status]}${d.approved_before ? `: approved before, as version ${d.approved_before}` : ""}${said && said.note ? `. Your note: ${esc(said.note)}` : ""}</div>`);
+    <div class="muted">${MR_WORD[d.status]}${v.work ? ` as #${v.work.item}, ${esc((MR_STAGE[v.work.status] || v.work.status).split(":")[0].split(".")[0])}` : ""}${d.approved_before ? `: approved before, as version ${d.approved_before}` : ""}</div>`);
   const modes = d.before ? mrBtn("Now", "mode", "now", MR.mode === "now") + mrBtn("Before", "mode", "before", MR.mode === "before")
     + mrBtn("Side by side", "mode", "side", MR.mode === "side") : "";
   setHTML("#mrViews", modes + ["front", "back", "left", "right", "top"].map(n => mrBtn(n[0].toUpperCase() + n.slice(1), "view", n)).join("")
@@ -71,6 +90,21 @@ function mrDraw() {
   setHTML("#mrComments", v.comments.map((c, i) => `<button type="button" class="mrItem${picked === c ? " on" : ""}" data-mr="goto" data-v="${i}" aria-pressed="${picked === c}"><span>${esc(c.text)}</span></button>`).join("")
     || `<div class="muted">None on this version.</div>`);
   setHTML("#mrCritic", v.critic ? `<div class="mrCritic">${esc(v.critic)}</div>` : `<div class="muted">No critic text for this version.</div>`);
+}
+
+// What the verdict on this version started, and where that work is now.
+function mrNext(v) {
+  const said = v.verdict, when = said ? ` on ${esc(said.at.slice(0, 16).replace("T", " "))}` : "";
+  const note = said && said.note ? `<blockquote>${esc(said.note)}</blockquote>` : "";
+  if (!said) return `<div class="mrNext">Not reviewed yet. Your verdict goes on version ${v.n}.</div>`;
+  if (said.word === "approve") return `<div class="mrNext approve"><b>Approved</b>${when}. Nothing more is made for this version.${note}</div>`;
+  const word = said.word === "fix" ? "Fix" : "Rethink", w = v.work;
+  if (!("work" in v)) return `<div class="mrNext ${said.word}"><b>${word} sent</b>${when}.${note}</div>`;   // an older AOS
+  if (!w) return `<div class="mrNext ${said.word}"><b>${word} saved</b>${when}, but no work item made this version, so nothing was sent to a maker.${note}</div>`;
+  const moved = w.item !== w.sent ? ` (a later try of #${w.sent})` : "";
+  const why = w.notes && !/^Merged in batch/.test(w.notes) ? `<div class="muted">${esc(w.notes)}</div>` : "";
+  return `<div class="mrNext ${said.word}"><b>${word} sent</b>${when}. ${said.word === "fix" ? "A maker will repair this model" : "A maker will make it again a different way"} as work item <b>#${w.item}</b>${moved}.
+    <div class="mrStage2">Now: ${esc(MR_STAGE[w.status] || w.status.replace(/_/g, " "))}</div>${why}${note}</div>`;
 }
 
 const mrNote = text => setHTML("#mrNote", text ? esc(text) : "");
@@ -137,7 +171,7 @@ async function mrSend(path, body) {
 
 async function mrClick(e) {
   const b = e.target.closest("[data-mr]");
-  if (!b || MR.busy) return;
+  if (!b || MR.busy || b.disabled) return;
   const act = b.dataset.mr, v = b.dataset.v, st = MR.stage;
   if (act === "open") return mrOpen(v);
   if (!MR.detail) return;
@@ -164,15 +198,17 @@ async function mrClick(e) {
   if (act === "comment" || act === "verdict") {
     const text = $("#mrText").value.trim();
     if (act === "comment" && !text) return toast("Write the comment first.");
-    MR.busy = true;
+    MR.busy = act === "verdict" ? v : true;
+    if (act === "verdict") mrDraw();
     try {
       if (act === "comment") { await mrSend("/api/review3d/comment", {text, ...MR.pin}); await mrOpen(MR.asset); }
       else {
         const got = await mrSend("/api/review3d/verdict", {verdict: v, note: text, ...(MR.pin || {})});
         if (got && got.work) toast(got.work);
         await mrPoll(true);
-        const next = MR.list.assets.find(a => a.status === "to_review" && a.asset !== MR.asset);
-        await mrOpen(next ? next.asset : MR.asset);             // on to the next one that waits
+        // After Approve, on to the next one that waits. After Fix or Rethink, stay, so what it started shows.
+        const next = v === "approve" && MR.list.assets.find(a => a.status === "to_review" && a.asset !== MR.asset);
+        await mrOpen(next ? next.asset : MR.asset);
       }
     } catch (err) { /* post has already said why */ }
     MR.busy = false;
@@ -203,7 +239,15 @@ async function mrPoll(force) {
   if (curTab !== "models") return;
   const mine = list.assets.find(a => a.asset === MR.asset);
   if (!mine) { if (list.assets[0]) await mrOpen(list.assets[0].asset); return; }
-  if (MR.detail && mine.current !== MR.detail.current) { toast("A new version arrived."); await mrOpen(MR.asset); }
+  if (MR.detail && mine.current !== MR.detail.current) { toast("A new version arrived."); await mrOpen(MR.asset); return; }
+  const w = (mrVersion() || {}).work;
+  if (w && !MR.busy && !["merged", "failed", "cancelled"].includes(w.status)) {
+    // The work a Fix or Rethink started moves on: fetch where it is, keeping the view and the draft.
+    try {
+      const d = await mrGet(`/api/review3d/asset?asset=${encodeURIComponent(MR.asset)}`);
+      if (MR.detail && d.asset === MR.asset && d.current === MR.detail.current) MR.detail.versions = d.versions;
+    } catch (e) { /* the next poll asks again */ }
+  }
   mrDraw();
 }
 

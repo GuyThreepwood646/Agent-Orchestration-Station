@@ -627,7 +627,7 @@ class LookMixin(VgacLockMixin):
             text = f.read().strip()
         record = self.look_record(w, t["look"])
         return "\n\n".join([
-            text, planstages._cut(self._planner_basics(w), 2000, "basics.md"),
+            *filter(None, (text, planstages._cut(self._planner_basics(w), 2000, "basics.md"), self._planner_kept())),
             f"## Direction {t['look']}: its style record\n" + json.dumps(record, indent=1),
             "## Its pictures, read all of them\n" + "\n".join(f"- {s}: {p}" for s, p in t["files"].items())])
 

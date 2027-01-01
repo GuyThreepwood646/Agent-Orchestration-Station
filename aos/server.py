@@ -456,7 +456,13 @@ def make_handler(app, port, phone=None, address=""):
                     if r:
                         return self._send(*r)
                 if path == "/api/review3d" or path.startswith("/api/review3d/"):
-                    r = modelreview.handle(app.get(q.get("repo")).cfg.repo, "GET", path, q, None)
+                    eng = app.get(q.get("repo"))
+                    r = modelreview.handle(eng.cfg.repo, "GET", path, q, None)
+                    if r and path == "/api/review3d/asset" and r[0] == 200:
+                        # Where the Fix or Rethink on each version went, so the tab can say what happens next.
+                        for v in r[1]["versions"]:
+                            if (v["verdict"] or {}).get("word") in ("fix", "rethink"):
+                                v["work"] = eng.model_work(r[1]["asset"], v["hash"], v.get("item"))
                     if r:
                         return self._send(*r)
                 if path == "/api/judgements":

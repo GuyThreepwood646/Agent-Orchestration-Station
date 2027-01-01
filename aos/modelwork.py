@@ -208,6 +208,16 @@ class ModelWorkMixin:
             self.store.kv_set(key, json.dumps({"item": iid, "said": said}))
         return message
 
+    def model_work(self, asset, digest, item):
+        """The work item the Fix or Rethink on this version became, where it stands now, or None. item: the
+        work item that made the version. Follows the item's later attempts, so a retry still shows."""
+        sent = json.loads(self.store.kv_get(f"model_sent:{asset}:{digest}:{item}") or "null")
+        last = self._latest_attempt(sent["item"]) if sent else None
+        if not last:
+            return None
+        return {"item": last["id"], "sent": sent["item"], "status": last["status"], "notes": last["notes"] or "",
+                "word": sent["said"][0]}
+
     # ------------------------------------------------------------------ verdict memory (aos/verdicts.py)
     def _art_kinds(self, item, name=None):
         """The asset kinds of an art item, or of the model name it made: what its reports' KIND lines say (latest

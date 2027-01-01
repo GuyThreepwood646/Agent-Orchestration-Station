@@ -17,6 +17,25 @@
 .mrState { font-size: 12px; color: var(--muted); }
 .mrState.to_review { color: var(--accent); font-weight: 600; }
 .mrState.approve { color: var(--ok); }
+.mrState.fix { color: var(--bad); }
+.mrState.rethink { color: var(--info); }
+/* Verdicts: green keeps, red repairs, blue starts over. The border says which; the chosen one is also filled. */
+button.b.mrV { --v: var(--line2); border: 1.5px solid var(--v); min-width: 84px; }
+button.b.mrV.approve, .mrHelp .approve, .mrNext.approve { --v: var(--ok); }
+button.b.mrV.fix, .mrHelp .fix, .mrNext.fix { --v: var(--bad); }
+button.b.mrV.rethink, .mrHelp .rethink, .mrNext.rethink { --v: var(--info); }
+button.b.mrV:hover { border-color: var(--v); background: color-mix(in srgb, var(--v) 8%, var(--panel)); }
+button.b.mrV.on { border-color: var(--v); background: color-mix(in srgb, var(--v) 16%, var(--panel)); color: var(--ink); font-weight: 500; }
+.mrVerdicts { margin-top: 12px; }
+.mrHelp { margin: 0 0 16px; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.mrHelp li { margin: 2px 0; }
+.mrHelp b { color: var(--v); font-weight: 600; }
+/* What the verdict on this version started. */
+.mrNext { padding: 12px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); box-shadow: inset 3px 0 0 var(--v, var(--line2)); line-height: 1.45; overflow-wrap: anywhere; }
+.mrNext > b:first-child { color: var(--v, var(--ink)); font-weight: 600; }
+.mrNext .mrStage2 { margin-top: 8px; font-weight: 500; }
+.mrNext .muted { margin-top: 4px; font-size: 12px; }
+.mrNext blockquote { margin: 8px 0 0; padding: 0 0 0 8px; border-left: 2px solid var(--line2); color: var(--ink2); white-space: pre-wrap; }
 #mrList { max-height: 70vh; overflow-y: auto; }
 .mrField { display: flex; flex-direction: column; gap: 4px; }
 .mrSwatch { width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px solid var(--line2); cursor: pointer; }

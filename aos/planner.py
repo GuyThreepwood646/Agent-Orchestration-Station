@@ -390,7 +390,8 @@ class PlannerMixin:
         if critic:
             text = first
         elif t["conv"]:
-            text = self._planner_errors(t) + note + found + t["text"]
+            kept = self._planner_kept(t["stage"])
+            text = self._planner_errors(t) + (kept + "\n\n" if kept else "") + note + found + t["text"]
         else:
             last = [m for m in t["last"] if not (found and m["who"] == "critic")]
             text = first + self._planner_so_far(last) + "\n\n## The user's message\n" + note + found + t["text"]
@@ -462,12 +463,13 @@ class PlannerMixin:
         if notes:
             files.append("The user's notes: " + ", ".join(notes[-FILES_MAX:]) + ". Say first what they settle, as "
                          "\"decided\" entries to confirm, and do not ask that again.")
-        return "\n\n".join([
+        return "\n\n".join(filter(None, [
             cut(self._role_card("planner"), CARD_LIMIT, os.path.join(self.cfg.dir, "roles", "planner.md")),
             cut(_load(planstages.BUNDLE, "coach.md").strip(), COACH_LIMIT, coach),
             planstages.instructions(row["id"], w["path"], w["depth"], w["topics"]),
             cut(basics, BASICS_LIMIT, "basics.md"),
-            "## Files\n" + "\n".join(f"- {f}" for f in files)])
+            self._planner_kept(),
+            "## Files\n" + "\n".join(f"- {f}" for f in files)]))
 
     def _planner_critic_first(self, t):
         """The whole request of a critic, which has not seen the conversation."""
@@ -477,10 +479,12 @@ class PlannerMixin:
         docs = [d for d in dict.fromkeys(tuple(row["reads"]) + tuple(row["writes"]))
                 if _load(self.plan_home, d) is not None]
         says = t["text"].strip()
-        return "\n\n".join([planstages.critic_text(),
-                            planstages._cut(basics, BASICS_LIMIT, "basics.md"),
-                            "## Files\n" + f"- Your working folder is {self.plan_home}. Read, all of them: " + ", ".join(docs)]
-                           + ([f"## The user's message\n{says}"] if says and says != "Start." else []))
+        return "\n\n".join(filter(None, [
+            planstages.critic_text(),
+            planstages._cut(basics, BASICS_LIMIT, "basics.md"),
+            self._planner_kept(),
+            "## Files\n" + f"- Your working folder is {self.plan_home}. Read, all of them: " + ", ".join(docs),
+            f"## The user's message\n{says}" if says and says != "Start." else ""]))
 
     def _planner_findings(self, stage):
         """The critic's findings, for the first message to the coach after them."""
@@ -518,6 +522,19 @@ class PlannerMixin:
         if len(idea) > IDEA_HEAD:
             out += ["", "## The whole idea", idea]
         return "\n".join(out)
+
+    def _planner_kept(self, resumed=""):
+        """What the user typed in "Tell the coach" on the Overview or Launch page. The basics are told only when a
+        conversation starts, and cut when long, so this goes beside them; resumed: the stage of a conversation that
+        goes on, which is told what came since the last message its coach answered."""
+        since = 0
+        if resumed:
+            since = self.store.query("SELECT MAX(y.ts) AS ts FROM plan_turns y JOIN plan_turns c ON c.session_id="
+                                     "y.session_id AND c.who='coach' WHERE y.stage=? AND y.who='you'",
+                                     (resumed,))[0]["ts"] or 0
+        kept = [f"- {m['text']}" for m in self.matters() if m["kind"] == "decision" and m["by"] == "user"
+                and not m["stage"] and m["state"] != "dropped" and m["ts"] > since]
+        return "\n".join(["## The user told you to keep in mind", *kept]) if kept else ""
 
     def _planner_refs(self, row, w):
         """The stage's guides as full paths. A genre is free text: the guide it names, else the list of them."""
