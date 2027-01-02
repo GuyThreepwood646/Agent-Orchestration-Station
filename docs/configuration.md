@@ -2,7 +2,7 @@
 
 Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings, which shows one category at a time (a **Save** bar appears once you change something); the same keys are in `<repo>\.aos\config.json`.
 
-Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `remote_tests`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics`, `grants` and `web`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
+Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `machines`, `machine_use`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `batch_check_marks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics`, `grants` and `web`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
 
 Back to the [README](../README.md).
 
@@ -166,22 +166,23 @@ server in each worktree whose task type needs the running app. It is off while `
 runs without a shell, and `command` is a trusted setting. What each field does, and what happens when the
 server does not start, is in [The dev server](web-and-software.md#the-dev-server).
 
-## Test machine
+## Machines
 
-`remote_tests` (Settings, **Test machine**) runs the batch's `test_command` on another computer over SSH, such
-as a Linux laptop, and falls back to this PC when that machine does not answer. The keys, and how to set up
-the laptop, are in [A test machine](test-machine.md).
-
-| Setting | Default | What it does |
-|---|---|---|
-| `remote_tests.enabled` | `false` | Runs the batch's test command on the other machine. Off: the tests run on this PC |
-| `remote_tests.host` | `""` | `user@host`, or a `Host` from `~/.ssh/config`. The login must work with a key and no prompt |
-| `remote_tests.port` | `22` | The SSH port |
-| `remote_tests.identity_file` | `""` | The private key file. Empty uses ssh's default keys |
-| `remote_tests.folder` | `"~/aos-remote"` | Where the projects go on that machine. Kept between runs, so installs survive |
-| `remote_tests.setup_command` | `""` | Run there before each test run, in the project folder, such as `pip install -r requirements.txt` |
-| `remote_tests.test_command` | `""` | The test command run there. Empty uses the repository's `test_command` |
-| `remote_tests.connect_timeout_s` | `5` | Seconds to wait for the machine to answer. If it does not, or anything before the tests fails, the tests run on this PC |
+Settings, **Machines** lists other computers on this network that take seat-free jobs over SSH: the batch's
+tests and the 3D review's Blender renders. The list is one for all of AOS, kept in the app settings
+(`.aos-app.json`, key `machines`; no repository trust is needed): `name`, `address` (a fixed IP), `user`,
+`port`, `identity_file`, `folder`, `hours`, `slots` (an optional cap on jobs at once; `0` = none), `mac`,
+`broadcast`, `connect_timeout_s`, `wake_wait_s`, `enabled` and `hardware` (read by the Add machine check: CPU,
+RAM, graphics, disks, network links, power, tool versions and free space). Each project keeps, as trusted
+settings, what it sends to each machine and its commands there (`machine_use`: by name, `kinds` of `test` and
+`blender-render`, `setup_command`, `test_command`), and what one test job reserves there (`test_reservation`,
+2 threads and 2 GB by default). A job goes to a machine that takes its kind, is within its hours and has room by
+its live readings less the reservations in the ledger kept on the machine, with this PC's `limits` headroom;
+otherwise it runs on this PC, after a wake try when the machine can be woken. **Find machines** lists the
+computers that answer on SSH port 22, and the Add machine check suggests which jobs suit each machine, which
+apply only when you press **Use these suggestions**. Older per-project `machines` rows are merged into the app
+list when AOS opens the project. Everything about it, and how to set up a machine, is in
+[Other machines](test-machine.md).
 
 ## Batches and tests
 
@@ -196,6 +197,7 @@ the laptop, are in [A test machine](test-machine.md).
 | `batch.min_items` | `3` | Ready items that start a batch (see `batch.auto`) |
 | `batch.max_wait_minutes` | `20` | Minutes the oldest ready item may wait before a batch starts with fewer items |
 | `batch.max_items` | `8` | The most items in one batch |
+| `batch.start_on_ready` | `true` | An item that builds starts once each item it depends on has passed review and waits for a batch, on their branches, instead of waiting for them to merge. It lands with them or after them, and starts again (no round used) if one of them fails its batch, is sent back or is replaced. Run and check items always wait for the merge. A task type's `early_start` (`true` or `false`) decides over the rule for its items. See [Starting on reviewed work](how-it-works.md#starting-on-reviewed-work) |
 | `batch.clear_untracked` | `false` | When untracked files in the main checkout are in a batch's way, delete the ones the merge brings unchanged, stash the rest and go on, instead of waiting for you. Also on while Work without me is on |
 | `enforce_file_locks` | `true` | Do not start an item whose claimed files overlap the files claimed by an active item (running, in review, ready, merging, waiting for input, waiting for VGAC, or held). Report types claim no files |
 | `auto_approve_plans` | `false` | Plans from the orchestrator are queued at once. Off: each waits as "proposed" until you approve it |
@@ -315,6 +317,8 @@ big for one plan through wave after wave. See [Goals bigger than one plan](how-i
 | `model_trial` | `{"share": 0.1, "items": 30}` | A model named in a tier that has never run here gets one Needs you card, "Try it" or "Not now" (kept). Only on Try it, `share` of the new items of one cheap, well-tested task type are drawn onto that model by chance, recorded apart, with its first-try rate and cost shown beside the set model's; the trial ends by itself once `items` items have been drawn onto it. It pauses (items stay on the set model) while its provider cannot start. No setting changes |
 | `upkeep.on` | `false` | Off: nothing new runs and no card appears. On: the built-in checks run on their cadence (the full test command weekly when nothing merged in the last day; a model check weekly against the model lists in `aos/models.py`), then each check in `upkeep.checks`. Each result is a Needs you card with "Plan this" and "Not now"; one open card per check. The optimizer check runs whether or not this is on, as before (`optimizer.auto` still gates it). A trusted setting |
 | `upkeep.checks` | `[]` | Your own upkeep checks: `{name, command, days}` rows. `command` runs in the repository with no shell, for at most an hour; a zero exit passes, anything else is a finding with the last lines of its output. `days` is the cadence (1 to 365, default 7). The names `optimizer`, `tests` and `models` are taken. A trusted setting, like `landing_checks` |
+| `batch_checks` | `[]` | Extra checks run once per batch, after `test_command`, in the integration worktree. Settings, Testing, Batch checks |
+| `batch_check_marks` | `{}` | Marks on checks, by command (a batch check or `test_command`): `"fast"` checks run before the others, so a cheap failure (a `dotnet test` of engine-free game logic, a lint) stops the run before any Unity check starts; every run of the culprit search keeps the same order. `"seat_free"` marks a check that needs no Unity seat and no local tool, so it could run on another machine; AOS stores and shows it but runs it here for now. In Settings, start a batch check line with `[fast]`, `[seat-free]` or `[fast, seat-free]`. A trusted setting, like `batch_checks` |
 | `landing_checks.commands` | `[]` | Commands run in the merged tree after every landing (each for at most 5 minutes, or `test_timeout_minutes` if less; work waiting to merge cuts the checks short, and the rest are skipped until the next landing); a non-zero exit is a finding with the last lines of its output. AOS names no scanner: you list them. A trusted setting, like `batch_checks`: a repository's own config cannot set it until you trust the file |
 | `goal_runs.scene_fail_limit` | `0` | Game projects: a wave whose latest scene check says `SCENE: FAIL <n>` with more than this many problems is short for the goal check; `0` means the scene check does not gate a run |
 | `planning.max_spend_usd` | `0` | New project wizard: planning spend at which planning stops and asks you; `0` means no limit. Set it on the Plan tab (Spend limit), for when you are on a tight budget |
@@ -567,6 +571,8 @@ part of the gated `guard` block, so a repo's own config cannot raise it until yo
 | `tools.unity.cpu`, `tools.unity.ram_gb`, `tools.unity.vram_gb` | `4`, `8.0`, `2.0` | What one Unity run reserves while it runs |
 | `tools.unity.timeout_minutes` | `45` | Minutes one Unity run may take |
 | `tools.unity.lanes` | `1` | Unity lanes: copies of the project that `unity-editor` items and the play checks run in at the same time, one item each (1 to 4). Each copy keeps its own Library, so it costs disk the size of one project copy and one import the first time (copied from the first lane when Unity does not have it open). File locks still apply, so items that share files still take turns. Settings, Unity, Unity lanes |
+| `tools.unity.max_instances` | `3` | Unity Editor instances AOS may have open on this computer at once (1 to 16); Unity Personal allows 3. Running Unity lane items, the copies of a sharded batch check and batch Unity runs share it. A lane item waits (reason `unity_budget`). A batch Unity run (plain or sharded) waits for a free instance, saying why in the batch log and on the batch button, for at most its `timeout_minutes`; then the batch stops as on a busy tool. A sharded check then runs `min(shards, max_instances - busy lanes)` copies. When a lane item and a batch both want the last instance, the batch gets it: running lane items are never stopped, but no new one starts while a batch run waits. Settings warns when the lanes alone are more than this. Settings, Unity, Unity instances |
+| `tools.unity.accelerator` | `""` | The Unity Accelerator (cache server) as `host:port`, such as `127.0.0.1:10080`. Empty means off. When set, every Unity start AOS makes (lanes, batch checks, shards, a new project) gets `-EnableCacheServer -cacheServerEndpoint <host:port> -cacheServerEnableDownload true -cacheServerEnableUpload true`, and a run that quits also gets `-cacheServerWaitForUploadCompletion`. Requirements shows whether it answers and what the project's own Editor settings say: from Unity 6.5 a new project does not cache import results until Cache Import Results is turned on. Settings, Unity, Unity Accelerator |
 | `tools.unity.seed_library` | `false` | Headless runs copy the main checkout's Library into the integration worktree once, instead of importing the project from scratch. Unity lanes copy it on their first run in any case. It can be many GB |
 | `tools.blender.enabled` | `true` | Lets checks run Blender headless |
 | `tools.blender.where` | `"anywhere"` | Where Blender may run. `anywhere`: item checks too. `batch`: only in the integration worktree |

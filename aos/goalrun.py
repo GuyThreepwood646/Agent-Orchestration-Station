@@ -37,7 +37,7 @@ from .status import DELIVERED, FINAL_ITEM, MERGED, PROGRESSING, WAITS_ON_YOU, ga
 
 KV = "goal_run"
 ASIDE_KV = "goal_runs_aside"
-OWNER_KV = "owner_plan_goals"          # goals you gave yourself, until their plan is in: they start no goal run
+PLANS_KV = "owner_plan_goals"          # goals you gave yourself, until their plan is in: they start no goal run
 OFFER_KV = "goal_offers"                  # your plans that left work: asked whether to go on as a goal run
 RETRY_AFTER = 300          # seconds before a continuation plan that could not start or failed is tried again
 MAX_PLAN_FAILURES = 3
@@ -711,13 +711,23 @@ class GoalRunMixin:
         store, so a plan that waits (a held provider, a read-back, open questions) is still known as yours."""
         home = self.orch_home()
         home._drop_owner_plan(goal)
-        home.store.kv_set(OWNER_KV, json.dumps((home._owner_plans() + [goal])[-20:]))
+        home.store.kv_set(PLANS_KV, json.dumps((home._owner_plans() + [goal])[-20:]))
 
     def _owner_plans(self):
-        return json.loads(self.store.kv_get(OWNER_KV) or "[]")
+        got = self.store.kv_get(PLANS_KV)
+        if got is None:
+            # Before the two keys had their own names these marks were written under OWNER_KV ("owner_rate"), over
+            # the rating card's {"closed": ...}: take the marks over, and leave the card its key.
+            old = json.loads(self.store.kv_get(OWNER_KV) or "null")
+            if isinstance(old, list):
+                got = json.dumps([g for g in old if isinstance(g, str) and g != "closed"])
+                self.store.kv_set(PLANS_KV, got)
+                self.store.kv_set(OWNER_KV, "{}")
+        got = json.loads(got or "[]")
+        return got if isinstance(got, list) else []
 
     def _drop_owner_plan(self, goal):
-        self.store.kv_set(OWNER_KV, json.dumps([g for g in self._owner_plans() if g != goal]))
+        self.store.kv_set(PLANS_KV, json.dumps([g for g in self._owner_plans() if g != goal]))
 
     def fun_wait_over(self):
         self.orch_home().store.kv_set(FUN_WAIT_KV, "")
@@ -2474,7 +2484,8 @@ class GoalRunMixin:
             return None
         mark = f"{run['started']}:{occasion}"
         try:
-            closed = (json.loads(self.store.kv_get(OWNER_KV) or "{}") or {}).get("closed")
+            closed = json.loads(self.store.kv_get(OWNER_KV) or "{}")
+            closed = closed.get("closed") if isinstance(closed, dict) else None
         except ValueError:
             closed = None
         if closed == mark:

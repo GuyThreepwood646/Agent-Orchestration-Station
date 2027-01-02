@@ -92,14 +92,24 @@ class App:
                     self.settings.update(json.load(f))
             except ValueError:
                 pass
+        for k in ("machines", "machines_adopted"):     # kept on disk only (aos/machines.py load_app, App._save)
+            self.settings.pop(k, None)
         if "jira" in self.settings:        # the Jira section keeps three strings (aos/trackers/jira.py)
             from .trackers.jira import normalize_app
             self.settings["jira"] = normalize_app(self.settings["jira"])
 
     def _save(self):
-        with self._save_lock:
+        from . import machines
+        with self._save_lock, machines.APP_LOCK:
             path = getattr(self, "settings_file", None) or settings_path()
-            write_json(path, self.settings)          # tries again while a virus scanner holds the file
+            # The machine list (and which projects' older rows were merged into it) is written by aos/machines.py
+            # straight to the file; what is on disk is kept, never this copy.
+            data = {k: v for k, v in self.settings.items() if k not in (machines.APP_KEY, machines.ADOPTED_KEY)}
+            disk = machines._read_settings(path)
+            for k in (machines.APP_KEY, machines.ADOPTED_KEY):
+                if k in disk:
+                    data[k] = disk[k]
+            write_json(path, data)                   # tries again while a virus scanner holds the file
 
     def start_phone(self):
         """Start the Telegram bridge (idle until a bot token is saved in Settings)."""
@@ -539,7 +549,16 @@ class Services:
                              "installed": bool(_which(prov["service"]["start"][0]))}
         return out
 
-    def start(self, name):
+    @staticmethod
+    def start_env(name, gpu=""):
+        """The environment a service starts with. gpu: the card UUID Ollama is pinned to (the ollama_gpu
+        setting); it alone is then visible to `ollama serve`, so its models load only there."""
+        env = dict(os.environ)
+        if name == "ollama" and str(gpu or "").strip():
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu).strip()
+        return env
+
+    def start(self, name, gpu=""):
         spec = self._spec(name)
         if not spec:
             raise ValueError(f"{name} has no service to start")
@@ -549,7 +568,8 @@ class Services:
         if not exe:
             raise ValueError(f"'{spec['start'][0]}' is not installed or not on PATH")
         self.procs[name] = subprocess.Popen([exe, *spec["start"][1:]], stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                                            stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                                            env=self.start_env(name, gpu))
         for _ in range(20):
             time.sleep(0.5)
             if self.running(name, max_age=0):

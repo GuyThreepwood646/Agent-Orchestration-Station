@@ -13,6 +13,8 @@ import threading
 import time
 
 VERDICTS = ("approve", "fix", "rethink")
+EVIDENCE = "evidence/"                  # names of models a session only left as evidence (aos/modelwork.py)
+MAX_MANY = 500                          # models approved in one go
 MAX_NOTE = 4000
 MAX_CRITIC = 20_000
 _LOCK = threading.Lock()                # one server process writes the index
@@ -100,8 +102,12 @@ def _view(name, a):
     word = cur["verdict"]["word"] if cur["verdict"] else "to_review"
     # Current but not the newest: the file went back to an earlier version, approval included.
     again = word == "approve" and cur["n"] < a["versions"][-1]["n"]
+    folder, _, base = name.rpartition("/")
+    # Back: it waits again after the owner's own Fix or Rethink of an earlier version.
+    back = word == "to_review" and any((v["verdict"] or {}).get("word") in ("fix", "rethink") for v in a["versions"])
     return {"asset": name, "current": cur["hash"], "version": cur["n"], "before": a["before"], "status": word,
-            "approved_before": cur["n"] if again else None, "published": a["published"]}
+            "approved_before": cur["n"] if again else None, "published": a["published"], "folder": folder,
+            "name": base, "item": cur.get("item"), "back": back, "later": a.get("later") == cur["hash"]}
 
 
 def publish(repo, path, name=None, critic=None, item=None, source=None):
@@ -195,6 +201,37 @@ def verdict(repo, asset, digest, word, note="", point=None, camera=None):
         return _view(asset, a)
 
 
+def set_later(repo, asset, digest, on):
+    """Put this version aside until a newer one arrives, or bring it back. Nothing waits on it either way."""
+    with _LOCK:
+        index = _load(repo)
+        a, v = _find(index, asset, str(digest or ""))
+        a["later"] = v["hash"] if on else None
+        _save(repo, index)
+        return _view(asset, a)
+
+
+def approve_many(repo, pairs):
+    """Approve each (asset, version) the owner saw, where that version is still current and has no verdict.
+    Returns the approved pairs and how many were left alone."""
+    if not isinstance(pairs, list) or not pairs or len(pairs) > MAX_MANY:
+        raise ValueError(f"send 1 to {MAX_MANY} models to approve")
+    look, done, left = style(repo)["version"], [], 0
+    with _LOCK:
+        index = _load(repo)
+        for p in pairs:
+            a = index["assets"].get(str((p or {}).get("asset") or "")) if isinstance(p, dict) else None
+            v = a and next((v for v in a["versions"] if v["hash"] == p.get("version")), None)
+            if not v or a["current"] != v["hash"] or v["verdict"]:
+                left += 1
+                continue
+            v["verdict"] = {"word": "approve", "note": "", "at": _now(), "look": look, "many": True}
+            done.append((p["asset"], v["hash"]))
+        if done:
+            _save(repo, index)
+    return done, left
+
+
 def comment(repo, asset, digest, text, point, camera):
     got = dict(_pin(point, camera), text=_text(text, MAX_NOTE), at=_now())
     if not got["text"]:
@@ -208,11 +245,26 @@ def comment(repo, asset, digest, text, point, camera):
 
 
 def listing(repo):
-    """Every asset, those to review first and, among them, the longest waiting first."""
+    """Every asset, those to review first and, among them, the longest waiting first. A model left as evidence
+    whose name matches a model in the project folds into that one's row as a copy."""
     with _LOCK:
         rows = [_view(name, a) for name, a in _load(repo)["assets"].items() if a["versions"]]
     rows.sort(key=lambda r: (r["status"] != "to_review", r["published"], r["asset"]))
-    return {"assets": rows, "to_review": sum(r["status"] == "to_review" for r in rows), "style": style(repo)}
+    real = {}
+    for r in rows:
+        r["copies"] = []
+        if not r["asset"].startswith(EVIDENCE):
+            real.setdefault(r["name"].lower(), r)
+    kept = []
+    for r in rows:
+        home = real.get(r["name"].lower()) if r["asset"].startswith(EVIDENCE) else None
+        if home:
+            home["copies"].append(r["asset"])
+        else:
+            kept.append(r)
+    waiting = [r for r in kept if r["status"] == "to_review"]
+    return {"assets": kept, "to_review": sum(not r["later"] for r in waiting),
+            "later": sum(r["later"] for r in waiting), "style": style(repo)}
 
 
 def detail(repo, asset):
@@ -252,6 +304,11 @@ def handle(repo, method, path, query, body):
     if path == "/api/review3d/verdict":
         return 200, verdict(repo, b.get("asset"), b.get("version"), b.get("verdict"), b.get("note"),
                             b.get("point"), b.get("camera"))
+    if path == "/api/review3d/later":
+        return 200, set_later(repo, b.get("asset"), b.get("version"), bool(b.get("on")))
+    if path == "/api/review3d/approve_many":
+        done, left = approve_many(repo, b.get("models"))
+        return 200, {"approved": [{"asset": a, "version": h} for a, h in done], "left": left}
     if path == "/api/review3d/comment":
         return 200, comment(repo, b.get("asset"), b.get("version"), b.get("text"), b.get("point"), b.get("camera"))
     return None

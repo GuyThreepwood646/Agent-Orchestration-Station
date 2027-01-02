@@ -14,11 +14,17 @@ They live in `docs/look/concept/<asset>/` (or the art bible's folder). The build
 
 **VGAC humanoid (default).** `vgac.py make --category humanoid --image docs/look/concept/<asset>/front.png --name ...`. VGAC draws the other sides, builds the mesh with Pixal3D four-view (TRELLIS.2 one-picture as an alternative; both MIT) and rigs it with SkinToken. The result is a Unity Humanoid with Mixamo bones, 9 sockets, hit boxes and moves. Limits: finger bones are capped, so hands read as mittens close up. First-person arms therefore use their own asset (`first-person-arms.md`), never the third-person hands.
 
-**MPFB2 (real anatomy, scriptable, never fails).** It is a free Blender add-on (GPL code; its MakeHuman assets are CC0, so the output can ship). It needs the owner's setup (below). Recipe, inside Blender with the add-on enabled:
-1. Create a human (`bpy.ops.mpfb.create_human()`), then set macro sliders (gender, age, muscle, weight, height, proportions) to match `sheet.md`. Check the operator and property names with `dir(bpy.ops.mpfb)` in the installed version: they change between releases.
-2. Add the `game_engine` rig (finger bones included), add the clothes and hair proxies the concept shows, or model them on the base mesh.
-3. Bake the slider state, delete helper geometry, and decimate to budget (`bgame.py clean`).
-4. Add sockets on the hand bones (`bgame.py sockets ... --add Socket_Hand_R:hand_r:0,0.08,0.03`) and export FBX.
+**MPFB2 (real anatomy, scriptable, never fails).** A free Blender add-on (GPL code; its MakeHuman system assets are CC0, so the output can ship). On this PC MPFB2 2.0.18 and the system assets are installed in the portable Blender 5.2.3 (`F:/Tools/blender-5.2.3-windows-x64/blender.exe`, settings in its `portable` folder); Blender 3.4 cannot run it. Use its Python services, not `bpy.ops.mpfb.*` (operators need a UI context). Tested headless recipe:
+```python
+from bl_ext.blender_org.mpfb.services.humanservice import HumanService
+bm = HumanService.create_human(scale=0.1)          # 1.66 m base human, feet on the ground
+HumanService.add_builtin_rig(bm, "mixamo_unity")   # 64 bones, 30 finger bones, mixamorig: names
+# or "game_engine" (53 bones, index_01_l style names, 30 finger bones)
+```
+1. Set the macro sliders (gender, age, muscle, weight, height, proportions) to match `sheet.md` (`create_human(macro_detail_dict=...)`, or the target properties on the basemesh), then add the clothes and hair proxies the concept shows (`HumanService.add_mhclo_asset`) or model them on the base mesh.
+2. Decimate to budget (`bgame.py clean`).
+3. Add sockets on the hand bones: `bgame.py sockets IN OUT --add hand_r_socket:mixamorig:RightHand --add hand_l_socket:mixamorig:LeftHand` (a bone name may hold a colon; an offset goes last as `:x,y,z`).
+4. Export GLB or FBX and run `look geom OUT --type character`. A base human with sockets passes the gate.
 
 **CC0 rigged bases** (Quaternius Universal Base Characters, KayKit): use them only where the project allows ready-made bases, check the licence file in the download, and restyle them to the concept.
 
@@ -37,8 +43,8 @@ TRELLIS.2, Pixal3D and Hunyuan3D give a dense textured triangle soup:
 2. Holes or torn shells on an untextured shape: add `--remesh 0.005` (this drops the UVs).
 3. Look at the render sheet the review step makes. Fused fingers, a melted face or a fused item mean the model goes back to its builder from a better concept, not to Blender.
 
-## 5. Owner setup still needed for MPFB2 (not done by sessions)
+## 5. MPFB2 setup on this PC (done 2026-12-31)
 
-- Blender: MPFB2 needs Blender 4.2 or newer. Blender 3.4 is too old. Use the portable `F:/Tools/blender-5.2.3-windows-x64/blender.exe` (VGAC uses the same copy) and set `tools.blender.exe` to it in the project's AOS settings.
-- Keep MPFB2 and its assets off C: by giving Blender a project-local user folder. Set `BLENDER_USER_RESOURCES=F:/Tools/blender-user-5.2` before installing and before every run. Install MPFB2 from extensions.blender.org (about 30 MB), then its "MakeHuman system assets" pack (about 200 MB to 400 MB) from inside the add-on.
+- MPFB2 2.0.18 and the MakeHuman system assets (CC0) are installed in the portable Blender 5.2.3 at `F:/Tools/blender-5.2.3-windows-x64/`. Its `portable` folder holds that copy's settings and add-ons, so nothing lands on C: and no environment variable is needed. VGAC uses the same copy.
+- A project that wants MPFB2 sets `tools.blender.exe` to that `blender.exe` in its AOS settings.
 - Check: `blender -b --python-expr "import addon_utils; print([m.__name__ for m in addon_utils.modules() if 'mpfb' in m.__name__])"` lists it.

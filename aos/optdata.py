@@ -3,6 +3,7 @@ status, turns and rate limits, rework (later fixes to a merged change), estimate
 provider did not price, and bootstrap comparisons of the tiers. enrich() adds them to the data dict in place."""
 import bisect
 import json
+import os
 import random
 import re
 import time
@@ -11,6 +12,7 @@ from collections import defaultdict
 from .config import planner_notes
 from .findings import report_outcomes
 from .status import FINAL_ITEM, MERGED
+from .unity_runs import read as unity_runs_read
 
 TIER_ORDER = {"cheap": 0, "mid": 1, "top": 2}
 BUILDER = ("implementer", "report")
@@ -550,12 +552,86 @@ def maker_reviewer(store, since=0, cfg=None):
     return {"rows": out, "chains": total, "used": used, "left_out": {k: v for k, v in left.items() if v}}
 
 
+def wait_spans(rows, since, now):
+    """Stretches of queue waiting from item_waits events, which record when an item's waiting reason changed
+    (not how long it lasted). rows: one item's or many items' rows with item_id, ts, reason_code, task_type,
+    status and updated, ordered by item_id, ts, id. Each reason lasts until the item's next row; the last row
+    lasts until now while the item is still queued, else until the item's updated time (a cancelled item has no
+    end row). A "started" row ends a wait and is not one. Yields (reason, task_type, start, end), cut at since."""
+    by_item = defaultdict(list)
+    for r in rows:
+        by_item[r["item_id"]].append(r)
+    for rs in by_item.values():
+        for k, r in enumerate(rs):
+            if r["reason_code"] == "started":
+                continue
+            end = rs[k + 1]["ts"] if k + 1 < len(rs) else (now if r["status"] == "queued" else r["updated"])
+            lo = max(r["ts"], since)
+            if end is None or end <= lo:
+                continue
+            yield r["reason_code"], r["task_type"], lo, end
+
+
+def _local_day(ts):
+    return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+
+def add_by_day(acc, start, end):
+    """Add the hours from start to end to acc[day], split at local midnight."""
+    while end > start:
+        t = time.localtime(start)
+        midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+        cut = min(end, midnight if midnight > start else end)
+        acc[_local_day(start)] += (cut - start) / 3600
+        start = cut
+
+
+def time_by_day(store, logs, since, now):
+    """Where the time goes, per local day: queue wait hours by reason, worktree preparation hours (sessions.prep_s,
+    on the day the session started), batch hours (start to end, or to now while running) and Unity run hours
+    (logs/unity-runs.jsonl), and early: hours dependents ran before their prerequisites merged (batch.start_on_ready;
+    the time restarts lost is the prerequisite_restart wait). {rows: [{day, waits: {reason: h}, prep, batch, unity,
+    early}], reasons, totals}, newest first."""
+    waits = defaultdict(lambda: defaultdict(float))
+    rows = store.query(
+        "SELECT q.item_id, q.ts, q.reason_code, w.task_type, w.status, w.updated FROM item_waits q "
+        "JOIN work_items w ON w.id = q.item_id WHERE q.item_id IN (SELECT item_id FROM item_waits WHERE ts >= ?) "
+        "ORDER BY q.item_id, q.ts, q.id", (since,))
+    for code, _, a, b in wait_spans(rows, since, now):
+        add_by_day(waits[code], a, b)
+    prep, batch, unity = defaultdict(float), defaultdict(float), defaultdict(float)
+    for r in store.query("SELECT started, prep_s FROM sessions WHERE started >= ? AND prep_s > 0", (since,)):
+        prep[_local_day(r["started"])] += r["prep_s"] / 3600
+    for r in store.query("SELECT started, ended, status FROM batches WHERE started IS NOT NULL "
+                         "AND (ended >= ? OR ended IS NULL)", (since,)):
+        end = r["ended"] or (now if r["status"] == "running" else None)
+        if end:
+            add_by_day(batch, max(r["started"], since), end)
+    for r in unity_runs_read(logs, since) if logs else []:
+        add_by_day(unity, max(float(r["start"]), since), float(r["end"]))
+    early = defaultdict(float)              # dependents running before their prerequisites merged: the saving
+    from .earlystart import early_saving
+    for a, b in early_saving(store, since, now):
+        add_by_day(early, a, b)
+    reasons = sorted(waits, key=lambda c: -sum(waits[c].values()))
+    days = sorted(set().union(prep, batch, unity, early, *waits.values()), reverse=True)
+    r2 = lambda x: round(x, 3)
+    out = [{"day": d, "waits": {c: r2(waits[c][d]) for c in reasons if waits[c].get(d)},
+            "prep": r2(prep.get(d, 0)), "batch": r2(batch.get(d, 0)), "unity": r2(unity.get(d, 0)),
+            "early": r2(early.get(d, 0))} for d in days]
+    totals = {c: r2(sum(waits[c].values())) for c in reasons}
+    totals.update(prep=r2(sum(prep.values())), batch=r2(sum(batch.values())), unity=r2(sum(unity.values())),
+                  early=r2(sum(early.values())))
+    return {"rows": out, "reasons": reasons, "totals": totals}
+
+
 def measures(store, cfg, hours=168, now=None):
     """The nine Reports views over the last `hours`, as one JSON-ready dict. A value with no data is None, never 0."""
     now = time.time() if now is None else now
+    logs = os.path.join(cfg.dir, "logs") if getattr(cfg, "dir", None) else ""
     if not hasattr(cfg, "get"):
         cfg = cfg.data
-    hours = max(1, min(int(hours or 168), 24 * 120))
+    hours = max(1, min(int(hours or 168), 24 * 3650))
     since = now - hours * 3600
     sess = store.query(
         "SELECT s.id, s.role, s.provider, s.model, s.effort, s.work_item_id, s.cost_usd, s.cost_est, s.prep, "
@@ -694,20 +770,10 @@ def measures(store, cfg, hours=168, now=None):
         "SELECT q.item_id, q.ts, q.reason_code, w.task_type, w.status, w.updated FROM item_waits q "
         "JOIN work_items w ON w.id = q.item_id WHERE q.item_id IN (SELECT item_id FROM item_waits WHERE ts >= ?) "
         "ORDER BY q.item_id, q.ts, q.id", (since,))
-    by_item = defaultdict(list)
-    for r in waits:
-        by_item[r["item_id"]].append(r)
     hrs = {}
-    for rs in by_item.values():
-        for k, r in enumerate(rs):
-            if r["reason_code"] == "started":
-                continue
-            end = rs[k + 1]["ts"] if k + 1 < len(rs) else (now if r["status"] == "queued" else r["updated"])
-            lo = max(r["ts"], since)
-            if end <= lo:
-                continue
-            key = (r["reason_code"], r["task_type"])
-            hrs[key] = hrs.get(key, 0.0) + (end - lo) / 3600
+    for code, ttype, lo, end in wait_spans(waits, since, now):
+        hrs[(code, ttype)] = hrs.get((code, ttype), 0.0) + (end - lo) / 3600
+    out["days"] = time_by_day(store, logs, since, now)
     out["waits"] = sorted(({"reason": c, "task_type": t, "hours": round(h, 3)} for (c, t), h in hrs.items()),
                           key=lambda r: (-r["hours"], r["reason"], str(r["task_type"])))
 

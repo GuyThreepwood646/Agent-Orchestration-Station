@@ -22,10 +22,6 @@
 @media (max-width: 1000px) { .wzStage { grid-template-columns: minmax(0, 1fr); } }
 .b.primary .muted { color: inherit; }
 @media (max-width: 760px) {
-  /* The steps: two to a line, each name over its state. */
-  #wzStrip > .wzRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 0; }
-  #wzStrip .b { display: block; text-align: left; }
-  #wzStrip .b > .muted { display: block; line-height: 1.3; }
   .wzDiff, .wzSteps { font-size: 14px; }
   .wzAsk { padding: 12px; }
   .wzAsk .b, .wzAsk button { width: 100%; }
@@ -43,3 +39,78 @@
 .wzLookWhere { font-size: 15px; margin: 8px 0 12px; }
 .wzLookDocs { margin-top: 16px; }
 .wzLookDocs summary { cursor: pointer; color: var(--ink2); }
+
+/* The guided frame (F13): the look board's step list, step head, coach box and foot, on every wizard step. */
+.wzStripRow { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.wzStripRow .lbProgress { margin: 0; }
+.wzStripNote { margin-top: 8px; font-size: 13px; }
+.wzOverBtn { flex: none; min-height: 36px; }
+.wzOverBtn.on { border-color: var(--line2); background: var(--raised); }
+.lbProgress li.next .lbNum { border-color: var(--accent); color: var(--accent); }
+.wzNextTag { font-size: 11px; color: var(--accent); font-weight: 500; }
+#wzMain .wzHead { margin: 20px 0 16px; }
+#wzMain .lbTell { margin: 16px 0 0; box-shadow: none; }
+#wzMain .lbTell .lbSayLabel { margin: 0; font-size: 13px; color: var(--ink2); font-weight: 500; white-space: nowrap; align-self: center; }
+#wzMain .lbSayRow { align-items: center; }
+#wzMain .lbSayRow textarea { border-color: transparent; background: var(--sunk); min-height: 36px; resize: vertical; }
+.wzTellNote, .wzAttachRow { font-size: 12px; margin: 4px 0 0; }
+#wzMain .wzAttach { display: inline-flex; flex-direction: row; margin: 0; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+#wzMain .wzAttach input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#wzMain .wzAttach:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wzFoot { position: sticky; bottom: 0; z-index: 2; margin-top: 16px; }
+.wzDoing { font-size: 13px; color: var(--ink2); }
+.wzDoing:empty { display: none; }
+.wzState { font-weight: 500; }
+.wzState.s-ready { color: var(--accent); }
+.wzOpenHint { font-size: 13px; margin-bottom: 8px; }
+.wzBasics { max-width: 80ch; }
+.wzBasics fieldset { border: 0; padding: 0; margin: 16px 0; }
+.wzBasics legend { font-weight: 500; margin-bottom: 4px; }
+.wzBasics .wzChoice { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r); margin: 8px 0; cursor: pointer;
+  transition: border-color .15s var(--ease), background-color .15s var(--ease); }
+.wzBasics .wzChoice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.wzBasics .wzChoice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; align-items: baseline; }
+.wzBasics .wzChoice b { font-weight: 500; }
+.wzBasics .wzChoice .muted { grid-column: 2; margin-top: 4px; font-size: 13px; }
+.wzReady { border-left: 3px solid var(--line2); }
+.wzReady.ok { border-left-color: var(--ok); }
+.wzReady.no { border-left-color: var(--accent); }
+.wzReady h3 { margin: 0 0 8px; font-size: 16px; font-weight: 500; }
+.wzMissing { list-style: none; padding: 0; margin: 0 0 8px; }
+.wzMissing li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+.wzMissing li .wzRow { margin: 0; }
+#wzMain > .lbMoreBox, #wzBody > .lbMoreBox { padding: 8px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); }
+/* Round 2: one filled button per page, room between cards, the coach's question first, drafts as text */
+#wzMain .b.primary:disabled { background: var(--panel); color: var(--muted); border-color: var(--line2); opacity: 1; }
+.wzAsk .b.wzRec { border-color: var(--accent); color: var(--accent); font-weight: 500; background: var(--panel); }
+.wzAsk .b.wzRec:hover { background: var(--accent-soft); }
+#wzMain > * + *, #wzBody > * + * { margin-top: 16px; }
+#wzMain > .wzFoot { margin-top: 16px; }
+#wzMain > #wzAskBox:empty, #wzMain > #wzBodyHead:empty { display: none; }
+.wzAskNow { border-left: 3px solid var(--accent); }
+.wzAskNow .wzAsk { background: none; padding: 0; margin-top: 8px; }
+.wzAskNow .wzAsk b { font-size: 16px; font-weight: 500; }
+.wzAskSaid { color: var(--ink2); font-size: 14px; }
+.wzStripNext { display: none; }
+.wzDocName { font-size: 15px; font-weight: 500; margin: 12px 0 4px; }
+.wzDoc h4 { font-size: 14px; font-weight: 500; margin: 16px 0 4px; }
+.wzDoc p { margin: 4px 0; }
+.wzDoc ul { margin: 4px 0; padding-left: 20px; }
+.wzNotYet { font-size: 13px; }
+@media (max-width: 760px) {
+  .wzStripNext { display: block; margin-top: 8px; font-size: 14px; color: var(--accent); font-weight: 500; }
+  #wzMain .wzBasics label.wzChoice { display: block; }
+  #wzMain .wzBasics .wzChoice input { margin-right: 8px; vertical-align: middle; }
+  #wzMain .wzBasics .wzChoice .muted { display: block; }
+  .wzStripRow { flex-wrap: wrap; }
+  #wzMain .lbSayRow { flex-wrap: wrap; }
+  #wzMain .lbTell .lbSayLabel { flex-basis: 100%; }
+  #wzMain .lbSayRow textarea { flex: 1 1 60%; }
+  .wzFoot .lbFoot > .lbRow:first-child:has(.wzDoing:empty):not(:has(button)) { display: none; }
+  #wzMain > .lbMoreBox, #wzBody > .lbMoreBox { padding: 8px 16px; }
+  #wzStrip .lbProgress { gap: 2px; }
+  #wzStrip .lbProgress li:not(.now) > * { padding: 0 2px; }
+  .wzFootBack { display: none; }                 /* Back stays in the step head; the foot keeps to one line */
+  .wzFoot .lbFoot { flex-wrap: nowrap; padding: 8px 0; }
+  .wzFoot .lbFoot .lbRow { flex-wrap: nowrap; }
+}

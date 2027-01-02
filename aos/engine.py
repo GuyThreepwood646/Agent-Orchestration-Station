@@ -35,6 +35,7 @@ import psutil
 from . import abilities, advice, adviser, decided, devserver, drift, funsheet, git_ops, guard, hygiene, judgements, logview, modelcheck, optdata, packs, providers, quality_trial, remote, requirements, setlanding, shards, shots, skills, slowlog, testing, waves, wtsetup
 from .chapters import ChapterMixin
 from .deadlock import DeadlockMixin
+from .earlystart import PREREQ_KIND, EarlyStartMixin
 from .unattended import UnattendedMixin
 from .feedback import ADD_LIMIT, FeedbackMixin
 from .findings import FindingsMixin
@@ -43,6 +44,8 @@ from .goalrun import GoalRunMixin
 from .modelwork import OWNER_KIND, ModelWorkMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
+from .setupcheck import SetupMixin
+from .tools import unity_running, unity_waiting
 from . import assetreview, gamefeel, geom, needsfirst, rounds, stylerecord
 from .canmeet import AWAY_CANNOT_MEET, CHANGED_SECTION, HOLD, MARKER, CanMeetMixin, conditions, texts, typed
 from .contracting import RESEND_CONTRACTS, ContractMixin
@@ -87,6 +90,7 @@ SPARE_RETRY_S = 600              # a spare folder that failed is tried again aft
 GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
 GUARD_HOOK_TIMEOUT = 60          # seconds Claude Code waits for the guard hook before it counts as failed
 GUARD_PROBE_TIMEOUT = 20         # seconds the one harmless call before a session start may take (a loaded machine)
+GUARD_START_GRACE = 120       # seconds a Claude session may run before its SessionStart hook must have run
 GUARD_ONFAILURE_MIN = (2, 1, 295)   # "onFailure": "block" on a command hook needs Claude Code v2.1.295 or later
 _CLAUDE_VERSION = {}             # cli path -> (version tuple or None, when); read only by a background thread
 
@@ -279,8 +283,17 @@ def _first_lines(text):
     return " | ".join(lines[:5])[:400] or "no output"
 
 
+# The words of a lane item's wait for a Unity Editor instance (tools.unity.max_instances); wait_code reads them.
+UNITY_BUDGET = "Unity Editor instances on this computer"
+# Unity lane items running in each open repo, as each engine last counted them: Unity Personal's limit is per
+# computer, so every repo's lanes share it (Engine.unity_in_use).
+_UNITY_LANES_BUSY = {}
+
+
 def wait_code(why):
     """The item_waits code of a waiting reason, read from its text (the text itself is what the item's notes show)."""
+    if UNITY_BUDGET in why:
+        return "unity_budget"
     if why.startswith("max sessions"):
         return "sessions_cap"
     if why.startswith("CPU"):
@@ -1192,7 +1205,7 @@ def _effort_set(v):
 from .batching import BatchMixin  # after the names it imports from this module are defined
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, EarlyStartMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin, SetupMixin,
              ContractMixin, CanMeetMixin, needsfirst.NeedsFirstMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin, ModelWorkMixin, FeedbackMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
@@ -1221,11 +1234,13 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if self.db_from_clone:
             self.log("trust", "the clone came with AOS data (" + ", ".join(self.db_from_clone) + "): moved aside "
                               "unread as .from-clone, and this repository starts with fresh AOS data")
+        self._adopt_machines()
         self.hw = hw or Hardware()
         # Live sessions of the other open repos: they share this machine, so they share its budget.
         self.peers = peers or (lambda: [])
         self.policy = Policy(self.cfg)
         self.tools = Tools(self.cfg, self.log)
+        self.tools.unity_gate = self._unity_gate
         self.installs = {}                       # id -> the Install button's runs (log path, status)
         self.wt_registry = wtsetup.Registry(self.store)    # ports and last install per prepared worktree
         self.dev_servers = {}                    # session id (0: the integration worktree) -> its running DevServer
@@ -1522,6 +1537,8 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         prov = self.cfg["providers"].get(s["provider"]) or {}
         if alive and providers.auth_spec(prov).get("signed_out"):
             threading.Thread(target=self._watch_signin, args=(s["id"], proc, s["log_path"], prov), daemon=True).start()
+        if alive and os.path.isfile(self._unstarted(s["id"])):
+            threading.Thread(target=self._watch_guard, args=(s["id"], proc, s["log_path"]), daemon=True).start()
         return True
 
     @staticmethod
@@ -1556,9 +1573,20 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if not self.cfg.trusted:
             raise ValueError(UNTRUSTED)
 
+    def _adopt_machines(self):
+        """This trusted project's older per-project machine rows into the one machine list (aos/machines.py
+        adopt_into_app). The repo's config is left as it is; its kinds and commands still count until the
+        project's Settings are saved again."""
+        from . import machines
+        try:
+            machines.adopt_into_app(self.cfg, note=lambda n: self.log("machines", n))
+        except (OSError, ValueError) as e:
+            self.log("machines", f"could not merge this project's machines into the list for all projects: {e}")
+
     def trust(self, sha, use_defaults=False):
         """The user trusts this repo's config as shown (sha), or keeps AOS's defaults instead."""
         self.cfg.accept_trust(sha, use_defaults=use_defaults)
+        self._adopt_machines()
         self.log("trust", "you chose AOS's defaults: this repository's commands and other gated settings in "
                           f".aos/config.json were replaced by AOS's defaults; the original is kept at "
                           f"{self.cfg.trust_info.get('backup')}" if use_defaults else
@@ -2153,9 +2181,24 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         """Room for a headless tool run: hardware only, not a session slot."""
         return self.fits(need, role="tool")
 
-    def fits(self, need, role="implementer", offload=True, granted=False):
+    def _card_roles(self, gpus):
+        """(Ollama's card index, ComfyUI's card index) from the ollama_gpu and pictures.gpu UUIDs; None where
+        unset or not among the cards nvidia-smi lists now."""
+        by_uuid = {g.get("uuid"): g["index"] for g in gpus if g.get("uuid")}
+        try:
+            pin, pics = self.cfg["ollama_gpu"], self.cfg["pictures"]
+        except KeyError:
+            return None, None
+        pics = pics if isinstance(pics, dict) else {}
+        return by_uuid.get(str(pin or "").strip()), by_uuid.get(str(pics.get("gpu") or "").strip())
+
+    def fits(self, need, role="implementer", offload=True, granted=False, provider=None):
         """Returns (ok, gpu_index or None, reason). max_sessions counts implementer sessions only
         (reviews have their own slots); 0 means no fixed cap, so the hardware decides.
+
+        provider: the session's provider. Ollama reserves only on its pinned card (ollama_gpu), and never on
+        ComfyUI's card (pictures.gpu). A grant goes to ComfyUI's card when one is set. Any other VRAM
+        reservation takes ComfyUI's card only when no other card has room.
 
         granted: the VRAM is a GPU granted to the item, which uses it through a local service such as
         ComfyUI. That service's loaded models are most of the card's measured use, and the item is the
@@ -2186,15 +2229,27 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             if need["ram"] + need["vram"] > snap["ram_avail_gb"] - lim["ram_headroom_gb"]:
                 return False, None, "no GPU and not enough RAM for the model"
             return True, None, ""
+        ollama_card, comfy_card = self._card_roles(snap["gpus"])
+        others = [g for g in snap["gpus"] if g["index"] != comfy_card]
+        mine = [g for g in snap["gpus"] if g["index"] == comfy_card]
+        if provider == "ollama":
+            passes = [[g for g in snap["gpus"] if g["index"] == ollama_card] if ollama_card is not None else others]
+        elif granted:
+            passes = [mine or snap["gpus"]]
+        else:
+            passes = [others, mine]               # ComfyUI's card only when no other card has room
         if granted:
-            need["vram"] = min(need["vram"], max(g["vram_total_gb"] for g in snap["gpus"]) - lim["vram_headroom_gb"])
+            need["vram"] = min(need["vram"], max(g["vram_total_gb"] for g in passes[0]) - lim["vram_headroom_gb"])
         best, best_free = None, -1.0
-        for g in snap["gpus"]:
-            reserved = sum(s["res_vram"] for s in running if s["gpu_index"] == g["index"])
-            used = reserved if granted else max(g["vram_used_gb"], reserved)
-            free = g["vram_total_gb"] - used - lim["vram_headroom_gb"]
-            if free >= need["vram"] and free > best_free:
-                best, best_free = g["index"], free
+        for cards in passes:
+            for g in cards:
+                reserved = sum(s["res_vram"] for s in running if s["gpu_index"] == g["index"])
+                used = reserved if granted else max(g["vram_used_gb"], reserved)
+                free = g["vram_total_gb"] - used - lim["vram_headroom_gb"]
+                if free >= need["vram"] and free > best_free:
+                    best, best_free = g["index"], free
+            if best is not None:
+                break
         if best is None:
             # Ollama splits a model that does not fit between GPU and system RAM. Allow that when RAM
             # can hold the whole model, so a busy GPU slows the item down instead of blocking it.
@@ -2219,9 +2274,14 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         if self.paused or self._draining or not self.cfg.trusted:
             return
         with SCHED_LOCK, self.canmeet_pass():
+            try:
+                self.early_deps_check()
+            except Exception:
+                self.log("error", "prerequisite check: " + traceback.format_exc(limit=3))
             queued = self.store.query("SELECT * FROM work_items WHERE status='queued' ORDER BY priority, created")
             if not queued:
                 return
+            queued = self._lane_first(queued)
             merged = {r["id"] for r in self.store.query(
                 f"SELECT id FROM work_items WHERE {DELIVERED}")}
             per_provider = self._per_provider()
@@ -2238,7 +2298,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                     # A GPU granted to the item (for a local service such as ComfyUI): reserve a whole one,
                     # never system RAM in its place.
                     need["vram"] = granted
-                ok, gpu, reason = self.fits(need, offload=not granted, granted=bool(granted))
+                ok, gpu, reason = self.fits(need, offload=not granted, granted=bool(granted), provider=pname)
                 if not ok:
                     self._note_waiting(item, reason)
                     if reason.startswith("max sessions"):
@@ -2257,6 +2317,40 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                         per_provider[pname] = per_provider.get(pname, 0) + 1
                 except Exception as e:
                     self._settle_failed_start(item["id"], None, e)
+
+    def _lane_first(self, queued):
+        """The queue with the items that want the same Unity lane reordered among themselves: the one with the
+        most unfinished items waiting behind it (directly or through others, read through retries) goes first,
+        ties in the queue's own order. Every other item keeps its place, and so does each lane's set of places."""
+        lanes = {}
+        for n, it in enumerate(queued):
+            lane = self.lane_name(it["task_type"])
+            if lane:
+                lanes.setdefault(lane, []).append(n)
+        if not any(len(ns) > 1 for ns in lanes.values()):
+            return queued
+        kid = {}
+        for r in self.store.query("SELECT id, parent_id FROM work_items WHERE parent_id IS NOT NULL"):
+            kid[r["parent_id"]] = max(kid.get(r["parent_id"], 0), r["id"])
+
+        def latest(i):
+            seen = set()
+            while i in kid and i not in seen:
+                seen.add(i)
+                i = kid[i]
+            return i
+        deps = {}
+        for r in self.store.query("SELECT id, depends_on FROM work_items WHERE archived=0 AND status NOT IN "
+                                  f"({','.join('?' * len(SETTLED_ITEM))})", SETTLED_ITEM):
+            ds = r["depends_on"]
+            deps[r["id"]] = {latest(d) for d in (json.loads(ds or "[]") if isinstance(ds, str) else ds or [])}
+        out = list(queued)
+        for ns in lanes.values():
+            if len(ns) > 1:
+                ranked = sorted(ns, key=lambda n: (-len(waves.behind(deps, queued[n]["id"])), n))
+                for place, n in zip(ns, ranked):
+                    out[place] = queued[n]
+        return out
 
     def _settle_failed_start(self, iid, sid, err):
         """A start failed and _abort_start gave back what it held. When it was stopped, or its item was cancelled
@@ -2610,12 +2704,15 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             return (f"{label} is not installed ('{miss}' is not on PATH; see Requirements in Settings): install it, "
                     "or move this item to a tier that uses another provider")
         # A dependency counts as merged when it, or a later attempt at it, has merged (or found its work
-        # already done: see DEP_DONE).
+        # already done: see DEP_DONE). With batch.start_on_ready a building item need not wait for the merge: once
+        # every dependency left has passed review and waits for a batch, it starts on their branches (earlystart.py).
         mates = {h["id"] for h in self._held_mates(item)}
         pending = [d for d in item["depends_on"] if not self._chain_merged(d, merged)
                    and (self._latest_attempt(d) or {}).get("id") not in mates]
         if pending:
-            return self._dep_wait(item, pending)
+            early, why = self.early_plan(item, pending)
+            if early is None:
+                return self._dep_wait(item, pending) + (f": {why}" if why else "")
         for d in item["depends_on"]:
             wait = self._vgac_wait(d)
             if wait:
@@ -2651,6 +2748,18 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                             "one item uses it at a time")
                 return (f"all {self.lane_count(lane)} {lane} lanes are in use ("
                         + ", ".join(f"#{b['id']} {b['status']}" for b in busy[:4]) + "); each holds one item")
+            if self.unity_lane(lane):
+                # The last instance goes to a waiting batch run, not to a new lane item: a batch is bounded
+                # (its run's time limit) and lands work other items wait for, while a lane item holds its
+                # instance for a whole agent session. Running lane items are never stopped for a batch, and a
+                # waiting batch holds nothing they need, so neither can block the other for good.
+                lanes, runs = self.unity_in_use()
+                waits, cap = unity_waiting(), self.unity_max_instances()
+                if lanes + runs + waits >= cap:
+                    return (f"Unity Personal allows {cap} {UNITY_BUDGET} and {lanes + runs} are in use "
+                            f"({lanes} Unity lane items, {runs} batch Unity runs)"
+                            + (f", with {waits} batch Unity runs waiting for one first" if waits else "")
+                            + "; this item starts when one ends (tools.unity.max_instances)")
         svc = tt.get("needs_service")
         url = (self.vgac_base() + "/api/health") if svc and item["task_type"] == VGAC_TYPE else (svc or {}).get("url")
         if svc and url and not self._service_up(url):
@@ -2716,6 +2825,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         return json.loads(self.store.kv_get("holds") or "{}")
 
     def _held_text(self, pname, h):
+        if h["kind"] == "guard":
+            return (f"{pname} ran a session without AOS's guard (its CLI did not run AOS's hooks): nothing more "
+                    "starts on it until you press Try again in Needs you")
         at = time.strftime("%H:%M" if h["until"] - time.time() < 72000 else "%a %H:%M", time.localtime(h["until"]))
         if h["kind"] == "limit":
             return f"{pname} hit its usage limit: it is tried again at {at}, or press Resume now in Needs you"
@@ -2744,13 +2856,17 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
             old = held.get(pname) or {}
             if old.get("until", 0) <= now:
                 old = {}
-            if f["kind"] == "limit":
+            if old.get("kind") == "guard":
+                f = dict(f, kind="guard")             # a later fault never lifts or shortens a guard hold
+            if f["kind"] == "guard":
+                until = old["until"]
+            elif f["kind"] == "limit":
                 until = max(f["until"] or old.get("until") or now + self.LIMIT_WAIT, now + 60)
                 if old and abs(until - old["until"]) < 120:
                     until = old["until"]                      # the same reset, read again
             else:
                 until = now + self.NET_WAITS[tries]
-            if f["kind"] == "limit" or old.get("kind") != "limit":
+            if f["kind"] != "guard" and (f["kind"] == "limit" or old.get("kind") != "limit"):
                 # since: when this hold began, so its card shows a true age.
                 since = (old.get("kind") == f["kind"] and old.get("since")) or now
                 held[pname] = {"kind": f["kind"], "until": until, "since": since, "what": f["line"],
@@ -2771,8 +2887,9 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
                 return
             self.store.kv_set("holds", json.dumps(held))
         self.log("auth", f"{pname} is tried again; its work carries on")
-        for it in self.store.query("SELECT id FROM work_items WHERE status='queued' AND (notes LIKE ? OR notes LIKE ?)",
-                                   (f"Waiting: {pname} hit its usage limit%", f"Waiting: {pname} could not be%")):
+        for it in self.store.query("SELECT id FROM work_items WHERE status='queued' AND (notes LIKE ? OR notes LIKE ? "
+                                   "OR notes LIKE ?)", (f"Waiting: {pname} hit its usage limit%",
+                                   f"Waiting: {pname} could not be%", f"Waiting: {pname} ran a session without%")):
             self.store.update("work_items", it["id"], notes="")
         self._run_deferred()
 
@@ -2817,12 +2934,15 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, UnattendedMixin, Finding
         return ""
 
     def _auth_after(self, sid, pname, out):
-        """After a run: True if the CLI said it was signed out. Marks the provider held and the session
-        failed; the caller puts its work back to wait."""
+        """After a run: True if it ran without the guard (_guard_missed) or the CLI said it was signed out.
+        Marks the provider held and the session failed; the caller puts its work back to wait."""
         line = providers.signed_out(self.cfg["providers"].get(pname) or {}, out)
+        missed = self._guard_missed(sid, pname, out)      # before the discard: a stopped session says so
         if sid in self.auth_stopped:
             self.auth_stopped.discard(sid)
             self._save_state()
+        if missed:
+            return True
         if not line:
             return False
         self._mark_signed_out(pname, line, sid)
@@ -3688,6 +3808,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         if res and not os.path.isdir(res["worktree"]):
             res = None
         held = self._held_mates(item)
+        # Reviewed prerequisites that have not merged yet (batch.start_on_ready): merged into the new worktree.
+        early = [] if res or local else self.early_start_rows(item)
         if res:
             base_commit = res["base_commit"]
         elif item["start_from"] and not local:
@@ -3718,6 +3840,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     self._prep[sid] = {"cancel": None, "pid": None}
             self.store.update("work_items", item["id"], status="running", session_id=sid,
                               provider=provider_name, model=model, notes="")
+        if not res:
+            self.early_record(item, early)
+        held = held + early
         made = {}                                    # what this start made, for _abort_start
         if slow:
             # A checkout, an install and the dev server's wait take minutes and must not hold up the scheduler
@@ -3945,11 +4070,14 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                        ("move_s", "switch_s", "clean_s", "lfs_s", "pristine_s", "copy_s")
                                        if k in wt_start) + ")")
                 if held:
+                    early_ids = set(self.early_built_on(item["id"]))
                     for h in held:
                         br = self.store.get("sessions", h["session_id"])["branch"]
                         if git_ops.git(wt, "merge", "--no-edit", br, check=False,
                                        ident=not git_ops.has_identity(wt)).returncode:
                             git_ops.git(wt, "merge", "--abort", check=False)      # the batch reports the conflict
+                            if h["id"] in early_ids:     # checked before the start: the prerequisite moved since
+                                raise RuntimeError(f"prerequisite #{h['id']} did not merge cleanly into the worktree")
                     if not item["start_from"]:
                         base_commit = git_ops.rev(wt, "HEAD")
                         self.store.update("sessions", sid, base_commit=base_commit)
@@ -4643,9 +4771,58 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "purpose": "Your context was summarized. Your role has not changed:\n\n" + card
                            + f"\n\nIf you need the full task again, read {where}.",
                 "keep": providers.KEEP_IN_SUMMARY.format(card=card),
-                "log": os.path.join(self.logs, "guard.log"), **(more or {})}
+                "log": os.path.join(self.logs, "guard.log"), "unstarted": self._unstarted(sid), **(more or {})}
         with open(os.path.join(self.guard_dir, f"s{sid}.json"), "w", encoding="utf-8") as f:
             json.dump(sess, f, indent=1)
+
+    # Every Claude Code session must show that it runs the guard: AOS leaves a file that the guard's
+    # SessionStart hook removes. A CLI that loads no hooks (bare mode, which Anthropic says will become the
+    # default for claude -p; or disableAllHooks) leaves it there, and would run commands nothing checks.
+    def _unstarted(self, sid):
+        return os.path.join(self.guard_dir, f"s{sid}.unstarted")
+
+    def _watch_guard(self, sid, proc, log_path):
+        """Stop a session that uses a tool, or runs on past GUARD_START_GRACE, without its guard having run.
+        The run's end reports it (_guard_missed)."""
+        mark, started, pos, tail, used = self._unstarted(sid), time.time(), 0, b"", False
+        while proc.poll() is None and os.path.isfile(mark):
+            try:
+                with open(log_path, "rb") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+            except OSError:
+                chunk = b""
+            pos += len(chunk)
+            used = used or b'"type":"tool_use"' in tail + chunk
+            tail = chunk[-40:]
+            if (used or time.time() - started > GUARD_START_GRACE) and os.path.isfile(mark):
+                self.auth_stopped.add(sid)           # stopped for its provider, not by you: no model-fix resume
+                self._save_state()
+                Hardware.kill_tree(proc.pid)
+                return
+            time.sleep(0.5)
+
+    def _guard_missed(self, sid, pname, out):
+        """After a run: True if it was a Claude session whose guard never ran. The provider is then held until
+        you press Try again, and the session failed. A CLI that ended before starting a session (an unknown
+        option, a lost conversation) used no tool and gave no result: it fails as it always did."""
+        mark = self._unstarted(sid)
+        if not os.path.isfile(mark) or sid in self.killed or sid in self.timed_out:
+            return False
+        ran = '"type":"tool_use"' in out or any(
+            '"type":"result"' in ln and '"error_during_execution"' not in ln for ln in out.splitlines())
+        if not ran and sid not in self.auth_stopped:
+            return False
+        with self._auth_lock:
+            held = self.holds()
+            held[pname] = {"kind": "guard", "since": time.time(), "until": time.time() + 10 * 365 * 86400,
+                           "what": f"session s{sid} ran without AOS's guard hook", "kept": None}
+            self.store.kv_set("holds", json.dumps(held))
+        self._record_usage(sid, out)
+        text = self._held_text(pname, held[pname])
+        self.store.update("sessions", sid, status="failed", ended=time.time(), summary=f"Stopped: {text}."[:3000])
+        self.log("error", f"s{sid} ran without AOS's guard hook. {text}.")
+        return True
 
     def _guard_hooks(self, sid, cmd, cwd, prov):
         """Register the guard with the CLI. Returns the command to run."""
@@ -4686,11 +4863,13 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             settings = {"permissions": {"allow": _read_rules(self.cfg.dir)},
                         "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [pre]}],
                                   "PreCompact": [{"matcher": "", "hooks": hook}],
-                                  "SessionStart": [{"matcher": "compact", "hooks": hook}]}}
+                                  "SessionStart": [{"matcher": "", "hooks": hook}]}}
             path = os.path.join(self.guard_dir, f"s{sid}-claude.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(settings, f, indent=1)
             self._guard_probe(py, script, sess)
+            with open(self._unstarted(sid), "w", encoding="utf-8"):
+                pass                    # the SessionStart hook removes it (see _guard_missed)
             return cmd[:1] + ["--settings", path] + cmd[1:]
         if kind == "agy":
             h = {"type": "command", "command": run, "timeout": 20}
@@ -5110,6 +5289,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         blender = self._blender_exe()
         if blender:
             env["AOS_BLENDER"] = blender
+        from . import machines             # the 3D review's renders may go to a machine (aos/geom.py, aos/remote.py)
+        rows = machines.env_for_sessions(self.cfg)
+        if rows:
+            env["AOS_MACHINES"] = rows
+            env["AOS_JOBS_DB"] = os.path.join(self.cfg.dir, "state.db")
         if v.get("cmd"):
             env["AOS_LOOK_CMD"] = json.dumps(v["cmd"])
         # browse.py: AOS's own port (it refuses it), where it logs its calls, and the browsers folder chosen in
@@ -5812,7 +5996,19 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 "AOS_UNITY_SEED_FROM": os.pathsep.join(seeds),
                 "AOS_UNITY_TIMEOUT_MIN": str(t.get("timeout_minutes", 45)),
                 "AOS_UNITY_LOG_DIR": self.logs,
-                "AOS_UNITY_GRAPHICS": "1" if (tt or {}).get("graphics") is True else "0"}
+                "AOS_UNITY_GRAPHICS": "1" if (tt or {}).get("graphics") is True else "0",
+                "AOS_UNITY_GPU_INDEX": self._unity_gpu_index(t) if (tt or {}).get("graphics") is True else "",
+                "AOS_UNITY_ACCELERATOR": str(t.get("accelerator") or "").strip()}
+
+    def _unity_gpu_index(self, t):
+        """The -force-device-index for Unity's graphics runs, as text, or "": the card tools.unity.gpu_uuid names,
+        found among the cards now, else the gpu_index saved with it."""
+        uuid = str(t.get("gpu_uuid") or "").strip()
+        for g in self.hw.snapshot().get("gpus") or []:
+            if uuid and g.get("uuid") == uuid and g.get("device_index") is not None:
+                return str(g["device_index"])
+        idx = t.get("gpu_index")
+        return str(idx) if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0 else ""
 
     @staticmethod
     def _save_prompt(log_path, prompt):
@@ -6041,6 +6237,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.store.update("sessions", sid, pid=proc.pid, status="running", proc_created=Hardware.created(proc.pid))
         if providers.auth_spec(prov).get("signed_out"):
             threading.Thread(target=self._watch_signin, args=(sid, proc, log_path, prov), daemon=True).start()
+        if os.path.isfile(self._unstarted(sid)):
+            threading.Thread(target=self._watch_guard, args=(sid, proc, log_path), daemon=True).start()
         return proc
 
     def _session_tag(self, sid):
@@ -6162,7 +6360,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         with open(s["log_path"], encoding="utf-8", errors="replace") as f:
             out = f.read()
         if self._auth_after(sid, s["provider"], out):
-            self._requeue_waiting(item, s, self._signed_out_text(s["provider"]))
+            self._requeue_waiting(item, s, self.auth_blocked(s["provider"]))
             return
         if sid in self.model_faults:
             self.model_faults.discard(sid)
@@ -6210,6 +6408,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         self.timed_out.discard(sid)
         if sid in self.killed:
             self.store.update("sessions", sid, status="killed", ended=time.time(), exit_code=code)
+            if self.store.kv_get(f"prereq_restart:{item['id']}"):
+                # Set aside for a prerequisite that changed (restart_for_prereq): its new attempt is queued.
+                self._free_worktree(self.store.get("sessions", sid), keep_branch=False)
+                self.log("session", f"s{sid} stopped: its prerequisite changed")
+                return
             self.store.update("work_items", item["id"], status="cancelled", notes="Session was stopped.")
             self.log("session", f"s{sid} stopped")
             return
@@ -7068,7 +7271,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                     return
                 need = self.resource_need({"cpu": 0.5, "ram_gb": 0.5, "vram_gb": 0}, rv["provider"], rv["model"],
                                           kind="review")
-                ok, gpu, _ = self.fits(need, role="reviewer")
+                ok, gpu, _ = self.fits(need, role="reviewer", provider=rv["provider"])
                 if not ok:
                     return
                 # The session row exists before the thread starts, so the next check counts it.
@@ -7217,7 +7420,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             out = open(log_path, encoding="utf-8", errors="replace").read()
             if self._auth_after(sid, pname, out):
                 # review stays "" so the review runs again once the reviewer is signed in
-                self.store.update("work_items", item["id"], notes="Waiting for review: " + self._signed_out_text(pname))
+                self.store.update("work_items", item["id"], notes="Waiting for review: " + self.auth_blocked(pname))
                 return
             if sid not in self.killed and self._fault_after(sid, pname, out, f"review:{item['id']}"):
                 # The same for a fault: the review runs again later, and its one extra try is not used up.
@@ -7246,7 +7449,9 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                            + (f" (reviewer: {summary})" if summary else ""))[:900]
             self.store.update("sessions", sid, status="done" if code == 0 else "failed", ended=time.time(),
                               exit_code=code, summary=(summary + "\n" + "\n".join(findings)).strip()[:3000])
-            if sid in self.killed:
+            if sid in self.killed and self.store.kv_get(f"prereq_restart:{item['id']}"):
+                pass                             # set aside for a prerequisite that changed: nothing to decide
+            elif sid in self.killed:
                 self.store.update("work_items", item["id"], review="Review stopped.",
                                   notes="Review was stopped. Accept or send back yourself.")
             elif verdict == "accept" and claim:
@@ -7620,7 +7825,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         the ones that used no round (an infra retry's predecessor, one that waited for another item). kind is item's own send-back kind."""
         out, cur, child = [], item, None
         while cur and (cur["tier"] or tier) == tier:
-            if not (child and (child["tier_reason"] or "").startswith("infra retry")) and cur["review_kind"] != needsfirst.KIND:
+            if not (child and (child["tier_reason"] or "").startswith("infra retry")) and cur["review_kind"] not in (needsfirst.KIND, PREREQ_KIND):
                 out.append((cur, kind if cur is item else cur["review_kind"]))
             child, cur = cur, (self.store.get("work_items", cur["parent_id"]) if cur["parent_id"] else None)
         return out
@@ -7666,7 +7871,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         max_r = int(rv.get("max_rounds_per_tier", 3))
         tier = item["tier"] if item["tier"] in TIERS else self.cfg["task_types"][item["task_type"]]["default_tier"]
         rnd = item["round"] or 1
-        again = why.startswith("redo after conflict") or kind in (needsfirst.KIND, OWNER_KIND)   # no round used
+        again = why.startswith("redo after conflict") or kind in (needsfirst.KIND, OWNER_KIND, PREREQ_KIND)  # no round used
         plain = not (tier_override in TIERS or infra or again)
         moved = ""
         total, counted, kinds = self._escalation_state(item, tier, kind) if plain else (rnd, rnd, [])
@@ -7751,7 +7956,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             return AttemptChoice(tier_override, 1, f"orchestrator: {why}", "")
         if infra:
             return AttemptChoice(tier, rnd, why, "")
-        if why.startswith("redo after conflict") or kind in (needsfirst.KIND, OWNER_KIND):
+        if why.startswith("redo after conflict") or kind in (needsfirst.KIND, OWNER_KIND, PREREQ_KIND):
             return AttemptChoice(tier, rnd, item["tier_reason"], "")
         if total < hard and counted < max_r:
             moved = ""
@@ -9336,7 +9541,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                 pass
             out = open(log_path, encoding="utf-8", errors="replace").read()
             if self._auth_after(sid, pname, out):
-                raise ValueError(f"{pname} is signed out. Sign in from Needs you, then try again")
+                raise ValueError(f"{self.auth_blocked(pname)}. Then try again")
             self._record_usage(sid, out)
             result, _ = providers.parse_output(out)
             res = providers.extract_json(result or "")
@@ -10566,10 +10771,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                         "text": f"{pname} is signed out, so {waits} wait. Sign in, and the work carries on by "
                                 "itself: nothing is lost or counted as failed."})
         for pname, h in self.holds().items():
-            if h["kind"] != "limit" or h["until"] <= time.time() or h.get("kept") == h["until"]:
+            if h["kind"] not in ("limit", "guard") or h["until"] <= time.time() or h.get("kept") == h["until"]:
                 continue                                  # a lost connection waits by itself
             waits = ", ".join(uses.get(pname, [])) or "its sessions"
-            out.append({"who": f"provider: {pname}", "key": f"u{pname}-{int(h['until'])}", "kind": "usage_limit",
+            out.append({"who": f"provider: {pname}", "key": f"u{pname}-{int(h['until'])}",
+                        "kind": "guard_missing" if h["kind"] == "guard" else "usage_limit",
                         "ts": h.get("since") or time.time(), "provider": pname, "said": h["what"],
                         "text": f"{self._held_text(pname, h)}. Meanwhile {waits} wait, with nothing counted as "
                                 "failed. Other providers go on working."})
@@ -10597,22 +10803,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     f"{base}. AOS merges work into {base} and checks VGAC files in only there, so here "
                                     f"you do not see the agents' latest work, and VGAC files cannot be committed by "
                                     f"themselves.{mine}"})
-        if self.no_tests_due():
-            out.append({"who": "batch: automatic merge and test", "key": "notests", "kind": "no_tests",
-                        "ts": time.time(),
-                        "acts": [{"id": "set", "label": "Set one"}, {"id": "accept", "label": "Accept the risk"}],
-                        "text": "Work merges with no test command and no batch check, so nothing runs tests before a "
-                                "merge. Set a test command in Settings, or accept the risk: work then merges on the "
-                                "reviewer's read alone."})
-        if self.unity_check_missing() and self.store.kv_get("unity_check_dismissed") != "1":
-            out.append({"who": "batch: automatic merge and test", "key": "unitycheck", "kind": "unity_check",
-                        "ts": time.time(), "command": self.UNITY_COMPILE_CHECK,
-                        "text": "No batch check compiles this Unity project in Unity, so work that does not "
-                                "compile there can merge: the test command does not see Unity's own assemblies, "
-                                "Unity-only types or internal members across asmdefs. Add a Unity compile check "
-                                f"({self.UNITY_COMPILE_CHECK}) to every batch? The first run copies the main "
-                                "checkout's Library into the integration worktree once, so it does not reimport "
-                                "everything."})
+        out += self.setup_needs()        # no tests, no portable test command, Unity check, machines (setupcheck)
         for it, pend, deps in self._vgac_waiting_items():
             out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
                         "ts": it["updated"], "paths": pend, "dependents": deps,
@@ -11171,7 +11362,11 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             if new:
                 self.log("lock", f"s{s['id']} (#{item['id']}) is editing files it does not hold: {', '.join(sorted(new))}")
             if touched != s["touched"] or viol != s["violations"]:     # most scans find nothing new
-                self.store.update("sessions", s["id"], touched=touched, violations=viol)
+                # git is slow on a busy PC: a session that ended meanwhile has committed, and its finish has
+                # recorded the files, which this reading (of a now clean worktree) must not overwrite
+                with self.store.lock:
+                    if self.store.get("sessions", s["id"])["status"] == "running":
+                        self.store.update("sessions", s["id"], touched=touched, violations=viol)
 
     # ------------------------------------------------------------------ orchestrator
     def plan(self, goal, followup=None):
@@ -11377,6 +11572,39 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             n = 1
         return max(1, min(4, n))
 
+    def unity_lane(self, lane):
+        """True when the lane's owning type needs Unity: each item in it may hold one Editor instance."""
+        return (self.cfg["task_types"].get(lane) or {}).get("needs_tool") == "unity"
+
+    def unity_max_instances(self):
+        """tools.unity.max_instances: Unity Editor instances AOS may have open on this computer at once (3 for
+        Unity Personal), 1 to 16."""
+        try:
+            n = int((self.cfg["tools"].get("unity") or {}).get("max_instances", 3))
+        except (TypeError, ValueError):
+            n = 3
+        return max(1, min(16, n))
+
+    def unity_in_use(self):
+        """(Unity lane items running in every open repo, AOS's batch and shard Unity runs going now). A lane
+        item counts as one instance for as long as it runs, whether or not Unity is open at that moment."""
+        types = [k for k in self.cfg["task_types"] if (ln := self.lane_name(k)) and self.unity_lane(ln)]
+        n = self.store.query(
+            f"SELECT COUNT(*) AS n FROM work_items WHERE status='running' AND task_type IN ({','.join('?' * len(types))})",
+            types)[0]["n"] if types else 0
+        _UNITY_LANES_BUSY[os.path.normcase(self.repo)] = n
+        return sum(_UNITY_LANES_BUSY.values()), unity_running()
+
+    def _unity_gate(self):
+        """For aos/tools.py: "" when a batch Unity run may start now under tools.unity.max_instances, else why
+        not, in plain words. Waiting batch runs do not count against each other."""
+        lanes, runs = self.unity_in_use()
+        cap = self.unity_max_instances()
+        if lanes + runs < cap:
+            return ""
+        return (f"Unity Personal allows {cap} Unity Editor instances on this computer and all {lanes + runs} are in "
+                f"use ({lanes} Unity lane items, {runs} batch Unity runs); this check starts when one ends")
+
     def lane_folders(self, lane):
         """The lane's worktree folders: _lane-<lane> (the first, as it always was), then _lane-<lane>-2 ..."""
         first = os.path.join(self.cfg.worktree_root, f"_lane-{lane}")
@@ -11532,6 +11760,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         free = sum(max(0, cap - per.get(p, 0)) for p, cap in self.capacity_by_provider(waiting).items())
         lim = int(self.cfg["limits"].get("max_sessions") or 0)
         return min(free, lim - sum(per.values())) if lim else free
+
+    def _machines_state(self):
+        """Settings > Machines: the one machine list (app settings) and this project's kinds and commands for
+        each machine (aos/machines.py project_use)."""
+        from . import machines
+        rows = machines.load_app()
+        use = {m["name"]: machines.project_use(self.cfg, m) for m in rows}
+        test_cmd = self.cfg["test_command"] or ""
+        return {"machines_app": rows, "machines_use": use, "machines_room": machines.room_snapshot(rows),
+                "machines_notes": {m["name"]: machines.kind_notes(dict(m, **use[m["name"]]), test_cmd) for m in rows}}
 
     def _app_settings(self):
         """The app settings dict (.aos-app.json): the getter an embedding gave, else the file as it is now."""
@@ -12271,10 +12509,20 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         Returns (exit code, summary)."""
         rel = self.tools.unity_project() or ""
         classes = shards.test_classes(os.path.join(wt, rel))
+        timeout = self.tools.spec("unity").get("timeout_minutes", 45) * 60
         if len(classes) < 2:
-            return self.tools.run("unity", argv, wt, self.tools.spec("unity").get("timeout_minutes", 45) * 60,
-                                  self._fits_tool, tag=tag)
-        n = min(n, len(classes))
+            return self.tools.run("unity", argv, wt, timeout, self._fits_tool, tag=tag, say=note, budget=True)
+        why = self.tools.wait_unity_room(timeout, note)          # a free instance first, then split in the room left
+        if why:
+            return -1, f"no room to run unity: {why}"
+        # Unity Personal's instance budget: the copies fit beside the Unity lane items and other runs going now.
+        lanes, runs = self.unity_in_use()
+        room = max(1, self.unity_max_instances() - lanes - runs)
+        n = min(n, len(classes), room)
+        if n < 2:
+            note(f"not split: {lanes} Unity lane items and {runs} other Unity runs leave room for one Unity "
+                 f"instance (tools.unity.max_instances {self.unity_max_instances()})")
+            return self.tools.run("unity", argv, wt, timeout, self._fits_tool, tag=tag, say=note, budget=True)
         durations = json.loads(self.store.kv_get("unity_test_durations") or "{}")
         shares, load = shards.plan(classes, n, durations)
         filt = shards.filters(shares)
@@ -12296,7 +12544,6 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             i = rest.index("-testResults")
             del rest[i:i + 2]
         results, runs = [None] * n, []
-        timeout = self.tools.spec("unity").get("timeout_minutes", 45) * 60
 
         def one(k):
             xml = os.path.join(copies[k], f"aos-results-{k + 1}.xml")
@@ -12305,7 +12552,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             except OSError:
                 pass
             results[k] = (self.tools.run("unity", rest + ["-testFilter", filt[k], "-testResults", xml],
-                                         copies[k], timeout, self._fits_tool, tag=tag), xml)
+                                         copies[k], timeout, self._fits_tool, tag=tag, say=note, budget=True), xml)
         t0 = time.time()
         for k in range(n):
             th = threading.Thread(target=one, args=(k,), daemon=True)
@@ -13084,6 +13331,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "repo": self.repo,
             "config": self.cfg.data,
             "config_rev": self.cfg.rev,
+            **self._machines_state(),
+            "setup": self.setup_checklist() if self.cfg.trusted else [],
             **self.cfg.loadout_state(),                 # loadouts, loadout_active, loadout_modified
             "trust": self.cfg.trust_info,
             "hardware": self.hw.snapshot(),
@@ -13135,6 +13384,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "model_trial": self.model_trial_view(),
             "skills_available": [{"name": s["name"], "description": s["description"][:200], "scope": s["scope"]}
                                  for s in skills.discover(self.repo).values()],
+            # A batch Unity run waiting for a Unity Editor instance (tools.unity.max_instances), in plain words.
+            "batch_wait": next(iter(self.tools.waiting.values()), ""),
             "batch_hold": self.batch_hold[1] if self.batch_hold and time.time() < self.batch_hold[0] else "",
             "items": items,
             "sessions": sessions,

@@ -1230,7 +1230,16 @@ def run(fmt, sess, data):
             return "", "", 0
         if ev == "PreCompact":
             return sess.get("keep", ""), "", 0
-        if ev == "SessionStart":          # registered for source "compact" only
+        if ev == "SessionStart":
+            # The proof that this CLI runs the guard at all: AOS stops a session whose file is still there
+            # (bare mode, or disableAllHooks, runs no hooks).
+            if sess.get("unstarted"):
+                try:
+                    os.remove(sess["unstarted"])
+                except FileNotFoundError:
+                    pass
+            if data.get("source", "compact") != "compact":
+                return "", "", 0
             _log(sess, event="compacted", decision="reminded")
             return sess.get("purpose", ""), "", 0
         return "", "", 0

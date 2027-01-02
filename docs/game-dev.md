@@ -304,7 +304,10 @@ generator and the audit and commits what they make.
 
 - **The lanes.** `unity-editor` items, and the game checks that run the game, share persistent copies of
   the project: `<worktrees>/_lane-unity-editor`, and `_lane-unity-editor-2` and on when Settings, Unity,
-  Unity lanes (`tools.unity.lanes`, 1 to 4) is above 1. A task type's `lane` names the lane it uses. Each copy
+  Unity lanes (`tools.unity.lanes`, 1 to 4) is above 1. A task type's `lane` names the lane it uses. Unity
+  Personal allows three Editor instances on one computer, so running lane items, sharded batch checks and
+  batch Unity runs share `tools.unity.max_instances` (3): a lane item over it waits, a batch Unity run waits
+  for a free instance (and gets the last one before a new lane item), and a sharded check runs fewer copies. Each copy
   is switched to an item's branch and cleaned, but keeps its Library, so Unity imports only what changed. On
   its first run a copy takes its Library from the first lane, or else from the main checkout, unless Unity has
   that project open. Each copy holds one item at a time: while it runs, is in review or waits for your
@@ -432,9 +435,10 @@ itself.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project
   never sees Unity's own assemblies, Unity-only types or `internal` members across asmdefs, so code that
   does not compile in Unity can merge. When a trusted Unity project has no batch check that runs Unity,
-  Needs you offers **Add the Unity compile check**: it puts `unity -quit` first in `batch_checks` and turns
+  Project setup (Settings > Testing, and Needs you) offers **Add unity -quit**: it puts `unity -quit` first in `batch_checks` and turns
   on `tools.unity.seed_library`, so the integration worktree copies the main checkout's Library once
-  instead of reimporting everything. **Not now** hides the offer.
+  instead of reimporting everything. **Not now** hides the offer. To let other machines take the tests too,
+  add a plain .NET test project for the engine-free code and make it the test command: Project setup finds it.
 - **Real assets, not Git LFS pointers.** A worktree that holds LFS pointer files looks like a broken game:
   no models, flat grey ground, missing sounds. AOS fills pointer files from the local LFS store
   (`git lfs checkout`, no download) in every new session worktree and once per batch in the integration
@@ -541,5 +545,12 @@ newest Blender), or set in Settings. While a tool runs, the app reserves its CPU
 Unity is special: it locks its project folder, and each worktree is a separate project that would
 import everything from scratch. So by default (`tools.unity.where: "batch"`) Unity runs only in the
 integration worktree, one run at a time per project folder, and that worktree keeps its Library
-between batches. Add Unity checks under "Batch checks" in Settings. "Copy Library once" seeds the
+between batches. Add Unity checks under "Batch checks" in Settings.
+
+Unity Personal allows one computer and three Editor instances, so Unity checks cannot spread. Game logic that
+needs no engine can: unity-scene items put new game logic in an assembly with No Engine References and test it
+with `dotnet test`, and leave existing Unity code where it is unless an item asks to move it. Add that test as a
+batch check marked fast (`[fast, seat-free] dotnet test Logic.Tests` in Settings): it runs before the Unity checks,
+and when it fails the batch stops before any Unity run starts. Seat-free says it needs no Unity and no local tool,
+for running on another machine later; today it runs here. "Copy Library once" seeds the
 integration worktree from the main checkout's Library to skip the first import (it can be many GB).

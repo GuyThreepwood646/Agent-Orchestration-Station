@@ -8,6 +8,7 @@ import threading
 import time
 
 from . import git_ops, remote, setlanding, wtsetup
+from .config import batch_check_order
 from .engine import (HOLD_WAITS, INTEGRATION_BRANCH, NO_WINDOW, _BaseFails, _BatchWaitsElsewhere, _RescuedBase,
                      _excerpt, _first_lines, claims_overlap, split_command)
 from .gitsync import RemoteHold
@@ -32,6 +33,8 @@ class BatchMixin:
                 self._block_protected(it, bad)
                 held.append(it["id"])
         ready = [it for it in ready if it["id"] not in held]
+        # A dependent started on unmerged prerequisites lands with them or after them (earlystart.py).
+        ready = self.early_batch(ready)
         if not ready:
             self.batch_lock.release()
             raise ValueError("nothing is ready to merge" + (
@@ -183,7 +186,7 @@ class BatchMixin:
         def test_run(subset):
             if build(subset):
                 return False
-            checks = [c.strip() for c in [self.cfg["test_command"], *self.cfg["batch_checks"]] if c.strip()]
+            checks = batch_check_order(self.cfg)       # fast checks first: a cheap failure stops before Unity
             if not checks:
                 return True
             if bid and not state['probing']:
@@ -229,7 +232,7 @@ class BatchMixin:
                         code, out = self._unity_sharded(argv, wt, int(t["shards"]), say, tag=tag)
                     else:
                         code, out = self.tools.run(tool, argv, wt, t.get("timeout_minutes", 15) * 60, self._fits_tool,
-                                                   tag=tag)
+                                                   tag=tag, say=say, budget=True)
                     say(out[-20000:])
                     if code == -1:                    # aos.tools: timed out, stayed busy, or had no room
                         state["fault"] = "timeout" if "timed out" in out else "busy"
@@ -239,7 +242,8 @@ class BatchMixin:
                         if metas:
                             note("WARNING: Unity made .meta files that are not in git. These assets get a new guid "
                                  "on every machine, so references to them can break:\n  " + "\n  ".join(metas[:30]))
-                elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, say)):
+                elif not local and remote.wanted(self.cfg, c) and (res := remote.run(self.cfg, self.repo, wt, c, timeout, say, store=self.store, batch_id=bid,
+                                                                                    results_dir=os.path.join(self.logs, f"batch-{bid}-results"))):
                     code, out = res
                     say(out[-20000:])
                     if code == "timeout":
@@ -292,15 +296,30 @@ class BatchMixin:
             build, test, state = self._integration_ops(wt, base_head, sessions, note, bid)
 
             # 1. Merge everything once; anything that conflicts drops out of the batch.
+            items = self.early_order(items)          # prerequisites before the dependents started on them
             conflicted = build(items)
-            candidates = [i for i in items if i not in conflicted]
+            # A dependent started on a prerequisite of this batch never lands without it: when the prerequisite
+            # conflicts or is blamed, the dependent drops out unblamed and goes back to ready (an "orphan").
+            ids = {i["id"] for i in items}
+            early = {i["id"]: set(self.early_built_on(i["id"])) & ids for i in items}
+            orphans = []
+
+            def orphaned(it):
+                gone = {o["id"] for o in conflicted + orphans} | set(blamed)
+                return sorted(early.get(it["id"], set()) & gone)
+
+            blamed = {}                     # failing item id -> the output of the run it is blamed for
+            for it in items:
+                if orphaned(it):
+                    orphans.append(it)
+            conflicted = [i for i in conflicted if i not in orphans]
+            candidates = [i for i in items if i not in conflicted and i not in orphans]
 
             # 2. Test the whole batch once. Only if it fails, split it to find the culprits.
             seen = {"whole": None}          # for the failure record only: how the first test of everything went
             context = {}                    # failing item id -> ids merged with it when it failed
 
             results = {}                    # ids tested -> (ok, fault, output): no combination runs twice by chance
-            blamed = {}                     # failing item id -> the output of the run it is blamed for
             # Set once the base has passed by itself. The repair of a failing base is judged on its own result:
             # the base is known to fail without it.
             base_ok = [True] if any(self._is_base_fix(i) for i in items) else []
@@ -328,8 +347,8 @@ class BatchMixin:
                         # Blame nobody, but an item whose own full run passes on this base may land (it can be
                         # the repair). One run per item and base; a run that fails or cannot run says nothing.
                         for it in alive:
-                            if (key[0], it["id"]) in self._alone_tried:
-                                continue
+                            if (key[0], it["id"]) in self._alone_tried or early.get(it["id"]):
+                                continue            # one started on a prerequisite never lands alone
                             self._alone_tried.add((key[0], it["id"]))
                             ok1, fault1, _ = run([it])
                             if fault1:              # the machine said nothing about the item: stop, try it later
@@ -343,6 +362,13 @@ class BatchMixin:
                 base_ok.append(True)
 
             def resolve(good, cand):
+                keep = []
+                for unit in cand:           # the halves go in order, so a prerequisite is decided first
+                    if any(orphaned(i) for i in unit):
+                        orphans.extend(unit)
+                    else:
+                        keep.append(unit)
+                cand = keep
                 if not cand:
                     return good, []
                 flat = [i for unit in cand for i in unit]
@@ -505,6 +531,12 @@ class BatchMixin:
                 conflicted_redo = conflicted
             for it in conflicted_redo:
                 self._redo_after_conflict(it, sessions[it["id"]], bid)
+            for it in orphans:
+                if self.store.get("work_items", it["id"])["status"] == "merging":
+                    gone = ", ".join(f"#{p}" for p in orphaned(it)) or "its prerequisite"
+                    self.store.update("work_items", it["id"], status="ready",
+                                      notes=f"Batch {bid}: not landed, because {gone}, which it was started on, did not land.")
+                    note(f"#{it['id']} not landed: {gone}, which it was started on, did not land")
             for it in failing:
                 self.store.update("work_items", it["id"], status="test_failed", notes=f"Batch {bid}: tests failed.",
                                   review="The full test suite failed with this item merged.")
@@ -532,7 +564,8 @@ class BatchMixin:
                               test_runs=state["runs"])
             self.log("batch", f"batch {bid}: merged {len(good)}, conflicts {len(conflicted_redo)}, "
                               f"test failures {len(failing)}, {state['runs']} test run(s)"
-                              + (f", {len(set_good)} held for a change set" if set_good else ""))
+                              + (f", {len(set_good)} held for a change set" if set_good else "")
+                              + (f", {len(orphans)} held back with a prerequisite that did not land" if orphans else ""))
         except Exception as e:
             note(f"ERROR: {e}")
             for it in items:

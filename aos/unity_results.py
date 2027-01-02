@@ -37,7 +37,7 @@ SKIP_ENV = frozenset((
     # per session or per lane, set by AOS; what matters of them is in the key by itself (the Unity build, graphics)
     "AOS_SESSION_ID", "AOS_SESSION_TAG", "AOS_SCRATCH", "AOS_EVIDENCE", "TEMP", "TMP", "TMPDIR",
     "AOS_UNITY_EXE", "AOS_UNITY_PROJECT", "AOS_UNITY_SEED_FROM", "AOS_UNITY_LOG_DIR", "AOS_UNITY_TIMEOUT_MIN",
-    "AOS_UNITY_GRAPHICS",
+    "AOS_UNITY_GRAPHICS", "AOS_UNITY_ACCELERATOR", "AOS_UNITY_GPU_INDEX",
     # settings of AOS's picture and browser helpers, which Unity does not use
     "AOS_LOOK_MODEL", "AOS_LOOK_JUDGE_MODEL", "AOS_LOOK_MAX_EDGE", "AOS_LOOK_LOG", "AOS_LOOK_CMD", "AOS_BLENDER",
     "AOS_BROWSE_LOG", "AOS_DASHBOARD_PORT",

@@ -276,8 +276,33 @@ class PlannerMixin:
     def _planner_turn(self, t):
         self._planner_prepare(self.wizard_record(), t["row"])
         self._planner_run(t)
+        if t.get("unread"):
+            self._planner_reask(t)
         if not t["critic"] and self.store.get("sessions", t["sid"])["status"] == "done":
             self._planner_critic(t)
+
+    def _planner_reask(self, t):
+        """The reply's block could not be read: ask for it once more, in the same conversation and the same go. This
+        turn's own reply is never asked about again."""
+        limit = self.wizard_limit()
+        if self._planner_now["stop"] or self._closed or self._handover or self._draining \
+                or limit > 0 and self.wizard_spend() >= limit:
+            return
+        why, said, conv = t["unread"]
+        text = (f"AOS could not read the aos block of your last reply: it is not valid JSON ({why[:200]}). Send the "
+                "same block again, corrected. Change nothing else.")
+        if not conv:                                    # a CLI that keeps no conversation has not seen its own reply
+            text += "\n\nYour reply was:\n" + said[-6000:]
+        t = dict(t, reask=True, auto=True, unread=None, conv=conv, text=text, sent=t["text"], turn=None, last=[])
+        self._planner_now["partial"] = "Asking the coach to send its reply again."
+        t["sid"] = self._planner_now["sid"] = self._planner_session(t)
+        try:
+            self._planner_run(t)
+        except Exception as e:                 # the first reply stands: its message is not given back
+            self.log("error", "planner: " + traceback.format_exc(limit=3))
+            if self.store.get("sessions", t["sid"])["status"] in ("starting", "running"):
+                self.store.update("sessions", t["sid"], status="failed", ended=time.time(), summary=str(e)[:2000])
+            self._planner_failed(t, str(e)[:300] or "it failed")
 
     def _planner_critic_due(self, w, row, asked=False):
         """Whether a critic reads this stage's documents now: once a stage. asked: at the user's message, which is
@@ -390,7 +415,8 @@ class PlannerMixin:
         if critic:
             text = first
         elif t["conv"]:
-            text = self._planner_errors(t) + note + found + t["text"]
+            kept = self._planner_kept(t["stage"])
+            text = self._planner_errors(t) + (kept + "\n\n" if kept else "") + note + found + t["text"]
         else:
             last = [m for m in t["last"] if not (found and m["who"] == "critic")]
             text = first + self._planner_so_far(last) + "\n\n## The user's message\n" + note + found + t["text"]
@@ -462,12 +488,13 @@ class PlannerMixin:
         if notes:
             files.append("The user's notes: " + ", ".join(notes[-FILES_MAX:]) + ". Say first what they settle, as "
                          "\"decided\" entries to confirm, and do not ask that again.")
-        return "\n\n".join([
+        return "\n\n".join(filter(None, [
             cut(self._role_card("planner"), CARD_LIMIT, os.path.join(self.cfg.dir, "roles", "planner.md")),
             cut(_load(planstages.BUNDLE, "coach.md").strip(), COACH_LIMIT, coach),
             planstages.instructions(row["id"], w["path"], w["depth"], w["topics"]),
             cut(basics, BASICS_LIMIT, "basics.md"),
-            "## Files\n" + "\n".join(f"- {f}" for f in files)])
+            self._planner_kept(),
+            "## Files\n" + "\n".join(f"- {f}" for f in files)]))
 
     def _planner_critic_first(self, t):
         """The whole request of a critic, which has not seen the conversation."""
@@ -477,10 +504,12 @@ class PlannerMixin:
         docs = [d for d in dict.fromkeys(tuple(row["reads"]) + tuple(row["writes"]))
                 if _load(self.plan_home, d) is not None]
         says = t["text"].strip()
-        return "\n\n".join([planstages.critic_text(),
-                            planstages._cut(basics, BASICS_LIMIT, "basics.md"),
-                            "## Files\n" + f"- Your working folder is {self.plan_home}. Read, all of them: " + ", ".join(docs)]
-                           + ([f"## The user's message\n{says}"] if says and says != "Start." else []))
+        return "\n\n".join(filter(None, [
+            planstages.critic_text(),
+            planstages._cut(basics, BASICS_LIMIT, "basics.md"),
+            self._planner_kept(),
+            "## Files\n" + f"- Your working folder is {self.plan_home}. Read, all of them: " + ", ".join(docs),
+            f"## The user's message\n{says}" if says and says != "Start." else ""]))
 
     def _planner_findings(self, stage):
         """The critic's findings, for the first message to the coach after them."""
@@ -518,6 +547,19 @@ class PlannerMixin:
         if len(idea) > IDEA_HEAD:
             out += ["", "## The whole idea", idea]
         return "\n".join(out)
+
+    def _planner_kept(self, resumed=""):
+        """What the user typed in "Tell the coach" on the Overview or Launch page. The basics are told only when a
+        conversation starts, and cut when long, so this goes beside them; resumed: the stage of a conversation that
+        goes on, which is told what came since the last message its coach answered."""
+        since = 0
+        if resumed:
+            since = self.store.query("SELECT MAX(y.ts) AS ts FROM plan_turns y JOIN plan_turns c ON c.session_id="
+                                     "y.session_id AND c.who='coach' WHERE y.stage=? AND y.who='you'",
+                                     (resumed,))[0]["ts"] or 0
+        kept = [f"- {m['text']}" for m in self.matters() if m["kind"] == "decision" and m["by"] == "user"
+                and not m["stage"] and m["state"] != "dropped" and m["ts"] > since]
+        return "\n".join(["## The user told you to keep in mind", *kept]) if kept else ""
 
     def _planner_refs(self, row, w):
         """The stage's guides as full paths. A genre is free text: the guide it names, else the list of them."""
@@ -574,13 +616,16 @@ class PlannerMixin:
             if capped:
                 st["capped"] = True
             if t["stage"] == "look" and self._look_on(w):
-                self.look_take(w, reply.get("look"), t["text"])
-                self.look_short(w, reply.get("look"), t["text"])
+                sent = t.get("sent", t["text"])         # a re-ask answers the message before it
+                self.look_take(w, reply.get("look"), sent)
+                self.look_short(w, reply.get("look"), sent)
             self.store.insert("plan_turns", stage=t["stage"], who="coach", text=reply["message"] or "(no message)",
                               tail=json.dumps(tail), session_id=t["sid"], ts=time.time())
         self.wizard_update(done)
         if not reply["ok"] and not capped:
             self.log("planner", f"{t['stage']}: the reply of s{t['sid']} had no readable block; shown as plain text")
+            if reply.get("error") and not t.get("reask"):
+                t["unread"] = (reply["error"], result, conv)
         self._planner_register(t["stage"], reply)
         if t["stage"] == "look":
             self.look_draw()
@@ -640,6 +685,10 @@ class PlannerMixin:
         note instead."""
         if t.get("look"):
             self.look_critic_failed(t, reason)
+            return
+        if t.get("reask"):
+            self.wizard_update(lambda w: w["stages"][t["stage"]].pop("turn", None))
+            self.log("planner", f"{t['stage']}: its reply could not be asked for again: {reason}")
             return
         if t.get("auto"):
             self.wizard_update(lambda w: w["stages"][t["stage"]].update(

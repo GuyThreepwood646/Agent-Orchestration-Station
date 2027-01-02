@@ -19,6 +19,63 @@ def _run(cmd, timeout=10):
         return ""
 
 
+def dxgi_adapters():
+    """The graphics adapters in DXGI's order on Windows, as [(name, dedicated memory in GB)]: the order Unity's
+    -force-device-index counts in under Direct3D. Software adapters are left out. [] elsewhere or on failure."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    class Desc(ctypes.Structure):
+        _fields_ = [("Description", ctypes.c_wchar * 128), ("VendorId", wintypes.UINT), ("DeviceId", wintypes.UINT),
+                    ("SubSysId", wintypes.UINT), ("Revision", wintypes.UINT), ("DedicatedVideoMemory", ctypes.c_size_t),
+                    ("DedicatedSystemMemory", ctypes.c_size_t), ("SharedSystemMemory", ctypes.c_size_t),
+                    ("AdapterLuid", ctypes.c_int64)]
+
+    def call(obj, slot, *args, types=()):
+        fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(
+            ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0][slot])
+        return fn(obj, *args)
+
+    out = []
+    try:
+        iid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("770aae78-f26f-4dba-a829-253c83d1b387").bytes_le)
+        factory = ctypes.c_void_p()                   # IDXGIFactory1
+        if ctypes.windll.dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory)) != 0:
+            return []
+        n = 0
+        while True:
+            adapter = ctypes.c_void_p()
+            # IDXGIFactory::EnumAdapters is slot 7, IDXGIAdapter::GetDesc slot 8, Release slot 2.
+            if call(factory, 7, n, ctypes.byref(adapter), types=(wintypes.UINT, ctypes.c_void_p)) != 0:
+                break
+            d = Desc()
+            if call(adapter, 8, ctypes.byref(d), types=(ctypes.c_void_p,)) == 0 and d.VendorId != 0x1414:
+                out.append((d.Description, round(d.DedicatedVideoMemory / 2**30, 2)))   # 0x1414: Microsoft software
+            call(adapter, 2)
+            n += 1
+        call(factory, 2)
+    except (OSError, AttributeError, ValueError):
+        return []
+    return out
+
+
+def device_indexes(gpus, adapters):
+    """nvidia-smi index -> the card's index in DXGI order (Unity's -force-device-index), matched by name, then by
+    nearest memory among cards of that name. A card with no match is left out."""
+    taken, out = set(), {}
+    for g in gpus:
+        same = [(abs(mem - g["vram_total_gb"]), i) for i, (name, mem) in enumerate(adapters)
+                if i not in taken and name.strip() == g["name"].strip()]
+        if same:
+            i = min(same)[1]
+            taken.add(i)
+            out[g["index"]] = i
+    return out
+
+
 class Hardware:
     """Samples the machine every few seconds in a background thread; snapshot() is cheap."""
 
@@ -27,6 +84,7 @@ class Hardware:
         # idle_interval: the gap once nobody has asked for `busy_for` seconds. nvidia-smi costs about
         # 70 ms per run, so an idle app should not run it every few seconds.
         self.interval = interval
+        self._adapters = None      # DXGI adapter order (dxgi_adapters), read on the first sample
         self.idle_interval = idle_interval
         self.busy_for = busy_for
         self._asked = 0.0          # last time snapshot() was called
@@ -50,15 +108,21 @@ class Hardware:
     def _gpus(self):
         if not shutil.which("nvidia-smi"):
             return []
-        out = _run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,utilization.gpu",
+        out = _run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,uuid",
                     "--format=csv,noheader,nounits"])
         gpus = []
+        if self._adapters is None:
+            self._adapters = dxgi_adapters()        # read once: the adapters do not change while AOS runs
         for line in out.strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
-            if len(parts) == 5:
-                idx, name, total, used, util = parts
+            if len(parts) == 6:
+                # uuid: what the card settings name (Ollama and ComfyUI cards), since index order can change.
+                idx, name, total, used, util, uuid = parts
                 gpus.append({"index": int(idx), "name": name, "vram_total_gb": round(float(total) / 1024, 2),
-                             "vram_used_gb": round(float(used) / 1024, 2), "util_pct": float(util)})
+                             "vram_used_gb": round(float(used) / 1024, 2), "util_pct": float(util), "uuid": uuid})
+        order = device_indexes(gpus, self._adapters)
+        for g in gpus:
+            g["device_index"] = order.get(g["index"])     # what Unity's -force-device-index takes, or None
         return gpus
 
     def _sample(self):

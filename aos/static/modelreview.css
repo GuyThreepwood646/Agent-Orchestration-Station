@@ -17,15 +17,48 @@
 .mrState { font-size: 12px; color: var(--muted); }
 .mrState.to_review { color: var(--accent); font-weight: 600; }
 .mrState.approve { color: var(--ok); }
-#mrList { max-height: 70vh; overflow-y: auto; }
+.mrState.fix { color: var(--bad); }
+.mrState.rethink { color: var(--info); }
+/* Verdicts: green keeps, red repairs, blue starts over. The border says which; the chosen one is also filled. */
+button.b.mrV { --v: var(--line2); border: 1.5px solid var(--v); min-width: 84px; }
+button.b.mrV.approve, .mrHelp .approve, .mrNext.approve { --v: var(--ok); }
+button.b.mrV.fix, .mrHelp .fix, .mrNext.fix { --v: var(--bad); }
+button.b.mrV.rethink, .mrHelp .rethink, .mrNext.rethink { --v: var(--info); }
+button.b.mrV:hover { border-color: var(--v); background: color-mix(in srgb, var(--v) 8%, var(--panel)); }
+button.b.mrV.on { border-color: var(--v); background: color-mix(in srgb, var(--v) 16%, var(--panel)); color: var(--ink); font-weight: 500; }
+.mrVerdicts { margin-top: 12px; }
+.mrHelp { margin: 0 0 16px; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.mrHelp li { margin: 2px 0; }
+.mrHelp b { color: var(--v); font-weight: 600; }
+/* What the verdict on this version started. */
+.mrNext { padding: 12px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); box-shadow: inset 3px 0 0 var(--v, var(--line2)); line-height: 1.45; overflow-wrap: anywhere; }
+.mrNext > b:first-child { color: var(--v, var(--ink)); font-weight: 600; }
+.mrNext .mrStage2 { margin-top: 8px; font-weight: 500; }
+.mrNext .muted { margin-top: 4px; font-size: 12px; }
+.mrNext blockquote { margin: 8px 0 0; padding: 0 0 0 8px; border-left: 2px solid var(--line2); color: var(--ink2); white-space: pre-wrap; }
+#mrList { max-height: 66vh; overflow-y: auto; }
+.mrFind { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.mrFind input[type=search] { flex: 1 1 100%; min-width: 0; }
+.mrFind select { flex: 1 1 45%; min-width: 0; }
+.mrCheck { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.mrCounts { font-size: 12px; margin: 0 0 6px; }
+.mrFolder { margin: 0 0 8px; }
+.mrFolderHead { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; }
+.mrFold { flex: 1; min-width: 0; padding: 4px 2px; text-align: left; font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; cursor: pointer; overflow-wrap: anywhere; }
+.mrFold .muted { font-weight: 400; font-size: 12px; }
+.mrCaret { display: inline-block; width: 1em; color: var(--muted); }
+button.b.mrMany { padding: 2px 8px; font-size: 12px; }
+.mrFolder .mrItem { margin-left: 12px; width: calc(100% - 12px); }
+.mrWhy { font-size: 12px; color: var(--ink2); }
+.mrHeadRow { display: flex; align-items: baseline; gap: 10px; }
+.mrHeadRow h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mrField { display: flex; flex-direction: column; gap: 4px; }
 .mrSwatch { width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px solid var(--line2); cursor: pointer; }
 .mrSwatch.on { outline: 3px solid var(--accent); outline-offset: 1px; }
 .mrCritic { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
 @media (max-width: 1100px) {
   .mrGrid { grid-template-columns: minmax(0, 1fr); }
-  #mrList { display: flex; gap: 6px; max-height: none; overflow-x: auto; }
-  #mrList .mrItem { flex: 0 0 auto; width: auto; max-width: 70vw; margin: 0; }
+  #mrList { max-height: 40vh; }
 }
 @media (max-width: 760px) {
   #mrCanvas { height: 56vh; height: 56dvh; }

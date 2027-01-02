@@ -390,6 +390,7 @@ class Telegram:
                 "goal_unmet": [("Plan another wave", "another wave"), ("Accept as it is", "accept")],
                 "item_failed": [("Retry", "retry"), ("Start clean", "start clean"), ("Cancel", "cancel")],
                 "usage_limit": [("Resume now", "resume"), ("Keep waiting", "keep waiting")],
+                "guard_missing": [("Try again", "resume"), ("Keep waiting", "keep waiting")],
                 "effort_unset": [("Not now", "not now")],
                 "review_stuck": [("Accept", "accept"), ("Send back", "send back"), ("Review again", "review again")],
                 "vgac_commit": [("Commit them", "commit")],
@@ -399,6 +400,8 @@ class Telegram:
                 "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
                 # Setting a test command is a form in the dashboard: here only the risk can be accepted.
                 "no_tests": [("Accept the risk", "accept the risk")],
+                "setup": ([("Fix all", "fix all")] if any(r.get("auto") for r in n.get("rows") or []) else [])
+                + [("Not now", "not now")],
                 "optimizer_offer": [("Turn it on", "turn it on"), ("Not now", "not now")],
                 "optimizer_suggestion": [("Apply", "apply"), ("Decline", "decline")],
                 "upkeep_result": [("Plan this", "plan this"), ("Not now", "not now")],
@@ -506,11 +509,18 @@ class Telegram:
                     f"under Needs you in the dashboard{how}. AOS notices by itself; reply check to look now.")
         if k == "effort_unset":
             return f"{tag}{n['text']}\n{'; '.join(n['places'])}\nSet them in Settings on the computer, or reply not now to hide this."
+        if k == "guard_missing":
+            return f"{tag}{n['text']}\nReply resume to try again, or keep waiting."
         if k == "usage_limit":
             return f"{tag}{n['text']}\nIt said: {n.get('said', '')}\nReply resume or keep waiting."
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
+        if k == "setup":
+            rows = "\n".join(f"- {r['title']}: {r['detail']}" + (f" (fix: {r['fix']['label']})" if r.get("auto") else "")
+                             for r in n.get("rows") or [])
+            return (f"{tag}{n['text']}\n\n{rows}\n\nReply fix all to apply the fixes shown, or not now to leave them. "
+                    "Rows without a fix need the form in Settings > Testing.")
         if k == "no_tests":
             return (f"{tag}{n['text']}\nReply accept the risk to carry on without tests. To set a test command instead, "
                     "open Settings in the dashboard and fill in Test command.")
@@ -580,9 +590,12 @@ class Telegram:
         c = self.cfg
         if not (c.get("token") and c.get("chat_id")):
             return
-        sent = set(c.get("sent") or [])
-        changed = False
-        for eng, n in self._waiting():
+        sent = dict.fromkeys(c.get("sent") or [])         # in the order sent, oldest first
+        waiting, replies = self._waiting(), self._replies()
+        # What could be sent again if forgotten: these are never trimmed from the list.
+        live = {f"{_owner_key(eng)}|{n['key']}" for eng, n in waiting} | {f"{eng.repo}|oc{m['ts']}" for eng, m in replies}
+        changed = failed = False
+        for eng, n in waiting:
             key, mark = f"{_owner_key(eng)}|{n['key']}", self._mark(n)
             shown = c.setdefault("shown", {})
             if key in sent:
@@ -596,14 +609,15 @@ class Telegram:
                 continue
             mid = self._send_card(eng, n, self._buttons(n))
             if not mid:
-                return                                   # try again later
-            sent.add(key)
+                failed = True                            # try again later; what did go out is still saved
+                break
+            sent[key] = None
             if mark:
                 shown[key] = [mid, mark]
                 for old in list(shown)[:-200]:
                     del shown[old]
             changed = True
-        for eng, m in self._replies():
+        for eng, m in ([] if failed else replies):
             key = f"{eng.repo}|oc{m['ts']}"
             waits = c.setdefault("landing", {})             # sent replies whose feedback had not landed yet
             if key in sent:
@@ -616,8 +630,8 @@ class Telegram:
             btns = [(a["label"], str(a["id"] + 1)) for a in pend] + ([("No", "no")] if pend else [])
             mid = self.send(self._format_reply(eng, m), buttons=btns)
             if not mid:
-                return
-            sent.add(key)
+                break
+            sent[key] = None
             row = eng.store.get("feedback", m.get("fb")) if m.get("fb") else None
             if row and not row["landed"] and not row["dropped"] and row["kind"] not in ("none", "answer"):
                 waits[key] = m["ts"]
@@ -626,8 +640,11 @@ class Telegram:
             c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": "orch_reply", "ts": m["ts"]}
             changed = True
         if changed:
-            c["sent"] = list(sent)[-500:]
-            msgs = c["msgs"]
+            # Forget the oldest beyond 500, never one that still waits: a forgotten waiting card is sent again.
+            for old in [k for k in sent if k not in live][:max(0, len(sent) - 500)]:
+                del sent[old]
+            c["sent"] = list(sent)
+            msgs = c.setdefault("msgs", {})
             for old in sorted(msgs, key=int)[:-300]:
                 del msgs[old]
             self._save()
@@ -1042,6 +1059,12 @@ class Telegram:
                     eng.dismiss_batch_hold()
                     return "Left as it is: automatic batches try again by themselves."
                 return "Reply commit or stash (uncommitted changes), or run or not now."
+            if k == "setup":
+                if low in ("fix all", "fix"):
+                    return "Project setup " + eng.setup_act("all", "fix") + "."
+                if low in ("not now", "no"):
+                    return "Project setup " + eng.setup_act("all", "decline") + "."
+                return "Reply fix all, or not now."
             if k == "no_tests":
                 if low in ("accept the risk", "accept"):
                     eng.accept_no_tests()
@@ -1088,7 +1111,7 @@ class Telegram:
             if k == "effort_unset":
                 eng.hide_effort_unset()
                 return "Hidden until the list of unset efforts changes."
-            if k == "usage_limit":
+            if k in ("usage_limit", "guard_missing"):
                 p = t.get("provider")
                 if low in ("resume", "resume now"):
                     eng.resume_provider(p)

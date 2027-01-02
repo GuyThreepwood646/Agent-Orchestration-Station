@@ -1,8 +1,9 @@
 """The owner's verdicts in the 3D review tab, and the models that reach the tab (aos/modelreview.py).
 
-Every model an asset-3d or vgac attempt made is published there. A Fix or a Rethink goes back to the item that
-made that version, or becomes a new item when that one is closed. Approve is the owner's last word on the version
-and starts nothing."""
+Every model a building attempt made (any task type) or a vgac attempt made is published there. Nothing waits on
+the owner's verdict: work goes on as if the model were good. A Fix or a Rethink goes back to the item that made
+that version, or becomes a new item when that one is closed. Approve is the owner's last word on the version and
+starts nothing."""
 import hashlib
 import json
 import os
@@ -119,8 +120,9 @@ class ModelWorkMixin:
         _background(job)
 
     def publish_made_models(self, item, wt, changed, report):
-        """After an asset-3d session: the models it added or changed, else those it left as evidence."""
-        if item["task_type"] != "asset-3d" or not wt:
+        """After any building session, whatever its task type: the models it added or changed, else those it left as
+        evidence. The tab is for the owner's feedback when they have time: nothing waits on a verdict there."""
+        if not wt:
             return
         try:
             def pick(paths, base):
@@ -135,8 +137,10 @@ class ModelWorkMixin:
 
             found = pick([os.path.join(wt, f) for f in changed], wt)
             if not found:
+                # "evidence/": its own folder in the tab, and folded into the project's model of the same name.
                 evidence = os.path.join(wt, git_ops.SCRATCH_DIR, "evidence")
-                found = pick([os.path.join(base, n) for base, _, names in os.walk(evidence) for n in names], evidence)
+                found = [(modelreview.EVIDENCE + n, p) for n, p in
+                         pick([os.path.join(base, n) for base, _, names in os.walk(evidence) for n in names], evidence)]
             lines = [m.group(0).strip() for m in (assetreview._last(rx, report) for rx in
                      (assetreview.GEOM_LINE, assetreview.CRITIC_LINE)) if m]
             for name, path in found[:MAX_MODELS]:
@@ -183,6 +187,34 @@ class ModelWorkMixin:
             self.log("review", f"#{vgac['id']}: {text}"[:500])
         return kept
 
+    # ------------------------------------------------------------------ the tab's order
+    def order_models(self, rows):
+        """Rank the models that wait (Next up) and say why, from what AOS knows: back after the owner's own Fix or
+        Rethink first, then the work that made it (its priority, then how many other items build on it), then the
+        longest waiting. rank: 0 first; None for a model that does not wait."""
+        ids = {r["item"] for r in rows if r.get("item")}
+        made, built_on = {}, {}
+        if ids:
+            for it in self.store.query("SELECT id, priority, depends_on FROM work_items"):
+                if it["id"] in ids:
+                    made[it["id"]] = it["priority"]
+                deps = it["depends_on"]
+                for d in (json.loads(deps) if isinstance(deps, str) else deps) or []:
+                    if d in ids:
+                        built_on[d] = built_on.get(d, 0) + 1
+        waiting = [r for r in rows if r["status"] == "to_review"]
+        for r in rows:
+            r["rank"], r["why"] = None, ""
+        key = lambda r: (r["later"], not r["back"], made.get(r.get("item"), 5), -built_on.get(r.get("item"), 0),
+                         r["published"] or "")
+        for n, r in enumerate(sorted(waiting, key=key)):
+            count = built_on.get(r.get("item"), 0)
+            r["rank"] = n
+            r["why"] = ("Back from your Fix or Rethink" if r["back"] else
+                        f"{count} other item{' builds' if count == 1 else 's build'} on it" if count else
+                        "High priority work" if made.get(r.get("item"), 5) < 5 else "")
+        return rows
+
     # ------------------------------------------------------------------ the owner's verdict
     def model_verdict(self, asset, digest):
         """What a saved verdict on this version starts: a line for the owner, "" for an approval."""
@@ -207,6 +239,16 @@ class ModelWorkMixin:
             iid, message = self._owner_send(last, asset, v, got)
             self.store.kv_set(key, json.dumps({"item": iid, "said": said}))
         return message
+
+    def model_work(self, asset, digest, item):
+        """The work item the Fix or Rethink on this version became, where it stands now, or None. item: the
+        work item that made the version. Follows the item's later attempts, so a retry still shows."""
+        sent = json.loads(self.store.kv_get(f"model_sent:{asset}:{digest}:{item}") or "null")
+        last = self._latest_attempt(sent["item"]) if sent else None
+        if not last:
+            return None
+        return {"item": last["id"], "sent": sent["item"], "status": last["status"], "notes": last["notes"] or "",
+                "word": sent["said"][0]}
 
     # ------------------------------------------------------------------ verdict memory (aos/verdicts.py)
     def _art_kinds(self, item, name=None):

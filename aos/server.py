@@ -21,6 +21,7 @@ from . import canmeet, judgements, playtalk, rounds
 from . import drift
 from . import optdata
 from . import modelreview, wizardapi
+from .lookstage import ART_STYLES
 from . import wsreports
 from .app import browse_file, browse_folder
 try:
@@ -33,6 +34,7 @@ STATIC = os.path.join(os.path.dirname(__file__), "static")
 _JS, _CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
 STATIC_FILES = {"wizard.js": _JS, "wizard.css": _CSS, "modelreview.js": _JS, "modelreview.css": _CSS, "modelstage.js": _JS,
                 "lookboard.js": _JS, "lookboard.css": _CSS}
+STATIC_FILES.update({f"stylepics/{s['id']}.webp": "image/webp" for s in ART_STYLES})     # the art style examples
 # three.js for the 3D review tab: GLTFLoader, OrbitControls and what they import (THIRD-PARTY-NOTICES.md).
 STATIC_FILES.update({f"vendor/three/{n}": _JS for n in (
     "build/three.module.js", "build/three.core.js", "examples/jsm/controls/OrbitControls.js",
@@ -84,7 +86,7 @@ BOOT_ID = secrets.token_hex(8)
 # of its entries are stamped with the current time on every call, so it always goes as well.
 VOLATILE = ("hardware", "reserved", "other_repo_sessions", "tool_runs", "planning", "batch_running",
             "paused", "live_sessions", "orch_talking", "orch_partial", "optimizing", "batch_hold", "needs_you",
-            "boot_id", "dev")
+            "boot_id", "dev", "machines_room")
 
 
 def dev_status(app):
@@ -454,7 +456,15 @@ def make_handler(app, port, phone=None, address=""):
                     if r:
                         return self._send(*r)
                 if path == "/api/review3d" or path.startswith("/api/review3d/"):
-                    r = modelreview.handle(app.get(q.get("repo")).cfg.repo, "GET", path, q, None)
+                    eng = app.get(q.get("repo"))
+                    r = modelreview.handle(eng.cfg.repo, "GET", path, q, None)
+                    if r and path == "/api/review3d" and r[0] == 200:
+                        eng.order_models(r[1]["assets"])          # Next up (aos/modelwork.py)
+                    if r and path == "/api/review3d/asset" and r[0] == 200:
+                        # Where the Fix or Rethink on each version went, so the tab can say what happens next.
+                        for v in r[1]["versions"]:
+                            if (v["verdict"] or {}).get("word") in ("fix", "rethink"):
+                                v["work"] = eng.model_work(r[1]["asset"], v["hash"], v.get("item"))
                     if r:
                         return self._send(*r)
                 if path == "/api/judgements":
@@ -697,7 +707,12 @@ def make_handler(app, port, phone=None, address=""):
                 m = re.match(r"^/api/services/(\w+)/(start|stop)$", p)
                 if m:
                     svc = app.services
-                    result = svc.start(m.group(1)) if m.group(2) == "start" else svc.stop(m.group(1))
+                    if m.group(2) == "start":
+                        # The open project's ollama_gpu setting pins Ollama to its card.
+                        eng = app.get(q["repo"]) if q.get("repo") else None
+                        result = svc.start(m.group(1), gpu=eng.cfg["ollama_gpu"] if eng else "")
+                    else:
+                        result = svc.stop(m.group(1))
                     app.models.cache.pop(m.group(1), None)      # list its models afresh
                     return self._send(200, {"result": result})
                 if p == "/api/jira":
@@ -785,13 +800,45 @@ def make_handler(app, port, phone=None, address=""):
                         return self._send(200, {"ok": False})
                     fn()
                     return self._send(200, {"ok": True})
-                if p == "/api/remote/check":
-                    # The form's values, cleaned like a save would clean them, so a check can come before saving.
-                    from . import config, remote
-                    d = config._merge(config.DEFAULTS, {"remote_tests": b if isinstance(b, dict) else {}})
-                    config.tidy(d)
-                    ok, msg = remote.check(d["remote_tests"])
-                    return self._send(200, {"ok": ok, "message": msg})
+                if p in ("/api/machines/check", "/api/remote/check"):
+                    # Settings > Machines > Add machine (and Check again): the form's row, cleaned like a save
+                    # would clean it, so a check can come before saving. Every step with its fix, and the
+                    # hardware record the page stores with the machine.
+                    # The open projects' test commands decide the suggested roles (machines.suggest).
+                    from . import remote
+                    projects = [{"name": os.path.basename(str(e.repo).rstrip("\\/")),
+                                 "test_command": e.cfg["test_command"] or ""} for e in list(app.engines.values())]
+                    return self._send(200, remote.check(b if isinstance(b, dict) else {}, projects=projects))
+                if p == "/api/machines/find":
+                    # Settings > Machines > Find: addresses on this PC's networks that answer on port 22 (a TCP
+                    # connect only, nothing signs in), with the MAC from the ARP table and a name when DNS has one.
+                    from . import machines
+                    return self._send(200, machines.find(machines.load_app()))
+                if p == "/api/machines/room":
+                    # Settings > Machines > Check now: one fresh live reading (threads, memory, CPU, cards and the
+                    # reservations there). Page polls never start one; they show the cached reading and its age.
+                    from . import machines
+                    name = str((b or {}).get("name") or "")
+                    m = next((x for x in machines.load_app() if x["name"] == name), None)
+                    if not m:
+                        raise ValueError("no machine by that name")
+                    room = machines.live(m, fresh=True)
+                    return self._send(200, {"at": time.time(), "room": room})
+                if p == "/api/machines/save":
+                    # Settings > Machines: the one machine list for all projects, in the app settings. This PC's
+                    # own file, so no repo trust is needed; each project's kinds and commands save with its config.
+                    from . import machines
+                    rows = b.get("machines") if isinstance(b, dict) else None
+                    if not isinstance(rows, list):
+                        raise ValueError("machines must be a list")
+                    return self._send(200, {"ok": True, "machines": machines.save_app(rows)})
+                if p == "/api/machines/wake":
+                    from . import machines
+                    rows = machines.tidy([b if isinstance(b, dict) else {}])
+                    if not rows or not machines.wakeable(rows[0]):
+                        return self._send(200, {"ok": False, "message": "cannot be woken: no MAC address set"})
+                    sent = machines.wake(rows[0])
+                    return self._send(200, {"ok": sent, "message": "wake packet sent" if sent else "could not send"})
                 if p == "/api/screens":
                     eng.screens_act(b.get("act"), b.get("name", ""))
                     return self._send(200, {"ok": True})
@@ -915,6 +962,8 @@ def make_handler(app, port, phone=None, address=""):
                     return self._send(200, eng.codex_keep())         # Needs you: Keep
                 if p == "/api/no_tests":
                     return self._send(200, eng.accept_no_tests())
+                if p == "/api/setup":                                 # Settings > Testing > Project setup, Needs you
+                    return self._send(200, {"result": eng.setup_act(str(b.get("row", "all")), str(b.get("act", "")))})
                 if p == "/api/optimizer/offer":                       # Needs you: Turn it on / Not now
                     eng.optimizer_offer_answer(str(b.get("choice", "")))
                     return self._send(200, {"ok": True})

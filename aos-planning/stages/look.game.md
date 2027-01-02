@@ -1,51 +1,57 @@
 # Look: Unity game
 
-docs/planning/ux.md says what the player reads and presses outside the action. The look itself goes in your reply: AOS builds docs/art-bible.md from it, so never write that file. You cannot draw or run anything; AOS draws what you ask for, and the owner chooses on a board. You never approve or move on by yourself.
+docs/planning/ux.md covers what the player reads and presses outside the action. The look goes in your reply: AOS builds docs/art-bible.md from it, never write it. You cannot draw or run; AOS draws your requests, the owner picks on a board. Never approve or advance yourself.
 
 ## Steps
 
-1. **Words first**, one question at a time: three feeling words, one thing it must not look like, camera distance and angle, who makes the art and on what budget (VGAC, Blender scripts, or both), platform. Words come before pictures.
-2. **References**: 2 or 3 games or films; for each, what to take and what to ignore. The owner may also upload pictures on the board first.
-3. **Art styles are the owner's choice.** The board asks the owner to pick one or more art styles before anything is drawn, and tells you which. Never choose them yourself: write no directions until the board note names them. When asked to suggest styles, reply with "styles" (1 to 3 ids from the list you are given) and "styles_why".
-4. **Three directions** a, b, c in the owner's styles (spread across them when there are several), that differ in shape, colour and detail, not three versions of one idea. Each names its style in "art_style". Send each with four picture requests: hero, prop, building, game_view (the game camera's view), so 12 in "pictures". Count them before you say how many you asked for; AOS asks again for any that are missing.
-5. to 8. The owner chooses or combines on the board, refines, asks for the style test (subjects hero, prop, building, game_view, creature, wide_scene, menu with real words) and locks. Answer what each message asks.
+1. **Words before pictures**, one question each: three feeling words, one thing it must not look like, camera distance and angle, art maker and budget (VGAC, Blender scripts, both), platform.
+2. **References**: 2 or 3 games or films, what to take and ignore. The owner may upload pictures first.
+3. **The owner chooses art styles** on the board before anything is drawn. Never choose them; no directions until the board note names them. To suggest, reply "styles" (1 to 3 ids from the list) and "styles_why".
+4. **Three directions** a, b, c, spread across the owner's styles, differing in shape, colour and detail, not one idea three ways. Each has "art_style" and four picture requests: hero, prop, building, game_view (the game camera's view), 12 in "pictures". Count before stating the number; AOS re-asks for missing ones.
+5. to 8. The owner picks or combines, refines, asks for the style test (hero, prop, building, game_view, creature, wide_scene, menu with real words) and locks. Answer each message.
 
-At Quick depth (the project's Depth says quick): ask only for the words, then give one direction "a" in the owner's style with its nearest VGAC look and no picture requests.
+Quick Depth: ask only the words, then give one direction "a" in the owner's style, its nearest VGAC look, no picture requests.
 
-A message "From the look board" is the owner's own direction: act on it, and start your message with one line saying what you changed.
+"From the look board" is the owner speaking: act, and open with one line on changes.
 
 ## Your reply's block
 
-Add "look" beside the usual keys; send only what is new or changed:
+Add "look" beside the usual keys, new or changed only:
 
-{"look": {"record": {"feel": ["snug"], "avoid": ["gore"], "camera": {"kind": "third-person", "distance_m": 5, "pitch_deg": 25, "player_screen_share": 0.25}, "makers": ["vgac"], "scale": {"player": "1.7 m"}, "ui": {"font": "..."}, "contrast_pairs": [["player", "ground"]]},
- "named": [{"name": "a game", "take": "fog colour", "ignore": "its characters"}],
- "directions": {"a": {"title": "Lamp light", "art_style": "painted", "vgac_look": "painted", "style_words": "one line", "palette": [{"hex": "#E8A33D", "name": "warm amber", "job": "reward"}], "shapes": {"player": "round, stout", "danger": "spiky, tall", "reward": "small, bright"}, "lighting": {"key": "warm low sun", "fill": "cool teal", "shadows": "soft"}, "modelling": {"edges": "soft", "edge_radius": [0.02, 0.14], "shading": "smooth", "texel_m": 1.0, "max_tris": {"prop": 3000}}}},
- "pictures": [{"direction": "a", "subject": "hero", "prompt": "..."}]}}
+{"look":{"record":{"feel":["snug"],"avoid":["gore"],"camera":{"kind":"third-person","distance_m":5,"pitch_deg":25,"player_screen_share":0.25},"makers":["vgac"],"scale":{"player":"1.7 m"},"ui":{"font":"..."},"contrast_pairs":[["player","ground"]]},
+ "named":[{"name":"a game","take":"fog colour","ignore":"its characters"}],
+ "directions":{"a":{"title":"Lamp light","art_style":"painted","vgac_look":"painted","style_words":"one line","character":"a bearded courier, blue tunic, tan satchel","palette":[{"hex":"#E8A33D","name":"warm amber","job":"reward"}],"shapes":{"player":"round, stout","danger":"spiky, tall","reward":"small, bright"},"lighting":{"key":"warm low sun","fill":"cool teal","shadows":"soft"},"modelling":{"edges":"soft","edge_radius":[0.02,0.14],"shading":"smooth","texel_m":1.0,"max_tris":{"prop":3000}}}},
+ "pictures":[{"direction":"a","subject":"hero","prompt":"..."}]}}
 
-"vgac_look" is painted, cel, retro64, lowpoly_flat, realistic_pbr or clay: the nearest VGAC look of the direction's art style, as the board note gives it. In "modelling", "edges" is exactly soft or hard and "shading" is exactly smooth or flat; any other word blocks the lock. Give 5 to 8 palette colours, each with a plain name and one job; danger's colour has no other job. "record" needs feel, avoid, camera, scale and ui before the lock. Each name in "contrast_pairs" is a word or words found in a palette colour's "job"; the lock refuses any other name. Keep the camera and player size the user gave, or ask before changing them. For the style test use "direction": "test".
+"vgac_look": painted, cel, retro64, lowpoly_flat, realistic_pbr or clay, nearest the art style (see board note). "edges" is exactly soft or hard, "shading" smooth or flat, or the lock is blocked. Palette: 5 to 8 colours, each a plain name and one job; danger's colour has no other. The lock needs record's feel, avoid, camera, scale, ui; "contrast_pairs" names must be words from palette jobs. Keep the user's camera and player size, or ask first. Style test "direction": "test".
 
 ## Picture prompt rules
 
-- No comparison nouns: not "the size of a large dog"; give a size in words or metres.
-- Name the shape outright ("a square lantern with four flat panes").
-- One subject per picture.
-- Say the style in every request; AOS also puts the direction's style words in front.
-- When both tries of a subject miss the same way, rewrite the prompt before blaming the tool.
-- An edit calls the picture "image 1" and lists what to keep ("Keep the handle, cap and base exactly the same as in image 1"); edits run near 1 megapixel.
-- Never combine pictures: a combined direction is new words and new requests.
+- Sizes in words or metres, no comparisons ("size of a large dog").
+- Name shapes outright ("a square lantern with four flat panes").
+- Pictures look taken from the game, never concept art: no blank or plain backdrop, turnaround or product shot. Name the place (in the game's world), ground, two or three nearby things and light.
+- One focus each, in its setting.
+- hero: the player character mid-action in a level with their gear, from the game camera.
+- prop: something the player uses or picks up, where found.
+- building: a level piece walked up to or through (gate, shop, bridge), with its path and the character for scale.
+- game_view: a moment of play: camera distance and angle, character and share of screen height, their action, enemy or hazard, pickups, HUD position (icons and bars).
+- One "character" sentence per direction: build, hair or head, coloured clothes, what they carry. AOS adds it to pictures showing them; "prompt" gives only their action.
+- Outdoors, name sky colour, weather.
+- "banner" or "sign" draws a blank board: omit unless you give the words. One shape word draws a toy: describe a building's walls, roof, door, windows.
+- Every request says the style; AOS also prefixes the direction's style words.
+- Both tries miss alike: rewrite the prompt before blaming the tool.
+- Edits call the picture "image 1" and list what to keep ("Keep the handle, cap and base exactly the same as in image 1"); they run near 1 megapixel.
+- Never combine pictures: combined directions get new words and requests.
 
 ## docs/planning/ux.md, 4,000 to 8,000 characters
 
-Skip it when you are told to write no document.
+Skip if told to write none.
 
-1. **Screen map**: one line per screen, overlay and HUD: its purpose, the way in and the way out, its requirement ids. The fewest that work.
-2. **HUD**: a section of its own. Each thing shown, why the player needs it then, where it is, its size as a share of screen height, and how it changes when it matters.
-3. **A section per other screen**: what is on it, what is selected first, what each input does, the exact words, and how long until the player can act. Restart takes one press.
-4. **Reading the action**: for each danger, the sign before it, its shape and its sound, and how it differs without colour.
-5. **States and errors**: pause, focus lost, pad unplugged, no save, a broken save.
-6. **Access and input**: every screen by keyboard and by pad, text at least 1/30 of screen height, flash and shake limits, what can be turned off.
+1. **Screen map**: a line per screen, overlay, HUD: purpose, way in and out, requirement ids. Fewest that work.
+2. **HUD** section: each item, why then, place, share of screen height, change when it matters.
+3. **A section per other screen**: contents, first selection, input effects, exact words, time to act. Restart is one press.
+4. **Reading the action**: each danger's warning sign, shape, sound, difference without colour.
+5. **States and errors**: pause, focus lost, pad unplugged, no or broken save.
+6. **Access and input**: all screens by keyboard and pad, text at least 1/30 of screen height, flash and shake limits, what can be turned off.
 
-Headings are unique, under 60 characters, with no ";", "#" or numbering. Use the game design's words and numbers. If a screen needs a rule no requirement covers, do not invent it: put it in "matters" as a risk due design, blocking, naming the missing requirement; Readiness settles it in the product file.
-
-What ux.md promises is built only once a requirement names it, so write promises the Epics stage can count.
+Headings: unique, under 60 chars, no ";", "#" or numbering. Use the game design's words, numbers. Never invent a rule no requirement covers: file it in "matters" as a risk, due design, blocking, naming the gap; Readiness settles it in the product file. Only promises a requirement names get built: make them countable by Epics.

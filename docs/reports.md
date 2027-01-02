@@ -44,6 +44,15 @@ a figure with no data says so instead of showing a zero):
   added to the list price above.
 - **Worktree preparation:** how many starts reused a worktree, copied one or took a lane, how many failed to
   reuse, and the median seconds of each step (a step that did not run is left out).
+- **Where the time goes:** one row per day: hours items waited in the queue by reason (each stretch runs from
+  one recorded reason to the item's next, split at midnight; a cancelled item counts to its last update and a
+  queued one to now), worktree preparation hours (`sessions.prep_s`), batch hours and Unity run hours (every
+  Unity start AOS makes, recorded in `.aos/logs/unity-runs.jsonl` from this version on). The reason
+  `unity_budget` is a lane item waiting for a Unity Editor instance (`tools.unity.max_instances`). The totals also
+  give the hours items ran before the work they depend on had merged (`batch.start_on_ready`: the wait it saved,
+  counted from the start to that work's merge), and the reason `prerequisite_restart` is the cost: the building
+  time lost when such an item had to start again because that work failed or changed (from the lost attempt's
+  start to the restart).
 - **Queued hours by reason:** hours items waited, by the reason recorded for each stretch of the wait and by
   task type. An item cancelled while waiting is counted up to its last update.
 - **Goal runs:** one line per run: waves, items planned and merged, came back, sessions, list price,

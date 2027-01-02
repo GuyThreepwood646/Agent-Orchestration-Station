@@ -52,8 +52,9 @@ import time
 
 try:
     import unity_results                       # run as a script, from this folder
+    import unity_runs
 except ImportError:
-    from aos import unity_results
+    from aos import unity_results, unity_runs
 
 ERROR_LINE = re.compile(r"error CS\d+|\bException\b|\bFailed\b|Scripts have compiler errors|\berror:|Error: ", re.I)
 OWN = {"-projectPath": 1, "-batchmode": 0, "-nographics": 0, "-logFile": 1, "-quit": 0}
@@ -483,8 +484,14 @@ def main(argv):
     # Unity writes its log to a file, not to a pipe: Unity's helper processes (shader compiler, licensing
     # client) inherit a pipe and keep it open after Unity exits, so reading one would wait on them too.
     cmd = [exe, "-batchmode", *([] if graphics else ["-nographics"]), "-projectPath", project, "-logFile", saved, *args]
+    gpu = os.environ.get("AOS_UNITY_GPU_INDEX", "").strip()
+    if graphics and gpu.isdigit():
+        # The card AOS's Settings chose. Unity 6 ignores "-force-device-index=N": only the spaced form works.
+        cmd[1:1] = ["-force-device-index", gpu]
     if "-runTests" not in args and not no_quit:
         cmd.append("-quit")
+    # The Unity Accelerator (tools.unity.accelerator), when set; a run that quits waits for its uploads.
+    cmd = unity_runs.add_accel(cmd, os.environ.get("AOS_UNITY_ACCELERATOR", ""))
     limit = float(os.environ.get("AOS_UNITY_TIMEOUT_MIN", "60"))
     if no_quit or own_limit is not None:
         limit = min(limit, own_limit if own_limit is not None else NO_QUIT_MIN)
@@ -525,6 +532,7 @@ def main(argv):
         if no_quit:
             late += " With --no-quit the method must call EditorApplication.Exit when it is done."
     forget(note, p.pid)
+    unity_runs.record(os.environ.get("AOS_UNITY_LOG_DIR", ""), started, time.time(), "lane", code)
     if names:
         remove_runner(project)
     try:
