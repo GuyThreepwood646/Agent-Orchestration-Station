@@ -405,13 +405,19 @@ function lbRefsHtml(d) {
     + `<span class="lbAddWord">${n ? "Add more" : "Add pictures"}</span><span class="muted">${n ? "or drop them here" : "Choose several at once, or drop them here"}</span>`
     + `<input type="file" id="lbAdd" multiple accept="image/png,image/jpeg,image/webp"></label>`;
   const busy = LB.adding ? `<div class="lbNote" role="status">Adding pictures: ${LB.adding.at} of ${LB.adding.of}</div>` : "";
-  return `<section>${busy}<div class="lbRefGrid">`
+  const at = s => d.refs.filter(r => s.includes((r.read || {}).state)).length;
+  const going = at(["new", "queued", "running", "down"]), bad = at(["stuck", "failed"]);
+  const count = going || bad ? `<div class="lbReading" role="status">`
+    + [going ? `${going} of ${n} picture${n === 1 ? "" : "s"} still to be read` : "", bad ? `${bad} need${bad === 1 ? "s" : ""} a look` : ""].filter(Boolean).join(". ")
+    + `</div>` : "";
+  return `<section>${busy}${count}<div class="lbRefGrid">`
     + d.refs.map((r, i) => {
       const draft = LB.notes[r.id] || {}, take = draft.take ?? r.take, ignore = draft.ignore ?? r.ignore;
       const notes = [take, ignore].filter(Boolean).length;
       return `<figure class="lbRef"><div class="lbRefPic"><img data-pic="${r.id}" alt="Reference picture ${i + 1}">`
         + `<button type="button" class="lbRefOff" data-lb="unref" data-id="${r.id}" aria-label="Remove reference picture ${i + 1}" title="Remove"${open ? "" : " disabled"}>Remove</button></div>`
         + `<figcaption>${esc(r.name || `Picture ${i + 1}`)}</figcaption>`
+        + lbStateHtml(r, open)
         + lbMore("ref-" + r.id, notes ? `Notes (${notes})` : "Add notes", `<label>Take<textarea class="lbGrow" rows="1" data-note="take" data-ref="${r.id}" placeholder="what to copy from it">${esc(take)}</textarea></label>`
           + `<label>Ignore<textarea class="lbGrow" rows="1" data-note="ignore" data-ref="${r.id}" placeholder="what not to copy">${esc(ignore)}</textarea></label>`
           + `<span class="lbRow">${lbBtn("Save notes", "note", {id: r.id}, false, !open)}</span>`
@@ -422,6 +428,28 @@ function lbRefsHtml(d) {
     + `</section>`;
 }
 
+// Where the reading of one picture stands, on the card whether or not its notes are open.
+const LB_READ = {new: "Waiting to start", queued: "In VGAC's queue", running: "Reading", stuck: "Looks stuck",
+  failed: "Could not read it", down: "VGAC is not answering", done: "Colours and style read"};
+function lbStateHtml(r, open) {
+  const s = r.read;
+  if (!s) return "";
+  const word = LB_READ[s.state] + (s.state === "queued" && s.ahead ? `, ${s.ahead} ahead` : "");
+  const time = s.since && ["new", "queued", "running", "stuck", "down"].includes(s.state) ? `<span class="lbSince" data-since="${s.since}"></span>` : "";
+  const why = s.why && s.state !== "down" ? `<span class="lbWhy">${esc(s.why)}</span>` : "";
+  const again = ["stuck", "failed", "down"].includes(s.state) ? lbBtn("Retry", "reread", {id: r.id}, false, !open) : "";
+  const colours = s.state === "done" && (r.swatches || []).length
+    ? `<span class="lbSwatchesInline">${r.swatches.map(c => `<span style="background:${lbHex(c.hex)}" title="${esc(c.hex)}"></span>`).join("")}</span>` : "";
+  return `<div class="lbState lbState-${s.state}"><span class="lbSign" aria-hidden="true"></span><span class="lbStateWord">${word}</span>${time}${colours}${why}${again}</div>`;
+}
+function lbSince() {
+  document.querySelectorAll("#lbRoot [data-since]").forEach(el => {
+    const s = Math.max(0, Math.floor(Date.now() / 1000 - el.dataset.since));
+    const text = s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
+    if (el.textContent !== text) el.textContent = text;
+  });
+}
+
 // What VGAC read from one reference picture: its colours and a paragraph on its style.
 function lbReadHtml(r, open, canCopy) {
   const swatches = (r.swatches || []).map(s => `<button type="button" class="lbSwatch" data-lb="swatch" data-ref="${r.id}" data-hex="${esc(s.hex)}" title="Copy ${esc(s.hex)} to the colours" aria-label="Copy ${esc(s.hex)} to the colours"${open && canCopy ? "" : " disabled"}><span class="lbDot" style="background:${lbHex(s.hex)}"></span>${esc(s.hex)}</button>`).join("");
@@ -430,7 +458,7 @@ function lbReadHtml(r, open, canCopy) {
     + (swatches ? `<div class="lbSwatches">${swatches}</div><div class="muted">${canCopy ? "Tap a colour to copy it to the colours above." : "Copy once there are directions."}</div>` : "")
     + `<label>Style words<textarea class="lbGrow" rows="3" data-style="${r.id}" placeholder="Filled in once the picture is read">${esc(text)}</textarea></label>`
     + `<span class="lbRow">${lbBtn("Save words", "savestyle", {id: r.id}, false, !open)}</span>`
-    + `<div class="lbNote" role="status">${esc(r.note || (r.swatches ? "" : "Reading this picture's colours and style. It takes a minute or two."))}</div></div>`;
+    + `<div class="lbNote" role="status">${esc(r.note || "")}</div></div>`;
 }
 
 function lbRefineHtml(d) {
@@ -617,6 +645,7 @@ function lbDraw() {
   lbSet("lbTest", lbTestHtml(d));
   lbSet("lbLockBox", lbLockHtml(d));
   lbSet("lbRefsBox", lbRefsHtml(d));
+  lbSince();
   lbGrow();
   lbHydrate();
 }
@@ -830,6 +859,8 @@ async function lbClick(e) {
   } else if (a === "note" || a === "unref") {
     const j = await lbAct({action: "reference", picture: Number(v.id), ...lbNotesOf(v.id), remove: a === "unref"});
     if (!j.failed) { delete LB.notes[v.id]; LB.said = {refs: a === "unref" ? "Removed." : "Notes saved."}; }
+  } else if (a === "reread") {
+    await lbAct({action: "reread", picture: Number(v.id)});
   } else if (a === "lock") {
     const j = await lbAct(v.keep ? {action: "lock", keep: v.keep} : {action: "lock"});
     LB.lockError = j.failed || "";

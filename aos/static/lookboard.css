@@ -273,3 +273,27 @@ body:not(.lbOpen) > #lbRoot { display: none; }
 /* A card with its notes open takes more room, so the notes are not a narrow tall column */
 #lbRoot .lbRef:has(details[open]) { grid-column: span 2; }
 @media (max-width: 760px) { #lbRoot .lbRef:has(details[open]) { grid-column: 1 / -1; } }
+
+/* Where each reference picture's reading stands */
+.lbReading { font-size: 13px; color: var(--ink2); margin-bottom: 12px; }
+.lbState { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; gap: 4px 8px; margin: 4px 0; font-size: 13px; }
+.lbSign { justify-self: center; width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%; background: var(--muted); }
+.lbState .lbSince, .lbState .lbSwatchesInline { grid-column: 2; justify-self: start; }
+.lbWhy { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+#lbRoot .lbState button { grid-column: 1 / -1; justify-self: start; }
+.lbState-running .lbSign { width: 12px; height: 12px; background: none; border: 2px solid var(--line2); border-top-color: var(--accent); animation: lbTurn 0.9s linear infinite; }
+.lbState-queued .lbSign, .lbState-new .lbSign { background: none; border: 2px solid var(--muted); animation: lbWait 2.4s ease-in-out infinite; }
+.lbState-done .lbSign { width: 5px; height: 9px; margin-bottom: 3px; border-radius: 0; background: none; border: solid var(--accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.lbState-done { color: var(--muted); }
+/* What needs the owner stands out: a filled mark with "!" on a framed strip. */
+.lbState-stuck, .lbState-down { padding: 8px; border: 1px solid var(--warn); border-radius: var(--r); }
+.lbState-failed { padding: 8px; border: 1px solid var(--bad); border-radius: var(--r); }
+.lbState-stuck .lbSign, .lbState-down .lbSign, .lbState-failed .lbSign { width: 14px; height: 14px; background: var(--warn); }
+.lbState-stuck .lbSign::after, .lbState-down .lbSign::after, .lbState-failed .lbSign::after { content: "!"; display: block; color: var(--panel); font: 700 11px/14px var(--mono); text-align: center; }
+.lbState-failed .lbSign { background: var(--bad); }
+.lbState-stuck .lbStateWord, .lbState-down .lbStateWord { color: var(--warn); font-weight: 600; }
+.lbState-failed .lbStateWord { color: var(--bad); font-weight: 600; }
+.lbSince { color: var(--muted); font-variant-numeric: tabular-nums; }
+@keyframes lbTurn { to { transform: rotate(360deg); } }
+@keyframes lbWait { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .lbState .lbSign { animation: none !important; } }

@@ -103,7 +103,7 @@ SAY_MAX = 2000
 PARTS = {"palette": ("palette", "contrast_pairs"), "shapes": ("shapes",), "lighting": ("lighting",),
          "detail": ("vgac_look", "style_words", "modelling")}
 FLAGS_MAX = 20
-BEFORE = ("reference", "style", "refs", "styles", "say", "back")     # what the board does before the stage starts
+BEFORE = ("reference", "reread", "style", "refs", "styles", "say", "back")     # what the board does before the stage starts
 REFERENCE = "reference"                # the subject of an owner's reference picture
 NOTE_MAX = 500
 SHORT = "AOS: your reply asked for too few pictures."      # starts the follow-up to the coach
@@ -559,10 +559,12 @@ class LookMixin(VgacLockMixin):
         """From the wizard's tick: draw what waits, then let the critic read the next finished direction."""
         w = self.wizard_record()
         if not self._look_on(w) or w["state"] != "planning" or not self.cfg.trusted \
-                or (w["stages"].get(STAGE) or {}).get("status") != "open":
+                or (w["stages"].get(STAGE) or {}).get("status", "todo") not in ("open", "todo"):
+            return
+        refstyle.tick(self)     # reference pictures can be added before the stage opens, so they are read then too
+        if (w["stages"].get(STAGE) or {}).get("status") != "open":
             return
         self.look_draw()
-        refstyle.tick(self)
         if not self._draining:
             self._look_ask_again()
             self._look_tell_later()
@@ -691,7 +693,7 @@ class LookMixin(VgacLockMixin):
 
         chosen_at = (board["directions"].get(board["chosen"]) or {}).get("palette_at", 0)
         return {**self._look_guide(board),
-                "quick": w.get("depth") == "quick", "busy": self.planner_busy(), "refs": board.get("refs") or [],
+                "quick": w.get("depth") == "quick", "busy": self.planner_busy(), "refs": [{**r, "read": refstyle.view(self, r)} for r in board.get("refs") or []],
                 "camera_changes": self._look_camera_changes(board), "stale": _stale(board),
                 "step": board["step"], "status": (w["stages"].get(STAGE) or {}).get("status", "todo"),
                 "record": board["record"], "named": board["named"], "chosen": board["chosen"],
@@ -747,7 +749,7 @@ class LookMixin(VgacLockMixin):
         fn = getattr(self, f"_look_act_{action}", None)
         if not fn:
             raise ValueError("action must be choose, combine, accept, reword, reject, restore, back, test, critique, "
-                             "reference, style, palette, redraw, refs, styles, say, answers or lock")
+                             "reference, reread, style, palette, redraw, refs, styles, say, answers or lock")
         return fn(w, self.look_board(w), b) or {"ok": True}
 
     def _look_key(self, board, b):
@@ -1060,9 +1062,13 @@ class LookMixin(VgacLockMixin):
                 old.update(notes)
             else:
                 name = " ".join(str(b.get("name") or "").split())[:NOTE_MAX]      # the uploaded file's own name
-                refs.append({"id": rid, **notes, **({"name": name} if name else {})})
+                refs.append({"id": rid, "state": "new", "since": time.time(), **notes, **({"name": name} if name else {})})
         self._look_change(change)
         return {"ok": True, "picture": rid}
+
+    def _look_act_reread(self, w, board, b):
+        """Retry reading one reference picture."""
+        refstyle.retry(self, b.get("picture"))
 
     def _look_act_style(self, w, board, b):
         """Keep the owner's words for a reference picture; VGAC's never write over them. Take and ignore notes sent

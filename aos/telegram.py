@@ -583,9 +583,12 @@ class Telegram:
         c = self.cfg
         if not (c.get("token") and c.get("chat_id")):
             return
-        sent = set(c.get("sent") or [])
-        changed = False
-        for eng, n in self._waiting():
+        sent = dict.fromkeys(c.get("sent") or [])         # in the order sent, oldest first
+        waiting, replies = self._waiting(), self._replies()
+        # What could be sent again if forgotten: these are never trimmed from the list.
+        live = {f"{_owner_key(eng)}|{n['key']}" for eng, n in waiting} | {f"{eng.repo}|oc{m['ts']}" for eng, m in replies}
+        changed = failed = False
+        for eng, n in waiting:
             key, mark = f"{_owner_key(eng)}|{n['key']}", self._mark(n)
             shown = c.setdefault("shown", {})
             if key in sent:
@@ -599,14 +602,15 @@ class Telegram:
                 continue
             mid = self._send_card(eng, n, self._buttons(n))
             if not mid:
-                return                                   # try again later
-            sent.add(key)
+                failed = True                            # try again later; what did go out is still saved
+                break
+            sent[key] = None
             if mark:
                 shown[key] = [mid, mark]
                 for old in list(shown)[:-200]:
                     del shown[old]
             changed = True
-        for eng, m in self._replies():
+        for eng, m in ([] if failed else replies):
             key = f"{eng.repo}|oc{m['ts']}"
             waits = c.setdefault("landing", {})             # sent replies whose feedback had not landed yet
             if key in sent:
@@ -619,8 +623,8 @@ class Telegram:
             btns = [(a["label"], str(a["id"] + 1)) for a in pend] + ([("No", "no")] if pend else [])
             mid = self.send(self._format_reply(eng, m), buttons=btns)
             if not mid:
-                return
-            sent.add(key)
+                break
+            sent[key] = None
             row = eng.store.get("feedback", m.get("fb")) if m.get("fb") else None
             if row and not row["landed"] and not row["dropped"] and row["kind"] not in ("none", "answer"):
                 waits[key] = m["ts"]
@@ -629,8 +633,11 @@ class Telegram:
             c.setdefault("msgs", {})[str(mid)] = {"repo": eng.repo, "kind": "orch_reply", "ts": m["ts"]}
             changed = True
         if changed:
-            c["sent"] = list(sent)[-500:]
-            msgs = c["msgs"]
+            # Forget the oldest beyond 500, never one that still waits: a forgotten waiting card is sent again.
+            for old in [k for k in sent if k not in live][:max(0, len(sent) - 500)]:
+                del sent[old]
+            c["sent"] = list(sent)
+            msgs = c.setdefault("msgs", {})
             for old in sorted(msgs, key=int)[:-300]:
                 del msgs[old]
             self._save()
