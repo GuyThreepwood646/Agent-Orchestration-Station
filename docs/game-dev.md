@@ -435,9 +435,10 @@ itself.
 - **Compile in Unity before merging.** A `test_command` that builds the scripts as a plain .NET project
   never sees Unity's own assemblies, Unity-only types or `internal` members across asmdefs, so code that
   does not compile in Unity can merge. When a trusted Unity project has no batch check that runs Unity,
-  Needs you offers **Add the Unity compile check**: it puts `unity -quit` first in `batch_checks` and turns
+  Project setup (Settings > Testing, and Needs you) offers **Add unity -quit**: it puts `unity -quit` first in `batch_checks` and turns
   on `tools.unity.seed_library`, so the integration worktree copies the main checkout's Library once
-  instead of reimporting everything. **Not now** hides the offer.
+  instead of reimporting everything. **Not now** hides the offer. To let other machines take the tests too,
+  add a plain .NET test project for the engine-free code and make it the test command: Project setup finds it.
 - **Real assets, not Git LFS pointers.** A worktree that holds LFS pointer files looks like a broken game:
   no models, flat grey ground, missing sounds. AOS fills pointer files from the local LFS store
   (`git lfs checkout`, no download) in every new session worktree and once per batch in the integration

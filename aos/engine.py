@@ -44,6 +44,7 @@ from .goalrun import GoalRunMixin
 from .modelwork import OWNER_KIND, ModelWorkMixin
 from .gitsync import RemoteHold, RemoteMixin
 from .surveying import SURVEY_TYPE, SurveyMixin
+from .setupcheck import SetupMixin
 from .tools import unity_running, unity_waiting
 from . import assetreview, gamefeel, geom, needsfirst, rounds, stylerecord
 from .canmeet import AWAY_CANNOT_MEET, CHANGED_SECTION, HOLD, MARKER, CanMeetMixin, conditions, texts, typed
@@ -1204,7 +1205,7 @@ def _effort_set(v):
 from .batching import BatchMixin  # after the names it imports from this module are defined
 
 
-class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, EarlyStartMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin,
+class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, EarlyStartMixin, UnattendedMixin, FindingsMixin, RemoteMixin, SurveyMixin, SetupMixin,
              ContractMixin, CanMeetMixin, needsfirst.NeedsFirstMixin, OpenChecksMixin, ProjectDocsMixin, WizardMixin, PlannerMixin, ScreensMixin, BatchMixin, adviser.AdviserMixin, ModelWorkMixin, FeedbackMixin):
     def __init__(self, repo, hw=None, peers=None, services=None):
         repo = os.path.abspath(repo)
@@ -1233,6 +1234,7 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, EarlyStartMixin, Unatten
         if self.db_from_clone:
             self.log("trust", "the clone came with AOS data (" + ", ".join(self.db_from_clone) + "): moved aside "
                               "unread as .from-clone, and this repository starts with fresh AOS data")
+        self._adopt_machines()
         self.hw = hw or Hardware()
         # Live sessions of the other open repos: they share this machine, so they share its budget.
         self.peers = peers or (lambda: [])
@@ -1571,9 +1573,20 @@ class Engine(ChapterMixin, GoalRunMixin, DeadlockMixin, EarlyStartMixin, Unatten
         if not self.cfg.trusted:
             raise ValueError(UNTRUSTED)
 
+    def _adopt_machines(self):
+        """This trusted project's older per-project machine rows into the one machine list (aos/machines.py
+        adopt_into_app). The repo's config is left as it is; its kinds and commands still count until the
+        project's Settings are saved again."""
+        from . import machines
+        try:
+            machines.adopt_into_app(self.cfg, note=lambda n: self.log("machines", n))
+        except (OSError, ValueError) as e:
+            self.log("machines", f"could not merge this project's machines into the list for all projects: {e}")
+
     def trust(self, sha, use_defaults=False):
         """The user trusts this repo's config as shown (sha), or keeps AOS's defaults instead."""
         self.cfg.accept_trust(sha, use_defaults=use_defaults)
+        self._adopt_machines()
         self.log("trust", "you chose AOS's defaults: this repository's commands and other gated settings in "
                           f".aos/config.json were replaced by AOS's defaults; the original is kept at "
                           f"{self.cfg.trust_info.get('backup')}" if use_defaults else
@@ -10790,22 +10803,7 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
                                     f"{base}. AOS merges work into {base} and checks VGAC files in only there, so here "
                                     f"you do not see the agents' latest work, and VGAC files cannot be committed by "
                                     f"themselves.{mine}"})
-        if self.no_tests_due():
-            out.append({"who": "batch: automatic merge and test", "key": "notests", "kind": "no_tests",
-                        "ts": time.time(),
-                        "acts": [{"id": "set", "label": "Set one"}, {"id": "accept", "label": "Accept the risk"}],
-                        "text": "Work merges with no test command and no batch check, so nothing runs tests before a "
-                                "merge. Set a test command in Settings, or accept the risk: work then merges on the "
-                                "reviewer's read alone."})
-        if self.unity_check_missing() and self.store.kv_get("unity_check_dismissed") != "1":
-            out.append({"who": "batch: automatic merge and test", "key": "unitycheck", "kind": "unity_check",
-                        "ts": time.time(), "command": self.UNITY_COMPILE_CHECK,
-                        "text": "No batch check compiles this Unity project in Unity, so work that does not "
-                                "compile there can merge: the test command does not see Unity's own assemblies, "
-                                "Unity-only types or internal members across asmdefs. Add a Unity compile check "
-                                f"({self.UNITY_COMPILE_CHECK}) to every batch? The first run copies the main "
-                                "checkout's Library into the integration worktree once, so it does not reimport "
-                                "everything."})
+        out += self.setup_needs()        # no tests, no portable test command, Unity check, machines (setupcheck)
         for it, pend, deps in self._vgac_waiting_items():
             out.append({"who": self._who(it), "key": f"v{it['id']}", "kind": "vgac_commit", "item": it["id"],
                         "ts": it["updated"], "paths": pend, "dependents": deps,
@@ -11762,6 +11760,16 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
         free = sum(max(0, cap - per.get(p, 0)) for p, cap in self.capacity_by_provider(waiting).items())
         lim = int(self.cfg["limits"].get("max_sessions") or 0)
         return min(free, lim - sum(per.values())) if lim else free
+
+    def _machines_state(self):
+        """Settings > Machines: the one machine list (app settings) and this project's kinds and commands for
+        each machine (aos/machines.py project_use)."""
+        from . import machines
+        rows = machines.load_app()
+        use = {m["name"]: machines.project_use(self.cfg, m) for m in rows}
+        test_cmd = self.cfg["test_command"] or ""
+        return {"machines_app": rows, "machines_use": use, "machines_room": machines.room_snapshot(rows),
+                "machines_notes": {m["name"]: machines.kind_notes(dict(m, **use[m["name"]]), test_cmd) for m in rows}}
 
     def _app_settings(self):
         """The app settings dict (.aos-app.json): the getter an embedding gave, else the file as it is now."""
@@ -13323,6 +13331,8 @@ with the reason. Nothing VGAC made may be left unused without a reason."""
             "repo": self.repo,
             "config": self.cfg.data,
             "config_rev": self.cfg.rev,
+            **self._machines_state(),
+            "setup": self.setup_checklist() if self.cfg.trusted else [],
             **self.cfg.loadout_state(),                 # loadouts, loadout_active, loadout_modified
             "trust": self.cfg.trust_info,
             "hardware": self.hw.snapshot(),

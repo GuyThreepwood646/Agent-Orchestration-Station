@@ -2,7 +2,7 @@
 
 Repositories, packs, requirements, preparing worktrees, providers and models, skills, and how AOS shares out the machine. Everything here is in Settings, which shows one category at a time (a **Save** bar appears once you change something); the same keys are in `<repo>\.aos\config.json`.
 
-Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `machines`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `batch_check_marks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics`, `grants` and `web`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
+Some settings are trusted: a repository's own `.aos\config.json` cannot set them until you trust that file, and until then they keep their defaults. They are the whole `providers`, `guard`, `tools`, `machines`, `machine_use`, `worktree_setup`, `dev_server`, `remote`, `local_mode`, `test_command`, `setup_command`, `batch_checks`, `batch_check_marks`, `landing_checks`, `upkeep`, `pre_review_checks`, `allowed_test_prefixes`, `worktree_root`, `routing_log`, `skill_dir`, `training_doc`, `lean_sessions`, `auto_approve_plans` and `session_setting_sources` settings, the task type fields `mcp_servers`, `tools`, `allow_commands`, `report_commands`, `graphics`, `grants` and `web`, and these parts: `batch.auto`, `vgac.url`, `vgac.exe`, `vision.cmd`, `testing.policy_doc`, `review.enabled`, `planning.web`, `planning.max_turns`, `planning.stages` and `planning.max_spend_usd`.
 
 Back to the [README](../README.md).
 
@@ -168,13 +168,20 @@ server does not start, is in [The dev server](web-and-software.md#the-dev-server
 
 ## Machines
 
-`machines` (Settings, **Machines**) lists other computers on this network that take seat-free jobs over SSH:
-the batch's tests and the 3D review's Blender renders. A job goes to a free machine that takes its kind and is
-within its hours, and otherwise runs on this PC; a machine that does not answer is woken when it has a MAC
-address, then the job runs here. Each row has `name`, `address` (a fixed IP), `user`, `port`, `identity_file`,
-`folder`, `kinds` (`test`, `blender-render`), `slots`, `hours`, `mac`, `broadcast`, `setup_command`,
-`test_command`, `connect_timeout_s`, `wake_wait_s`, `enabled` and `hardware` (read by the Add machine check).
-An older `remote_tests` setting becomes the first row. Everything about it, and how to set up a machine, is in
+Settings, **Machines** lists other computers on this network that take seat-free jobs over SSH: the batch's
+tests and the 3D review's Blender renders. The list is one for all of AOS, kept in the app settings
+(`.aos-app.json`, key `machines`; no repository trust is needed): `name`, `address` (a fixed IP), `user`,
+`port`, `identity_file`, `folder`, `hours`, `slots` (an optional cap on jobs at once; `0` = none), `mac`,
+`broadcast`, `connect_timeout_s`, `wake_wait_s`, `enabled` and `hardware` (read by the Add machine check: CPU,
+RAM, graphics, disks, network links, power, tool versions and free space). Each project keeps, as trusted
+settings, what it sends to each machine and its commands there (`machine_use`: by name, `kinds` of `test` and
+`blender-render`, `setup_command`, `test_command`), and what one test job reserves there (`test_reservation`,
+2 threads and 2 GB by default). A job goes to a machine that takes its kind, is within its hours and has room by
+its live readings less the reservations in the ledger kept on the machine, with this PC's `limits` headroom;
+otherwise it runs on this PC, after a wake try when the machine can be woken. **Find machines** lists the
+computers that answer on SSH port 22, and the Add machine check suggests which jobs suit each machine, which
+apply only when you press **Use these suggestions**. Older per-project `machines` rows are merged into the app
+list when AOS opens the project. Everything about it, and how to set up a machine, is in
 [Other machines](test-machine.md).
 
 ## Batches and tests

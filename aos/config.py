@@ -702,12 +702,16 @@ DEFAULTS = {
              "mcp_tools": ["getAccessibleAtlassianResources", "getJiraIssue", "searchJiraIssuesUsingJql"],
              "mcp_model": "", "mcp_timeout_s": 120},
     # Other machines on this network that take seat-free jobs over SSH (Settings > Machines; aos/machines.py,
-    # aos/remote.py). One row per machine: name, address (a fixed IP), user, port, identity_file (the key), folder
-    # (kept between runs there), kinds (test, blender-render), slots (jobs at once), hours ("18:00-08:00", empty =
-    # any time), mac and broadcast (Wake-on-LAN; no mac = cannot be woken), setup_command and test_command (for
-    # test jobs there; empty test_command = the same), connect_timeout_s, wake_wait_s, and hardware (read by the
-    # Add machine check: cores, RAM, GPUs, disks, sleep support, benchmark). Unity never goes there. An older
-    # remote_tests setting becomes the first row.
+    # aos/remote.py). The machines themselves are one list for all of AOS, in the app settings (.aos-app.json).
+    # machine_use: what this project sends to each machine by name: {"<name>": {"kinds": ["test", "blender-render"],
+    #   "setup_command": "", "test_command": ""}} (setup and test command there; empty test_command = the same).
+    #   A machine not named here takes nothing from this project. Unity never goes there.
+    # test_reservation: what one test job of this project reserves on a machine (threads, RAM, VRAM); placement
+    #   sends a job where live room less reservations fits it, with this PC's limits headroom.
+    # machines: older per-project machine rows. On load they are merged into the app list (the same name or
+    #   address is one machine) and give this project's kinds and commands until Settings are saved again.
+    "machine_use": {},
+    "test_reservation": {"cpu": 2, "ram_gb": 2.0, "vram_gb": 0.0},
     "machines": [],
     "providers": {
         "claude": {
@@ -1398,7 +1402,7 @@ class StaleConfig(ValueError):
 # Keys a repo's own .aos/config.json could use to run commands, start work, read or write files outside
 # the repo, or loosen the guard. A cloned repo may carry an attacker's config, so until the user trusts
 # the exact file (aos/trust.py) these come from DEFAULTS and nothing starts.
-GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "machines", "batch_checks", "batch_check_marks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
+GATED = ("providers", "test_command", "setup_command", "worktree_setup", "dev_server", "machines", "machine_use", "batch_checks", "batch_check_marks", "landing_checks", "upkeep", "pre_review_checks", "allowed_test_prefixes", "guard", "tools",
          "worktree_root", "routing_log", "skill_dir", "training_doc", "lean_sessions", "auto_approve_plans", "session_setting_sources", "local_mode", "remote", "needs_advice")
 GATED_PARTS = {"batch": ("auto",), "vgac": ("url", "exe"), "vision": ("cmd", "consistency_check"), "testing": ("policy_doc",), "review": ("enabled",),
                "planning": ("web", "max_spend_usd", "max_turns", "stages")}
@@ -1547,6 +1551,10 @@ def tidy(data):
     if "machines" in data:
         from . import machines as _machines
         data["machines"] = _machines.tidy(data.get("machines"))
+    if "machine_use" in data or "test_reservation" in data:
+        from . import machines as _machines
+        data["machine_use"] = _machines.tidy_use(data.get("machine_use"))
+        data["test_reservation"] = _machines.tidy_reservation(data.get("test_reservation"))
     na = data.get("needs_advice")
     if isinstance(na, dict):
         na["enabled"] = na.get("enabled") is True

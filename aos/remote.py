@@ -5,8 +5,10 @@ Two job kinds run here: `test`, the batch's test_command, and `blender-render`, 
 MemoryJobs when there is no database) with its machine, state, times and deadline. A result that arrives after
 AOS gave up on the machine and ran the job here is dropped and logged.
 
-A test job: placement picks a free machine that takes tests and is within its hours, else the tests run here. Its
-time limit is this PC's, scaled by the machine's benchmark. A machine that does not answer is woken when it has a
+A test job: placement (machines.place) picks a machine that takes tests from this project, is within its hours
+and has room by its live readings less the reservations in its ledger, else the tests run here. The job's own
+ssh call takes its reservation in that ledger (and gives it back when it ends); a machine that has no room by
+then is passed over for the next one. Its time limit is this PC's, scaled by the machine's benchmark. A machine that does not answer is woken when it has a
 MAC address (one bounded wait), else, or when the wait ends, the tests run here. A test that fails there runs again
 on another machine or here before any item is blamed. Every job runs under systemd-inhibit when the machine has
 it, so it stays awake while it works (its screen may still turn off). A job returns the files its kind names
@@ -62,8 +64,8 @@ def _part(cfg, key):
 
 
 def test_machines(cfg):
-    """The machines that are on and take tests."""
-    return [m for m in (_part(cfg, "machines") or []) if m.get("enabled") and "test" in (m.get("kinds") or [])
+    """The machines that are on and take this project's tests (the app list joined with its machine_use)."""
+    return [m for m in machines.for_project(cfg) if m.get("enabled") and "test" in (m.get("kinds") or [])
             and (m.get("address") or "").strip()]
 
 
@@ -138,8 +140,9 @@ def prepare_script(r, name):
     return f"mkdir -p {f} && cd {f} && {{ test -d {name}.git || git init -q --bare {name}.git; }} && echo ok"
 
 
-def run_script(r, name, cmd, timeout_s):
-    """Check out the pushed commit into the kept folder, run setup, then the tests under timeout."""
+def run_script(r, name, cmd, timeout_s, take=""):
+    """Check out the pushed commit into the kept folder, run setup, then the tests under timeout. take: the
+    ledger block (machines.ledger_block) that holds this job's reservation, taken once the project lock is held."""
     f = _folder_sh(r.get("folder"))
     setup = (r.get("setup_command") or "").strip()
     lines = [
@@ -148,6 +151,7 @@ def run_script(r, name, cmd, timeout_s):
         # One batch at a time per project on that machine; wait as long as a whole run may take.
         f"if command -v flock >/dev/null 2>&1; then exec 9>{name}.lock; "
         f"flock -w {int(timeout_s) + 60} 9 || {{ echo 'another batch held the test machine too long'; exit {LOCKED}; }}; fi",
+        *([take] if take else []),
         f"mkdir -p {name} && cd {name}",
         "test -d .git || git init -q",
         f"git fetch -q --force ../{name}.git +refs/aos/run:refs/aos/run",
@@ -186,10 +190,10 @@ def returns_script(kind, stamp=""):
 def inhibit(script):
     """The remote command for a job script: under systemd-inhibit when the machine has it and allows it, so it
     stays awake only while the job runs (sleep:idle; the screen may turn off)."""
-    q = shlex.quote(script)
-    return ("if command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=sleep:idle --who=AOS "
-            "--why='AOS check' true >/dev/null 2>&1; then exec systemd-inhibit --what=sleep:idle --who=AOS "
-            f"--why='AOS job' bash -c {q}; else exec bash -c {q}; fi")
+    # The script appears once (a long command line is cut short on some systems), in a variable.
+    return (f"aos_job={shlex.quote(script)}; if command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit "
+            "--what=sleep:idle --who=AOS --why='AOS check' true >/dev/null 2>&1; then exec systemd-inhibit "
+            "--what=sleep:idle --who=AOS --why='AOS job' bash -c \"$aos_job\"; else exec bash -c \"$aos_job\"; fi")
 
 
 def split_results(out):
@@ -245,9 +249,10 @@ def _call(argv, timeout, env=None, cwd=None, input=None):
 
 
 
-def check(m):
-    """The Add machine check for Settings (machines.check): every step, with the fix for each missing piece."""
-    return machines.check(m, call=_call)
+def check(m, projects=None):
+    """The Add machine check for Settings (machines.check): every step, with the fix for each missing piece, the
+    hardware record and the suggested roles for the open projects."""
+    return machines.check(m, call=_call, projects=projects)
 
 
 def _jobs(store):
@@ -295,24 +300,28 @@ def _supervise(jobs, jid, argv, limit, note, label, parse, input=None):
 
 
 def run(cfg, repo, wt, cmd, timeout_s, note, store=None, batch_id=None, results_dir=None):
-    """Run cmd (the batch's test_command) on a machine at wt's HEAD (placement: machines.place).
+    """Run cmd (the batch's test_command) on a machine at wt's HEAD (placement: machines.place, by room).
     Returns (exit_code, output) when the tests ran there, ("timeout", output) when they hit the time limit,
     or None when they did not run there: the caller runs them here (note() has said why). A failure there runs
-    once more on another free machine, or returns None so it runs here, before any item is blamed."""
+    once more on another machine with room, or returns None so it runs here, before any item is blamed."""
     jobs = _jobs(store)
     rows = test_machines(cfg)
+    need, limits = machines.need_for(cfg, "test"), machines.limits_for(cfg)
     tried, failed = [], None
     while True:
-        m = machines.place(rows, "test", jobs.jobs_running(), exclude=tried)
+        m, why = machines.place(rows, "test", need, limits, exclude=tried)
         if not m:
             if not tried:
-                busy = "all busy or outside their hours" if rows else "none set"
-                note(f"no machine free for tests ({busy}); running the tests here")
+                note(f"no machine has room for tests ({why or 'none set'}); running the tests here")
             elif failed:
-                note(f"no other machine free: running the tests here before blaming any item")
+                note("no other machine has room: running the tests here before blaming any item")
+            else:
+                note(f"no machine has room for tests now ({why}); running the tests here")
             return None
         tried.append(m["name"])
-        res = _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir)
+        res = _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir, need, limits)
+        if res == "noroom":
+            continue
         if res is None:
             return None
         code, out = res
@@ -325,7 +334,16 @@ def run(cfg, repo, wt, cmd, timeout_s, note, store=None, batch_id=None, results_
              "running them once more, on another machine or here, before blaming any item")
 
 
-def _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir):
+def _no_room(out):
+    """The reason after AOS-NO-ROOM in a job's output, or ""."""
+    i = (out or "").find("AOS-NO-ROOM")
+    return (out[i + len("AOS-NO-ROOM"):].splitlines() or [""])[0].strip() or "no room" if i >= 0 else ""
+
+
+def _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir, need=None, limits=None):
+    """One try on machine m: None runs the tests here, "noroom" tries the next machine, else the result."""
+    need = need or machines.need_for(cfg, "test")
+    limits = limits or machines.limits_for(cfg)
     r = machines.spec(m)
     host = f"{m['name']} ({r['host']})"
     name = project_name(repo)
@@ -358,15 +376,24 @@ def _test_on(m, cfg, repo, wt, cmd, timeout_s, note, jobs, batch_id, results_dir
         if not sep:
             why = ("its setup command failed" if code == SETUP_FAILED else
                    "another batch held it" if code == LOCKED else
+                   "no room: " + _no_room(out) if code == machines.ROOM_NO else
                    "no answer" if code is None else f"exit {code}")
             return {"state": "failed_start", "why": why, "before": before, "code": code}
         state = "timeout" if code is None or code == TIMED_OUT else "done" if code == 0 else "failed"
         return {"state": state, "code": code, "before": before, "after": after, "blob": blob}
 
-    ok, p = _supervise(jobs, jid, ssh_argv(r, inhibit(run_script(r, name, cmd, limit))), limit + MARGIN, note,
+    take = machines.ledger_block(m, need, limits, limit + MARGIN, jid, machines.who(
+        os.path.basename(os.path.normpath(repo)), jid, "test", f"batch-{batch_id}" if batch_id else ""))
+    machines._reserve_cached(m, need)          # until the next reading, so a second job here sees it
+    ok, p = _supervise(jobs, jid, ssh_argv(r, inhibit(run_script(r, name, cmd, limit, take))), limit + MARGIN, note,
                        host, parse)
     if not ok or p is None:
         return None
+    if p["state"] == "failed_start" and p.get("code") == machines.ROOM_NO:
+        machines.forget_room(m)
+        note(f"{host} had no room when the job started ({p['why'][9:]}); trying the next machine")
+        return "noroom"
+    machines.forget_room(m)                    # its reservation is given back: read it afresh next time
     if p["state"] == "failed_start":
         note(f"the test machine {host} could not start the tests ({p['why']}):\n{p['before'].strip()[-3000:]}\n"
              "running the tests here")
@@ -433,17 +460,31 @@ def _relocate(value, folder):
     return value
 
 
-def run_render(rows, script, mesh, folder, args, timeout, note, store=None):
-    """The 3D review's Blender render on a machine that takes blender-render: the mesh and the review script go
-    along, the pictures and manifest.json come back into folder. True when it ran there; False when the caller
-    renders here (note() has said why)."""
+def run_render(rows, script, mesh, folder, args, timeout, note, store=None, need=None, limits=None, project=""):
+    """The 3D review's Blender render on a machine that takes blender-render and has room (machines.place): the
+    mesh and the review script go along, the pictures and manifest.json come back into folder. True when it ran
+    there; False when the caller renders here (note() has said why). need and limits: what a render reserves and
+    this PC's headroom (machines.need_for, limits_for)."""
     jobs = _jobs(store)
     rows = [m for m in rows or [] if m.get("enabled", True) and "blender-render" in (m.get("kinds") or [])]
-    m = machines.place(rows, "blender-render", jobs.jobs_running())
-    if not m:
+    if not rows or machines.secretish(mesh):
         return False
-    if machines.secretish(mesh):
-        return False
+    need = need or {"cpu": 2.0, "ram": 4.0, "vram": 0.0}
+    tried = []
+    while True:
+        m, why = machines.place(rows, "blender-render", need, limits, exclude=tried)
+        if not m:
+            if tried or why:
+                note(f"no machine has room for the render ({why or 'none left'}); rendering here")
+            return False
+        tried.append(m["name"])
+        got = _render_on(m, script, mesh, folder, args, timeout, note, jobs, need, limits, project)
+        if got != "noroom":
+            return got
+
+
+def _render_on(m, script, mesh, folder, args, timeout, note, jobs, need, limits, project):
+    limits = limits or machines.limits_for({})
     r = machines.spec(m)
     host = f"{m['name']} ({r['host']})"
     base = (r.get("folder") or "~/aos-remote").strip().rstrip("/") + "/renders"
@@ -458,7 +499,10 @@ def run_render(rows, script, mesh, folder, args, timeout, note, store=None):
     d = f"{_folder_sh(base)}/job-{jid}-$$"
     words = " ".join(shlex.quote(str(a)) for a in args)
     lines = [
-        "set -e", f"d={d}", 'mkdir -p "$d"', 'cd "$d"', "base64 -d | tar -xzf -", f"echo {READY}", "set +e",
+        "set -e", machines.ledger_block(m, need, limits, limit + MARGIN, jid, machines.who(
+            project or "render", jid, "blender-render",
+            f"session-{os.environ['AOS_SESSION_ID']}" if os.environ.get("AOS_SESSION_ID") else "")),
+        f"d={d}", 'mkdir -p "$d"', 'cd "$d"', "base64 -d | tar -xzf -", f"echo {READY}", "set +e",
         f"$(command -v timeout >/dev/null 2>&1 && echo timeout -k 30 {int(limit)}) blender -b --factory-startup --python-exit-code 1 -P blender_review.py -- "
         f"render in/{shlex.quote(files[0][1])} out {words}",
         "rc=$?", returns_script("blender-render"), 'cd / && rm -rf "$d"', "exit $rc",
@@ -472,10 +516,16 @@ def run_render(rows, script, mesh, folder, args, timeout, note, store=None):
         return {"state": state, "code": code, "out": (before + after).strip(), "blob": blob}
 
     note(f"rendering on {host}: {os.path.basename(mesh)}")
+    machines._reserve_cached(m, need)
     ok, p = _supervise(jobs, jid, ssh_argv(r, inhibit("\n".join(lines))), limit + MARGIN, note, host, parse,
                        input=payload)
     if not ok or p is None:
         return False
+    if p["state"] == "failed_start" and p["code"] == machines.ROOM_NO:
+        machines.forget_room(m)
+        note(f"{host} had no room when the render started ({_no_room(p['out'])}); trying the next machine")
+        return "noroom"
+    machines.forget_room(m)
     if p["state"] != "done":
         note(f"the render on {host} did not finish ({p['state']}, exit {p['code']}): {p['out'][-600:]}; rendering here")
         return False

@@ -55,7 +55,7 @@ def _body(text, name):
 
 # ---------------------------------------------------------------- the coach's reply
 def parse_reply(text):
-    """{"message", "ask", "decided", "matters", "settled", "done", "ok"} from a reply that ends in one ```aos block."""
+    """{"message", "ask", "decided", "matters", "settled", "done", "ok"} from a reply that ends in one ```aos block, and "error", why, when that block cannot be read."""
     text = str(text or "").replace("\r\n", "\n")
     out = {"message": text.strip(), "ask": None, "decided": [], "matters": [], "settled": [], "done": False, "ok": False}
     blocks = list(_TAIL.finditer(text))
@@ -66,10 +66,10 @@ def parse_reply(text):
     out["message"] = rest or out["message"]
     try:
         data = json.loads(block.group(1))
-    except ValueError:
-        return out
+    except ValueError as e:
+        return dict(out, error=str(e))
     if not isinstance(data, dict):
-        return out
+        return dict(out, error="it is not a JSON object")
     out.update(message=rest, ok=True, done=data.get("done") is True)
     if isinstance(data.get("look"), dict):
         out["look"] = data["look"]

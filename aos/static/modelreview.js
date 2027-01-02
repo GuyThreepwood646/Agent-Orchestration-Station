@@ -4,7 +4,12 @@
    A project with no models published costs one small request now and then, and the tab stays hidden. */
 
 const MR = {repo: "", list: null, asset: "", detail: null, mode: "now", stage: null, loading: false,
-            shown: "", sel: null, pin: null, pinning: false, paint: "", preset: "studio", toggles: {}, busy: false};
+            shown: "", sel: null, pin: null, pinning: false, paint: "", preset: "studio", toggles: {}, busy: false,
+            find: "", show: "waiting", order: "next", folders: true, shut: {}};
+// Which models the list shows, and in what order. Kept per project in this browser.
+const MR_SHOW = [["waiting", "To review"], ["sent", "Fix or Rethink sent"], ["approve", "Approved"], ["later", "Later"], ["all", "All"]];
+const MR_ORDER = [["next", "Next up"], ["oldest", "Oldest first"], ["name", "Name"]];
+const mrPrefsKey = () => `aos.mr.prefs.${repo}`;
 const MR_WORD = {to_review: "To review", approve: "Approved", fix: "Fix sent", rethink: "Rethink sent"};
 const MR_VERDICTS = [["approve", "Approve", "Keep this version as it is. Nothing new is made"],
                      ["fix", "Fix", "The maker repairs this model, following your note and pin"],
@@ -24,7 +29,14 @@ const mrDraftKey = () => `aos.mr.${repo}|${MR.asset}|${MR.detail ? MR.detail.cur
 
 function mrSkeleton() {
   $("#mrRoot").innerHTML = `<div class="mrGrid">
-    <section class="mrQueue"><h2>Models</h2><div id="mrList"></div></section>
+    <section class="mrQueue"><h2>Models</h2>
+      <div class="mrFind">
+        <input id="mrFind" type="search" placeholder="Search models" aria-label="Search models">
+        <select id="mrShow" aria-label="Which models">${MR_SHOW.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select>
+        <select id="mrOrder" aria-label="Order">${MR_ORDER.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select>
+        <label class="mrCheck"><input id="mrFolders" type="checkbox"> Group by folder</label>
+      </div>
+      <div id="mrList"></div></section>
     <section class="mrMain">
       <div id="mrHead"></div>
       <div class="mrBar" id="mrViews"></div>
@@ -45,15 +57,88 @@ function mrSkeleton() {
       <h3>Critic</h3><div id="mrCritic"></div>
     </section></div>`;
   $("#mrText").oninput = e => localStorage.setItem(mrDraftKey(), e.target.value);
+  $("#mrFind").oninput = e => { MR.find = e.target.value; mrDraw(); };
+  $("#mrShow").onchange = e => { MR.show = e.target.value; mrSavePrefs(); mrDraw(); };
+  $("#mrOrder").onchange = e => { MR.order = e.target.value; mrSavePrefs(); mrDraw(); };
+  $("#mrFolders").onchange = e => { MR.folders = e.target.checked; mrSavePrefs(); mrDraw(); };
   $("#mrRoot").onclick = mrClick;
+}
+
+function mrSavePrefs() {
+  localStorage.setItem(mrPrefsKey(), JSON.stringify({show: MR.show, order: MR.order, folders: MR.folders, shut: MR.shut}));
+}
+
+function mrLoadPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(mrPrefsKey()) || "{}") || {}; } catch (e) { /* start afresh */ }
+  Object.assign(MR, {find: "", show: MR_SHOW.some(x => x[0] === p.show) ? p.show : "waiting",
+    order: MR_ORDER.some(x => x[0] === p.order) ? p.order : "next", folders: p.folders !== false, shut: p.shut || {}});
+  $("#mrFind").value = ""; $("#mrShow").value = MR.show; $("#mrOrder").value = MR.order; $("#mrFolders").checked = MR.folders;
+}
+
+const mrWaits = a => a.status === "to_review" && !a.later;
+function mrShown(a) {
+  const f = MR.find.trim().toLowerCase();
+  if (f && !a.asset.toLowerCase().includes(f) && !(a.copies || []).some(c => c.toLowerCase().includes(f))) return false;
+  if (MR.show === "waiting") return mrWaits(a);
+  if (MR.show === "sent") return a.status === "fix" || a.status === "rethink";
+  if (MR.show === "approve") return a.status === "approve";
+  if (MR.show === "later") return a.status === "to_review" && a.later;
+  return true;
+}
+
+// The models the list shows, in its order: Next up puts those that wait first, by the server's rank.
+function mrOrdered() {
+  const rows = MR.list.assets.filter(mrShown), by = {
+    next: (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || (a.published || "").localeCompare(b.published || ""),
+    oldest: (a, b) => (a.published || "").localeCompare(b.published || ""),
+    name: (a, b) => a.asset.localeCompare(b.asset)};
+  return rows.sort(by[MR.order]);
+}
+
+// The folder part the project's models share (game/Assets/...) is left out of the folder names, always keeping
+// each folder's own last name. Evidence copies and top-level names are not the project's folders.
+function mrTrim(rows) {
+  const parts = rows.filter(a => a.folder && !a.asset.startsWith("evidence/")).map(a => a.folder.split("/"));
+  let n = 0;
+  while (parts.length && parts.every(p => p.length - 1 > n && p[n] === parts[0][n])) n++;
+  return a => !a.folder ? "(top)" : a.asset.startsWith("evidence/") ? a.folder : a.folder.split("/").slice(n).join("/");
+}
+
+function mrRow(a) {
+  const copies = (a.copies || []).length;
+  return `<button type="button" class="mrItem${a.asset === MR.asset ? " on" : ""}" data-mr="open" data-v="${esc(a.asset)}" title="${esc(a.asset)}">
+    <span>${esc(MR.folders ? a.name : a.asset)}</span>
+    <span class="mrState ${esc(a.status)}">${a.later ? "Later" : MR_WORD[a.status]} - v${a.version}${copies ? ` - ${copies} evidence cop${copies === 1 ? "y" : "ies"}` : ""}</span>
+    ${a.why && !a.later ? `<span class="mrWhy">${esc(a.why)}</span>` : ""}</button>`;
+}
+
+function mrList() {
+  const rows = mrOrdered(), L = MR.list;
+  const counts = `<div class="mrCounts muted">${L.to_review} to review${L.later ? `, ${L.later} put off for later` : ""}</div>`;
+  if (!rows.length) {
+    const none = !L.assets.length ? "No models yet." : MR.find ? "No model matches that search." :
+      MR.show === "waiting" ? "Nothing waits for you. Work goes on either way." : "None here.";
+    return counts + `<div class="empty">${none}</div>`;
+  }
+  if (!MR.folders) return counts + rows.map(mrRow).join("");
+  const name = mrTrim(L.assets), groups = new Map();
+  for (const a of rows) { const k = name(a); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
+  const keys = [...groups.keys()];
+  if (MR.order === "name") keys.sort();        // otherwise each folder sits where its first model does
+  return counts + keys.map(k => {
+    const list = groups.get(k), waiting = list.filter(mrWaits), shut = !!MR.shut[k] && !list.some(a => a.asset === MR.asset);
+    return `<div class="mrFolder">
+      <div class="mrFolderHead"><button type="button" class="mrFold" data-mr="fold" data-v="${esc(k)}" aria-expanded="${!shut}">
+        <span class="mrCaret">${shut ? "+" : "-"}</span> ${esc(k)} <span class="muted">${list.length}${waiting.length ? `, ${waiting.length} to review` : ""}</span></button>
+        ${waiting.length > 1 ? `<button type="button" class="b mrMany" data-mr="many" data-v="${esc(k)}" title="Approve every model that waits in this folder">Approve ${waiting.length}</button>` : ""}</div>
+      ${shut ? "" : list.map(mrRow).join("")}</div>`;
+  }).join("");
 }
 
 function mrDraw() {
   if (!MR.list) return;
-  setHTML("#mrList", MR.list.assets.map(a =>
-    `<button type="button" class="mrItem${a.asset === MR.asset ? " on" : ""}" data-mr="open" data-v="${esc(a.asset)}">
-       <span>${esc(a.asset)}</span><span class="mrState ${esc(a.status)}">${MR_WORD[a.status]} - v${a.version}</span></button>`).join("")
-    || `<div class="empty">No models yet.</div>`);
+  setHTML("#mrList", mrList());
   const d = MR.detail, v = mrVersion(), style = MR.list.style || {};
   if (!d || !v) { setHTML("#mrHead", `<div class="muted">Choose a model.</div>`); return; }
   const said = v.verdict;
@@ -66,8 +151,11 @@ function mrDraw() {
     b.textContent = MR.busy === b.dataset.v ? "Sending..." : MR_VERDICTS.find(x => x[0] === b.dataset.v)[1];
   });
   setHTML("#mrNext", mrNext(v));
-  setHTML("#mrHead", `<h2>${esc(d.asset)} <span class="sub">version ${d.version} of ${d.versions.length}</span></h2>
-    <div class="muted">${MR_WORD[d.status]}${v.work ? ` as #${v.work.item}, ${esc((MR_STAGE[v.work.status] || v.work.status).split(":")[0].split(".")[0])}` : ""}${d.approved_before ? `: approved before, as version ${d.approved_before}` : ""}</div>`);
+  const row = MR.list.assets.find(a => a.asset === d.asset) || {};
+  const later = d.status === "to_review" ? mrBtn(row.later ? "Bring back" : "Later", "later", row.later ? "" : "on", false, " mrLater") : "";
+  const copies = (row.copies || []).length ? `<div class="mrBar"><span class="muted">Evidence copies:</span>${row.copies.map(c => mrBtn(c, "open", c)).join("")}</div>` : "";
+  setHTML("#mrHead", `<div class="mrHeadRow"><h2>${esc(d.asset)} <span class="sub">version ${d.version} of ${d.versions.length}</span></h2>${later}</div>${copies}
+    <div class="muted">${row.later ? "Put off until a new version arrives. " : ""}${MR_WORD[d.status]}${v.work ? ` as #${v.work.item}, ${esc((MR_STAGE[v.work.status] || v.work.status).split(":")[0].split(".")[0])}` : ""}${d.approved_before ? `: approved before, as version ${d.approved_before}` : ""}</div>`);
   const modes = d.before ? mrBtn("Now", "mode", "now", MR.mode === "now") + mrBtn("Before", "mode", "before", MR.mode === "before")
     + mrBtn("Side by side", "mode", "side", MR.mode === "side") : "";
   setHTML("#mrViews", modes + ["front", "back", "left", "right", "top"].map(n => mrBtn(n[0].toUpperCase() + n.slice(1), "view", n)).join("")
@@ -174,6 +262,8 @@ async function mrClick(e) {
   if (!b || MR.busy || b.disabled) return;
   const act = b.dataset.mr, v = b.dataset.v, st = MR.stage;
   if (act === "open") return mrOpen(v);
+  if (act === "fold") { MR.shut[v] = !MR.shut[v]; mrSavePrefs(); return mrDraw(); }
+  if (act === "many") return mrMany(v);
   if (!MR.detail) return;
   if (act === "mode") { MR.mode = v; MR.sel = null; MR.pin = null; MR.pinning = false; mrDraw(); return mrShow(true); }
   if (act === "view" && st) st.view(v);
@@ -186,6 +276,15 @@ async function mrClick(e) {
     MR.pinning = !MR.pinning;
     if (MR.pinning) { MR.sel = null; if (st) st.setMarker(null); }
     if (MR.pinning && MR.mode !== "now") { MR.mode = "now"; mrShow(true); }     // pins go on the current version
+  }
+  if (act === "later") {
+    MR.busy = true;
+    try {
+      await post(q("/api/review3d/later"), {asset: MR.detail.asset, version: MR.detail.current, on: v === "on"});
+      await mrPoll(true);
+      if (v === "on") { const next = mrNextUp(); if (next) await mrOpen(next.asset); }
+    } catch (err) { /* post has already said why */ }
+    MR.busy = false;
   }
   if (act === "unpin") { MR.pin = null; if (st) st.setMarker(null); }
   if (act === "goto" && st) {
@@ -207,12 +306,34 @@ async function mrClick(e) {
         if (got && got.work) toast(got.work);
         await mrPoll(true);
         // After Approve, on to the next one that waits. After Fix or Rethink, stay, so what it started shows.
-        const next = v === "approve" && MR.list.assets.find(a => a.status === "to_review" && a.asset !== MR.asset);
+        const next = v === "approve" && mrNextUp();
         await mrOpen(next ? next.asset : MR.asset);
       }
     } catch (err) { /* post has already said why */ }
     MR.busy = false;
   }
+  mrDraw();
+}
+
+// The first model that waits, in the list's own order (hidden by the search or filter: then in Next up order).
+function mrNextUp() {
+  const other = a => mrWaits(a) && a.asset !== MR.asset;
+  return mrOrdered().find(other) || MR.list.assets.filter(other).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9))[0];
+}
+
+// Approve every model that waits in one folder, exactly the versions the list shows.
+async function mrMany(folder) {
+  const name = mrTrim(MR.list.assets);
+  const models = mrOrdered().filter(a => mrWaits(a) && name(a) === folder).map(a => ({asset: a.asset, version: a.current}));
+  if (!models.length || !confirm(`Approve all ${models.length} models that wait in ${folder}? Nothing new is made for them.`)) return;
+  MR.busy = true;
+  try {
+    const got = await post(q("/api/review3d/approve_many"), {models});
+    toast(`Approved ${got.approved.length}.` + (got.left ? ` ${got.left} changed meanwhile and were left for you.` : ""));
+    await mrPoll(true);
+    if (MR.detail) await mrOpen(MR.asset);
+  } catch (err) { /* post has already said why */ }
+  MR.busy = false;
   mrDraw();
 }
 
@@ -226,6 +347,7 @@ function mrBadge() {
 async function mrPoll(force) {
   if (MR.repo !== repo) {
     Object.assign(MR, {repo, list: null, asset: "", detail: null, shown: "", pin: null});
+    mrLoadPrefs();
     mrNote("");
     mrBadge();
   }
@@ -238,7 +360,7 @@ async function mrPoll(force) {
   mrBadge();
   if (curTab !== "models") return;
   const mine = list.assets.find(a => a.asset === MR.asset);
-  if (!mine) { if (list.assets[0]) await mrOpen(list.assets[0].asset); return; }
+  if (!mine) { const first = mrNextUp() || mrOrdered()[0] || list.assets[0]; if (first) await mrOpen(first.asset); return; }
   if (MR.detail && mine.current !== MR.detail.current) { toast("A new version arrived."); await mrOpen(MR.asset); return; }
   const w = (mrVersion() || {}).work;
   if (w && !MR.busy && !["merged", "failed", "cancelled"].includes(w.status)) {

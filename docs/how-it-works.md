@@ -472,11 +472,24 @@ The plan request also says how the last settled wave ran (the items one plan mad
 the implementer sessions at once on average, the longest dependency chain and its elapsed time, and for the
 types that run one at a time, how long the items waited for their turn and how many waited behind them.
 
-No tests: when neither test command nor batch check is set and work is merging or has merged, Needs you shows
-a card with **Set one** (opens Settings) and **Accept the risk**. On the phone only **Accept the risk** is
-offered. Accepting is remembered until a test command or batch check is set, and the reviewer is told that no
-tests run on the change. The card is not shown while the survey proposes a test command, or beside the Unity
-check card.
+Project setup: Settings > Testing > Project setup checks the same requirements in every project, and Needs you
+shows one card while any is not met. Each row has a fix and a way to leave it as it is:
+
+1. **Tests run before every merge**: a test command or a batch check is set. Leaving it accepts the risk: work
+   merges on the reviewer's read alone, and the reviewer is told no tests run. This row raises the card once work
+   has merged or AOS found a test command to offer.
+2. **A test command other machines can run**: only the test command goes to other machines, and never one that
+   starts a local tool such as Unity. Shown while machines are set up (Settings > Machines).
+3. **Every test project is run**: AOS looks at the tracked files for test projects (a .NET test project anywhere
+   outside the Unity project; at the root a package.json test script, pytest, cargo or go) and the survey's test
+   command, and offers any that no check runs. A test project added after the survey shows up here.
+4. **A Unity check in every batch** (Unity projects): adds `unity -quit`, as described in game-dev.md.
+5. **Test machines have what the tests need**: a machine that takes the tests but lacks the tool the test
+   command needs; the fix stops sending tests there.
+
+**Fix all** applies every fix that needs no form; a fix that puts a new command in place of a Unity test command
+moves the Unity command to the batch checks. A row left as it is stays quiet until what it is about changes (a
+new test project, another test command, another machine). On the phone the card offers **Fix all** and **Not now**.
 
 The approval hold: an item that claims the files of an `approve` contract waits in the queue with the
 reason "your approval to change contract ...", and Needs you shows a card with **Approve**, **Refuse**

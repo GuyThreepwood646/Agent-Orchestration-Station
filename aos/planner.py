@@ -276,8 +276,33 @@ class PlannerMixin:
     def _planner_turn(self, t):
         self._planner_prepare(self.wizard_record(), t["row"])
         self._planner_run(t)
+        if t.get("unread"):
+            self._planner_reask(t)
         if not t["critic"] and self.store.get("sessions", t["sid"])["status"] == "done":
             self._planner_critic(t)
+
+    def _planner_reask(self, t):
+        """The reply's block could not be read: ask for it once more, in the same conversation and the same go. This
+        turn's own reply is never asked about again."""
+        limit = self.wizard_limit()
+        if self._planner_now["stop"] or self._closed or self._handover or self._draining \
+                or limit > 0 and self.wizard_spend() >= limit:
+            return
+        why, said, conv = t["unread"]
+        text = (f"AOS could not read the aos block of your last reply: it is not valid JSON ({why[:200]}). Send the "
+                "same block again, corrected. Change nothing else.")
+        if not conv:                                    # a CLI that keeps no conversation has not seen its own reply
+            text += "\n\nYour reply was:\n" + said[-6000:]
+        t = dict(t, reask=True, auto=True, unread=None, conv=conv, text=text, sent=t["text"], turn=None, last=[])
+        self._planner_now["partial"] = "Asking the coach to send its reply again."
+        t["sid"] = self._planner_now["sid"] = self._planner_session(t)
+        try:
+            self._planner_run(t)
+        except Exception as e:                 # the first reply stands: its message is not given back
+            self.log("error", "planner: " + traceback.format_exc(limit=3))
+            if self.store.get("sessions", t["sid"])["status"] in ("starting", "running"):
+                self.store.update("sessions", t["sid"], status="failed", ended=time.time(), summary=str(e)[:2000])
+            self._planner_failed(t, str(e)[:300] or "it failed")
 
     def _planner_critic_due(self, w, row, asked=False):
         """Whether a critic reads this stage's documents now: once a stage. asked: at the user's message, which is
@@ -591,13 +616,16 @@ class PlannerMixin:
             if capped:
                 st["capped"] = True
             if t["stage"] == "look" and self._look_on(w):
-                self.look_take(w, reply.get("look"), t["text"])
-                self.look_short(w, reply.get("look"), t["text"])
+                sent = t.get("sent", t["text"])         # a re-ask answers the message before it
+                self.look_take(w, reply.get("look"), sent)
+                self.look_short(w, reply.get("look"), sent)
             self.store.insert("plan_turns", stage=t["stage"], who="coach", text=reply["message"] or "(no message)",
                               tail=json.dumps(tail), session_id=t["sid"], ts=time.time())
         self.wizard_update(done)
         if not reply["ok"] and not capped:
             self.log("planner", f"{t['stage']}: the reply of s{t['sid']} had no readable block; shown as plain text")
+            if reply.get("error") and not t.get("reask"):
+                t["unread"] = (reply["error"], result, conv)
         self._planner_register(t["stage"], reply)
         if t["stage"] == "look":
             self.look_draw()
@@ -657,6 +685,10 @@ class PlannerMixin:
         note instead."""
         if t.get("look"):
             self.look_critic_failed(t, reason)
+            return
+        if t.get("reask"):
+            self.wizard_update(lambda w: w["stages"][t["stage"]].pop("turn", None))
+            self.log("planner", f"{t['stage']}: its reply could not be asked for again: {reason}")
             return
         if t.get("auto"):
             self.wizard_update(lambda w: w["stages"][t["stage"]].update(

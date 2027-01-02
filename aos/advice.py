@@ -42,6 +42,7 @@ KINDS = {
     "command_blocked": (OWNER, "permission for a command, a GPU or a service"),
     "protect_blocked": (OWNER, "protected files take effect once merged"),
     "no_tests": (OWNER, "accepting that work merges untested is a risk only the user can take"),
+    "setup": (OWNER, "project setup changes the commands that test every merge, or accepts merging untested"),
     "survey_settings": (OWNER, "the settings can hold commands AOS then runs"),
     "cannot_meet": (OWNER, "letting an item start that cannot be met is the user's own call"),
     "contract_approve": (OWNER, "a change to an agreed contract"),

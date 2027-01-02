@@ -466,8 +466,9 @@ BLENDER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blend
 
 
 def _render_elsewhere(args, timeout):
-    """A review render (args: render <mesh> <folder> ...) on a machine that takes blender-render (AOS_MACHINES, set
-    by AOS from its trusted settings; aos/remote.py). True when it ran there; False: render here."""
+    """A review render (args: render <mesh> <folder> ...) on a machine that takes blender-render and has room
+    (AOS_MACHINES, set by AOS from its trusted settings: the rows, what a render reserves and this PC's headroom;
+    aos/machines.py env_for_sessions, aos/remote.py). True when it ran there; False: render here."""
     rows = os.environ.get("AOS_MACHINES")
     if not rows or len(args) < 3 or args[0] != "render":
         return False
@@ -478,13 +479,15 @@ def _render_elsewhere(args, timeout):
         except ImportError:
             sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             from aos import remote
-        rows = json.loads(rows)
+        env = json.loads(rows)
+        env = env if isinstance(env, dict) else {"rows": env}       # an older session's plain list of rows
         store = None
         if os.environ.get("AOS_JOBS_DB"):
             from aos.store import Store
             store = Store(os.environ["AOS_JOBS_DB"])
-        return remote.run_render(rows, BLENDER_SCRIPT, args[1], args[2], args[3:], timeout,
-                                 lambda m: print(f"[aos] {m}", file=sys.stderr), store=store)
+        return remote.run_render(env.get("rows") or [], BLENDER_SCRIPT, args[1], args[2], args[3:], timeout,
+                                 lambda m: print(f"[aos] {m}", file=sys.stderr), store=store,
+                                 need=env.get("need"), limits=env.get("limits"), project=env.get("project") or "")
     except Exception as e:                       # never worse than today: any trouble renders here
         print(f"[aos] render machine not used ({e}); rendering here", file=sys.stderr)
         return False

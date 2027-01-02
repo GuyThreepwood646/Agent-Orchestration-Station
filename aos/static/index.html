@@ -154,6 +154,38 @@
   .chip.s-needs_input { background: var(--accent-soft); border-color: transparent; }
   .s-retried { color: var(--muted); }
   .warn { color: var(--warn); }
+  .mcSuggest { margin-top: 12px; }
+  /* Settings > Machines: one card per computer. Connection, what it does now and what it takes lead; hardware is
+     the quiet last line. The room meters are the one place with weight. */
+  .mcList { display: grid; gap: 12px; }
+  .mcCard { display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); }
+  .mcHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .mcName { font-size: 15px; font-weight: 500; }
+  .mcAddr { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .mcActs { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  .mcConn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--ink2); }
+  .mcConn .lamp { width: 8px; height: 8px; }
+  .lamp.bad { background: var(--bad); }
+  .lamp.none { background: var(--line2); }
+  .mcRow { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 4px 16px; align-items: start; }
+  .mcRow > .k { font-size: 13px; color: var(--muted); padding-top: 1px; }
+  .mcRow > .v { display: grid; gap: 8px; min-width: 0; }
+  .mcMeters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .mcMeter { display: grid; gap: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .mcMeter b { font-weight: 500; color: var(--ink); font-size: 13px; }
+  .mcBar { height: 4px; border-radius: 2px; background: var(--sunk); overflow: hidden; }
+  .mcBar > i { display: block; height: 100%; background: var(--ink2); border-radius: 2px; }
+  .mcBar > i.hot { background: var(--warn); }
+  .mcJobs { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+  .mcJobs .su { margin-left: 8px; }
+  .mcKinds { display: grid; gap: 8px; }
+  .mcKinds .mcKind { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+  .mcKinds .mcKind input { margin: 0; flex: none; }
+  .mcKinds .mcKind > span:first-of-type { white-space: nowrap; }
+  .mcKinds .mcKind .su { flex: 1 0 100%; padding-left: 21px; }
+  .mcHw { padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  @container (max-width: 560px) { .mcRow { grid-template-columns: minmax(0, 1fr); } .mcMeters { grid-template-columns: minmax(0, 1fr); } .mcActs { margin-left: 0; } }
+  .mcSuggest h4 { margin: 0 0 6px; font-size: 13px; }
   .ok { color: var(--ok); }
   .bad { color: var(--bad); }
 
@@ -1069,9 +1101,9 @@
       <button data-go="testing">Testing</button>
       <button data-go="worktrees">Worktrees</button>
       <button data-go="tools">Tools <span class="ns" id="nsTools"></span></button>
-      <button data-go="machines">Machines <span class="ns" id="nsMachines"></span></button>
       <button data-go="git">Git and clean-up</button>
       <div class="nh">Every project</div>
+      <button data-go="machines">Machines <span class="ns" id="nsMachines"></span></button>
       <button data-go="phone">Phone <span class="ns" id="nsPhone"></span></button>
       <button data-go="jira">Jira <span class="ns" id="nsJira"></span></button>
       <button data-go="voice">Voice <span class="ns" id="nsVoice"></span></button>
@@ -1292,6 +1324,10 @@
     <section class="setpage" data-set="testing">
       <h2>Testing</h2>
       <div class="grp">
+        <div class="gh"><h3>Project setup</h3><p>The same requirements for every project: tests on every merge, a test command other machines can run, every test project run. A fix saves at once.</p></div>
+        <div class="gb"><div id="setupList"></div></div>
+      </div>
+      <div class="grp">
         <div class="gh"><h3>Checks</h3><p>What must pass before work lands. With no test command, work merges untested.</p></div>
         <div class="gb">
           <div class="sf"><label class="sk" for="testCmd" title="Run once per batch, on the merged work">Test command</label><div class="sc"><input id="testCmd" class="mono" placeholder="e.g. python -m pytest -q   (empty = merge without testing)"></div></div>
@@ -1400,12 +1436,14 @@
 
     <section class="setpage" data-set="machines">
       <h2>Machines</h2>
-      <p class="lead muted">Other computers on this network that take jobs over SSH, so this one stays free for agents. Nothing is installed on them: AOS uses their own git, bash and tools. A job goes to a free machine that takes its kind and is within its hours; otherwise it runs here, and the batch log says why. Unity always runs here.</p>
+      <p class="lead muted">Other computers on this network that take jobs over SSH, so this one stays free for agents. Nothing is installed on them: AOS uses their own git, bash and tools. This list is the same in every project. What each project sends to a machine is set per project, under This project sends. A job goes to a machine that takes its kind, is within its hours and has room: its live CPU, memory and graphics memory less what other jobs have reserved there, with the same headroom as this PC. Otherwise it runs here, and the batch log says why. Unity always runs here.</p>
       <div class="grp">
-        <div class="gh"><h3>Machines</h3><p>Test jobs run the batch's test command. Blender render jobs make the 3D review's pictures.</p></div>
+        <div class="gh"><h3>Computers</h3><p>For every project. Readings come from the last time AOS needed a machine, or from Check now; this page never signs in on its own.</p></div>
         <div class="gb">
-          <div id="mcList"></div>
-          <div class="sf"><span class="sk"></span><div class="sc"><button id="mcAdd" class="b" type="button">Add machine</button></div></div>
+          <div id="mcList" class="mcList"></div>
+          <div class="sf"><span class="sk"></span><div class="sc"><button id="mcAdd" class="b" type="button">Add machine</button><button id="mcFind" class="b" type="button" title="Lists computers on this PC's local networks that answer on SSH port 22. Only a connection to port 22 is tried: nothing signs in until you press Check.">Find machines</button></div></div>
+          <div id="mcFound"></div>
+          <div class="sf"><span class="sk" title="What one test job of this project reserves on a machine. A job goes there only while reserved plus this fits its threads and memory, less this PC's headroom (Limits).">This project's test jobs reserve</span><div class="sc"><input id="mcResCpu" class="n" type="number" min="0" max="256" step="1"><label class="su" for="mcResCpu">threads</label><input id="mcResRam" class="n" type="number" min="0" max="1024" step="0.5"><label class="su" for="mcResRam">GB RAM</label><input id="mcResVram" class="n" type="number" min="0" max="256" step="0.5"><label class="su" for="mcResVram">GB graphics memory</label></div></div>
           <div id="mcForm" hidden>
             <div class="sf"><label class="sk" for="mcName">Name</label><div class="sc"><input id="mcName" placeholder="e.g. Harold"><label class="sw"><input type="checkbox" id="mcOn" checked> On</label></div></div>
             <div class="sf"><label class="sk" for="mcAddr" title="The machine's fixed IP address. Give it a DHCP reservation on the router so the address never changes.">IP address</label><div class="sc"><input id="mcAddr" class="mono" placeholder="e.g. 192.168.1.40"><label class="su" for="mcPort">port</label><input id="mcPort" class="n" type="number" min="1" max="65535" value="22"></div></div>
@@ -1413,13 +1451,13 @@
             <div class="sf"><label class="sk" for="mcUser" title="The account AOS signs in as there.">User</label><div class="sc"><input id="mcUser" class="mono" placeholder="e.g. aos"></div></div>
             <div class="sf"><label class="sk" for="mcKey" title="The private key to sign in with. Empty: ssh's own default keys. The sign-in must work with no password prompt.">Key file</label><div class="sc"><input id="mcKey" class="mono" placeholder="empty = ssh's default, e.g. C:\Users\you\.ssh\id_ed25519"></div></div>
             <div class="sf"><label class="sk" for="mcFolder" title="Where AOS works there, kept between runs so installs survive. ~ is the home folder there.">Work folder</label><div class="sc"><input id="mcFolder" class="mono" placeholder="~/aos-remote"></div></div>
-            <div class="sf"><span class="sk">Takes</span><div class="sc"><label class="sw"><input type="checkbox" id="mcKTest" checked> Tests</label><label class="sw"><input type="checkbox" id="mcKBlender"> Blender renders</label></div></div>
-            <div class="sf"><label class="sk" for="mcSlots" title="How many jobs it runs at the same time.">Jobs at once</label><div class="sc"><input id="mcSlots" class="n" type="number" min="1" max="64" value="1"></div></div>
+            <div class="sf"><label class="sk" for="mcSlots" title="Optional: never more than this many AOS jobs there at once, from all projects. Empty: no cap; its live room decides.">Most jobs at once</label><div class="sc"><input id="mcSlots" class="n" type="number" min="0" max="64" placeholder="no cap"></div></div>
             <div class="sf"><label class="sk" for="mcHours" title="Only takes jobs between these times, such as 18:00-08:00 (it may run past midnight). Empty: any time.">Hours</label><div class="sc"><input id="mcHours" class="mono" placeholder="empty = any time, e.g. 18:00-08:00"></div></div>
             <div class="sf"><label class="sk" for="mcMac" title="For Wake-on-LAN: when the machine does not answer, AOS sends a wake packet from this PC and waits once before running the job here. Empty: it cannot be woken.">MAC address</label><div class="sc"><input id="mcMac" class="mono" placeholder="empty = cannot be woken, e.g. aa:bb:cc:dd:ee:ff"></div></div>
             <div class="sf"><label class="sk" for="mcBcast" title="Where the wake packet goes. Empty: 255.255.255.255.">Broadcast address</label><div class="sc"><input id="mcBcast" class="mono" placeholder="empty = 255.255.255.255, e.g. 192.168.1.255"></div></div>
-            <div class="sf"><label class="sk" for="mcSetup" title="For tests: run there, in the project folder, before each test run, through bash. A failure sends the tests back here.">Setup there</label><div class="sc"><input id="mcSetup" class="mono" placeholder="e.g. npm ci   (empty = none)"></div></div>
-            <div class="sf"><label class="sk" for="mcCmd" title="For tests: the test command there, when it differs from this PC's (python3 instead of python). Empty: the same test command.">Test command there</label><div class="sc"><input id="mcCmd" class="mono" placeholder="empty = the same test command"></div></div>
+            <div class="sf"><span class="sk" title="Only for the project open now: every project picks what it sends to each machine.">This project sends</span><div class="sc"><label class="sw"><input type="checkbox" id="mcKTest" checked> Tests</label><label class="sw"><input type="checkbox" id="mcKBlender"> Blender renders</label></div></div>
+            <div class="sf"><label class="sk" for="mcSetup" title="For this project's tests: run there, in the project folder, before each test run, through bash. A failure sends the tests back here.">Setup there</label><div class="sc"><input id="mcSetup" class="mono" placeholder="e.g. npm ci   (empty = none)"></div></div>
+            <div class="sf"><label class="sk" for="mcCmd" title="For this project's tests: the test command there, when it differs from this PC's (python3 instead of python). Empty: the same test command.">Test command there</label><div class="sc"><input id="mcCmd" class="mono" placeholder="empty = the same test command"></div></div>
             <div class="sf"><span class="sk"></span><div class="sc"><button id="mcCheck" class="b" type="button">Check</button><button id="mcSave" class="b primary" type="button">Keep this machine</button><button id="mcCancel" class="b" type="button">Cancel</button></div></div>
             <div id="mcResult"></div>
           </div>
@@ -1673,7 +1711,7 @@ const NEED_HEAD = {
   survey_first: "Let an agent map this project?", survey_stale: "Refresh the project map?", ui_guide: "Write a style guide?",
   contract_candidates: "Suggested contracts", ws_candidates: "Suggested contracts", ws_map: "Map the workspace?", rules_review: "Review the rules?",
   kept_rules: "Reuse rules from other projects?", optimizer_offer: "Let AOS suggest settings by itself?", optimizer_suggestion: "Suggested setting",
-  upkeep_result: "Upkeep found something", unity_check: "Add a Unity check?"};
+  upkeep_result: "Upkeep found something", unity_check: "Add a Unity check?", setup: "Finish this project's setup"};
 const NEED_OPTIONAL = new Set(["model_trial_offer", "effort_unset", "survey_first", "survey_stale", "ui_guide", "contract_candidates", "ws_candidates",
   "ws_map", "rules_review", "kept_rules", "optimizer_offer", "optimizer_suggestion", "upkeep_result", "unity_check"]);
 // The same kind can say something else: a GPU instead of a command, AOS's own fault, a run that ended well.
@@ -1949,6 +1987,11 @@ function needCardHtml(e) {
       body = CONTRACT_NOTE;
       btns = `<button class="b primary" onclick="contractsPost('approve', {item: ${e.item}}, 'Approved.')">Approve</button> <button class="b" onclick="contractsPost('refuse', {item: ${e.item}}, 'Item cancelled.')">Refuse</button> <button class="b" onclick="showItems(${e.item})">Details</button>`;
     }
+    if (e.kind === "setup") {
+      body = setupRows(e.rows, false);
+      btns = ((e.acts || []).some(a => a.id === "fix") ? `<button class="b primary" onclick="setupAct('all', 'fix')">Fix all</button> ` : `<button class="b primary" onclick="openSet('testing')">Open Settings</button> `)
+        + `<button class="b" onclick="setupAct('all', 'decline')">Not now</button>`;
+    }
     if (e.kind === "survey_settings") {
       body = `<div class="mono" style="white-space:pre-wrap;margin-top:4px">${e.diff.map(d => esc(`${d.label}: ${d.now} -> ${d.suggested}`)).join("\n")}</div>`;
       btns = `<button class="b primary" onclick="surveyAct('settings_apply')">Apply</button> <button class="b" onclick="surveyAct('settings_dismiss')">Dismiss</button>`;
@@ -2190,6 +2233,19 @@ async function wsCardAct(btn, url, body) {
     all.forEach(b => b.disabled = false);
   }
 }
+// Settings > Testing > Project setup, and the setup card: one line per requirement, with its fix and decline.
+const SETUP_STATE = {ok: ["ok", "Done"], fix: ["warn", "Needs you"], declined: ["muted", "Left as it is"], na: ["muted", "Not needed"]};
+function setupRows(rows, all = true) {
+  return (rows || []).filter(r => all || r.state === "fix").map(r => {
+    const [cls, word] = SETUP_STATE[r.state] || ["muted", r.state];
+    const fix = r.state === "fix" && r.fix ? (r.fix.open ? `<button class="b" onclick="openSet('${esc(r.fix.open)}')">${esc(r.fix.label)}</button>`
+      : `<button class="b" onclick="setupAct('${esc(r.id)}', 'fix')">${esc(r.fix.label)}</button>`) : "";
+    const no = r.state === "fix" ? ` <button class="b" onclick="setupAct('${esc(r.id)}', 'decline')">${esc(r.decline)}</button>` : "";
+    return `<div class="setupRow" data-setup="${esc(r.id)}" style="margin-top:6px"><span class="${cls}">${word}</span>: <b>${esc(r.title)}</b>`
+      + `<div class="muted" style="font-size:13px">${esc(r.detail)}</div>${fix || no ? `<div style="margin-top:3px">${fix}${no}</div>` : ""}</div>`;
+  }).join("");
+}
+function setupAct(row, act) { post('/api/setup', {row, act}).then(j => { toast('Project setup: ' + j.result + '.'); refresh(); }); }
 // --- end ws action cards
 // A "Play it and rate it" card with anything set or typed is kept as it is, so an owner who comes back from
 // playing finds what was entered; an untouched one updates with the run.
@@ -3741,41 +3797,102 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.displa
 // A request refused that way is held and sent again until the new process takes it (up to 3 minutes),
 // and the page does not reload itself while one is held (devCheck), so nothing typed is lost.
 let holding = 0;
-// Settings > Machines (aos/machines.py). mcRows is the list as edited here; Save writes it with the rest.
-let mcRows = [], mcEdit = -1, mcHw = null;
+// Settings > Machines (aos/machines.py). mcRows is the one machine list for all projects as edited here (saved to
+// the app settings); mcUse is this project's kinds and commands per machine name (saved in its config). Save
+// writes both with the rest.
+let mcRows = [], mcUse = {}, mcEdit = -1, mcHw = null, mcAppDirty = false;
+const mcU = m => mcUse[m.name] || {kinds: [], setup_command: "", test_command: ""};
 const mcIp = v => /^\d{1,3}(\.\d{1,3}){3}$/.test(v) || (v.includes(":") && /^[\[\]0-9a-fA-F:%.]+$/.test(v));
 function mcFormRow() {
   return {name: $("#mcName").value.trim(), enabled: $("#mcOn").checked, address: $("#mcAddr").value.trim(),
           port: +$("#mcPort").value || 22, user: $("#mcUser").value.trim(), identity_file: $("#mcKey").value.trim(),
           folder: $("#mcFolder").value.trim() || "~/aos-remote",
           kinds: [$("#mcKTest").checked && "test", $("#mcKBlender").checked && "blender-render"].filter(Boolean),
-          slots: Math.max(1, +$("#mcSlots").value || 1), hours: $("#mcHours").value.trim(), mac: $("#mcMac").value.trim(),
+          slots: Math.max(0, Math.round(+$("#mcSlots").value || 0)), hours: $("#mcHours").value.trim(), mac: $("#mcMac").value.trim(),
           broadcast: $("#mcBcast").value.trim(), setup_command: $("#mcSetup").value.trim(), test_command: $("#mcCmd").value.trim()};
 }
+// Graphics cards only: a vendor and a bare device number ("Intel Corporation Device 7f2f") is another chip.
+const mcCards = g => (g || []).filter(x => !(/\bDevice [0-9A-Fa-f]{4}\b/.test(x) && !x.includes("[")));
 function mcHwText(h) {
-  if (!h || !h.checked) return "Hardware not read yet: Check again.";
-  const parts = [h.cores && h.cores + " threads", h.ram_gb && h.ram_gb + " GB RAM", (h.gpus || []).join(", "),
-                 (h.disks || []).join(", "), h.speed_vs_here && "benchmark " + h.speed_vs_here + "x this PC",
-                 (h.sleep || []).includes("mem") ? "can sleep" : ""].filter(Boolean);
-  return parts.join(" | ");
+  if (!h || !h.checked) return "Hardware not read yet: press Check setup.";
+  const links = (h.links || []).filter(l => l.up).map(l => l.kind === "vpn" ? "VPN " + l.name : (l.kind === "wifi" ? "Wi-Fi" : "wired") + (l.speed_mbps ? " " + l.speed_mbps + " Mbit/s" : ""));
+  const parts = [h.cpu, h.cores && h.cores + " threads", h.ram_gb && h.ram_gb + " GB RAM", mcCards(h.gpus).map(g => g.replace(/\s*\(rev [0-9a-f]+\)$/i, "")).join(", "),
+                 links.join(", "), (h.power || {}).on_battery ? "on battery" : ((h.power || {}).battery ? "on mains" : ""),
+                 h.blender, h.work_free_gb != null && h.work_free_gb + " GB free in the work folder",
+                 h.speed_vs_here && "benchmark " + h.speed_vs_here + "x this PC"].filter(Boolean);
+  return parts.join(" · ") + ". Read " + ago(h.checked) + " ago.";
+}
+// The latest live reading of a machine: Check now's answer or the cached one from the server, whichever is newer.
+let mcLive = {};
+function mcReading(m) {
+  const a = (S && S.machines_room || {})[m.name], b = mcLive[m.name];
+  return !a ? b : !b ? a : (b.at > a.at ? b : a);
+}
+function mcConnHtml(m) {
+  const r = mcReading(m);
+  const [lamp, what] = !r ? ["none", "Not checked yet"] : r.room ? ["ok", "Online"]
+    : m.mac ? ["warn", "Not answering; can be woken"] : ["bad", "Offline: not answering"];
+  return `<span class="lamp ${lamp}"></span><span>${what}</span>${r ? `<span class="su">read ${ago(r.at)} ago</span>` : ""}${m.enabled === false ? `<span class="su warn">turned off in AOS: it takes no jobs</span>` : ""}`;
+}
+const mcKindName = k => k === "test" ? "Tests" : k === "blender-render" ? "Blender render" : "Job";
+function mcNowHtml(m) {
+  const r = mcReading(m), x = r && r.room;
+  if (!x) return `<span class="su">${!r ? "Press Check now to read what it is doing." : "No reading: it did not answer."}</span>`;
+  const res = x.res || {cpu: 0, ram: 0, n: 0}, pct = (a, b) => b ? Math.max(0, Math.min(100, Math.round(100 * a / b))) : 0;
+  const free = Math.max(0, x.avail_gb), busyLine = 100 - ((S && S.config && S.config.limits || {}).cpu_headroom_pct ?? 15);
+  const meter = (label, value, p, hot) => `<div class="mcMeter"><span>${label}</span><b>${value}</b><span class="mcBar"><i class="${hot ? "hot" : ""}" style="width:${p}%"></i></span></div>`;
+  const jobs = x.jobs || [];
+  const list = jobs.length ? `<ul class="mcJobs">${jobs.map(j => `<li>${esc(mcKindName(j.kind))} for ${esc(j.project || "a project")}${j.ref && !/^job-/.test(j.ref) ? ", " + esc(j.ref.replace("-", " ")) : ""}<span class="su">${j.cpu} threads, ${j.ram} GB${j.vram ? ", " + j.vram + " GB graphics" : ""}${j.host ? " · from " + esc(j.host) : ""}</span></li>`).join("")}</ul>`
+    : `<span>Idle: no AOS jobs there.</span>`;
+  return list + `<div class="mcMeters">
+    ${meter("Threads reserved", `${res.cpu} of ${x.threads}`, pct(res.cpu, x.threads), res.cpu >= x.threads)}
+    ${meter("CPU in use", `${Math.round(x.cpu_pct)}%`, pct(x.cpu_pct, 100), x.cpu_pct > busyLine)}
+    ${meter("RAM free", `${free.toFixed(0)} of ${x.ram_gb.toFixed(0)} GB`, pct(x.ram_gb - free, x.ram_gb), false)}</div>`
+    + (x.cpu_pct > busyLine ? `<span class="su warn">Busy: above this PC's busy line of ${busyLine}%, so new jobs go elsewhere for now.</span>` : "");
+}
+function mcKindsHtml(m, i) {
+  const u = mcU(m), notes = (S && S.machines_notes || {})[m.name] || {};
+  const row = (k, label, what) => {
+    const on = (u.kinds || []).includes(k), why = notes[k] || "";
+    return `<label class="mcKind"><input type="checkbox" data-mc-kind="${i}:${k}" ${on ? "checked" : ""} ${why && !on ? "disabled" : ""}><span>${label}</span><span class="su ${why ? "warn" : ""}">${why ? (on ? "On, but " : "Unavailable: ") + esc(why) + "." : what}</span></label>`;
+  };
+  return `<div class="mcKinds">${row("test", "Tests", "Runs this project's test command there" + (u.test_command ? ` (there: <code class="mono">${esc(u.test_command)}</code>)` : "") + ".")}
+    ${row("blender-render", "Blender renders", "Makes the 3D review's pictures there. Needs Blender, no graphics card.")}</div>`;
 }
 function mcRender() {
-  $("#mcList").innerHTML = mcRows.length ? mcRows.map((m, i) => `<div class="sf"><span class="sk">${esc(m.name)}</span><div class="sc" style="flex-wrap:wrap">
-    <span class="mono">${esc((m.user ? m.user + "@" : "") + m.address)}</span>
-    <span class="su">${esc((m.kinds || []).map(k => k === "test" ? "tests" : "Blender renders").join(", ") || "no jobs")}, ${m.slots || 1} at once${m.hours ? ", " + esc(m.hours) : ""}${m.enabled === false ? ", off" : ""}</span>
-    <span class="su ${m.mac ? "" : "warn"}">${m.mac ? "can be woken" : "cannot be woken"}</span>
-    <span class="su">${esc(mcHwText(m.hardware))}</span>
-    <button class="b" type="button" data-mc-edit="${i}">Edit</button><button class="b" type="button" data-mc-check="${i}">Check again</button>${m.mac ? `<button class="b" type="button" data-mc-wake="${i}">Wake</button>` : ""}<button class="b" type="button" data-mc-del="${i}">Remove</button></div></div>`).join("")
-    : `<p class="muted">No machines yet: every job runs on this PC.</p>`;
-  navState("#nsMachines", mcRows.filter(m => m.enabled !== false).length ? String(mcRows.filter(m => m.enabled !== false).length) : "", "");
+  $("#mcList").innerHTML = mcRows.length ? mcRows.map((m, i) => `<div class="mcCard" data-mc-card="${i}">
+    <div class="mcHead"><span class="mcName">${esc(m.name)}</span><span class="mcAddr">${esc((m.user ? m.user + "@" : "") + m.address)}</span>
+      <span class="mcActs"><button class="b" type="button" data-mc-room="${i}" title="Read its CPU, memory and the jobs there now, over one short SSH call">Check now</button><button class="b" type="button" data-mc-check="${i}" title="The full setup check: tools, hardware and suggested jobs">Check setup</button>${m.mac ? `<button class="b" type="button" data-mc-wake="${i}">Wake</button>` : ""}<button class="b" type="button" data-mc-edit="${i}">Edit</button><button class="b" type="button" data-mc-del="${i}">Remove</button></span></div>
+    <div class="mcConn" id="mcConn${i}">${mcConnHtml(m)}</div>
+    <div class="mcRow"><span class="k">Now</span><div class="v" id="mcNow${i}">${mcNowHtml(m)}</div></div>
+    <div class="mcRow"><span class="k" title="Only for the project open now: every project picks what it sends">This project sends</span><div class="v">${mcKindsHtml(m, i)}</div></div>
+    <div class="mcRow"><span class="k">Hours</span><div class="v"><span>${m.hours ? "Only " + esc(m.hours) : "Any time"}${m.slots ? `, at most ${m.slots} AOS job${m.slots > 1 ? "s" : ""} at once` : ""}</span></div></div>
+    <div class="mcRow"><span class="k">Wake</span><div class="v">${m.mac ? `<span>Can be woken over the network (MAC <span class="mono">${esc(m.mac)}</span>)</span>` : `<span class="warn">Cannot be woken: no MAC address.</span><span class="su">Connect its network cable, press Check setup, and use the suggested wired MAC; or type it with Edit. When it is asleep, its jobs run here.</span>`}</div></div>
+    <div class="mcHw">${esc(mcHwText(m.hardware))}</div></div>`).join("")
+    : `<p class="muted">No machines yet: every job runs on this PC. Find machines looks for computers on this network that answer on SSH.</p>`;
+  mcNav();
+}
+function mcNav() {
+  const on = mcRows.filter(m => m.enabled !== false), up = on.filter(m => (mcReading(m) || {}).room);
+  const text = on.length ? (up.length ? `${up.length} of ${on.length} online` : String(on.length)) : "";
+  if ($("#nsMachines").textContent !== text) navState("#nsMachines", text, up.length ? "ok" : "");
+}
+// Each poll: only the connection and Now lines change, from the cached readings (no SSH call).
+function mcLiveDraw() {
+  mcRows.forEach((m, i) => {
+    const c = $("#mcConn" + i), n = $("#mcNow" + i);
+    if (c) { const h = mcConnHtml(m); if (c.innerHTML !== h) c.innerHTML = h; }
+    if (n) { const h = mcNowHtml(m); if (n.innerHTML !== h) n.innerHTML = h; }
+  });
+  mcNav();
 }
 function mcOpen(i) {
   mcEdit = i; mcHw = i >= 0 ? (mcRows[i].hardware || null) : null;
-  const m = i >= 0 ? mcRows[i] : {enabled: true, port: 22, folder: "~/aos-remote", kinds: ["test"], slots: 1};
+  const m = i >= 0 ? {...mcRows[i], ...mcU(mcRows[i])} : {enabled: true, port: 22, folder: "~/aos-remote", kinds: ["test"], slots: 0};
   $("#mcName").value = m.name || ""; $("#mcOn").checked = m.enabled !== false; $("#mcAddr").value = m.address || "";
   $("#mcPort").value = m.port || 22; $("#mcUser").value = m.user || ""; $("#mcKey").value = m.identity_file || "";
   $("#mcFolder").value = m.folder || "~/aos-remote"; $("#mcKTest").checked = (m.kinds || []).includes("test");
-  $("#mcKBlender").checked = (m.kinds || []).includes("blender-render"); $("#mcSlots").value = m.slots || 1;
+  $("#mcKBlender").checked = (m.kinds || []).includes("blender-render"); $("#mcSlots").value = m.slots || "";
   $("#mcHours").value = m.hours || ""; $("#mcMac").value = m.mac || ""; $("#mcBcast").value = m.broadcast || "";
   $("#mcSetup").value = m.setup_command || ""; $("#mcCmd").value = m.test_command || "";
   $("#mcResult").innerHTML = ""; mcAddrWarn(); $("#mcForm").hidden = false; $("#mcName").focus();
@@ -3789,31 +3906,108 @@ async function mcCheckRow(row, out) {
   let j;
   try { j = await post("/api/machines/check", row); } catch (e) { out.innerHTML = `<p class="bad">Not working: ${esc(e.message)}</p>`; return null; }
   out.innerHTML = (j.steps || []).map(s => `<div class="sf"><span class="sk ${s.ok ? "ok" : "bad"}">${s.ok ? "OK" : "Missing"}: ${esc(s.name)}</span><div class="sc" style="flex-wrap:wrap"><span class="su">${esc(s.detail || "")}</span>${s.fix ? `<code class="mono">${esc(s.fix)}</code>` : ""}</div></div>`).join("")
-    + `<p class="${j.ok ? "ok" : "bad"}">${j.ok ? "Ready for jobs." : "Not ready: fix the missing pieces above, then Check again."}</p>`;
+    + `<p class="${j.ok ? "ok" : "bad"}">${j.ok ? "Ready for jobs." : "Not ready: fix the missing pieces above, then check again."}</p>`
+    + mcSuggestHtml(j.suggestion);
   return j;
+}
+// The check's suggested roles (machines.suggest): each with its reason, then warnings. Nothing changes until
+// the button applies them to the row (the form, or the saved row for Check setup).
+function mcSuggestHtml(sg) {
+  if (!sg) return "";
+  const label = {test: "Tests", "blender-render": "Blender renders", room: "Room"};
+  const kinds = sg.kinds.map(k => label[k]).join(" and ") || "no jobs yet";
+  return `<div class="mcSuggest"><h4>Suggested for this project: ${esc(kinds)}</h4>`
+    + sg.reasons.map(r => `<div class="sf"><span class="sk ${r.take ? "ok" : "muted"}">${esc(label[r.what] || r.what)}</span><div class="sc"><span class="su">${esc(r.why)}</span></div></div>`).join("")
+    + sg.warnings.map(w => `<div class="sf"><span class="sk warn">Warning</span><div class="sc"><span class="su">${esc(w)}</span></div></div>`).join("")
+    + (sg.kinds.length ? `<div class="sf"><span class="sk"></span><div class="sc"><button class="b" type="button" data-mc-apply>Use these suggestions</button><span class="su">Sets what this project sends${sg.mac ? ", and the MAC address to the wired port's " + esc(sg.mac) : ""}.</span></div></div>` : "")
+    + `</div>`;
+}
+function mcApply(row, sg) {
+  row.kinds = [...sg.kinds];
+  if (sg.mac) row.mac = sg.mac;
+  return row;
 }
 $("#mcAdd").onclick = () => mcOpen(-1);
 $("#mcCancel").onclick = () => { $("#mcForm").hidden = true; mcEdit = -1; };
 $("#mcAddr").oninput = mcAddrWarn;
-$("#mcCheck").onclick = async () => { const j = await mcCheckRow(mcFormRow(), $("#mcResult")); if (j && j.hardware && j.hardware.checked) mcHw = j.hardware; };
+$("#mcCheck").onclick = async () => {
+  const j = await mcCheckRow(mcFormRow(), $("#mcResult"));
+  if (j && j.hardware && j.hardware.checked) mcHw = j.hardware;
+  const b = $("#mcResult [data-mc-apply]");
+  if (b && j) b.onclick = () => {
+    const r = mcApply({}, j.suggestion);
+    $("#mcKTest").checked = r.kinds.includes("test"); $("#mcKBlender").checked = r.kinds.includes("blender-render");
+    if (r.mac) $("#mcMac").value = r.mac;
+    b.disabled = true; b.textContent = "Applied: Keep this machine to save";
+  };
+};
+// Find: addresses answering on port 22 here. Use opens Add machine with the address, MAC and broadcast filled in.
+let mcFoundRows = [];
+$("#mcFind").onclick = async () => {
+  const box = $("#mcFound");
+  box.innerHTML = `<p class="muted">Looking for computers that answer on SSH port 22 (about 10 seconds)...</p>`;
+  let j;
+  try { j = await post("/api/machines/find", {}); } catch (e) { box.innerHTML = `<p class="bad">Find did not work: ${esc(e.message)}</p>`; return; }
+  mcFoundRows = j.found || [];
+  const nets = (j.networks || []).join(", ") || "none found";
+  box.innerHTML = `<p class="muted">Networks searched: ${esc(nets)}. ${mcFoundRows.length ? "Pick one to add it; nothing signs in until you press Check." : "Nothing answers on port 22. Is SSH installed and on there (sudo apt install -y openssh-server)?"}</p>`
+    + mcFoundRows.map((f, i) => {
+      const kept = mcRows.find(m => m.address === f.address);
+      return `<div class="sf"><span class="sk mono">${esc(f.address)}</span><div class="sc" style="flex-wrap:wrap">
+        <span class="su">${esc(f.name || "no name")}</span><span class="su mono">${esc(f.mac || "MAC unknown")}</span>
+        ${kept ? `<span class="su ok">Kept as ${esc(kept.name)}</span>` : `<button class="b" type="button" data-mc-use="${i}">Add this machine</button>`}</div></div>`;
+    }).join("");
+};
+$("#mcFound").onclick = e => {
+  const i = e.target.dataset.mcUse;
+  if (i == null) return;
+  const f = mcFoundRows[+i];
+  mcOpen(-1);
+  $("#mcAddr").value = f.address; $("#mcMac").value = f.mac || ""; $("#mcBcast").value = f.broadcast || "";
+  $("#mcName").value = (f.name || "").split(".")[0].replace(/[^A-Za-z0-9._ -]/g, "").slice(0, 40);
+  mcAddrWarn(); $("#mcUser").focus();
+};
 $("#mcSave").onclick = () => {
   const row = {...mcFormRow(), hardware: mcHw || {}};
   if (!row.address) return toast("Give the machine's IP address.");
   row.name = row.name || row.address;
   if (mcRows.some((m, i) => i !== mcEdit && m.name.toLowerCase() === row.name.toLowerCase())) return toast("Another machine has that name.");
-  if (mcEdit >= 0) mcRows[mcEdit] = {...mcRows[mcEdit], ...row}; else mcRows.push(row);
-  $("#mcForm").hidden = true; mcEdit = -1; mcRender(); setDirty(true);
+  const use = {kinds: row.kinds, setup_command: row.setup_command, test_command: row.test_command};
+  for (const k of ["kinds", "setup_command", "test_command"]) delete row[k];
+  if (mcEdit >= 0) { const old = mcRows[mcEdit].name; if (old !== row.name) delete mcUse[old]; mcRows[mcEdit] = {...mcRows[mcEdit], ...row}; }
+  else mcRows.push(row);
+  mcUse[row.name] = use;
+  $("#mcForm").hidden = true; mcEdit = -1; mcAppDirty = true; mcRender(); setDirty(true);
+};
+$("#mcList").onchange = e => {
+  const k = e.target.dataset.mcKind;
+  if (!k) return;
+  const [i, kind] = k.split(":"), m = mcRows[+i], u = {...mcU(m)};
+  u.kinds = ["test", "blender-render"].filter(x => x === kind ? e.target.checked : (u.kinds || []).includes(x));
+  mcUse[m.name] = u; setDirty(true);
 };
 $("#mcList").onclick = async e => {
   const t = e.target, d = t.dataset;
   if (d.mcEdit) mcOpen(+d.mcEdit);
-  else if (d.mcDel) { if (confirm(`Remove ${mcRows[+d.mcDel].name}? Its jobs run here after you save.`)) { mcRows.splice(+d.mcDel, 1); mcRender(); setDirty(true); } }
+  else if (d.mcDel) { if (confirm(`Remove ${mcRows[+d.mcDel].name} for all projects? Their jobs run here after you save.`)) { delete mcUse[mcRows[+d.mcDel].name]; mcRows.splice(+d.mcDel, 1); mcAppDirty = true; mcRender(); setDirty(true); } }
   else if (d.mcWake) { const j = await post("/api/machines/wake", mcRows[+d.mcWake]); toast(j.message || ""); }
+  else if (d.mcRoom) {
+    const m = mcRows[+d.mcRoom]; t.disabled = true; t.textContent = "Reading...";
+    try { mcLive[m.name] = await post("/api/machines/room", {name: m.name}); }
+    catch (e) { toast("Check now did not work: " + e.message); }
+    t.disabled = false; t.textContent = "Check now"; mcLiveDraw();
+  }
   else if (d.mcCheck) {
     const i = +d.mcCheck, box = document.createElement("div");
-    t.closest(".sf").after(box);
-    const j = await mcCheckRow(mcRows[i], box);
-    if (j && j.hardware && j.hardware.checked) { mcRows[i].hardware = j.hardware; setDirty(true); }
+    t.closest(".mcCard").append(box);
+    const j = await mcCheckRow({...mcRows[i], ...mcU(mcRows[i])}, box);
+    if (j && j.hardware && j.hardware.checked) { mcRows[i].hardware = j.hardware; mcAppDirty = true; setDirty(true); }
+    const b = box.querySelector("[data-mc-apply]");
+    if (b && j) b.onclick = () => {
+      const u = {...mcU(mcRows[i])}; mcApply(u, j.suggestion);
+      mcUse[mcRows[i].name] = {kinds: u.kinds, setup_command: u.setup_command || "", test_command: u.test_command || ""};
+      if (u.mac) mcRows[i].mac = u.mac;
+      mcAppDirty = true; mcRender(); setDirty(true); b.disabled = true; b.textContent = "Applied: Save to keep it"; };
   }
 };
 async function post(url, body) {
@@ -4077,6 +4271,7 @@ function render(force) {
   $("#planState").textContent = S.planning ? "Planning: " + (lastGoal.length > 90 ? lastGoal.slice(0, 90) + "..." : lastGoal || "...") : "";
   $("#planBtn").disabled = S.planning;
   renderNeeds();
+  if ($("#setupList")) $("#setupList").innerHTML = setupRows(S.setup || []) || `<div class="muted">Trust this project's config to see its setup.</div>`;
   if (typeof wizardRender === "function") wizardRender();
   renderReqs();
   renderChat(false);
@@ -4598,7 +4793,10 @@ function loadCfgForms() {
   $("#dsCmd").value = dv.command || ""; $("#dsUrl").value = dv.url || "http://127.0.0.1:{port}/";
   $("#dsTimeout").value = dv.start_timeout_s || 60; $("#dsTypes").value = (dv.for_types || ["ui", "visual-check", "feature-review"]).join(", ");
   $("#dsBatch").checked = !!dv.for_batch; $("#dsScreens").value = (dv.screens || []).join(", ");
-  mcRows = structuredClone(c.machines || []); $("#mcForm").hidden = true; mcEdit = -1; mcRender();
+  mcRows = structuredClone(S.machines_app || []); mcUse = structuredClone(S.machines_use || {}); mcAppDirty = false;
+  const tr = c.test_reservation || {cpu: 2, ram_gb: 2, vram_gb: 0};
+  $("#mcResCpu").value = tr.cpu; $("#mcResRam").value = tr.ram_gb; $("#mcResVram").value = tr.vram_gb;
+  $("#mcForm").hidden = true; mcEdit = -1; mcRender();
   const wprob = (S.worktree_setup || {}).problems || [];
     $("#wsProblems").innerHTML = wprob.map(p => "Not copied: " + esc(p)).join("<br>");
   $("#bMin").value = c.batch.min_items; $("#bWait").value = c.batch.max_wait_minutes; $("#bAuto").checked = c.batch.auto; $("#bEarly").checked = c.batch.start_on_ready !== false;
@@ -4992,6 +5190,7 @@ async function refreshOnce() {
     } else S = j;
     if (gated) { renderNeeds(); return; }          // the tables draw from S on the next free poll (drawnFrom differs)
     render(false);
+    if (cfgLoaded && mcRows.length) mcLiveDraw();
     if (reportsPending && curTab === "reports") { reportsPending = false; loadReports(); loadMetrics(); loadMeasures(); }
     if (optWas && !S.optimizing) loadOpt();                       // the analysis just finished
   } catch (e) {
@@ -5957,7 +6156,11 @@ $("#saveSimple").onclick = async () => {
     start_timeout_s: Math.max(1, +$("#dsTimeout").value || 60), for_types: $("#dsTypes").value.split(",").map(x => x.trim()).filter(Boolean),
     for_batch: $("#dsBatch").checked, screens: $("#dsScreens").value.split(",").map(x => x.trim()).filter(Boolean)};
   if (c.dev_server.command) c.worktree_setup.ports = {...c.worktree_setup.ports, enabled: true};
-  c.machines = structuredClone(mcRows); delete c.remote_tests;
+  // The machine list belongs to all projects (the app settings); this project keeps what it sends to each.
+  if (mcAppDirty) { await post("/api/machines/save", {machines: mcRows}); mcAppDirty = false; }
+  c.machine_use = Object.fromEntries(mcRows.map(m => [m.name, mcU(m)]));
+  c.test_reservation = {cpu: Math.max(0, Math.round(+$("#mcResCpu").value || 0)), ram_gb: Math.max(0, +$("#mcResRam").value || 0), vram_gb: Math.max(0, +$("#mcResVram").value || 0)};
+  c.machines = []; delete c.remote_tests;
   c.test_command = $("#testCmd").value; c.base_branch = $("#baseBranch").value.trim() || "main";
   c.batch = {...c.batch, min_items: +$("#bMin").value, max_wait_minutes: +$("#bWait").value, auto: $("#bAuto").checked, start_on_ready: $("#bEarly").checked};
   c.auto_approve_plans = $("#autoApprove").checked; c.enforce_file_locks = $("#enforceLocks").checked;

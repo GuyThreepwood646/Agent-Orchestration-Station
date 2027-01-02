@@ -400,6 +400,8 @@ class Telegram:
                 "batch_untracked": [("Clear and merge", "clear"), ("Always clear", "always")],
                 # Setting a test command is a form in the dashboard: here only the risk can be accepted.
                 "no_tests": [("Accept the risk", "accept the risk")],
+                "setup": ([("Fix all", "fix all")] if any(r.get("auto") for r in n.get("rows") or []) else [])
+                + [("Not now", "not now")],
                 "optimizer_offer": [("Turn it on", "turn it on"), ("Not now", "not now")],
                 "optimizer_suggestion": [("Apply", "apply"), ("Decline", "decline")],
                 "upkeep_result": [("Plan this", "plan this"), ("Not now", "not now")],
@@ -514,6 +516,11 @@ class Telegram:
         if k == "vgac_commit":
             paths = "\n".join(n["paths"][:15]) + (f"\n(and {len(n['paths']) - 15} more)" if len(n["paths"]) > 15 else "")
             return f"{tag}{n['text']}\n\n{paths}\n\nReply commit to commit exactly these files on the main checkout."
+        if k == "setup":
+            rows = "\n".join(f"- {r['title']}: {r['detail']}" + (f" (fix: {r['fix']['label']})" if r.get("auto") else "")
+                             for r in n.get("rows") or [])
+            return (f"{tag}{n['text']}\n\n{rows}\n\nReply fix all to apply the fixes shown, or not now to leave them. "
+                    "Rows without a fix need the form in Settings > Testing.")
         if k == "no_tests":
             return (f"{tag}{n['text']}\nReply accept the risk to carry on without tests. To set a test command instead, "
                     "open Settings in the dashboard and fill in Test command.")
@@ -1052,6 +1059,12 @@ class Telegram:
                     eng.dismiss_batch_hold()
                     return "Left as it is: automatic batches try again by themselves."
                 return "Reply commit or stash (uncommitted changes), or run or not now."
+            if k == "setup":
+                if low in ("fix all", "fix"):
+                    return "Project setup " + eng.setup_act("all", "fix") + "."
+                if low in ("not now", "no"):
+                    return "Project setup " + eng.setup_act("all", "decline") + "."
+                return "Reply fix all, or not now."
             if k == "no_tests":
                 if low in ("accept the risk", "accept"):
                     eng.accept_no_tests()
